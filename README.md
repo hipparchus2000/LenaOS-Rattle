@@ -1,6 +1,23 @@
 # LenaOS-Rattle
 
-LenaOS ported to Anthropic Rattle — phase 1: verified core on Linux.
+Complete operating system (x86_64 and ARM64) with its own browser, desktop
+and local inference engine to facilitate airgapped local intelligence,
+written in Anthropic Rattle by LLMs — originally Kimi and Claude, more
+recently Muse.
+
+A lean OS and desktop with built-in inference engines — a low attack
+surface for local embedded intelligence. This is the Rattle translation of
+[LenaOS](https://github.com/hipparchus2000/LenaOS): same system, verified
+component by component.
+
+> **Status (19 Dec 2026): phase 1, verified core on Linux — not bootable
+> yet.** Rattle supports only x86-64 Linux userspace today (no freestanding
+> or ARM target, no inline assembly), so this repo translates real LenaOS
+> components to Rattle with contracts and proofs, differential-tested
+> against the Rust originals. A bootable LenaOS/Rattle kernel needs a
+> freestanding-target fork of Rattle — a separate phase-2 decision. No
+> Rattle code is proved yet; slice 0 (toolchain spike) is scaffolded and
+> blocked on a >=32 GiB bootstrap machine.
 
 Jeff Davies, started 19 December 2026. Parallel stream: this project does
 not modify LenaOS itself. Findings (bugs found by contracts) are reported
