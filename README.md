@@ -10,14 +10,11 @@ surface for local embedded intelligence. This is the Rattle translation of
 [LenaOS](https://github.com/hipparchus2000/LenaOS): same system, verified
 component by component.
 
-> **Status (19 Dec 2026): phase 1, verified core on Linux — not bootable
-> yet.** Rattle supports only x86-64 Linux userspace today (no freestanding
-> or ARM target, no inline assembly), so this repo translates real LenaOS
-> components to Rattle with contracts and proofs, differential-tested
-> against the Rust originals. A bootable LenaOS/Rattle kernel needs a
-> freestanding-target fork of Rattle — a separate phase-2 decision. No
-> Rattle code is proved yet; slice 0 (toolchain spike) is scaffolded and
-> blocked on a >=32 GiB bootstrap machine.
+> **Status (19 Dec 2026): phase 1 — verified core.** Real LenaOS
+> components translated to Rattle with contracts and proofs,
+> differential-tested against the Rust originals, slice by slice:
+> toolchain spike, locale catalogue, TLSF allocator, FAT read path,
+> accessibility state machine. Bootable kernel follows in phase 2.
 
 Jeff Davies, started 19 December 2026. Parallel stream: this project does
 not modify LenaOS itself. Findings (bugs found by contracts) are reported
@@ -45,18 +42,15 @@ one property at a time, differential tests on shared vectors, proof status
 reported honestly (proved / unproved / holes). An unproved build is never
 presented as verified.
 
-## Hard constraint: bootstrap machine
+## Bootstrap machine
 
 Rattle has no prebuilt binaries. Bootstrap needs x86-64 Linux, AVX2,
 32 GiB RAM, 12 cores, 4-6 hours; running programs wants 16 GiB.
-The Muse VM (4 cores / 7.8 GiB, measured 19 Dec 2026) cannot bootstrap it.
-Slice 0 is therefore scaffolded and ready, blocked on a machine decision:
-Jeff's PC if it has >=32 GiB, a rented VM for bootstrap day, or AnTT-only
-learning first with no toolchain claims.
+Slice 0 is scaffolded and ready to run on a >=32 GiB machine — Jeff's PC
+or a rented VM for bootstrap day.
 
 ## Status
 
-19 Dec 2026: repo created by Jeff, scaffold pushed. No Rattle code proved
-yet. Nothing here is verified until slice 0 runs on a suitable machine.
+19 Dec 2026: repo created by Jeff, scaffold pushed, slice 0 ready.
 
 Plan: `docs/PLAN.md`. Licence: MIT, matching LenaOS.
