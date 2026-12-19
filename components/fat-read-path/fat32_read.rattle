@@ -1,0 +1,1199 @@
+// fat32_read.rattle — LenaOS FAT32 read path, translated Rust -> Rattle AS-IS.
+//
+// STATUS: UNVERIFIED. Not compiled, not proved, not differential-tested.
+// Written 19 Dec 2026 ahead of the Rattle toolchain (slice 0 blocked on a
+// >=32 GiB machine; see ../../slice0-toolchain-spike/README.md). Compile
+// later; expect surface-syntax fixes (contract clause placement, std names)
+// that must not change semantics. Any semantic change found necessary at
+// compile time goes in PROVENANCE.md as a new deviation, not in silently.
+//
+// Provenance: kernel/src/common/fs/fat32/mod.rs in LenaOS at commit
+// 5d18823bc2e9f31136835b01695fabfbb80f8cd1 (see PROVENANCE.md for the
+// line map, the excluded write path, and deviations D1-D7).
+//
+// "As-is" means bugs are preserved, not fixed. Known preserved behaviours
+// that look wrong are flagged PRESERVED-BUG(?) inline and listed in
+// CONTRACTS.md section 4. Differential vectors (vectors.json) encode the
+// as-is behaviour so a later fix in LenaOS shows up as a vector diff.
+//
+// Contract syntax below (requires/ensures after the signature, `result`
+// for the return value) is the shape described in docs/PLAN.md; the exact
+// Rattle surface syntax is UNVERIFIED until slice 0 runs. Contracts are
+// statements to prove later, not claims: nothing here is proved.
+
+// ---------------------------------------------------------------------------
+// Error / VFS types (from kernel/src/common/fs/mod.rs, read-path subset).
+// Discriminants preserved exactly.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsError {
+    Success = 0,
+    PermissionDenied = 1,
+    NotFound = 2,
+    AlreadyExists = 3,
+    NotDirectory = 4,
+    IsDirectory = 5,
+    InvalidArgument = 6,
+    TooManyOpenFiles = 7,
+    OutOfMemory = 8,
+    IoError = 9,
+    NotImplemented = 10,
+    InvalidFilesystem = 11,
+    ReadOnly = 12,
+    NoSpace = 13,
+    Unknown = 255,
+}
+
+pub type FsResult<T> = Result<T, FsError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileType {
+    Regular,
+    Directory,
+    CharDevice,
+    BlockDevice,
+    Fifo,
+    Symlink,
+    Socket,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permissions {
+    pub owner_read: bool,
+    pub owner_write: bool,
+    pub owner_execute: bool,
+    pub group_read: bool,
+    pub group_write: bool,
+    pub group_execute: bool,
+    pub other_read: bool,
+    pub other_write: bool,
+    pub other_execute: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Metadata {
+    pub file_type: FileType,
+    pub size: u64,
+    pub permissions: Permissions,
+    pub created: u64,
+    pub modified: u64,
+    pub accessed: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub nlink: u32,
+    pub block_size: u32,
+    pub blocks: u64,
+}
+
+/// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct INode(u64);
+
+impl INode {
+    pub const fn new(num: u64) -> Self {
+        Self(num)
+    }
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// On-disk structures. Original: #[repr(C, packed)] BootSector/LfnEntry and
+// #[repr(C)] DirEntry, read via unsafe ptr::read / pointer casts (D3).
+// Translation: same fields, decoded explicitly little-endian at the same
+// byte offsets. On the little-endian targets LenaOS runs on this is the
+// same value; it also removes the alignment/aliasing assumptions the
+// original makes (DirEntry is cast from a possibly unaligned offset).
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct BootSector {
+    pub jmp: [u8; 3],              // offset 0
+    pub oem: [u8; 8],              // 3
+    pub bytes_per_sector: u16,     // 11
+    pub sectors_per_cluster: u8,   // 13
+    pub reserved_sectors: u16,     // 14
+    pub fat_count: u8,             // 16
+    pub root_entries: u16,         // 17
+    pub total_sectors_16: u16,     // 19
+    pub media_type: u8,            // 21
+    pub sectors_per_fat_16: u16,   // 22
+    pub sectors_per_track: u16,    // 24
+    pub head_count: u16,           // 26
+    pub hidden_sectors: u32,       // 28
+    pub total_sectors_32: u32,     // 32
+    pub sectors_per_fat_32: u32,   // 36
+    pub ext_flags: u16,            // 40
+    pub fs_version: u16,           // 42
+    pub root_cluster: u32,         // 44
+    pub fs_info_sector: u16,       // 48
+    pub backup_boot_sector: u16,   // 50
+    pub reserved: [u8; 12],        // 52
+    pub drive_num: u8,             // 64
+    pub reserved1: u8,             // 65
+    pub boot_sig: u8,              // 66
+    pub volume_id: u32,            // 67
+    pub volume_label: [u8; 11],    // 71
+    pub fs_type: [u8; 8],          // 82
+}
+
+/// Directory entry (32 bytes).
+#[derive(Debug, Clone, Copy)]
+pub struct DirEntry {
+    pub name: [u8; 11],            // offset 0
+    pub attrs: u8,                 // 11
+    pub reserved: u8,              // 12
+    pub create_time_tenths: u8,    // 13
+    pub create_time: u16,          // 14
+    pub create_date: u16,          // 16
+    pub access_date: u16,          // 18
+    pub cluster_high: u16,         // 20
+    pub modify_time: u16,          // 22
+    pub modify_date: u16,          // 24
+    pub cluster_low: u16,          // 26
+    pub size: u32,                 // 28
+}
+
+/// Long file name entry (32 bytes).
+#[derive(Debug, Clone, Copy)]
+pub struct LfnEntry {
+    pub order: u8,        // offset 0
+    pub name1: [u16; 5],  // 1
+    pub attrs: u8,        // 11
+    pub entry_type: u8,   // 12
+    pub checksum: u8,     // 13
+    pub name2: [u16; 6],  // 14
+    pub reserved: u16,    // 26
+    pub name3: [u16; 2],  // 28
+}
+
+fn rd_u16(b: &[u8], off: usize) -> u16
+    requires off + 2 <= b.len()
+{
+    (b[off] as u16) | ((b[off + 1] as u16) << 8)
+}
+
+fn rd_u32(b: &[u8], off: usize) -> u32
+    requires off + 4 <= b.len()
+{
+    (b[off] as u32)
+        | ((b[off + 1] as u32) << 8)
+        | ((b[off + 2] as u32) << 16)
+        | ((b[off + 3] as u32) << 24)
+}
+
+impl BootSector {
+    fn decode(b: &[u8; 512]) -> Self {
+        let mut jmp = [0u8; 3];
+        jmp.copy_from_slice(&b[0..3]);
+        let mut oem = [0u8; 8];
+        oem.copy_from_slice(&b[3..11]);
+        let mut reserved = [0u8; 12];
+        reserved.copy_from_slice(&b[52..64]);
+        let mut volume_label = [0u8; 11];
+        volume_label.copy_from_slice(&b[71..82]);
+        let mut fs_type = [0u8; 8];
+        fs_type.copy_from_slice(&b[82..90]);
+        Self {
+            jmp,
+            oem,
+            bytes_per_sector: rd_u16(b, 11),
+            sectors_per_cluster: b[13],
+            reserved_sectors: rd_u16(b, 14),
+            fat_count: b[16],
+            root_entries: rd_u16(b, 17),
+            total_sectors_16: rd_u16(b, 19),
+            media_type: b[21],
+            sectors_per_fat_16: rd_u16(b, 22),
+            sectors_per_track: rd_u16(b, 24),
+            head_count: rd_u16(b, 26),
+            hidden_sectors: rd_u32(b, 28),
+            total_sectors_32: rd_u32(b, 32),
+            sectors_per_fat_32: rd_u32(b, 36),
+            ext_flags: rd_u16(b, 40),
+            fs_version: rd_u16(b, 42),
+            root_cluster: rd_u32(b, 44),
+            fs_info_sector: rd_u16(b, 48),
+            backup_boot_sector: rd_u16(b, 50),
+            reserved,
+            drive_num: b[64],
+            reserved1: b[65],
+            boot_sig: b[66],
+            volume_id: rd_u32(b, 67),
+            volume_label,
+            fs_type,
+        }
+    }
+}
+
+impl DirEntry {
+    fn decode(b: &[u8]) -> Self
+        requires b.len() >= 32
+    {
+        let mut name = [0u8; 11];
+        name.copy_from_slice(&b[0..11]);
+        Self {
+            name,
+            attrs: b[11],
+            reserved: b[12],
+            create_time_tenths: b[13],
+            create_time: rd_u16(b, 14),
+            create_date: rd_u16(b, 16),
+            access_date: rd_u16(b, 18),
+            cluster_high: rd_u16(b, 20),
+            modify_time: rd_u16(b, 22),
+            modify_date: rd_u16(b, 24),
+            cluster_low: rd_u16(b, 26),
+            size: rd_u32(b, 28),
+        }
+    }
+}
+
+impl LfnEntry {
+    fn decode(b: &[u8]) -> Self
+        requires b.len() >= 32
+    {
+        let mut name1 = [0u16; 5];
+        for j in 0..5 {
+            name1[j] = rd_u16(b, 1 + j * 2);
+        }
+        let mut name2 = [0u16; 6];
+        for j in 0..6 {
+            name2[j] = rd_u16(b, 14 + j * 2);
+        }
+        let mut name3 = [0u16; 2];
+        for j in 0..2 {
+            name3[j] = rd_u16(b, 28 + j * 2);
+        }
+        Self {
+            order: b[0],
+            name1,
+            attrs: b[11],
+            entry_type: b[12],
+            checksum: b[13],
+            name2,
+            reserved: rd_u16(b, 26),
+            name3,
+        }
+    }
+}
+
+/// File attributes (original constants, same values).
+const ATTR_READ_ONLY: u8 = 0x01;
+const ATTR_HIDDEN: u8 = 0x02;
+const ATTR_SYSTEM: u8 = 0x04;
+const ATTR_VOLUME_ID: u8 = 0x08;
+const ATTR_DIRECTORY: u8 = 0x10;
+const ATTR_ARCHIVE: u8 = 0x20;
+const ATTR_LFN: u8 = 0x0F;
+
+/// FAT special values (original constants, same values).
+const FAT_ENTRY_FREE: u32 = 0x00000000;
+const FAT_ENTRY_RESERVED: u32 = 0x00000001;
+const FAT_ENTRY_MIN: u32 = 0x00000002;
+const FAT_ENTRY_MAX: u32 = 0x0FFFFFF6;
+const FAT_ENTRY_BAD: u32 = 0x0FFFFFF7;
+const FAT_ENTRY_EOF: u32 = 0x0FFFFFFF;
+
+// ---------------------------------------------------------------------------
+// Fat32Fs. Original holds Box<dyn BlockDevice>, Mutex<Vec<u32>> FAT cache,
+// Mutex free-cluster count, dirty-sector flags and an alloc hint (write
+// state). Translation (D1, D2): the device is an owned byte image plus its
+// block size; the FAT cache is a plain Vec (the read path never mutates
+// it — every mutation is in the excluded write path); write-only state
+// (fat_dirty_sectors, alloc_hint) is dropped, free_clusters is kept as a
+// plain count because mount computes it.
+// ---------------------------------------------------------------------------
+
+pub struct Fat32Fs {
+    image: Vec<u8>,
+    block_size: usize,
+    boot_sector: BootSector,
+    bytes_per_sector: u16,
+    sectors_per_cluster: u8,
+    bytes_per_cluster: u32,
+    reserved_sectors: u16,
+    fat_count: u8,
+    sectors_per_fat: u32,
+    root_cluster: u32,
+    data_start_sector: u32,
+    fs_info_sector: u16,
+    /// Whole FAT cached in memory, entries masked to 28 bits at mount.
+    fat: Vec<u32>,
+    /// Free-cluster count counted at mount (FSInfo hint in the original).
+    free_clusters: u32,
+}
+
+/// Read `count` blocks starting at block `start` from the image into `buf`.
+/// Stands in for BlockDevice::read_blocks (D1): out-of-image reads and a
+/// too-small buffer are IoError. The original device implementations are
+/// not part of this component; whether they error or panic on an
+/// out-of-range LBA is a differential-test question (CONTRACTS.md H6).
+fn read_blocks(
+    image: &[u8],
+    block_size: usize,
+    start: u64,
+    count: usize,
+    buf: &mut [u8],
+) -> FsResult<()>
+    ensures result.is_err() || buf.len() >= count * block_size
+{
+    let byte_start = match start.checked_mul(block_size as u64) {
+        Some(v) => v,
+        None => return Err(FsError::IoError),
+    };
+    let byte_len = count * block_size;
+    if buf.len() < byte_len {
+        return Err(FsError::IoError);
+    }
+    let s = byte_start as usize;
+    if s.checked_add(byte_len).map_or(true, |end| end > image.len()) {
+        return Err(FsError::IoError);
+    }
+    buf[..byte_len].copy_from_slice(&image[s..s + byte_len]);
+    Ok(())
+}
+
+impl Fat32Fs {
+    /// Create new FAT32 filesystem from a disk image.
+    ///
+    /// Original signature: `new(device: Box<dyn BlockDevice>)`. The two
+    /// extra parameters replace the two things mount asked the outside
+    /// world: `block_size` is `device.block_size()`, `free_heap` is
+    /// `crate::mm::allocator::free_heap()` (D1, D4). Validation order and
+    /// error values are the original's, including its gaps: the 0x55AA
+    /// boot signature and the "FAT32   " type string are NOT checked, the
+    /// root cluster has no upper bound, and total_sectors is never
+    /// compared with the actual device size (CONTRACTS.md section 4).
+    pub fn new(image: Vec<u8>, block_size: usize, free_heap: u64) -> FsResult<Self>
+        ensures result.is_ok() ==> {
+            let fs = result.unwrap();
+            fs.bytes_per_sector as usize == block_size
+                && fs.sectors_per_cluster.is_power_of_two()
+                && fs.sectors_per_cluster >= 1 && fs.sectors_per_cluster <= 128
+                && fs.bytes_per_cluster
+                    == fs.bytes_per_sector as u32 * fs.sectors_per_cluster as u32
+                && fs.bytes_per_cluster > 0
+                && fs.fat_count >= 1 && fs.reserved_sectors >= 1
+                && fs.sectors_per_fat >= 1 && fs.sectors_per_fat <= 32_768
+                && fs.root_cluster >= 2
+                && fs.data_start_sector >= 1
+                && fs.fat.len() == (fs.sectors_per_fat as usize
+                    * fs.bytes_per_sector as usize) / 4
+        }
+    {
+        // Read boot sector (fixed 512-byte buffer in the original, read
+        // before bytes_per_sector is known or validated).
+        let mut boot_data = [0u8; 512];
+        read_blocks(&image, block_size, 0, 1, &mut boot_data)
+            .map_err(|_| FsError::IoError)?;
+
+        let boot_sector = BootSector::decode(&boot_data);
+
+        // Verify FAT32 signature (extended boot signature only).
+        if boot_sector.boot_sig != 0x29 {
+            return Err(FsError::InvalidFilesystem);
+        }
+
+        // HARDENING (Stage 60) in the original: validate the BPB geometry
+        // before any of it is trusted. Checks and order preserved.
+        let bytes_per_sector = boot_sector.bytes_per_sector;
+        let sectors_per_cluster = boot_sector.sectors_per_cluster;
+        let fat_count = boot_sector.fat_count;
+        let reserved_sectors = boot_sector.reserved_sectors;
+        let sectors_per_fat_32 = boot_sector.sectors_per_fat_32;
+        let root_cluster = boot_sector.root_cluster;
+        let total_sectors = if boot_sector.total_sectors_32 != 0 {
+            boot_sector.total_sectors_32
+        } else {
+            boot_sector.total_sectors_16 as u32
+        };
+        if bytes_per_sector as usize != block_size {
+            return Err(FsError::InvalidFilesystem);
+        }
+        if !sectors_per_cluster.is_power_of_two()
+            || sectors_per_cluster == 0
+            || sectors_per_cluster > 128
+        {
+            return Err(FsError::InvalidFilesystem);
+        }
+        if fat_count == 0
+            || reserved_sectors == 0
+            || sectors_per_fat_32 == 0
+            || total_sectors == 0
+            || root_cluster < 2
+        {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let bytes_per_cluster =
+            (bytes_per_sector as u32) * (sectors_per_cluster as u32);
+
+        let sectors_per_fat = sectors_per_fat_32;
+
+        // Data start sector in u64, narrowed with a checked conversion.
+        let data_start_sector: u32 = (reserved_sectors as u64
+            + fat_count as u64 * sectors_per_fat as u64)
+            .try_into()
+            .map_err(|_| FsError::InvalidFilesystem)?;
+        if data_start_sector == 0
+            || data_start_sector as u64 >= total_sectors as u64
+        {
+            return Err(FsError::InvalidFilesystem);
+        }
+
+        // Read the WHOLE FAT into memory (issue #85 in the original),
+        // refusing a FAT too large to cache or one that would leave
+        // under 16 MiB of heap free. Caps preserved exactly.
+        const FAT_CACHE_MAX_SECTORS: u32 = 32_768;
+        const FAT_HEAP_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
+        if sectors_per_fat == 0 || sectors_per_fat > FAT_CACHE_MAX_SECTORS {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let fat_bytes = sectors_per_fat as u64 * bytes_per_sector as u64;
+        if fat_bytes + FAT_HEAP_RESERVE_BYTES > free_heap {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let fat_sectors = sectors_per_fat as usize;
+        let fat_entries = (fat_sectors * bytes_per_sector as usize) / 4;
+        // Chunked read in 256-sector chunks, entries masked to 28 bits.
+        let mut fat = Vec::with_capacity(fat_entries);
+        let mut chunk = vec![0u8; 256 * bytes_per_sector as usize];
+        let fat_start = boot_sector.reserved_sectors as u64;
+        let mut sectors_read = 0usize;
+        while sectors_read < fat_sectors {
+            let n = (fat_sectors - sectors_read).min(256);
+            let nbytes = n * bytes_per_sector as usize;
+            read_blocks(
+                &image,
+                block_size,
+                fat_start + sectors_read as u64,
+                n,
+                &mut chunk[..nbytes],
+            )
+            .map_err(|_| FsError::IoError)?;
+            for i in 0..nbytes / 4 {
+                let entry = rd_u32(&chunk, i * 4) & 0x0FFFFFFF;
+                fat.push(entry);
+            }
+            sectors_read += n;
+        }
+
+        // Free-cluster count (entries 0/1 are reserved).
+        let free_clusters = fat
+            .iter()
+            .skip(2)
+            .filter(|e| **e == FAT_ENTRY_FREE)
+            .count() as u32;
+
+        Ok(Self {
+            image,
+            block_size,
+            boot_sector,
+            bytes_per_sector,
+            sectors_per_cluster,
+            bytes_per_cluster,
+            reserved_sectors: boot_sector.reserved_sectors,
+            fat_count: boot_sector.fat_count,
+            sectors_per_fat,
+            root_cluster: boot_sector.root_cluster,
+            data_start_sector,
+            fs_info_sector: boot_sector.fs_info_sector,
+            fat,
+            free_clusters,
+        })
+    }
+
+    /// Cluster to sector. PRESERVED: clusters 0, 1 and 2 all map to
+    /// data_start_sector (saturating_sub), so a directory entry with
+    /// start cluster 0 reads the root cluster's sector, not an error.
+    fn cluster_to_sector(&self, cluster: u32) -> u64
+        ensures result >= self.data_start_sector as u64
+    {
+        let cluster_offset = cluster.saturating_sub(2);
+        (self.data_start_sector as u64)
+            + (cluster_offset as u64 * self.sectors_per_cluster as u64)
+    }
+
+    /// Read one whole cluster into `buf` (must hold bytes_per_cluster).
+    fn read_cluster(&self, cluster: u32, buf: &mut [u8]) -> FsResult<()> {
+        let sector = self.cluster_to_sector(cluster);
+        read_blocks(
+            &self.image,
+            self.block_size,
+            sector,
+            self.sectors_per_cluster as usize,
+            buf,
+        )
+        .map_err(|_| FsError::IoError)
+    }
+
+    /// Get next cluster from FAT. None for free (0), reserved (1), bad
+    /// (0x0FFFFFF7), EOF (>= 0x0FFFFFF8 as masked), and any cluster past
+    /// the cached FAT. PRESERVED: 0x0FFFFFF6 (FAT_ENTRY_MAX) is Some,
+    /// although the FAT32 spec reserves it.
+    fn next_cluster(&self, cluster: u32) -> Option<u32>
+        ensures match result {
+            Some(next) => FAT_ENTRY_MIN <= next && next <= FAT_ENTRY_MAX,
+            None => true,
+        }
+    {
+        let entry = *self.fat.get(cluster as usize)?;
+
+        if entry >= FAT_ENTRY_MIN && entry <= FAT_ENTRY_MAX {
+            Some(entry)
+        } else {
+            None
+        }
+    }
+
+    /// Read file data from clusters, starting at `offset` in the chain
+    /// that starts at `start_cluster`. Returns bytes read (short at
+    /// chain end). The caller is responsible for clamping to the file
+    /// size: this function knows nothing about it.
+    ///
+    /// PRESERVED behaviours: the skip count `(offset / bytes_per_cluster)
+    /// as u32` truncates for very large offsets; an empty `buf` with a
+    /// non-zero byte offset still reads a cluster (and can fail with
+    /// IoError); a cyclic chain is bounded only by buf.len(), so it
+    /// terminates, returning buf.len() bytes of cyclic data.
+    fn read_clusters(
+        &self,
+        start_cluster: u32,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> FsResult<usize>
+        requires self.bytes_per_cluster > 0
+        ensures result.is_ok() ==> result.unwrap() <= buf.len()
+    {
+        let mut current_cluster = start_cluster;
+        let cluster_offset = (offset / self.bytes_per_cluster as u64) as u32;
+        let byte_offset = (offset % self.bytes_per_cluster as u64) as usize;
+        let mut bytes_read = 0;
+        let mut buf_offset = 0;
+
+        // Skip to the right cluster
+        for _ in 0..cluster_offset {
+            match self.next_cluster(current_cluster) {
+                Some(next) => current_cluster = next,
+                None => return Ok(0),
+            }
+        }
+
+        let mut cluster_data = vec![0u8; self.bytes_per_cluster as usize];
+
+        // Read first (possibly partial) cluster
+        if byte_offset > 0 || buf.len() < self.bytes_per_cluster as usize {
+            self.read_cluster(current_cluster, &mut cluster_data)?;
+            let to_copy = buf.len().min(cluster_data.len() - byte_offset);
+            buf[..to_copy]
+                .copy_from_slice(&cluster_data[byte_offset..byte_offset + to_copy]);
+            bytes_read += to_copy;
+            buf_offset += to_copy;
+
+            // Move to next cluster
+            match self.next_cluster(current_cluster) {
+                Some(next) => current_cluster = next,
+                None => return Ok(bytes_read),
+            }
+        }
+
+        // Read full clusters
+        while buf_offset + self.bytes_per_cluster as usize <= buf.len() {
+            self.read_cluster(
+                current_cluster,
+                &mut buf[buf_offset..buf_offset + self.bytes_per_cluster as usize],
+            )?;
+            bytes_read += self.bytes_per_cluster as usize;
+            buf_offset += self.bytes_per_cluster as usize;
+
+            match self.next_cluster(current_cluster) {
+                Some(next) => current_cluster = next,
+                None => return Ok(bytes_read),
+            }
+        }
+
+        // Read last (possibly partial) cluster
+        let remaining = buf.len() - buf_offset;
+        if remaining > 0 {
+            self.read_cluster(current_cluster, &mut cluster_data)?;
+            buf[buf_offset..].copy_from_slice(&cluster_data[..remaining]);
+            bytes_read += remaining;
+        }
+
+        Ok(bytes_read)
+    }
+
+    /// Parse directory entries, with each entry's location (directory
+    /// cluster, slot index within that cluster).
+    ///
+    /// PRESERVED-BUG(?) — LFN assembly order. Within one LFN entry the
+    /// code prepends name1, then name2 in front of it, then name3 in
+    /// front of that, so one entry's 13 characters come out as
+    /// name3+name2+name1 instead of name1+name2+name3: the LFN
+    /// "hello.html" (one entry) assembles as ".htmlhello". Across
+    /// entries the prepend order is correct (last chunk is first on
+    /// disk). No checksum or sequence validation is done. Translated
+    /// exactly as written; see CONTRACTS.md F1 and vectors dir-lfn-*.
+    /// If differential testing shows LenaOS really behaves this way,
+    /// this is a LenaOS bug to report, not to fix here silently.
+    fn scan_dir_entries(
+        &self,
+        cluster: u32,
+    ) -> FsResult<Vec<(String, DirEntry, u32, usize)>>
+        ensures result.is_ok() ==> result.unwrap().iter().all(|(name, _, _, idx)| {
+            !name.is_empty() && name != "." && name != ".."
+                && *idx < self.bytes_per_cluster as usize / 32
+        })
+    {
+        let mut entries = Vec::new();
+        let mut cluster_data = vec![0u8; self.bytes_per_cluster as usize];
+        let mut current_cluster = cluster;
+        let mut lfn_buffer: Vec<u16> = Vec::new();
+        // HARDENING (Stage 60) in the original: bound the directory-chain
+        // walk so a cyclic chain stops instead of looping forever while
+        // `entries` grows. Bound preserved: fat.len() + 2 clusters.
+        let chain_bound = self.fat.len() as u32 + 2;
+        let mut chain_steps = 0u32;
+
+        loop {
+            if chain_steps >= chain_bound {
+                break;
+            }
+            chain_steps += 1;
+            self.read_cluster(current_cluster, &mut cluster_data)?;
+
+            let entry_count = cluster_data.len() / 32;
+            for i in 0..entry_count {
+                let entry_offset = i * 32;
+                let first_byte = cluster_data[entry_offset];
+
+                // End of directory
+                if first_byte == 0x00 {
+                    return Ok(entries);
+                }
+
+                // Deleted entry
+                if first_byte == 0xE5 {
+                    lfn_buffer.clear();
+                    continue;
+                }
+
+                let attrs = cluster_data[entry_offset + 11];
+
+                // Long file name entry
+                if attrs == ATTR_LFN {
+                    let lfn = LfnEntry::decode(
+                        &cluster_data[entry_offset..entry_offset + 32],
+                    );
+
+                    // The 0x40 flag marks the last LFN entry in the
+                    // sequence, which comes first on disk, so clear any
+                    // stale partial name before accumulating.
+                    if lfn.order & 0x40 != 0 {
+                        lfn_buffer.clear();
+                    }
+
+                    // HARDENING (Stage 60): cap at the 255-char LFN max.
+                    if lfn_buffer.len() < 255 {
+                        for j in (0..5).rev() {
+                            if lfn.name1[j] != 0 && lfn.name1[j] != 0xFFFF {
+                                lfn_buffer.insert(0, lfn.name1[j]);
+                            }
+                        }
+                        for j in (0..6).rev() {
+                            if lfn.name2[j] != 0 && lfn.name2[j] != 0xFFFF {
+                                lfn_buffer.insert(0, lfn.name2[j]);
+                            }
+                        }
+                        for j in (0..2).rev() {
+                            if lfn.name3[j] != 0 && lfn.name3[j] != 0xFFFF {
+                                lfn_buffer.insert(0, lfn.name3[j]);
+                            }
+                        }
+                        lfn_buffer.truncate(255);
+                    }
+
+                    continue;
+                }
+
+                // Regular 8.3 entry
+                let entry = DirEntry::decode(
+                    &cluster_data[entry_offset..entry_offset + 32],
+                );
+
+                // Skip volume label and special entries
+                if attrs & ATTR_VOLUME_ID != 0 {
+                    lfn_buffer.clear();
+                    continue;
+                }
+
+                // Get filename
+                let name = if !lfn_buffer.is_empty() {
+                    // UTF-16 to String, ASCII only; anything >= 0x80
+                    // becomes '?' (PRESERVED: no real UTF-16 decode,
+                    // surrogate pairs become "??").
+                    let mut name = String::new();
+                    for c in &lfn_buffer {
+                        if *c < 0x80 {
+                            name.push(*c as u8 as char);
+                        } else {
+                            name.push('?');
+                        }
+                    }
+                    lfn_buffer.clear();
+                    name
+                } else {
+                    // 8.3 format: spaces dropped anywhere, A-Z lowered,
+                    // other bytes passed through as chars (PRESERVED:
+                    // a 0x05 first byte, the Kanji escape, is not
+                    // turned back into 0xE5).
+                    let mut name = String::new();
+
+                    for j in 0..8 {
+                        if entry.name[j] != b' ' {
+                            let c = if entry.name[j] >= b'A'
+                                && entry.name[j] <= b'Z'
+                            {
+                                entry.name[j] + 32
+                            } else {
+                                entry.name[j]
+                            };
+                            name.push(c as char);
+                        }
+                    }
+
+                    let has_ext = entry.name[8..11].iter().any(|&b| b != b' ');
+                    if has_ext {
+                        name.push('.');
+                        for j in 8..11 {
+                            if entry.name[j] != b' ' {
+                                let c = if entry.name[j] >= b'A'
+                                    && entry.name[j] <= b'Z'
+                                {
+                                    entry.name[j] + 32
+                                } else {
+                                    entry.name[j]
+                                };
+                                name.push(c as char);
+                            }
+                        }
+                    }
+
+                    name
+                };
+
+                if !name.is_empty() && name != "." && name != ".." {
+                    entries.push((name, entry, current_cluster, i));
+                }
+
+                lfn_buffer.clear();
+            }
+
+            // Next cluster
+            match self.next_cluster(current_cluster) {
+                Some(next) => current_cluster = next,
+                None => break,
+            }
+        }
+
+        Ok(entries)
+    }
+
+    /// Parse directory entries (names + raw entries, no locations).
+    fn read_dir_entries(
+        &self,
+        cluster: u32,
+    ) -> FsResult<Vec<(String, DirEntry)>> {
+        Ok(self
+            .scan_dir_entries(cluster)?
+            .into_iter()
+            .map(|(name, entry, _, _)| (name, entry))
+            .collect())
+    }
+
+    /// Find entry in directory. Case-insensitive against the name as
+    /// given, and also against its 8.3-truncated form — but PRESERVED:
+    /// the truncated comparison is case-SENSITIVE (`entry_name ==
+    /// short_name`, short_name derived from the lowercased input, entry
+    /// names from 8.3 are lowercased but LFN names keep their case).
+    fn find_entry(&self, cluster: u32, name: &str) -> FsResult<DirEntry> {
+        let entries = self.read_dir_entries(cluster)?;
+
+        let lower_name = name.to_ascii_lowercase();
+        // FAT32 8.3 names truncate long stems/extensions: "hello.html"
+        // is stored on disk as "hello.htm", so compare against the
+        // 8.3-normalized form as well as the name as given.
+        let short_name = Self::to_short_name(&lower_name);
+
+        for (entry_name, entry) in entries {
+            if entry_name.to_ascii_lowercase() == lower_name
+                || entry_name == short_name
+            {
+                return Ok(entry);
+            }
+        }
+
+        Err(FsError::NotFound)
+    }
+
+    /// Truncate a name to 8.3 form: stem to 8 chars, extension to 3.
+    /// PRESERVED: splits at the LAST dot, counts chars not bytes, and
+    /// keeps a trailing dot ("foo." -> "foo.").
+    fn to_short_name(name: &str) -> String
+        ensures result.chars().count() <= 12
+    {
+        match name.rfind('.') {
+            Some(dot) => {
+                let mut short = String::new();
+                short.push_str(&name[..dot].chars().take(8).collect::<String>());
+                short.push('.');
+                short.push_str(
+                    &name[dot + 1..].chars().take(3).collect::<String>(),
+                );
+                short
+            }
+            None => name.chars().take(8).collect(),
+        }
+    }
+
+    /// Lookup path. Components split on '/', empties dropped (so "//a"
+    /// and "a/" behave as "a"; "" and "/" resolve to a synthesised root
+    /// directory entry). PRESERVED: "." and ".." are not special here —
+    /// they are filtered out of directory scans, so they never match
+    /// and lookup fails with NotFound. A directory component's cluster
+    /// is taken as-is, including 0 (which then reads as the root
+    /// cluster's sector via cluster_to_sector).
+    fn lookup(&self, path: &str) -> FsResult<DirEntry> {
+        let components: Vec<&str> =
+            path.split('/').filter(|s| !s.is_empty()).collect();
+        let num_components = components.len();
+
+        let mut current_cluster = self.root_cluster;
+
+        for (idx, component) in components.iter().enumerate() {
+            let entry = self.find_entry(current_cluster, component)?;
+
+            if entry.attrs & ATTR_DIRECTORY != 0 {
+                current_cluster =
+                    ((entry.cluster_high as u32) << 16) | (entry.cluster_low as u32);
+            } else {
+                // Last component must be the file
+                if idx == num_components - 1 {
+                    return Ok(entry);
+                }
+                return Err(FsError::NotDirectory);
+            }
+        }
+
+        // Return directory entry for root or last directory
+        Ok(DirEntry {
+            name: [b' '; 11],
+            attrs: ATTR_DIRECTORY,
+            reserved: 0,
+            create_time_tenths: 0,
+            create_time: 0,
+            create_date: 0,
+            access_date: 0,
+            cluster_high: ((current_cluster >> 16) & 0xFFFF) as u16,
+            modify_time: 0,
+            modify_date: 0,
+            cluster_low: (current_cluster & 0xFFFF) as u16,
+            size: 0,
+        })
+    }
+
+    /// Entry to cluster number
+    fn entry_to_cluster(entry: &DirEntry) -> u32
+        ensures result
+            == ((entry.cluster_high as u32) << 16) | (entry.cluster_low as u32)
+    {
+        ((entry.cluster_high as u32) << 16) | (entry.cluster_low as u32)
+    }
+
+    /// List names in a directory ("" or "/" is the root).
+    pub fn list_dir(&self, path: &str) -> FsResult<Vec<String>> {
+        let cluster = if path.is_empty() || path == "/" {
+            self.root_cluster
+        } else {
+            let entry = self.lookup(path)?;
+            if entry.attrs & ATTR_DIRECTORY == 0 {
+                return Err(FsError::NotDirectory);
+            }
+            Self::entry_to_cluster(&entry)
+        };
+        Ok(self
+            .read_dir_entries(cluster)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect())
+    }
+
+    /// Read a whole file by path. Allocates entry.size bytes up front
+    /// (PRESERVED: size is trusted for the allocation; a corrupt size
+    /// of 4 GiB-1 attempts a 4 GiB allocation, then truncates to what
+    /// the chain actually yielded). Short chain -> short Vec, no error.
+    pub fn read_file(&self, path: &str) -> FsResult<Vec<u8>>
+        ensures result.is_ok() ==> result.unwrap().len()
+            <= self.lookup(path).map(|e| e.size as usize).unwrap_or(0)
+    {
+        let entry = self.lookup(path)?;
+        if entry.attrs & ATTR_DIRECTORY != 0 {
+            return Err(FsError::IsDirectory);
+        }
+        let size = entry.size as usize;
+        let mut buf = vec![0u8; size];
+        let start_cluster = Self::entry_to_cluster(&entry);
+        let bytes_read = self.read_clusters(start_cluster, 0, &mut buf)?;
+        buf.truncate(bytes_read);
+        Ok(buf)
+    }
+
+    /// Open a file for paged/streaming reads. Original takes
+    /// `self: &Arc<Self>` and PagedFile holds an Arc clone; translation
+    /// borrows (D5). Rejects directories.
+    pub fn open_paged<'a>(&'a self, path: &str) -> FsResult<PagedFile<'a>> {
+        let entry = self.lookup(path)?;
+        if entry.attrs & ATTR_DIRECTORY != 0 {
+            return Err(FsError::IsDirectory);
+        }
+        let bpc = self.bytes_per_cluster as usize;
+        Ok(PagedFile {
+            fs: self,
+            start_cluster: Self::entry_to_cluster(&entry),
+            size: entry.size as u64,
+            pos: 0,
+            cur_cluster: Self::entry_to_cluster(&entry),
+            cur_index: 0,
+            window: vec![0u8; bpc],
+            window_index: None,
+        })
+    }
+
+    /// Convert FAT attributes to FileType
+    fn attrs_to_file_type(attrs: u8) -> FileType {
+        if attrs & ATTR_DIRECTORY != 0 {
+            FileType::Directory
+        } else {
+            FileType::Regular
+        }
+    }
+
+    // -- FileSystem-trait read operations (original: impl FileSystem) --
+
+    pub fn fs_name(&self) -> &str {
+        "fat32"
+    }
+
+    pub fn fs_root(&self) -> INode {
+        INode::new(self.root_cluster as u64)
+    }
+
+    /// PRESERVED: metadata is synthesised from the inode alone — any
+    /// inode other than the root cluster reports a regular file of
+    /// exactly one cluster, permissions rwxrwxrwx, all times 0. The
+    /// directory entry is never consulted.
+    pub fn fs_read_metadata(&self, inode: INode) -> FsResult<Metadata> {
+        let is_root = inode.as_u64() == self.root_cluster as u64;
+
+        Ok(Metadata {
+            file_type: if is_root {
+                FileType::Directory
+            } else {
+                FileType::Regular
+            },
+            size: if is_root {
+                0
+            } else {
+                self.bytes_per_cluster as u64
+            },
+            permissions: Permissions {
+                owner_read: true,
+                owner_write: true,
+                owner_execute: true,
+                group_read: true,
+                group_write: true,
+                group_execute: true,
+                other_read: true,
+                other_write: true,
+                other_execute: true,
+            },
+            created: 0,
+            modified: 0,
+            accessed: 0,
+            uid: 0,
+            gid: 0,
+            nlink: 1,
+            block_size: self.bytes_per_cluster,
+            blocks: if is_root { 0 } else { 1 },
+        })
+    }
+
+    /// Read from the file whose start cluster is `inode`. PRESERVED:
+    /// no file-size clamp (the trait has no size to clamp to) and the
+    /// inode is truncated to u32.
+    pub fn fs_read(
+        &self,
+        inode: INode,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> FsResult<usize> {
+        let cluster = inode.as_u64() as u32;
+        self.read_clusters(cluster, offset, buf)
+    }
+
+    pub fn fs_lookup(&self, parent: INode, name: &str) -> FsResult<INode> {
+        let parent_cluster = parent.as_u64() as u32;
+        let entry = self.find_entry(parent_cluster, name)?;
+        let cluster = Self::entry_to_cluster(&entry);
+        Ok(INode::new(cluster as u64))
+    }
+
+    pub fn fs_read_dir(
+        &self,
+        inode: INode,
+    ) -> FsResult<Vec<(String, INode)>> {
+        let cluster = inode.as_u64() as u32;
+        let entries = self.read_dir_entries(cluster)?;
+
+        let mut result = Vec::with_capacity(entries.len());
+        for (name, entry) in entries {
+            let entry_cluster = Self::entry_to_cluster(&entry);
+            result.push((name, INode::new(entry_cluster as u64)));
+        }
+
+        Ok(result)
+    }
+}
+
+/// A cursor for paged/streaming reads of one FAT32 file. One cluster
+/// window; sequential reads walk the chain forward, a backwards seek
+/// rewinds to the first cluster and walks again.
+pub struct PagedFile<'a> {
+    fs: &'a Fat32Fs,
+    start_cluster: u32,
+    size: u64,
+    /// Next byte to read (file offset).
+    pos: u64,
+    cur_cluster: u32,
+    cur_index: u32,
+    /// One cluster of file data, or stale when `window_index` is None.
+    window: Vec<u8>,
+    window_index: Option<u32>,
+}
+
+impl<'a> PagedFile<'a> {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn pos(&self) -> u64 {
+        self.pos
+    }
+
+    pub fn bytes_per_cluster(&self) -> usize {
+        self.window.len()
+    }
+
+    /// Move the read position, clamped to the file size.
+    pub fn seek(&mut self, offset: u64)
+        ensures self.pos == offset.min(self.size)
+    {
+        self.pos = offset.min(self.size);
+    }
+
+    /// Load the `index`-th cluster into the window. Ok(false) when the
+    /// chain ends before `index` (truncated/corrupt file).
+    ///
+    /// PRESERVED: `index` is u32, computed in read() as
+    /// `(pos / bpc) as u32`; and the rewind condition's operator
+    /// precedence (`a || b && c`) is the original's. A cyclic chain
+    /// walks at most `index` steps here, so it terminates.
+    fn ensure_window(&mut self, index: u32) -> FsResult<bool> {
+        if self.window_index == Some(index) {
+            return Ok(true);
+        }
+        if index < self.cur_index
+            || self.window_index.is_none() && self.cur_index != 0
+        {
+            self.cur_cluster = self.start_cluster;
+            self.cur_index = 0;
+        }
+        while self.cur_index < index {
+            match self.fs.next_cluster(self.cur_cluster) {
+                Some(next) => {
+                    self.cur_cluster = next;
+                    self.cur_index += 1;
+                }
+                None => return Ok(false),
+            }
+        }
+        self.fs.read_cluster(self.cur_cluster, &mut self.window)?;
+        self.window_index = Some(index);
+        Ok(true)
+    }
+
+    /// Read up to buf.len() bytes, advancing pos. 0 at EOF; short if
+    /// the chain ends early. Clamped to the directory-entry size
+    /// (unlike fs_read).
+    pub fn read(&mut self, buf: &mut [u8]) -> FsResult<usize>
+        ensures result.is_ok() ==> result.unwrap() <= buf.len()
+            && self.pos <= self.size
+    {
+        let bpc = self.window.len() as u64;
+        if bpc == 0 || buf.is_empty() || self.pos >= self.size {
+            return Ok(0);
+        }
+        let mut out = 0usize;
+        while out < buf.len() && self.pos < self.size {
+            let index = (self.pos / bpc) as u32;
+            if !self.ensure_window(index)? {
+                break;
+            }
+            let off = (self.pos % bpc) as usize;
+            let avail = (self.window.len() - off)
+                .min(buf.len() - out)
+                .min((self.size - self.pos) as usize);
+            buf[out..out + avail]
+                .copy_from_slice(&self.window[off..off + avail]);
+            self.pos += avail as u64;
+            out += avail;
+        }
+        Ok(out)
+    }
+
+    /// Read exactly buf.len() bytes or fail (short read = IoError).
+    pub fn read_exact(&mut self, buf: &mut [u8]) -> FsResult<()> {
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            let n = self.read(&mut buf[filled..])?;
+            if n == 0 {
+                return Err(FsError::IoError);
+            }
+            filled += n;
+        }
+        Ok(())
+    }
+
+    /// Pread-style: set position, then read. 0 at/past EOF, and
+    /// PRESERVED: in that case pos is left unchanged (seek not called).
+    pub fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> FsResult<usize> {
+        if offset >= self.size {
+            return Ok(0);
+        }
+        self.seek(offset);
+        self.read(buf)
+    }
+}
+
+// Excluded, deliberately (write path, not this component): write_cluster,
+// set_fat_entry(_cached), write_fat_sector, flush_fat, alloc/free chain,
+// update_fsinfo, write_dir_entry, mark_deleted, find_free_dir_slot,
+// to_83_name, name_error, split_parent, write_file, delete_file,
+// rename_file, create_dir(_in), copy_file, create_stream_writer /
+// StreamWriter, and the FileSystem write/create/remove/write_metadata
+// operations. See PROVENANCE.md. Nothing in this file writes to the image:
+// the read path is pure over (image, block_size, free_heap), which is
+// what makes differential testing against the Rust original tractable.

@@ -1,0 +1,382 @@
+//! Language support — Rattle translation, as-is, of LenaOS
+//! `kernel/src/common/platform/i18n.rs` (279 lines, slice2
+//! tree, sha256
+//! df06f61d37333a24994c9743fea89692fab34b294c860884e721a81dbcb030f1).
+//! All OS strings live in ONE place:
+//! `system/i18n/catalogue.txt`, generated into
+//! `i18n_table.rs` by `scripts/gen_i18n.py` (same catalogue
+//! feeds the HTML games language snippet). Translations are
+//! machine-drafted; native review welcome — say so honestly,
+//! never ship silent MT as if native.
+//!
+//! Locales: en-GB, en-US, es-ES, de-DE, fr-FR, pt-PT, it-IT,
+//! nl-NL, pl-PL, ru-RU, zh-CN, ja-JP, ar-EG, he-IL (RTL;
+//! ar/he strings machine-drafted, marked as such). Welsh
+//! (cy) later. Indic shaping is later work; CJK glyphs come
+//! from the embedded vector-font subset (kana + UI hanzi)
+//! plus loadable font packs. Bidi + Arabic
+//! presentation-form shaping lives elsewhere in LenaOS and
+//! is NOT part of this component.
+//!
+//! UNVERIFIED: not compiled or proved. Compile/proof pending
+//! a >=32 GiB x86-64 Linux machine (Rattle bootstrap); see
+//! README.md. `#[total]`/`ensures { ... }` are obligations
+//! to discharge there, not proved facts. Contract syntax
+//! follows the Rattle guide examples (`ensures { result ≡
+//! ... }`, `⊎` = or); exact AnTT vocabulary for string/enum
+//! equality must be confirmed against the toolchain, and
+//! this file may need renaming to `.rt` at that point.
+//!
+//! Translation deltas from the Rust source (only these):
+//! - `alloc::string::String`/`alloc::vec::Vec` ->
+//!   `std::...` (Rattle target is Linux userspace, not
+//!   bare-metal kernel); `alloc::format!` -> `format!`.
+//! - `super::i18n_table::CATALOGUE` ->
+//!   `crate::catalogue_table::CATALOGUE`;
+//!   `super::Locale` -> `crate::locale::Locale`
+//!   (assumed crate layout; adjust at compile time).
+//! - Contracts and QUIRK notes added. Logic, tables and
+//!   string data are otherwise unchanged, quirks included.
+
+use std::string::String;
+use std::vec::Vec;
+
+use crate::catalogue_table::CATALOGUE;
+use crate::locale::Locale;
+
+/// Catalogue column for a locale (en-GB/en-US share English).
+/// The bound is the load-bearing contract: catalogue rows
+/// have 13 columns, so `cols[column(loc)]` in message_in is
+/// in bounds for every locale.
+#[total]
+pub fn column(loc: Locale) -> usize
+    ensures { result < 13 }
+{
+    match loc {
+        Locale::EnGb | Locale::EnUs => 0,
+        Locale::EsEs => 1,
+        Locale::DeDe => 2,
+        Locale::FrFr => 3,
+        Locale::PtPt => 4,
+        Locale::ItIt => 5,
+        Locale::NlNl => 6,
+        Locale::PlPl => 7,
+        Locale::RuRu => 8,
+        Locale::ZhCn => 9,
+        Locale::JaJp => 10,
+        Locale::ArEg => 11,
+        Locale::HeIl => 12,
+    }
+}
+
+/// Look up `key` in `loc`, falling back to English, then to a
+/// visible marker (never silently blank).
+///
+/// Semantics as-is:
+/// - Linear scan; the FIRST row with a matching key wins
+///   (a duplicate key later in the table is unreachable).
+/// - Empty cell in the locale's column falls back to the
+///   English cell (column 0) of the same row.
+/// - Missing key returns "<missing message>".
+/// - QUIRK: if the English cell is itself empty, the result
+///   IS blank — "never silently blank" holds only under the
+///   catalogue data invariant (every English cell non-empty;
+///   true of the shipped 160-key catalogue, where in fact
+///   every cell is filled). So the honest contract is
+///   conditional: given that invariant (an AnTT spec over
+///   CATALOGUE, to state at compile time), result is
+///   non-empty for every loc/key, and a shipped key resolves
+///   in every locale or falls back to en-GB. That is the
+///   slice-1 contract from docs/PLAN.md; it is NOT claimed
+///   as an unconditional `ensures` here because the function
+///   alone does not guarantee it.
+/// - Key match is exact: case- and whitespace-sensitive.
+#[total]
+pub fn message_in(loc: Locale, key: &str) -> &'static str {
+    for (k, cols) in CATALOGUE {
+        if *k == key {
+            let s = cols[column(loc)];
+            return if s.is_empty() { cols[0] } else { s };
+        }
+    }
+    "<missing message>"
+}
+
+/// Substitute {0}, {1}, … placeholders.
+/// Allocates; no `#[total]`.
+///
+/// Semantics as-is (sequential `replace` per argument):
+/// - Every occurrence of "{i}" is replaced by args[i].
+/// - QUIRK: substitution is sequential, so an argument that
+///   itself contains a LATER placeholder gets substituted
+///   too: format with args ["{1}", "x"] on "{0}" yields "x".
+///   An argument containing its own or an earlier
+///   placeholder is left as-is (already passed).
+/// - Missing arguments leave "{i}" visible in the output;
+///   extra arguments are no-ops (pattern not present).
+/// - "{1}" never matches inside "{10}" (closing brace), so
+///   two-digit indices are safe from single-digit passes.
+/// - A missing key formats the "<missing message>" marker.
+pub fn format_message(loc: Locale, key: &str, args: &[&str]) -> String {
+    let mut out = String::from(message_in(loc, key));
+    for (i, a) in args.iter().enumerate() {
+        let pat = format!("{{{}}}", i);
+        out = out.replace(&pat, a);
+    }
+    out
+}
+
+/// CLDR-ish plural category: "zero"/"one"/"two"/"few"/
+/// "many"/"other". Slavic (pl/ru) get few/many; zh/ja always
+/// other; fr/pt treat 0 as one; Arabic has all six; Hebrew
+/// one/two/many/other.
+///
+/// QUIRKs preserved: pl/ru never return "zero"/"other"
+/// (0 -> "many"); he 0 -> "other", round tens above 10 ->
+/// "many" (20, 30, … but not 10); ar decides few/many on
+/// n % 100, so 103 -> "few" but 102 -> "other".
+#[total]
+pub fn plural_category(loc: Locale, n: u64) -> &'static str
+    ensures {
+        result ≡ "zero" ⊎ result ≡ "one" ⊎ result ≡ "two" ⊎
+        result ≡ "few" ⊎ result ≡ "many" ⊎ result ≡ "other"
+    }
+{
+    match loc {
+        Locale::ZhCn | Locale::JaJp => "other",
+        Locale::ArEg => match n {
+            0 => "zero",
+            1 => "one",
+            2 => "two",
+            _ if (3..=10).contains(&(n % 100)) => "few",
+            _ if (11..=99).contains(&(n % 100)) => "many",
+            _ => "other",
+        },
+        Locale::HeIl => match n {
+            1 => "one",
+            2 => "two",
+            _ if n > 10 && n % 10 == 0 => "many",
+            _ => "other",
+        },
+        Locale::PlPl | Locale::RuRu => {
+            let (n10, n100) = (n % 10, n % 100);
+            if n10 == 1 && n100 != 11 {
+                "one"
+            } else if (2..=4).contains(&n10) && !(12..=14).contains(&n100) {
+                "few"
+            } else {
+                "many"
+            }
+        }
+        Locale::FrFr | Locale::PtPt => {
+            if n <= 1 { "one" } else { "other" }
+        }
+        _ => {
+            if n == 1 { "one" } else { "other" }
+        }
+    }
+}
+
+/// Month names (January..December) per locale.
+/// QUIRK: out-of-range months clamp — 0 -> January,
+/// 13 and above (up to u32::MAX) -> December. Never panics.
+#[total]
+pub fn month_name(loc: Locale, month: u32) -> &'static str {
+    const EN: [&str; 12] = ["January","February","March","April","May","June",
+        "July","August","September","October","November","December"];
+    const ES: [&str; 12] = ["enero","febrero","marzo","abril","mayo","junio",
+        "julio","agosto","septiembre","octubre","noviembre","diciembre"];
+    const DE: [&str; 12] = ["Januar","Februar","März","April","Mai","Juni",
+        "Juli","August","September","Oktober","November","Dezember"];
+    const FR: [&str; 12] = ["janvier","février","mars","avril","mai","juin",
+        "juillet","août","septembre","octobre","novembre","décembre"];
+    const PT: [&str; 12] = ["janeiro","fevereiro","março","abril","maio","junho",
+        "julho","agosto","setembro","outubro","novembro","dezembro"];
+    const IT: [&str; 12] = ["gennaio","febbraio","marzo","aprile","maggio","giugno",
+        "luglio","agosto","settembre","ottobre","novembre","dicembre"];
+    const NL: [&str; 12] = ["januari","februari","maart","april","mei","juni",
+        "juli","augustus","september","oktober","november","december"];
+    const PL: [&str; 12] = ["styczeń","luty","marzec","kwiecień","maj","czerwiec",
+        "lipiec","sierpień","wrzesień","październik","listopad","grudzień"];
+    const RU: [&str; 12] = ["январь","февраль","март","апрель","май","июнь",
+        "июль","август","сентябрь","октябрь","ноябрь","декабрь"];
+    const ZH: [&str; 12] = ["一月","二月","三月","四月","五月","六月",
+        "七月","八月","九月","十月","十一月","十二月"];
+    const JA: [&str; 12] = ["1月","2月","3月","4月","5月","6月",
+        "7月","8月","9月","10月","11月","12月"];
+    const AR: [&str; 12] = ["يناير","فبراير","مارس","أبريل","مايو","يونيو",
+        "يوليو","أغسطس","سبتمبر","أكتوبر","نوفمبر","ديسمبر"];
+    const HE: [&str; 12] = ["ינואר","פברואר","מרץ","אפריל","מאי","יוני",
+        "יולי","אוגוסט","ספטמבר","אוקטובר","נובמבר","דצמבר"];
+    let table = match loc {
+        Locale::EnGb | Locale::EnUs => &EN,
+        Locale::EsEs => &ES,
+        Locale::DeDe => &DE,
+        Locale::FrFr => &FR,
+        Locale::PtPt => &PT,
+        Locale::ItIt => &IT,
+        Locale::NlNl => &NL,
+        Locale::PlPl => &PL,
+        Locale::RuRu => &RU,
+        Locale::ZhCn => &ZH,
+        Locale::JaJp => &JA,
+        Locale::ArEg => &AR,
+        Locale::HeIl => &HE,
+    };
+    table[((month.max(1).min(12)) - 1) as usize]
+}
+
+/// Weekday names, Monday..Sunday.
+/// QUIRK: wraps modulo 7 (7 -> Monday, 8 -> Tuesday, …)
+/// rather than clamping like month_name. Never panics.
+#[total]
+pub fn weekday_name(loc: Locale, weekday_mon0: u32) -> &'static str {
+    const EN: [&str; 7] = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+    const ES: [&str; 7] = ["lunes","martes","miércoles","jueves","viernes","sábado","domingo"];
+    const DE: [&str; 7] = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"];
+    const FR: [&str; 7] = ["lundi","mardi","mercredi","jeudi","vendredi","samedi","dimanche"];
+    const PT: [&str; 7] = ["segunda-feira","terça-feira","quarta-feira","quinta-feira","sexta-feira","sábado","domingo"];
+    const IT: [&str; 7] = ["lunedì","martedì","mercoledì","giovedì","venerdì","sabato","domenica"];
+    const NL: [&str; 7] = ["maandag","dinsdag","woensdag","donderdag","vrijdag","zaterdag","zondag"];
+    const PL: [&str; 7] = ["poniedziałek","wtorek","środa","czwartek","piątek","sobota","niedziela"];
+    const RU: [&str; 7] = ["понедельник","вторник","среда","четверг","пятница","суббота","воскресенье"];
+    const ZH: [&str; 7] = ["星期一","星期二","星期三","星期四","星期五","星期六","星期日"];
+    const JA: [&str; 7] = ["月曜日","火曜日","水曜日","木曜日","金曜日","土曜日","日曜日"];
+    const AR: [&str; 7] = ["الاثنين","الثلاثاء","الأربعاء","الخميس","الجمعة","السبت","الأحد"];
+    const HE: [&str; 7] = ["יום שני","יום שלישי","יום רביעי","יום חמישי","יום שישי","שבת","יום ראשון"];
+    let table = match loc {
+        Locale::EnGb | Locale::EnUs => &EN,
+        Locale::EsEs => &ES,
+        Locale::DeDe => &DE,
+        Locale::FrFr => &FR,
+        Locale::PtPt => &PT,
+        Locale::ItIt => &IT,
+        Locale::NlNl => &NL,
+        Locale::PlPl => &PL,
+        Locale::RuRu => &RU,
+        Locale::ZhCn => &ZH,
+        Locale::JaJp => &JA,
+        Locale::ArEg => &AR,
+        Locale::HeIl => &HE,
+    };
+    table[(weekday_mon0 % 7) as usize]
+}
+
+/// First day of week, Monday=0. US/Israel Sunday-first,
+/// Egypt Saturday-first; rest Monday.
+#[total]
+pub fn first_weekday(loc: Locale) -> u32
+    ensures { result ≡ 0 ⊎ result ≡ 5 ⊎ result ≡ 6 }
+{
+    match loc {
+        Locale::EnUs | Locale::HeIl => 6,
+        Locale::ArEg => 5,
+        _ => 0,
+    }
+}
+
+/// Decimal separator / thousands separator per locale.
+/// (Decimal, thousands) — note fr/pl/ru group with a plain
+/// space, ar uses U+066B/U+066C. Decimal ≠ thousands in
+/// every locale; stated in words because pair projections
+/// in AnTT specs need confirming at compile time.
+#[total]
+pub fn separators(loc: Locale) -> (char, char) {
+    match loc {
+        Locale::EnGb | Locale::EnUs | Locale::ZhCn | Locale::JaJp | Locale::HeIl => ('.', ','),
+        Locale::ArEg => ('\u{66b}', '\u{66c}'),
+        Locale::FrFr | Locale::PlPl | Locale::RuRu => (',', ' '),
+        _ => (',', '.'),
+    }
+}
+
+/// Accent-folded lowercase sort key: diacritics stripped to
+/// base letters (ä->a, ñ->n, ł->l, ß->ss, æ->ae, œ->oe),
+/// Cyrillic/CJK kept as-is (codepoint order). Good enough for
+/// file-manager sorting; full CLDR collation is later work.
+/// Welsh digraph collation (ch/dd/ff/ll…) arrives with cy.
+/// Allocates; no `#[total]`.
+///
+/// QUIRKs: only the listed precomposed chars fold —
+/// combining marks (e.g. e + U+0301) pass through unfolded;
+/// unlisted chars go through Unicode `to_lowercase`, which
+/// can expand (but 'İ' is listed explicitly -> "i", not the
+/// Unicode default "i̇").
+pub fn collation_key(s: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    for ch in s.chars() {
+        let folded: &str = match ch {
+            'à'|'á'|'â'|'ã'|'ä'|'å'|'ā'|'ă'|'ą'|'À'|'Á'|'Â'|'Ã'|'Ä'|'Å'|'Ā'|'Ă'|'Ą' => "a",
+            'ç'|'ć'|'č'|'Ç'|'Ć'|'Č' => "c",
+            'ď'|'đ'|'Ď'|'Đ' => "d",
+            'è'|'é'|'ê'|'ë'|'ē'|'ĕ'|'ė'|'ę'|'ě'|'È'|'É'|'Ê'|'Ë'|'Ē'|'Ĕ'|'Ė'|'Ę'|'Ě' => "e",
+            'ğ'|'Ğ' => "g",
+            'ì'|'í'|'î'|'ï'|'ĩ'|'ī'|'ı'|'Ì'|'Í'|'Î'|'Ï'|'Ĩ'|'Ī'|'İ' => "i",
+            'ł'|'Ł' => "l",
+            'ñ'|'ń'|'ň'|'Ñ'|'Ń'|'Ň' => "n",
+            'ò'|'ó'|'ô'|'õ'|'ö'|'ø'|'ō'|'ő'|'Ò'|'Ó'|'Ô'|'Õ'|'Ö'|'Ø'|'Ō'|'Ő' => "o",
+            'ŕ'|'ř'|'Ŕ'|'Ř' => "r",
+            'ś'|'ş'|'š'|'Ś'|'Ş'|'Š' => "s",
+            'ť'|'ţ'|'Ť'|'Ţ' => "t",
+            'ù'|'ú'|'û'|'ü'|'ũ'|'ū'|'ű'|'ů'|'Ù'|'Ú'|'Û'|'Ü'|'Ũ'|'Ū'|'Ű'|'Ů' => "u",
+            'ý'|'ÿ'|'Ý'|'Ÿ' => "y",
+            'ź'|'ż'|'ž'|'Ź'|'Ż'|'Ž' => "z",
+            'ß' => "ss",
+            'æ'|'Æ' => "ae",
+            'œ'|'Œ' => "oe",
+            'ŵ'|'Ŵ' => "w",
+            'ŷ'|'Ŷ' => "y",
+            _ => {
+                for c in ch.to_lowercase() {
+                    out.push(c);
+                }
+                continue;
+            }
+        };
+        out.extend(folded.chars());
+    }
+    out
+}
+
+/// Locale-aware string compare via collation keys.
+/// QUIRK: `loc` is currently ignored — every locale gets
+/// the same ordering (per-locale tailorings later).
+/// Allocates (two keys); no `#[total]`.
+pub fn compare(loc: Locale, a: &str, b: &str) -> std::cmp::Ordering {
+    let _ = loc; // per-locale tailorings (es ñ, de ä=ae) later
+    collation_key(a).cmp(&collation_key(b))
+}
+
+/// Dead-key composition: accent char + base letter -> composed,
+/// for keyboard layouts with dead keys (es/de/fr). Returns
+/// None if no composition (caller emits accent then letter).
+/// QUIRK: only the listed pairs compose — e.g. ('~','u'),
+/// ('^','c') and (',','s') are None.
+#[total]
+pub fn compose_dead(accent: char, base: char) -> Option<char> {
+    let composed = match (accent, base) {
+        ('\'', 'a') => 'á', ('\'', 'e') => 'é', ('\'', 'i') => 'í',
+        ('\'', 'o') => 'ó', ('\'', 'u') => 'ú', ('\'', 'y') => 'ý',
+        ('\'', 'A') => 'Á', ('\'', 'E') => 'É', ('\'', 'I') => 'Í',
+        ('\'', 'O') => 'Ó', ('\'', 'U') => 'Ú',
+        ('`', 'a') => 'à', ('`', 'e') => 'è', ('`', 'i') => 'ì',
+        ('`', 'o') => 'ò', ('`', 'u') => 'ù',
+        ('`', 'A') => 'À', ('`', 'E') => 'È', ('`', 'I') => 'Ì',
+        ('`', 'O') => 'Ò', ('`', 'U') => 'Ù',
+        ('^', 'a') => 'â', ('^', 'e') => 'ê', ('^', 'i') => 'î',
+        ('^', 'o') => 'ô', ('^', 'u') => 'û', ('^', 'w') => 'ŵ',
+        ('^', 'y') => 'ŷ',
+        ('^', 'A') => 'Â', ('^', 'E') => 'Ê', ('^', 'I') => 'Î',
+        ('^', 'O') => 'Ô', ('^', 'U') => 'Û', ('^', 'W') => 'Ŵ',
+        ('^', 'Y') => 'Ŷ',
+        ('"', 'a') => 'ä', ('"', 'e') => 'ë', ('"', 'i') => 'ï',
+        ('"', 'o') => 'ö', ('"', 'u') => 'ü', ('"', 'y') => 'ÿ',
+        ('"', 'A') => 'Ä', ('"', 'E') => 'Ë', ('"', 'I') => 'Ï',
+        ('"', 'O') => 'Ö', ('"', 'U') => 'Ü',
+        ('~', 'a') => 'ã', ('~', 'n') => 'ñ', ('~', 'o') => 'õ',
+        ('~', 'A') => 'Ã', ('~', 'N') => 'Ñ', ('~', 'O') => 'Õ',
+        (',', 'c') => 'ç', (',', 'C') => 'Ç',
+        _ => return None,
+    };
+    Some(composed)
+}

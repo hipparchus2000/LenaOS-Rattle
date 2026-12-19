@@ -1,0 +1,862 @@
+//! Slice 4 — accessibility listen / wake-word state machine,
+//! translated Rust -> Rattle. UNVERIFIED: not compiled or proved
+//! with Rattle (no toolchain machine yet, see docs/PLAN.md
+//! slice 0). Contract clauses are written in the documented
+//! Rattle shape (`requires`/`ensures` over AnTT propositions,
+//! `result`, `self.old`/`self.new`); their exact AnTT syntax
+//! and the `specs.*` predicates are to be confirmed against
+//! the real toolchain in slice 0. See CONTRACTS.md.
+//!
+//! Source of truth translated as-is (LenaOS, 19 Dec 2026,
+//! commit 05ac45b "Beta 1.01 accessibility"):
+//!   kernel/src/common/platform/accessibility.rs (listen mode,
+//!     wake phrase, consent, indicator, GGUF lifecycle policy,
+//!     wake counters, settings lines for the listen keys)
+//!   kernel/src/common/platform/bundle1.rs §5 (mic mute,
+//!     wake arming, the capture gate, capture accounting)
+//!   kernel/src/common/drivers/audio/mod.rs (the two capture
+//!     entry points that funnel through the gate)
+//!   kernel/src/common/ai/wake.rs (poll decision, detection
+//!     threshold, backoff; the DTW spotter itself is NOT in
+//!     this slice — only its gate-facing decisions)
+//!   docs/ACCESSIBILITY.md (the plan as shipped)
+//!
+//! Translation choices (semantics preserved, mechanism changed):
+//! * Kernel globals (atomics + spin mutexes) become fields of
+//!   one `ListenState` value. The kernel is single-threaded
+//!   for this state in practice; making it a value is what
+//!   lets contracts talk about `self.old`/`self.new` at all.
+//! * Side effects (serial log, reader announcement, settings
+//!   save, model preload/evict, actual capture) are NOT
+//!   performed here. Transitions return the same
+//!   `Result<(), &'static str>` the Rust returns, and policy
+//!   functions return plans (`AutoloadPlan`, `EvictPlan`,
+//!   `PollDecision`) for the host to execute. Where the Rust
+//!   prints a plain-words refusal, the error string is the
+//!   same words; printing is the host's job.
+//! * No allocation: the wake phrase is a fixed 24-byte buffer
+//!   (the Rust caps it at 24 chars), indicator/settings text
+//!   is written into caller buffers. Every function is
+//!   intended `#[total]` — no panic, no I/O, terminates.
+//! * Counters use `wrapping_add`, matching atomic `fetch_add`
+//!   overflow behaviour in the Rust.
+//! * Float score becomes milli-units (`score_milli < 850` for
+//!   the Rust `score < 0.85`), so no NaN obligation arises.
+//!
+//! Quirks preserved deliberately (flagged in README, not
+//! "fixed" — a translation that silently fixes is a fork):
+//! Q1 Explicit capture is allowed in Off mode (only muted
+//!    refuses it). Background capture is the restricted path.
+//! Q2 Muting does not change the listen mode or disarm wake;
+//!    mode WakeWord + muted is a reachable state, and the
+//!    indicator then says MIC MUTED even mid-capture (the
+//!    gate is checked at capture entry, not continuously).
+//! Q3 `load_setting` restores mode/phrase without the mute or
+//!    consent checks, and without phrase filtering.
+//! Q4 Idle unload evicts Whisper unconditionally, although
+//!    the Rust comment says wake-word mode keeps it.
+//! Q5 A refused `set_wake_armed(true)` clears `wake_armed`
+//!    even if the mode is already WakeWord (muted), leaving
+//!    mode and arming flag out of step until the next
+//!    successful `set_listen_mode` re-syncs them. The gate
+//!    requires both, so this fails closed.
+
+// ============================ listen mode ============================
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListenMode {
+    /// Microphone gate closed for background capture; explicit
+    /// commands (`ai listen`) still work unless muted. Default.
+    Off,
+    /// F9 or the taskbar switch captures one utterance.
+    PushToTalk,
+    /// The spotter watches capture windows for the wake phrase.
+    WakeWord,
+}
+
+impl ListenMode {
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            ListenMode::Off => "off",
+            ListenMode::PushToTalk => "push-to-talk",
+            ListenMode::WakeWord => "wake-word",
+        }
+    }
+    #[total]
+    pub fn next(self) -> ListenMode {
+        match self {
+            ListenMode::Off => ListenMode::PushToTalk,
+            ListenMode::PushToTalk => ListenMode::WakeWord,
+            ListenMode::WakeWord => ListenMode::Off,
+        }
+    }
+    /// Settings-file / persisted encoding. Any unknown value
+    /// is Off (fail closed), as in the Rust `from_u32`.
+    #[total]
+    pub fn from_u32(v: u32) -> ListenMode
+        ensures { v ≡ 1 → result ≡ ListenMode.PushToTalk }
+        ensures { v ≡ 2 → result ≡ ListenMode.WakeWord }
+        ensures { v ≢ 1 × v ≢ 2 → result ≡ ListenMode.Off }
+    {
+        match v {
+            1 => ListenMode::PushToTalk,
+            2 => ListenMode::WakeWord,
+            _ => ListenMode::Off,
+        }
+    }
+    #[total]
+    pub fn to_u32(self) -> u32 {
+        match self {
+            ListenMode::Off => 0,
+            ListenMode::PushToTalk => 1,
+            ListenMode::WakeWord => 2,
+        }
+    }
+}
+
+/// What the taskbar switch shows. Text + shape + colour in
+/// the desktop; here the exact text state. Priority in the
+/// Rust `listen_indicator`: muted beats capturing-now beats
+/// the mode label.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Indicator {
+    MicMuted,      // "MIC MUTED"
+    ListeningNow,  // "LISTENING NOW"
+    MicOff,        // "Mic off"
+    PushToTalk,    // "Push to talk (F9)"
+    SayWakePhrase, // Say "<phrase>"
+}
+
+/// Wake-desktop poll decision (`ai::wake::poll_desktop` gate
+/// half; scoring/capture are the host's).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PollDecision {
+    NotWakeMode,
+    Muted,
+    TooSoon,
+    /// Capture one background window of this many ms
+    /// (1600 in the Rust), through the background gate.
+    CaptureWindow(u32),
+}
+
+/// GGUF autoload plan: which models the host should preload.
+/// File-presence inputs are the host's `is_file` answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct AutoloadPlan {
+    pub load_llm: bool,     // /QWEN.GGUF + /TOKENS.BIN
+    pub load_whisper: bool, // /WHISPER.GGUF, only when listening
+    pub load_piper: bool,   // /PIPER.GGUF, listening + reader voice
+}
+
+/// Idle-unload plan: which resident models the host drops.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct EvictPlan {
+    pub evict_whisper: bool,
+    pub evict_piper: bool,
+    pub evict_llm_session: bool,
+}
+
+pub const DEFAULT_WAKE_PHRASE: &[u8] = b"Computer";
+pub const WAKE_PHRASE_MAX: usize = 24;
+/// Detection threshold, milli-units of the Rust f32 0.85.
+/// A window scoring strictly below this is a detection.
+pub const WAKE_THRESHOLD_MILLI: u32 = 850;
+pub const WAKE_WINDOW_MS: u32 = 1600;
+pub const WAKE_POLL_GAP_MS: u64 = 100;
+pub const WAKE_ERROR_BACKOFF_MS: u64 = 30_000;
+pub const DEFAULT_IDLE_UNLOAD_MIN: u32 = 5;
+
+// ============================ the state ============================
+
+/// All listen/privacy state that is global in the kernel,
+/// as one value. Field-for-field with the Rust statics:
+/// LISTEN_MODE, WAKE_PHRASE, LISTEN_CONSENT,
+/// LAST_VOICE_USE_MS, WAKE_{WINDOWS,DETECTIONS,ERRORS},
+/// MIC_MUTED, WAKE_ARMED, CAPTURE_ACTIVE,
+/// CAPTURES_{STARTED,REFUSED}, GGUF_AUTOLOAD,
+/// IDLE_UNLOAD_MIN.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ListenState {
+    pub mode: ListenMode,
+    pub mic_muted: bool,
+    pub wake_armed: bool,
+    pub consent: bool,
+    pub capture_active: bool,
+    pub captures_started: u64,
+    pub captures_refused: u64,
+    pub wake_windows: u64,
+    pub wake_detections: u64,
+    pub wake_errors: u64,
+    pub last_voice_use_ms: u64,
+    pub gguf_autoload: bool,
+    pub idle_unload_min: u32,
+    phrase: [u8; WAKE_PHRASE_MAX],
+    phrase_len: usize,
+}
+
+impl Default for ListenState {
+    /// Boot defaults: Off, unmuted-but-explicit-only, wake
+    /// disarmed, no consent yet, autoload off, idle 5 min,
+    /// phrase "Computer". Nothing listens by default.
+    fn default() -> ListenState {
+        let mut phrase = [0u8; WAKE_PHRASE_MAX];
+        let mut i = 0;
+        while i < DEFAULT_WAKE_PHRASE.len() {
+            phrase[i] = DEFAULT_WAKE_PHRASE[i];
+            i += 1;
+        }
+        ListenState {
+            mode: ListenMode::Off,
+            mic_muted: false,
+            wake_armed: false,
+            consent: false,
+            capture_active: false,
+            captures_started: 0,
+            captures_refused: 0,
+            wake_windows: 0,
+            wake_detections: 0,
+            wake_errors: 0,
+            last_voice_use_ms: 0,
+            gguf_autoload: false,
+            idle_unload_min: DEFAULT_IDLE_UNLOAD_MIN,
+            phrase,
+            phrase_len: DEFAULT_WAKE_PHRASE.len(),
+        }
+    }
+}
+
+impl ListenState {
+    #[total]
+    pub fn new() -> ListenState
+        ensures { result.mode ≡ ListenMode.Off }
+        ensures { result.wake_armed ≡ false }
+        ensures { result.consent ≡ false }
+        ensures { result.capture_active ≡ false }
+    {
+        ListenState::default()
+    }
+
+    // ------------------------- wake phrase -------------------------
+
+    #[total]
+    pub fn wake_phrase(&self) -> &[u8] {
+        &self.phrase[..self.phrase_len]
+    }
+
+    /// Set the wake phrase. As in the Rust: keep only ASCII
+    /// letters and spaces, trim, then require 3..=24. On
+    /// success the host must invalidate the spotter template
+    /// and save settings. Note the length check is after
+    /// filtering+trimming, so "a!b c" is a 4-char phrase and
+    /// a phrase of pure punctuation is refused, not stored.
+    #[total]
+    pub fn set_wake_phrase(&mut self, phrase: &[u8]) -> Result<(), &'static str>
+        ensures { specs.is_ok result → 3 ≤ length self.new.wake_phrase × length self.new.wake_phrase ≤ 24 }
+        ensures { specs.is_err result → self.new ≡ self.old }
+    {
+        // Two passes over the input reproduce the Rust
+        // collect-filter-trim-length-check exactly with no
+        // allocation, including inputs far longer than 24
+        // whose trimmed form fits (trailing spaces/punct).
+        // Pass 1: positions in the filtered stream of the
+        // first and last non-space characters.
+        let mut pos = 0usize; // index in filtered stream
+        let mut first: Option<usize> = None;
+        let mut last = 0usize;
+        let mut i = 0usize;
+        while i < phrase.len() {
+            let c = phrase[i];
+            if c.is_ascii_alphabetic() || c == b' ' {
+                if c != b' ' {
+                    if first.is_none() {
+                        first = Some(pos);
+                    }
+                    last = pos;
+                }
+                pos += 1;
+            }
+            i += 1;
+        }
+        let lo = match first {
+            Some(v) => v,
+            None => return Err("wake phrase must be 3-24 letters/spaces"),
+        };
+        let len = last + 1 - lo;
+        if len < 3 || len > WAKE_PHRASE_MAX {
+            return Err("wake phrase must be 3-24 letters/spaces");
+        }
+        // Pass 2: copy filtered positions lo..=last.
+        let mut out = [0u8; WAKE_PHRASE_MAX];
+        let mut p = 0usize;
+        let mut n = 0usize;
+        let mut i = 0usize;
+        while i < phrase.len() {
+            let c = phrase[i];
+            if c.is_ascii_alphabetic() || c == b' ' {
+                if p >= lo && p <= last {
+                    out[n] = c;
+                    n += 1;
+                }
+                p += 1;
+            }
+            i += 1;
+        }
+        self.phrase = out;
+        self.phrase_len = len;
+        Ok(())
+    }
+
+    // ------------------------- listen mode -------------------------
+
+    /// Set the listen mode. Mute wins: asking for wake /
+    /// push-to-talk while muted is refused in plain words,
+    /// never silently, and leaves the state untouched.
+    /// First non-Off enable records consent (host prints the
+    /// consent sheet: on-device only, no cloud, airgapped).
+    /// On success the Bundle-1 arming flag is kept in step:
+    /// armed exactly when mode is WakeWord. Host announces
+    /// and saves settings on success.
+    #[total]
+    pub fn set_listen_mode(&mut self, mode: ListenMode) -> Result<(), &'static str>
+        ensures { specs.is_ok result → self.new.mode ≡ mode }
+        ensures { specs.is_ok result → self.new.wake_armed ≡ (mode ≡ ListenMode.WakeWord) }
+        ensures { specs.is_ok result × mode ≢ ListenMode.Off → self.new.consent ≡ true }
+        ensures { specs.is_ok result → self.new.mic_muted ≡ self.old.mic_muted }
+        ensures { specs.is_err result → self.old.mic_muted ≡ true × mode ≢ ListenMode.Off }
+        ensures { specs.is_err result → self.new ≡ self.old }
+    {
+        if mode != ListenMode::Off && self.mic_muted {
+            return Err("microphone muted");
+        }
+        if mode != ListenMode::Off && !self.consent {
+            self.consent = true;
+        }
+        self.mode = mode;
+        self.wake_armed = mode == ListenMode::WakeWord;
+        Ok(())
+    }
+
+    /// Taskbar click / F10: Off -> push-to-talk -> wake ->
+    /// Off. Cycling past a muted refusal lands on Off, not
+    /// a stuck UI.
+    #[total]
+    pub fn cycle_listen_mode(&mut self) -> ListenMode
+        ensures { self.new.mode ≡ result }
+        ensures { self.old.mic_muted ≡ true → result ≡ ListenMode.Off }
+    {
+        let next = self.mode.next();
+        if self.set_listen_mode(next).is_err() {
+            let _ = self.set_listen_mode(ListenMode::Off);
+            return ListenMode::Off;
+        }
+        next
+    }
+
+    /// Privacy switch: mute/unmute. Touches nothing else —
+    /// mode and arming survive a mute (quirk Q2), so unmuting
+    /// resumes exactly the listening the user had chosen,
+    /// and while muted every capture path refuses.
+    /// Host saves settings.
+    #[total]
+    pub fn set_mic_muted(&mut self, on: bool)
+        ensures { self.new.mic_muted ≡ on }
+        ensures { self.new.mode ≡ self.old.mode }
+        ensures { self.new.wake_armed ≡ self.old.wake_armed }
+    {
+        self.mic_muted = on;
+    }
+
+    /// The older privacy surface (`privacy wake on|off`,
+    /// Settings General). Arming is the same act as choosing
+    /// wake-word on the taskbar switch, and mute refuses
+    /// both. Disarming while in wake mode drops to Off;
+    /// disarming in push-to-talk leaves the mode alone.
+    /// Host saves settings.
+    #[total]
+    pub fn set_wake_armed(&mut self, on: bool)
+        ensures { on ≡ true × self.old.mic_muted ≡ false → self.new.mode ≡ ListenMode.WakeWord × self.new.wake_armed ≡ true }
+        ensures { on ≡ true × self.old.mic_muted ≡ true → self.new.wake_armed ≡ false }
+        ensures { on ≡ false → self.new.wake_armed ≡ false }
+        ensures { on ≡ false × self.old.mode ≡ ListenMode.WakeWord → self.new.mode ≡ ListenMode.Off }
+    {
+        if on {
+            if self.set_listen_mode(ListenMode::WakeWord).is_err() {
+                self.wake_armed = false; // quirk Q5, fails closed
+            }
+        } else {
+            self.wake_armed = false;
+            if self.mode == ListenMode::WakeWord {
+                let _ = self.set_listen_mode(ListenMode::Off);
+            }
+        }
+    }
+
+    // ------------------------- the mic gate -------------------------
+
+    /// THE gate every capture must pass (bundle1
+    /// `capture_allowed`). `explicit` is true for a user
+    /// command (`audio record`, `ai listen`, F9, webcam);
+    /// the wake-word loop passes false and is refused
+    /// unless wake mode is on AND armed. Mute beats
+    /// everything, including an armed wake word and an
+    /// explicit command. A refusal is counted, never silent.
+    ///
+    /// This is the privacy property of the slice, stated
+    /// exactly as the source implements it (quirk Q1: the
+    /// plan's shorthand "capture only in Listening/Push-to-
+    /// talk" is not what the code does — explicit capture
+    /// in Off mode is a feature, `ai listen`).
+    #[total]
+    pub fn capture_allowed(&mut self, explicit: bool) -> Result<(), &'static str>
+        ensures { specs.is_ok result → self.old.mic_muted ≡ false }
+        ensures { specs.is_ok result × explicit ≡ false → self.old.wake_armed ≡ true × self.old.mode ≡ ListenMode.WakeWord }
+        ensures { self.old.mic_muted ≡ true → specs.is_err result }
+        ensures { explicit ≡ false × self.old.wake_armed ≡ false → specs.is_err result }
+        ensures { explicit ≡ false × self.old.mode ≢ ListenMode.WakeWord → specs.is_err result }
+        ensures { specs.is_err result → self.new.captures_refused ≡ self.old.captures_refused + 1 }
+        ensures { specs.is_ok result → self.new ≡ self.old }
+    {
+        if self.mic_muted {
+            self.captures_refused = self.captures_refused.wrapping_add(1);
+            return Err("microphone muted by privacy switch (privacy mic on to unmute)");
+        }
+        if !explicit && !(self.wake_armed && self.mode == ListenMode::WakeWord) {
+            self.captures_refused = self.captures_refused.wrapping_add(1);
+            return Err("background capture refused: wake-word listening is off");
+        }
+        Ok(())
+    }
+
+    /// Capture accounting / indicator input. The host calls
+    /// start after the gate passes and stop when capture
+    /// ends, on every path (the Rust audio entry points do
+    /// gate -> start -> capture -> stop unconditionally).
+    #[total]
+    pub fn note_capture_start(&mut self)
+        ensures { self.new.capture_active ≡ true }
+        ensures { self.new.captures_started ≡ self.old.captures_started + 1 }
+    {
+        self.captures_started = self.captures_started.wrapping_add(1);
+        self.capture_active = true;
+    }
+
+    #[total]
+    pub fn note_capture_stop(&mut self)
+        ensures { self.new.capture_active ≡ false }
+    {
+        self.capture_active = false;
+    }
+
+    /// Gate + start composed, as `capture_utterance_backend`
+    /// (explicit) and `capture_background_ms` (background)
+    /// do. On Err nothing started and the refusal is
+    /// counted. Host must call `note_capture_stop` after.
+    #[total]
+    pub fn begin_capture(&mut self, explicit: bool) -> Result<(), &'static str>
+        ensures { specs.is_ok result → self.old.mic_muted ≡ false × self.new.capture_active ≡ true }
+        ensures { specs.is_ok result × explicit ≡ false → self.old.mode ≡ ListenMode.WakeWord × self.old.wake_armed ≡ true }
+        ensures { specs.is_err result → self.new.capture_active ≡ self.old.capture_active }
+    {
+        self.capture_allowed(explicit)?;
+        self.note_capture_start();
+        Ok(())
+    }
+
+    // ------------------------- indicator -------------------------
+
+    /// Indicator state wired to the capture gate, not just
+    /// the mode: capturing-now beats the mode label, and
+    /// muted beats both (quirk Q2: muting mid-capture shows
+    /// MIC MUTED while that capture finishes; the gate is
+    /// an entry check, not a continuous one).
+    #[total]
+    pub fn indicator(&self) -> Indicator
+        ensures { self.mic_muted ≡ true → result ≡ Indicator.MicMuted }
+        ensures { self.mic_muted ≡ false × self.capture_active ≡ true → result ≡ Indicator.ListeningNow }
+        ensures { result ≡ Indicator.ListeningNow → self.capture_active ≡ true × self.mic_muted ≡ false }
+        ensures { self.mic_muted ≡ false × self.capture_active ≡ false × self.mode ≡ ListenMode.Off → result ≡ Indicator.MicOff }
+        ensures { self.mic_muted ≡ false × self.capture_active ≡ false × self.mode ≡ ListenMode.PushToTalk → result ≡ Indicator.PushToTalk }
+        ensures { self.mic_muted ≡ false × self.capture_active ≡ false × self.mode ≡ ListenMode.WakeWord → result ≡ Indicator.SayWakePhrase }
+    {
+        if self.mic_muted {
+            return Indicator::MicMuted;
+        }
+        if self.capture_active {
+            return Indicator::ListeningNow;
+        }
+        match self.mode {
+            ListenMode::Off => Indicator::MicOff,
+            ListenMode::PushToTalk => Indicator::PushToTalk,
+            ListenMode::WakeWord => Indicator::SayWakePhrase,
+        }
+    }
+
+    /// Exact indicator text into a caller buffer; returns
+    /// bytes written. `Say "<phrase>"` with the phrase in
+    /// double quotes, as the Rust `format!("Say {:?}", ..)`.
+    /// Buffer of 32 always suffices (5 + 24 + 1).
+    /// Note: these strings are hard-coded English in the
+    /// Rust; no locale catalogue entry exists for them yet
+    /// (checked i18n.rs/i18n_table.rs 19 Dec 2026).
+    #[total]
+    pub fn indicator_text(&self, out: &mut [u8; 32]) -> usize {
+        let fixed: &[u8] = match self.indicator() {
+            Indicator::MicMuted => b"MIC MUTED",
+            Indicator::ListeningNow => b"LISTENING NOW",
+            Indicator::MicOff => b"Mic off",
+            Indicator::PushToTalk => b"Push to talk (F9)",
+            Indicator::SayWakePhrase => {
+                let mut n = 0usize;
+                let head = b"Say \"";
+                while n < head.len() {
+                    out[n] = head[n];
+                    n += 1;
+                }
+                let mut i = 0usize;
+                while i < self.phrase_len {
+                    out[n] = self.phrase[i];
+                    n += 1;
+                    i += 1;
+                }
+                out[n] = b'"';
+                return n + 1;
+            }
+        };
+        let mut n = 0usize;
+        while n < fixed.len() {
+            out[n] = fixed[n];
+            n += 1;
+        }
+        n
+    }
+
+    // ------------------------- wake polling -------------------------
+
+    /// Desktop-loop poll decision. Order as the Rust: mode,
+    /// then mute, then the poll timer. A CaptureWindow
+    /// decision is not permission by itself — the capture
+    /// still goes through `begin_capture(false)`, which
+    /// re-checks mute + armed + mode (defence in depth if
+    /// state changed between decision and capture).
+    #[total]
+    pub fn poll_decision(&self, now_ms: u64, next_poll_ms: u64) -> PollDecision
+        ensures { result ≡ PollDecision.CaptureWindow WAKE_WINDOW_MS → self.mode ≡ ListenMode.WakeWord × self.mic_muted ≡ false }
+        ensures { self.mode ≢ ListenMode.WakeWord → result ≡ PollDecision.NotWakeMode }
+        ensures { self.mode ≡ ListenMode.WakeWord × self.mic_muted ≡ true → result ≡ PollDecision.Muted }
+    {
+        if self.mode != ListenMode::WakeWord {
+            return PollDecision::NotWakeMode;
+        }
+        if self.mic_muted {
+            return PollDecision::Muted;
+        }
+        if now_ms < next_poll_ms {
+            return PollDecision::TooSoon;
+        }
+        PollDecision::CaptureWindow(WAKE_WINDOW_MS)
+    }
+
+    /// Next poll time after a scored window: completion
+    /// time + 100 ms (back-to-back windows; capture blocks
+    /// the desktop, which is why the mode is opt-in).
+    #[total]
+    pub fn next_poll_after_window(completed_ms: u64) -> u64 {
+        completed_ms.wrapping_add(WAKE_POLL_GAP_MS)
+    }
+
+    /// Next poll time after a capture error: window start
+    /// + 30 s, so a machine with no mic does not spin.
+    #[total]
+    pub fn next_poll_after_error(started_ms: u64) -> u64 {
+        started_ms.wrapping_add(WAKE_ERROR_BACKOFF_MS)
+    }
+
+    /// Detection: DTW mean frame distance strictly below
+    /// threshold. Conservative by design — misses over
+    /// false wakes, because a false wake opens the mic.
+    #[total]
+    pub fn is_detection(score_milli: u32) -> bool
+        ensures { result ≡ true → score_milli < WAKE_THRESHOLD_MILLI }
+        ensures { score_milli < WAKE_THRESHOLD_MILLI → result ≡ true }
+    {
+        score_milli < WAKE_THRESHOLD_MILLI
+    }
+
+    #[total]
+    pub fn note_voice_use(&mut self, now_ms: u64)
+        ensures { self.new.last_voice_use_ms ≡ now_ms }
+    {
+        self.last_voice_use_ms = now_ms;
+    }
+
+    #[total]
+    pub fn note_wake_window(&mut self, detected: bool, error: bool)
+        ensures { self.new.wake_windows ≡ self.old.wake_windows + 1 }
+        ensures { detected ≡ true → self.new.wake_detections ≡ self.old.wake_detections + 1 }
+        ensures { error ≡ true → self.new.wake_errors ≡ self.old.wake_errors + 1 }
+    {
+        self.wake_windows = self.wake_windows.wrapping_add(1);
+        if detected {
+            self.wake_detections = self.wake_detections.wrapping_add(1);
+        }
+        if error {
+            self.wake_errors = self.wake_errors.wrapping_add(1);
+        }
+    }
+
+    // ------------------------- GGUF lifecycle -------------------------
+
+    /// Flip autoload. Returns true when the host should run
+    /// the autoload plan now (the Rust loads immediately on
+    /// flipping on, and at startup when persisted on).
+    /// Host saves settings either way.
+    #[total]
+    pub fn set_gguf_autoload(&mut self, on: bool) -> bool
+        ensures { self.new.gguf_autoload ≡ on }
+        ensures { result ≡ on }
+    {
+        self.gguf_autoload = on;
+        on
+    }
+
+    #[total]
+    pub fn set_idle_unload_min(&mut self, min: u32)
+        ensures { 1 ≤ self.new.idle_unload_min × self.new.idle_unload_min ≤ 120 }
+    {
+        self.idle_unload_min = min.clamp(1, 120);
+    }
+
+    /// Which models to preload. LLM whenever both its files
+    /// exist; voice models only when listening is on
+    /// (Whisper), plus reader-voice Piper. Missing files are
+    /// a plain-words log line in the host, never a panic,
+    /// and nothing is ever downloaded. Host calls
+    /// `note_voice_use` after running the plan, as the Rust
+    /// does at the end of `autoload_gguf`.
+    #[total]
+    pub fn autoload_plan(
+        &self,
+        llm_present: bool,
+        llm_table_present: bool,
+        whisper_present: bool,
+        piper_present: bool,
+        reader_voice_piper: bool,
+    ) -> AutoloadPlan
+        ensures { result.load_llm ≡ (llm_present × llm_table_present) }
+        ensures { result.load_whisper ≡ true → self.mode ≢ ListenMode.Off }
+        ensures { result.load_piper ≡ true → self.mode ≢ ListenMode.Off × reader_voice_piper ≡ true }
+    {
+        let listening = self.mode != ListenMode::Off;
+        AutoloadPlan {
+            load_llm: llm_present && llm_table_present,
+            load_whisper: listening && whisper_present,
+            load_piper: listening && reader_voice_piper && piper_present,
+        }
+    }
+
+    /// Idle-unload decision. Autoload users opted into
+    /// residency and are exempt; never-used (last == 0)
+    /// never unloads; due when idle >= configured minutes.
+    /// On Some, `last_voice_use_ms` is reset to 0 first
+    /// (as the Rust does before evicting), so the plan
+    /// fires once, not every poll. Quirk Q4: Whisper is
+    /// evicted even in wake-word mode, comment notwith-
+    /// standing; Piper is kept while reader voice uses it;
+    /// the LLM session is always dropped.
+    #[total]
+    pub fn idle_unload_poll(&mut self, now_ms: u64, reader_voice_piper: bool) -> Option<EvictPlan>
+        ensures { self.old.gguf_autoload ≡ true → result ≡ None }
+        ensures { self.old.last_voice_use_ms ≡ 0 → result ≡ None }
+        ensures { specs.is_some result → self.new.last_voice_use_ms ≡ 0 }
+        ensures { specs.is_some result → now_ms - self.old.last_voice_use_ms ≥ self.old.idle_unload_min × 60000 }
+    {
+        if self.gguf_autoload {
+            return None;
+        }
+        let last = self.last_voice_use_ms;
+        if last == 0 {
+            return None;
+        }
+        let idle_ms = now_ms.saturating_sub(last);
+        if idle_ms < self.idle_unload_min as u64 * 60_000 {
+            return None;
+        }
+        self.last_voice_use_ms = 0;
+        Some(EvictPlan {
+            evict_whisper: true,
+            evict_piper: !reader_voice_piper,
+            evict_llm_session: true,
+        })
+    }
+
+    // ------------------------- settings -------------------------
+
+    /// Load one settings key without saving (boot path).
+    /// Returns true if the key was ours. Quirk Q3: mode and
+    /// phrase restore bypass mute/consent/filtering — wake
+    /// mode restored as a mode, but capture still needs the
+    /// gate, and a restored mute wins there. `mic_muted` /
+    /// `wake_armed` are the platform-level keys; the Rust
+    /// loader only acts on "=on" for those two (off is the
+    /// boot default), which this preserves exactly.
+    #[total]
+    pub fn load_setting(&mut self, key: &[u8], value: &[u8]) -> bool {
+        match key {
+            b"listen_mode" => {
+                self.mode = match value {
+                    b"push-to-talk" => ListenMode::PushToTalk,
+                    b"wake-word" => ListenMode::WakeWord,
+                    _ => ListenMode::Off,
+                };
+                true
+            }
+            b"wake_phrase" => {
+                if value.len() >= 3 && value.len() <= WAKE_PHRASE_MAX {
+                    let mut out = [0u8; WAKE_PHRASE_MAX];
+                    let mut i = 0usize;
+                    while i < value.len() {
+                        out[i] = value[i];
+                        i += 1;
+                    }
+                    self.phrase = out;
+                    self.phrase_len = value.len();
+                }
+                true
+            }
+            b"listen_consent" => {
+                self.consent = value == b"on";
+                true
+            }
+            b"gguf_autoload" => {
+                self.gguf_autoload = value == b"on";
+                true
+            }
+            b"idle_unload_min" => {
+                if let Some(v) = parse_u32(value) {
+                    self.idle_unload_min = v.clamp(1, 120);
+                }
+                true
+            }
+            b"mic_muted" => {
+                if value == b"on" {
+                    self.mic_muted = true;
+                }
+                true
+            }
+            b"wake_armed" => {
+                if value == b"on" {
+                    self.wake_armed = true;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The listen/privacy lines of `/settings.cfg`, exact
+    /// Rust format and order (platform keys first, then the
+    /// accessibility block's listen keys; the motor/braille
+    /// keys belong to the rest of accessibility.rs and are
+    /// out of this slice). Writes into `out`, returns bytes
+    /// written, or None if `out` is too small (256 always
+    /// suffices). Round-trips through `load_setting`.
+    #[total]
+    pub fn settings_lines(&self, out: &mut [u8]) -> Option<usize> {
+        let mut w = LineWriter { buf: out, n: 0, ok: true };
+        w.kv(b"mic_muted=", on_off(self.mic_muted));
+        w.kv(b"wake_armed=", on_off(self.wake_armed));
+        w.kv(b"listen_mode=", self.mode.name().as_bytes());
+        w.kv(b"wake_phrase=", self.wake_phrase());
+        w.kv(b"listen_consent=", on_off(self.consent));
+        w.kv(b"gguf_autoload=", on_off(self.gguf_autoload));
+        w.key(b"idle_unload_min=");
+        w.u32(self.idle_unload_min);
+        w.byte(b'\n');
+        if w.ok {
+            Some(w.n)
+        } else {
+            None
+        }
+    }
+}
+
+#[total]
+fn on_off(v: bool) -> &'static [u8] {
+    if v {
+        b"on"
+    } else {
+        b"off"
+    }
+}
+
+/// Decimal u32, whole-string, as Rust `str::parse::<u32>`
+/// for the inputs settings files contain (no sign, no
+/// spaces; overflow is None, not a wrap).
+#[total]
+fn parse_u32(s: &[u8]) -> Option<u32> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut v: u32 = 0;
+    let mut i = 0usize;
+    while i < s.len() {
+        let c = s[i];
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        v = v.checked_mul(10)?.checked_add((c - b'0') as u32)?;
+        i += 1;
+    }
+    Some(v)
+}
+
+struct LineWriter<'a> {
+    buf: &'a mut [u8],
+    n: usize,
+    ok: bool,
+}
+
+impl<'a> LineWriter<'a> {
+    #[total]
+    fn byte(&mut self, b: u8) {
+        if self.n < self.buf.len() {
+            self.buf[self.n] = b;
+            self.n += 1;
+        } else {
+            self.ok = false;
+        }
+    }
+    #[total]
+    fn key(&mut self, k: &[u8]) {
+        let mut i = 0usize;
+        while i < k.len() {
+            self.byte(k[i]);
+            i += 1;
+        }
+    }
+    #[total]
+    fn kv(&mut self, k: &[u8], v: &[u8]) {
+        self.key(k);
+        self.key(v);
+        self.byte(b'\n');
+    }
+    #[total]
+    fn u32(&mut self, mut v: u32) {
+        let mut digits = [0u8; 10];
+        let mut n = 0usize;
+        if v == 0 {
+            self.byte(b'0');
+            return;
+        }
+        while v > 0 {
+            digits[n] = b'0' + (v % 10) as u8;
+            n += 1;
+            v /= 10;
+        }
+        while n > 0 {
+            n -= 1;
+            self.byte(digits[n]);
+        }
+    }
+}

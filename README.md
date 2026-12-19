@@ -52,5 +52,10 @@ or a rented VM for bootstrap day.
 ## Status
 
 19 Dec 2026: repo created by Jeff, scaffold pushed, slice 0 ready.
+19 Dec 2026: all four phase-1 components translated as-is (locale
+catalogue, TLSF allocator, FAT read path, accessibility state machine)
+with contracts stated where clear and differential test vectors.
+UNVERIFIED: nothing compiled or proved yet — compile/proof pending a
+>=32 GiB bootstrap machine, per Jeff's direction to translate first.
 
 Plan: `docs/PLAN.md`. Licence: MIT, matching LenaOS.

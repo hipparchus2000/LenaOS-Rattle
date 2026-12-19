@@ -1,3 +1,121 @@
-# tlsf-allocator
+# tlsf-allocator — LenaOS/Rattle slice 2
 
-Not started. See docs/PLAN.md for contracts.
+> **UNVERIFIED — compile pending.** This component has not been
+> compiled, proved, or run. No Rattle/AnTT toolchain was available
+> (slice 0 is blocked on a ≥32 GiB x86-64 Linux machine; see
+> `../../slice0-toolchain-spike/README.md`). The translation below was
+> produced by reading the LenaOS Rust source as text only — the cloned
+> code was not executed — and every contract in it is stated, not
+> proved. Do not present any part of this as verified, and do not
+> treat a future `rattle build --unproved` success as verification
+> either (per `../../docs/PLAN.md`, unproved guarantees nothing).
+
+Translation of the LenaOS kernel heap core — two-level segregated fit
+(TLSF) with boundary-tag coalescing, the allocator that replaced the
+exact-size-class allocator in the 18 Dec 2026 OOM investigation — into
+Rattle's Rust dialect, as-is, with contracts. Slice 2 of the phase-1
+verified core in `../../docs/PLAN.md`: allocation returns
+non-overlapping blocks, free coalesces, largest-free-block accounting
+is honest, failure is a value not a panic.
+
+## Files
+
+- `src/heap.rt` — the translation. Function bodies are the Rust
+  original verbatim; the only additions are a provenance header and
+  16 `requires`/`ensures` contract clauses (diff against the original
+  confirms header + clauses only, 508 → 579 lines). No `#[total]` /
+  `#[never_panics]` claimed anywhere.
+- `specs/heap_spec.antt` — the specification model the clauses
+  reference (`specs.ValidHeap`, `specs.AllocResult`, …), written in
+  precise pseudo-AnTT pending a toolchain. Read its header first: the
+  allocator's state lives in window memory and allocation history,
+  not in the `Heap` struct, so contracts are over a ghost state
+  (fields, memory, live set). Encoding that ghost state is the main
+  formalisation task.
+- `CONTRACTS.md` — headline properties mapped to clauses, what is
+  deliberately not contracted, holes/findings F1–F8, suggested proof
+  order.
+- `TEST-VECTORS.md` — differential vectors: exact hand-derived
+  offsets/accounting (V0–V8) plus the LenaOS host test's scenarios
+  with invariant oracles (S1–S5). Nothing has been run; exact values
+  are derivations to be checked, not results.
+
+## Scope: core only, wrapper excluded
+
+Translated: `kernel/src/common/mm/heap.rs`, the pure-`core` heap core
+(`Heap::empty/init/alloc/dealloc`, accounting, histogram, `validate`).
+
+Not translated, deliberately: `kernel/src/common/mm/allocator.rs` —
+the `GlobalAlloc` impl, spin mutex, `#[global_allocator]` static,
+x86 page-mapping / aarch64 identity-window `init_heap`, stats
+accessors, alloc-error handler. That is kernel plumbing with no
+Rattle userspace equivalent (no freestanding target, no `static mut`;
+see `../../docs/PLAN.md`), and phase 1 is a verified core on Linux,
+not a kernel. The contract boundary is the `Heap` API; a future
+userspace harness supplies the window (e.g. a boxed buffer) and any
+locking. `realloc` does not exist in the core (wrapper inherits
+alloc-copy-free), so there is nothing to translate for it.
+
+## Provenance
+
+Source read as text on 19 Dec 2026 from
+`~/workspace/lenaos-beta101/LenaOS-lang/` (HEAD
+`48f9f3f41fefa4eda884532d2b8f49265bf07e57`, 19 Dec 2026 14:31 GMT).
+All three relevant files are byte-identical in every LenaOS tree in
+the workspace — `lenaos-beta/repo` (HEAD `5d18823…`),
+`lenaos-beta101/slice1` and `slice2` (HEAD `cc37b16…`),
+`lenaos-beta101/LenaOS-lang`, and `lenaos-f64` (no git) — so the
+choice of tree does not affect the translation.
+
+| File | Lines | sha256 | Last touched |
+|---|---|---|---|
+| `kernel/src/common/mm/heap.rs` (translated) | 508 | `dca8b7c62bfc76b2bd78ebf31ba345b68ece88aad39ac5398745067b7bafd0fc` | `e8462d6` 18 Dec 2026 (OOM slice 3) |
+| `kernel/src/common/mm/allocator.rs` (excluded wrapper) | 149 | `084a96718f6c6571bb4adee8bda14780b4b2b052f84d55e7ba1bb2c93c6e8e3b` | `f56ba8f` 19 Dec 2026 (f64 port) |
+| `tests/allocator_host_test.rs` (scenario vectors) | 474 | `e599fca517fa61f67650a0c08c58f98e8216be366dc1c72adc4c4a2846ecd43f` | `6a0f5e5` 18 Dec 2026 (OOM slices 1+4) |
+
+Rattle contract syntax (`requires { … }` / `ensures { … }` after the
+signature, `result`, `self.old` / `self.new` / `self.now`, `≡` for
+equality, `×` for conjunction, `specs.` for the crate's AnTT library,
+`.rt` source files) follows `../../docs/PLAN.md`'s account of
+anthropics/rattle at commit `3237c1496` (17 Dec 2026) and guide
+summaries of the same commit. It has not been checked against the
+compiler; expect transcription fixes at bootstrap, especially around
+raw pointers, `unsafe fn` contracts, `const fn` with a contract
+(`empty`), and how ghost state is declared.
+
+## Findings worth Jeff's eye (detail in CONTRACTS.md)
+
+- **F1:** `alloc`'s rounding `(need_raw + 15) & !15` is unchecked —
+  a direct caller near `usize::MAX` wraps `need` small. Unreachable
+  via `GlobalAlloc`/`Layout`, unstated in the safety comment. The
+  contract makes it an explicit precondition (`AllocArgsInRange`).
+  Per plan, findings are reported back as LenaOS issues; none has
+  been filed from here.
+- **F8:** proving this as-is needs a ghost model of window memory +
+  live set; the alternative (owned buffer, offsets not addresses) is
+  easier to prove but is a refactor, not a translation. Decision for
+  the compile-later phase, not taken here.
+
+## Compile-later checklist
+
+1. Slice 0 first: bootstrap Rattle on a ≥32 GiB x86-64 Linux machine,
+   record wall-clock/RAM, run the `cat` demo proved.
+2. Lay this component out as a Rattle crate (Bazel `tests/outside`
+   pattern per plan); fix file naming/layout to whatever the
+   toolchain actually expects — `src/heap.rt` + `specs/` here is a
+   guess from guide summaries.
+3. Build unproved; fix Rust-dialect mismatches (raw-pointer casts,
+   `debug_assert!`, array-of-arrays heads, `leading_zeros`) without
+   changing behaviour — any behaviour change reopens the vectors.
+4. Differential-test V0–V8 and S1–S5 against the Rust original;
+   record exact checkpoint numbers for S1–S5 once both sides agree.
+5. Transcribe `specs/heap_spec.antt` into real AnTT, decide the
+   ghost-state encoding (F8), then prove in the order in
+   `CONTRACTS.md`: mapping lemmas → list invariant → init/search →
+   alloc/dealloc → corollaries → only then `#[never_panics]` /
+   `#[total]` where earned.
+6. Report proof status honestly at each step: proved / unproved /
+   holes. Until step 5 completes, this component stays UNVERIFIED.
+
+Status 19 Dec 2026: translation + contracts + vectors written,
+unverified, compile pending. Nothing pushed.
