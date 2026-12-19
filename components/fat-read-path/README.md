@@ -1,5 +1,10 @@
 # fat-read-path
 
+> **Update 19 Dec 2026 (evening):** body compiled unproved on the
+> bootstrap VM (clauses stripped); all 16 clauses transcribed to
+> AnTT form in `src/lib.rt` + `specs/Lib.antt`, still UNVERIFIED.
+> See `../../docs/CONTRACT-FIXES.md`.
+
 > **UNVERIFIED.** Translated Rust → Rattle as-is on 19 Dec 2026, ahead of
 > the toolchain: not compiled, not proved, not differential-tested, and
 > no LenaOS code was executed to produce it (source read as text only).
@@ -18,7 +23,7 @@ against the Rust original tractable.
 
 ## Files
 
-- `fat32_read.rattle` — the translation, with inline `requires`/`ensures`
+- `src/lib.rt` — the translation, with inline `requires`/`ensures`
   contracts (surface syntax unverified, semantics are the spec).
 - `CONTRACTS.md` — what each contract claims, termination and no-panic
   arguments to prove, holes H1–H6, and preserved behaviours F1–F8.

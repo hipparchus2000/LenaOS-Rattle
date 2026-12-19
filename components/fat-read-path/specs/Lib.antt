@@ -1,0 +1,186 @@
+-- specs/Lib.antt — contract vocabulary for the FAT32 read
+-- path (src/lib.rt).
+--
+-- UNVERIFIED, best-effort AnTT transcribed 19 Dec 2026 after
+-- the bootstrap VM proved build failed on all 16 clauses
+-- (Rust-style, no braces). Nothing here has been checked by
+-- AnTT yet. Confirm first on the next VM session (see
+-- docs/CONTRACT-FIXES.md): import modules for Result/List,
+-- the generated-types import path and type names
+-- (Rattle.fat.types — note the crate name follows the bazel
+-- target name, so the proved target must be named `fat`),
+-- recursive `abbrev` definitions, and tuple projections.
+--
+-- Models: integers are ℕ; slices, Vec and String are
+-- List ℕ (bytes). A DirEntry/Fat32Fs value is the generated
+-- record of its fields, each field modelled likewise
+-- (fat : List ℕ, image : List ℕ, name : List ℕ).
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use ltb
+from std.Path use ◌≡◌, ◌≢◌
+from std.Logic use ⊥, Unit, ◌×◌, ◌⊎◌
+from native.List use List, length
+from RattleGenerated.Prelude use Result, Ok, Err, Option, Some, None
+from Rattle.fat.types use Fat32Fs, DirEntry
+
+-- ------------------------------------------------------------------
+-- Result predicates (existential form, as the clauses use them)
+-- ------------------------------------------------------------------
+
+abbrev pub is_ok {A B : Type 0} : Result A B → Type 0
+is_ok r = (v : A) × r ≡ Ok v
+
+abbrev pub is_err {A B : Type 0} : Result A B → Type 0
+is_err r = (e : B) × r ≡ Err e
+
+-- ------------------------------------------------------------------
+-- Mount geometry
+-- ------------------------------------------------------------------
+
+-- Exact for the u8 it is applied to (sectors_per_cluster,
+-- additionally bounded 1..128 in the clause itself).
+abbrev pub IsPowerOfTwo : ℕ → Type 0
+IsPowerOfTwo n =
+  n ≡ 1 ⊎ n ≡ 2 ⊎ n ≡ 4 ⊎ n ≡ 8 ⊎ n ≡ 16 ⊎ n ≡ 32 ⊎ n ≡ 64 ⊎ n ≡ 128
+
+-- ------------------------------------------------------------------
+-- Short names: char count of a UTF-8 byte list
+-- ------------------------------------------------------------------
+
+-- A UTF-8 continuation byte is 128..191; every other byte
+-- starts a character. For valid UTF-8 (String always is)
+-- charCount is exactly Rust's chars().count().
+abbrev pub isContinuation : ℕ → Bool
+isContinuation b = cond (ltb b 128) false (ltb b 192)
+
+abbrev pub charCount : List ℕ → ℕ
+charCount [] = 0
+charCount (b ∷ bs) = cond (isContinuation b) (charCount bs) (charCount bs + 1)
+
+-- ------------------------------------------------------------------
+-- Directory scan entries
+-- ------------------------------------------------------------------
+
+-- One scan_dir_entries element: (name, entry, cluster, idx).
+-- The clause's original Rust form:
+--   result.unwrap().iter().all(|(name, _, _, idx)|
+--     !name.is_empty() && name != "." && name != ".."
+--     && *idx < self.bytes_per_cluster as usize / 32)
+abbrev pub ScanEntryOk {E : Type 0} : List ℕ × E × ℕ × ℕ → ℕ → Type 0
+ScanEntryOk e bpc =
+  0 < length e.0 × e.0 ≢ [ 46 ] × e.0 ≢ [ 46, 46 ] × e.3 < bpc / 32
+
+abbrev pub AllScanEntries {E : Type 0} : List (List ℕ × E × ℕ × ℕ) → ℕ → Type 0
+AllScanEntries [] bpc = Unit {0}
+AllScanEntries (e ∷ es) bpc = ScanEntryOk e bpc × AllScanEntries es bpc
+
+abbrev pub ScanEntriesOk {E X : Type 0} :
+  Result (List (List ℕ × E × ℕ × ℕ)) X → ℕ → Type 0
+ScanEntriesOk r bpc =
+  (entries : List (List ℕ × E × ℕ × ℕ)) → r ≡ Ok entries →
+  AllScanEntries entries bpc
+
+-- ------------------------------------------------------------------
+-- Lookup: the graph of Fat32Fs::lookup, for read_file's clause
+--   length result ≤ lookup(path).map(|e| e.size).unwrap_or(0)
+-- stated as: on Ok, there is an entry e that lookup(path)
+-- returns, and the byte count is at most e.size. (On lookup
+-- error read_file itself errors, so the Ok case is the whole
+-- content of the original clause.)
+--
+-- UNVERIFIED and not yet exact: the relation below follows
+-- lookup/find_entry/scan_dir_entries structurally (split on
+-- '/', drop empties, walk directory clusters, synthesised
+-- root entry), but three pieces of the scan are stated only
+-- in outline and must be formalised against the bodies
+-- before any proof relies on this: LFN assembly (including
+-- the preserved name3+name2+name1 order), deleted/end-marker
+-- filtering, and find_entry's case-folded/short-name match.
+-- They are named predicates with their defining conditions
+-- in comments, not ⊤: a proof that needs them must first
+-- replace them with the real definitions.
+-- ------------------------------------------------------------------
+
+-- Split a path byte list on '/' (47), dropping empty
+-- components, as lookup's split('/').filter(!is_empty).
+abbrev pub components : List ℕ → List (List ℕ)
+components path = splitOn path [] []
+
+-- splitOn rest current done: current is the component being
+-- accumulated (reversed), done the finished components
+-- (reversed). Helper functions rev/revAll below.
+abbrev pub splitOn : List ℕ → List ℕ → List (List ℕ) → List (List ℕ)
+splitOn [] cur done = revAll (pushComponent cur done)
+splitOn (b ∷ bs) cur done =
+  cond (ltb b 47) (splitOn bs (b ∷ cur) done)
+    (cond (ltb 47 b) (splitOn bs (b ∷ cur) done)
+      (splitOn bs [] (pushComponent cur done)))
+
+abbrev pub pushComponent : List ℕ → List (List ℕ) → List (List ℕ)
+pushComponent [] done = done
+pushComponent (b ∷ bs) done = rev (b ∷ bs) ∷ done
+
+abbrev pub rev : List ℕ → List ℕ
+rev xs = revOnto xs []
+
+abbrev pub revOnto : List ℕ → List ℕ → List ℕ
+revOnto [] acc = acc
+revOnto (b ∷ bs) acc = revOnto bs (b ∷ acc)
+
+abbrev pub revAll : List (List ℕ) → List (List ℕ)
+revAll xs = revAllOnto xs []
+
+abbrev pub revAllOnto : List (List ℕ) → List (List ℕ) → List (List ℕ)
+revAllOnto [] acc = acc
+revAllOnto (c ∷ cs) acc = revAllOnto cs (c ∷ acc)
+
+-- Cluster number of an entry: (cluster_high << 16) | cluster_low.
+abbrev pub entryCluster : DirEntry → ℕ
+entryCluster e = e.cluster_high * 65536 + e.cluster_low
+
+-- ATTR_DIRECTORY (0x10) bit of attrs.
+abbrev pub IsDirectoryEntry : DirEntry → Type 0
+IsDirectoryEntry e = (e.attrs / 16) % 2 ≡ 1
+
+-- The synthesised root entry lookup returns for "" or "/":
+-- name eleven spaces, attrs ATTR_DIRECTORY, cluster fields
+-- from the root cluster, everything else 0, size 0.
+abbrev pub RootEntry : ℕ → DirEntry → Type 0
+RootEntry cluster e =
+  e.name ≡ [ 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32 ]
+  × e.attrs ≡ 16
+  × e.cluster_high ≡ cluster / 65536
+  × e.cluster_low ≡ cluster % 65536
+  × e.size ≡ 0
+
+-- ScanContains fs cluster name entry idx: scanning the
+-- directory chain starting at `cluster` yields, at slot idx
+-- of its cluster, an entry whose assembled name matches
+-- `name` the way find_entry matches (ASCII-lowercased name
+-- equal, or entry name equal to to_short_name(name)), and
+-- `entry` is that directory entry. First match in scan
+-- order wins (find_entry returns the first).
+-- OUTLINE ONLY — see the header note: LFN assembly order,
+-- chain walk bound (fat.len() + 2), deleted (0xE5) and end
+-- (0x00) markers, and the name match are to be formalised
+-- from scan_dir_entries/find_entry. The statable part now:
+abbrev pub ScanContains : Fat32Fs → ℕ → List ℕ → DirEntry → ℕ → Type 0
+ScanContains fs cluster name entry idx =
+  idx < fs.bytes_per_cluster / 32
+  × 0 < length name
+
+-- LookupFrom fs cluster comps e: walking components comps
+-- from directory `cluster` resolves to entry e, exactly as
+-- lookup does: a directory component descends (its cluster
+-- taken as-is, including 0), a file component must be last.
+abbrev pub LookupFrom : Fat32Fs → ℕ → List (List ℕ) → DirEntry → Type 0
+LookupFrom fs cluster [] e = RootEntry cluster e
+LookupFrom fs cluster (c ∷ cs) e =
+  (entry : DirEntry) × (idx : ℕ) × ScanContains fs cluster c entry idx
+  × ((IsDirectoryEntry entry × LookupFrom fs (entryCluster entry) cs e)
+     ⊎ ((IsDirectoryEntry entry → ⊥) × cs ≡ [] × e ≡ entry))
+
+abbrev pub IsLookupEntry : Fat32Fs → List ℕ → DirEntry → Type 0
+IsLookupEntry fs path e = LookupFrom fs fs.root_cluster (components path) e

@@ -1,0 +1,191 @@
+//! LenaOS Userspace — session supervisor policy, in Rattle.
+//!
+//! The Hurd-style design (userspace/docs/USERSPACE.md): Linux is the
+//! substrate, LenaOS is cooperating userspace servers, and the parts
+//! that decide *who may do what* are Rattle. This file is the first
+//! of those: the supervisor's policy as a pure state machine.
+//!
+//! It decides, it does not act. The host shim spawns/kills processes
+//! and checks capability tokens; every decision about whether a
+//! server may start, whether a crashed server restarts, and whether
+//! a principal may be granted a capability is made here, so the
+//! contracts below are the security policy of the whole system.
+//!
+//! Status: source only, UNVERIFIED. Compiles/proves on the next
+//! VM session (with the four components' contract fixes; the
+//! clauses below are transcribed to AnTT form — `types.*`
+//! variants/constants, `specs/Lib.antt` vocabulary — see
+//! docs/CONTRACT-FIXES.md). The Python host in
+//! userspace/host/ mirrors this logic exactly and is differential-
+//! tested against the vectors in userspace/tests/; when this file
+//! is built, the host calls it instead of its mirror.
+//!
+//! Design rules, from LenaOS itself:
+//! * App principals are confined to their own folder plus granted
+//!   collections. Reaching outside prompts the user (Android-style);
+//!   system storage, another app's folder, Trash and web local
+//!   files are never grantable, prompt or not.
+//! * A crashed server restarts with backoff, but a crash loop stops:
+//!   after MAX_RESTARTS in a window the supervisor gives up and
+//!   reports, rather than spinning. Desktop survives any one server.
+//! * Capabilities are granted per principal per server, never
+//!   ambient. Revoking a principal revokes all its capabilities.
+
+pub const MAX_SERVERS: usize = 16;
+pub const MAX_PRINCIPALS: usize = 64;
+pub const MAX_RESTARTS: u32 = 5;
+pub const RESTART_WINDOW_SECS: u64 = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ServerState {
+    Stopped,
+    Starting,
+    Running,
+    Crashed,
+    GivenUp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalKind {
+    System, // desktop shell, settings UI
+    App,    // a LenaOS HTML app, sandboxed
+    Agent,  // the inference agent; consent-gated mutations
+}
+
+/// What a capability lets its holder reach. `OwnFolder` and
+/// `Collection` are the only file scopes an App can ever hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    OwnFolder,
+    Collection,   // a user-granted collection (e.g. Photos)
+    Settings,     // read own settings; write needs System
+    Todo,         // agent tools list/add/remove
+    Inference,    // ask the model; gated by the a11y listen state
+    SystemFiles,  // never grantable to App/Agent
+    OtherAppFolder, // never grantable to anyone but System
+}
+
+#[derive(Clone, Copy)]
+pub struct ServerSlot {
+    pub state: ServerState,
+    pub restarts_in_window: u32,
+    pub window_start_secs: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Grant {
+    pub principal: u32,
+    pub server: u32,
+    pub scope: Scope,
+    pub live: bool,
+}
+
+pub struct Supervisor {
+    pub servers: [ServerSlot; MAX_SERVERS],
+    pub grants: [Grant; MAX_PRINCIPALS * 4],
+    pub grant_count: usize,
+}
+
+/// The grant rule, in one place. This is the function the proof
+/// effort goes into: no App or Agent grant of SystemFiles or
+/// OtherAppFolder is reachable, whatever the host asks for.
+pub fn grant_allowed(kind: PrincipalKind, scope: Scope, user_consented: bool) -> bool
+    ensures {
+        result ≡ true → ¬ (kind ≢ types.PrincipalKind.System
+            × (scope ≡ types.Scope.SystemFiles ⊎ scope ≡ types.Scope.OtherAppFolder))
+    }
+{
+    match scope {
+        Scope.SystemFiles | Scope.OtherAppFolder => kind == PrincipalKind.System,
+        Scope.Collection => user_consented || kind == PrincipalKind.System,
+        Scope.Settings | Scope.Todo | Scope.Inference | Scope.OwnFolder => true,
+    }
+}
+
+impl Supervisor {
+    /// A server crashed at `now_secs`. Returns true if the host
+    /// should restart it now; false means leave it down and report.
+    pub fn on_crash(&mut self, server: usize, now_secs: u64) -> bool
+        requires { server < types.MAX_SERVERS }
+        ensures {
+            result ≡ true →
+            (slot : types.ServerSlot) → specs.Nth self.new.servers server slot
+            → slot.restarts_in_window ≤ types.MAX_RESTARTS
+        }
+    {
+        let slot = &mut self.servers[server];
+        if now_secs.saturating_sub(slot.window_start_secs) > RESTART_WINDOW_SECS {
+            slot.window_start_secs = now_secs;
+            slot.restarts_in_window = 0;
+        }
+        slot.restarts_in_window += 1;
+        if slot.restarts_in_window > MAX_RESTARTS {
+            slot.state = ServerState.GivenUp;
+            false
+        } else {
+            slot.state = ServerState.Starting;
+            true
+        }
+    }
+
+    /// Grant a capability if policy allows. Returns the grant index
+    /// (the host turns it into an unguessable token), or None.
+    pub fn grant(
+        &mut self,
+        principal: u32,
+        kind: PrincipalKind,
+        server: u32,
+        scope: Scope,
+        user_consented: bool,
+    ) -> Option<usize>
+        ensures {
+            specs.is_some result →
+            ¬ (kind ≢ types.PrincipalKind.System
+                × (scope ≡ types.Scope.SystemFiles
+                    ⊎ scope ≡ types.Scope.OtherAppFolder))
+        }
+    {
+        if !grant_allowed(kind, scope, user_consented) {
+            return None;
+        }
+        if self.grant_count >= self.grants.len() {
+            return None;
+        }
+        let idx = self.grant_count;
+        self.grants[idx] = Grant { principal, server, scope, live: true };
+        self.grant_count += 1;
+        Some(idx)
+    }
+
+    /// Revoke every capability a principal holds (app closed,
+    /// agent session ended, user said no).
+    pub fn revoke_principal(&mut self, principal: u32)
+        ensures {
+            (i : ℕ) → i < self.new.grant_count →
+            (g : types.Grant) → specs.Nth self.new.grants i g
+            → g.principal ≡ principal → g.live ≡ false
+        }
+    {
+        let mut i = 0;
+        while i < self.grant_count {
+            if self.grants[i].principal == principal {
+                self.grants[i].live = false;
+            }
+            i += 1;
+        }
+    }
+
+    /// Is this grant live and for this server? The host asks on
+    /// every IPC request; a revoked or wrong-server token fails.
+    pub fn check(&self, grant_idx: usize, server: u32) -> bool
+        ensures {
+            result ≡ true → grant_idx < self.grant_count
+            × (g : types.Grant) → specs.Nth self.grants grant_idx g
+            → g.live ≡ true × g.server ≡ server
+        }
+    {
+        grant_idx < self.grant_count
+            && self.grants[grant_idx].live
+            && self.grants[grant_idx].server == server
+    }
+}

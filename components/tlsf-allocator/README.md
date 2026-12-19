@@ -1,5 +1,9 @@
 # tlsf-allocator — LenaOS/Rattle slice 2
 
+> **Update 19 Dec 2026 (evening):** body compiled unproved on the
+> bootstrap VM; `specs/Lib.antt` transcribed from the pseudo-AnTT
+> prose, still UNVERIFIED. See `../../docs/CONTRACT-FIXES.md`.
+
 > **UNVERIFIED — compile pending.** This component has not been
 > compiled, proved, or run. No Rattle/AnTT toolchain was available
 > (slice 0 is blocked on a ≥32 GiB x86-64 Linux machine; see
@@ -20,12 +24,12 @@ is honest, failure is a value not a panic.
 
 ## Files
 
-- `src/heap.rt` — the translation. Function bodies are the Rust
+- `src/lib.rt` — the translation. Function bodies are the Rust
   original verbatim; the only additions are a provenance header and
   16 `requires`/`ensures` contract clauses (diff against the original
   confirms header + clauses only, 508 → 579 lines). No `#[total]` /
   `#[never_panics]` claimed anywhere.
-- `specs/heap_spec.antt` — the specification model the clauses
+- `specs/Lib.antt` — the specification model the clauses
   reference (`specs.ValidHeap`, `specs.AllocResult`, …), written in
   precise pseudo-AnTT pending a toolchain. Read its header first: the
   allocator's state lives in window memory and allocation history,
@@ -100,16 +104,15 @@ raw pointers, `unsafe fn` contracts, `const fn` with a contract
 
 1. Slice 0 first: bootstrap Rattle on a ≥32 GiB x86-64 Linux machine,
    record wall-clock/RAM, run the `cat` demo proved.
-2. Lay this component out as a Rattle crate (Bazel `tests/outside`
-   pattern per plan); fix file naming/layout to whatever the
-   toolchain actually expects — `src/heap.rt` + `specs/` here is a
-   guess from guide summaries.
+2. Layout is now `src/lib.rt` + `specs/Lib.antt` + `BUILD.bazel`,
+   as built on the 19 Dec 2026 bootstrap VM (body unproved;
+   proved build stopped at contract vocabulary).
 3. Build unproved; fix Rust-dialect mismatches (raw-pointer casts,
    `debug_assert!`, array-of-arrays heads, `leading_zeros`) without
    changing behaviour — any behaviour change reopens the vectors.
 4. Differential-test V0–V8 and S1–S5 against the Rust original;
    record exact checkpoint numbers for S1–S5 once both sides agree.
-5. Transcribe `specs/heap_spec.antt` into real AnTT, decide the
+5. Verify the transcribed `specs/Lib.antt` against AnTT, decide the
    ghost-state encoding (F8), then prove in the order in
    `CONTRACTS.md`: mapping lemmas → list invariant → init/search →
    alloc/dealloc → corollaries → only then `#[never_panics]` /

@@ -1,0 +1,164 @@
+//! Small float helpers for the inference engine, translated
+//! Rust -> Rattle. UNVERIFIED: not compiled or proved with
+//! Rattle (compiles/proves next VM session). Contract clauses
+//! are in the documented Rattle shape (`requires`/`ensures`,
+//! `result`), as in components/accessibility-state-machine;
+//! exact AnTT syntax — and whether AnTT can state float
+//! bounds at all — to be confirmed against the toolchain.
+//! Where a float contract would need NaN care, the clause is
+//! deliberately restricted to finite in-range inputs and the
+//! restriction is stated, not hidden.
+//!
+//! Source of truth translated as-is (LenaOS, 19 Dec 2026):
+//!   kernel/src/common/ai/math.rs (145 lines; no deps, no
+//!     allocation; polynomial approximations good to ~1e-5
+//!     relative, deterministic — same input, same output)
+//! Converted: floor_f32, sqrt_f32, f16_to_f32, exp_f32,
+//! sin_cos_f32, ln_f32, silu — verbatim bodies and constants.
+//! Stubbed/omitted: nothing; the source is pure functions.
+//! Quirks preserved: floor is exact only for |x| < 2^31
+//! (i32 cast saturates/wraps outside); sqrt(x<=0) = 0 (no
+//! NaN); exp clamps to 0 / +inf outside ±80; ln(x<=0) =
+//! -inf (not NaN); sin_cos range reduction loses precision
+//! for large |x| exactly as the source does.
+
+/// floor(x), exact for |x| < 2^31 (source contract).
+#[total]
+pub fn floor_f32(x: f32) -> f32
+    requires { -2147483648.0 < x × x < 2147483648.0 }
+    ensures { result ≤ x }
+    ensures { x < result + 1.0 }
+{
+    let t = x as i32 as f32;
+    if x < 0.0 && t != x {
+        t - 1.0
+    } else {
+        t
+    }
+}
+
+/// sqrt(x) by Newton iteration from a bit-hack seed;
+/// ~5 iterations, error ~1e-6 relative; sqrt(0) = 0 and
+/// (quirk) sqrt(negative) = 0, never NaN.
+#[total]
+pub fn sqrt_f32(x: f32) -> f32
+    ensures { x ≤ 0.0 → result ≡ 0.0 }
+{
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC00000);
+    for _ in 0..5 {
+        y = 0.5 * (y + x / y);
+    }
+    y
+}
+
+/// IEEE-754 binary16 -> f32, exact including subnormals,
+/// infinities and NaNs. (Source carries the M4/#87 fix:
+/// subnormal exponent is 127-14-e, not 127-15-e.)
+#[total]
+pub fn f16_to_f32(h: u16) -> f32
+    ensures { h ≡ 0x3C00 → result ≡ 1.0 }
+    ensures { h ≡ 0x0000 → result ≡ 0.0 }
+{
+    let sign = ((h >> 15) & 1) as u32;
+    let exp = ((h >> 10) & 0x1F) as u32;
+    let mant = (h & 0x3FF) as u32;
+    let bits = if exp == 0 {
+        if mant == 0 {
+            sign << 31
+        } else {
+            let mut e = 0i32;
+            let mut m = mant;
+            while m & 0x400 == 0 {
+                m <<= 1;
+                e += 1;
+            }
+            m &= 0x3FF;
+            (sign << 31) | (((127 - 14 - e) as u32) << 23) | (m << 13)
+        }
+    } else if exp == 31 {
+        (sign << 31) | (0xFF << 23) | (mant << 13)
+    } else {
+        (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13)
+    };
+    f32::from_bits(bits)
+}
+
+/// exp(x): 0 below -80, +inf above +80, error ~1e-4 rel.
+#[total]
+pub fn exp_f32(x: f32) -> f32
+    ensures { x < -80.0 → result ≡ 0.0 }
+    ensures { x ≡ 0.0 → result ≡ 1.0 }
+{
+    if x < -80.0 {
+        return 0.0;
+    }
+    if x > 80.0 {
+        return f32::INFINITY;
+    }
+    let t = x * core::f32::consts::LOG2_E;
+    let n = floor_f32(t);
+    let f = t - n;
+    let p = 1.0
+        + f * (core::f32::consts::LN_2
+            + f * (0.2402265069591007
+                + f * (0.05550410866482158
+                    + f * (0.009618129107628477 + f * 0.0013333558146428443))));
+    p * f32::from_bits(((n as i32 + 127) << 23) as u32)
+}
+
+/// (sin(x), cos(x)), x radians, range-reduced to [-pi, pi];
+/// Taylor deg 9/8, error ~1e-6 on the reduced range.
+#[total]
+pub fn sin_cos_f32(x: f32) -> (f32, f32)
+    ensures { x ≡ 0.0 → result ≡ (0.0, 1.0) }
+{
+    const TWO_PI: f32 = core::f32::consts::TAU;
+    const PI: f32 = core::f32::consts::PI;
+    let mut a = x - floor_f32(x / TWO_PI) * TWO_PI;
+    if a > PI {
+        a -= TWO_PI;
+    }
+    let x2 = a * a;
+    let sin = a
+        * (1.0
+            + x2 * (-0.16666667
+                + x2 * (0.008333333
+                    + x2 * (-0.0001984127 + x2 * 0.0000027557319))));
+    let cos = 1.0
+        + x2 * (-0.5
+            + x2 * (0.041666668 + x2 * (-0.0013888889 + x2 * 0.000024801587)));
+    (sin, cos)
+}
+
+/// Natural log, x > 0; ln(x<=0) = -inf (quirk, not NaN).
+/// Error ~1e-7. Subnormal inputs scale up recursively.
+#[total]
+pub fn ln_f32(x: f32) -> f32
+    ensures { x ≤ 0.0 → result ≡ f32.NEG_INFINITY }
+    ensures { x ≡ 1.0 → result ≡ 0.0 }
+{
+    if x <= 0.0 {
+        return f32::NEG_INFINITY;
+    }
+    let bits = x.to_bits();
+    let e = ((bits >> 23) & 0xFF) as i32 - 127;
+    if e == -127 {
+        return ln_f32(x * 16777216.0) - 16.635532333438686;
+    }
+    let m = f32::from_bits((bits & 0x7FFFFF) | (127 << 23));
+    let y = (m - 1.0) / (m + 1.0);
+    let y2 = y * y;
+    let atanh = y * (1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * (0.14285714 + y2 * 0.11111111))));
+    2.0 * atanh + e as f32 * core::f32::consts::LN_2
+}
+
+/// SwiGLU activation: silu(x) = x / (1 + exp(-x)).
+#[total]
+pub fn silu(x: f32) -> f32
+    ensures { x ≡ 0.0 → result ≡ 0.0 }
+{
+    x / (1.0 + exp_f32(-x))
+}

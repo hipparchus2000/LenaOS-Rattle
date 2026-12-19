@@ -1,0 +1,36 @@
+-- specs/Lib.antt — contract vocabulary for the accessibility
+-- state machine (src/lib.rt).
+--
+-- UNVERIFIED, best-effort AnTT transcribed 19 Dec 2026 after
+-- the bootstrap VM proved build stopped at:
+--   `specs.is_ok/is_err/is_some`: module
+--   `Rattle.a11y_proved.specs` has no such name.
+-- Nothing here has been checked by AnTT yet. First things to
+-- confirm on the next VM session (see docs/CONTRACT-FIXES.md):
+-- the import module for Result/Option and their constructors
+-- (guessed RattleGenerated.Prelude, the clause prelude), and
+-- that `abbrev pub` definitions unfold in clause goals.
+--
+-- is_ok/is_err/is_some are stated existentially — `is_ok r`
+-- is "there is a v with r ≡ Ok v" — which is exactly what the
+-- clauses use them for, and needs no elim/Unit/⊥ vocabulary.
+
+from std.Bool use Bool, cond, false
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use Result, Ok, Err, Option, Some
+
+abbrev pub is_ok {A B : Type 0} : Result A B → Type 0
+is_ok r = (v : A) × r ≡ Ok v
+
+abbrev pub is_err {A B : Type 0} : Result A B → Type 0
+is_err r = (e : B) × r ≡ Err e
+
+abbrev pub is_some {A : Type 0} : Option A → Type 0
+is_some r = (v : A) × r ≡ Some v
+
+-- Bool conjunction. The clause
+--   result.load_llm ≡ (llm_present × llm_table_present)
+-- was refused by the VM ("expected a type, but llm_present
+-- has type Bool"): × is the product type, not Bool and.
+abbrev pub andb : Bool → Bool → Bool
+andb a b = cond a b false

@@ -1,0 +1,176 @@
+//! HKDF-SHA-256 (RFC 5869) + TLS 1.3 HKDF-Expand-Label /
+//! Derive-Secret (RFC 8446 §7.1), translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are in the documented Rattle shape
+//! (`requires`/`ensures` over AnTT propositions, `result`,
+//! `length`), as in components/sha256 and per
+//! docs/CONTRACT-FIXES.md; exact AnTT syntax to be confirmed
+//! against the real toolchain.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style:
+//! Linux is the substrate, LenaOS is cooperating userspace
+//! servers; see userspace/docs/USERSPACE.md). This is not a
+//! kernel component and makes no syscalls; a LenaOS server
+//! (e.g. the TLS/network server) links it and owns all I/O,
+//! key storage and zeroisation policy.
+//!
+//! Source of truth translated as-is (LenaOS, 19 Dec 2026):
+//!   kernel/src/common/crypto/hkdf/mod.rs (122 lines,
+//!     RFC 5869; allocates Vec for OKM/labels)
+//! Converted: extract, expand, derive, labels module,
+//! make_label, expand_label, derive_secret — verbatim
+//! bodies. Stubbed/omitted: `init()` (kernel `println!`
+//! side effect) and the `#[cfg(test)]` module (its RFC 5869
+//! case-1 inputs, with the full known answers the source
+//! test did not assert, are in tests/differential.rs).
+//!
+//! Dependency: conceptually on components/sha256
+//! (HMAC-SHA-256 + SHA-256 + DIGEST_SIZE), exactly as the
+//! source depends on `crate::crypto::sha256`. The import
+//! below keeps the source's shape with the crate path
+//! shortened; how a sibling Rattle component is named and
+//! linked in the userspace build is a compile-later
+//! question (README checklist), not something to invent
+//! offline. `alloc::vec::Vec` in the source becomes the
+//! userspace Vec here (same operations, verbatim bodies).
+//!
+//! Quirks preserved, with contracts stating the safe
+//! domain instead of fixing the code:
+//! * `expand` does not enforce RFC 5869's L ≤ 255*HashLen:
+//!   past 8160 output bytes the counter `i as u8` wraps
+//!   (256 -> 0, 257 -> 1, ...) and output repeats blocks
+//!   under recycled counters. Contract requires ≤ 8160.
+//! * `expand_label` inherits that via its u16 `length`
+//!   (up to 65535), and `make_label` truncates the label
+//!   and context lengths to u8 (`as u8`): a label over
+//!   249 bytes (with the "tls13 " prefix) or a context
+//!   over 255 bytes silently wraps its length byte.
+//!   Contracts require the TLS 1.3 domain. Note the
+//!   parameter is named `length`, which may collide with
+//!   the AnTT `length` operator in clauses — syntax to
+//!   confirm on the VM; the proposition is what matters.
+//! * Empty salt in `extract` is equivalent to RFC 5869's
+//!   absent salt (zeros) only because HMAC zero-pads a
+//!   short key; pinned in the differential tests.
+//! * No zeroisation of PRK/OKM intermediates (`t`, `data`)
+//!   in the source; none added here. In userspace that is
+//!   the linking server's obligation, stated in the README.
+
+use crate::sha256::{self, DIGEST_SIZE};
+
+/// HKDF-Extract using SHA-256
+#[total]
+pub fn extract(salt: &[u8], ikm: &[u8]) -> [u8; DIGEST_SIZE]
+    ensures { length result ≡ DIGEST_SIZE }
+{
+    sha256::hmac(salt, ikm)
+}
+
+/// HKDF-Expand using SHA-256
+#[total]
+pub fn expand(prk: &[u8; DIGEST_SIZE], info: &[u8], out_len: usize) -> Vec<u8>
+    requires { out_len ≤ 255 * DIGEST_SIZE }
+    ensures { length result ≡ out_len }
+{
+    let n = (out_len + DIGEST_SIZE - 1) / DIGEST_SIZE;
+    let mut okm = Vec::with_capacity(out_len);
+    let mut t = Vec::new();
+
+    for i in 1..=n {
+        let mut data = t.clone();
+        data.extend_from_slice(info);
+        data.push(i as u8);
+        t = sha256::hmac(prk, &data).to_vec();
+        okm.extend_from_slice(&t);
+    }
+
+    okm.truncate(out_len);
+    okm
+}
+
+/// Single-shot HKDF
+#[total]
+pub fn derive(salt: &[u8], ikm: &[u8], info: &[u8], out_len: usize) -> Vec<u8>
+    requires { out_len ≤ 255 * DIGEST_SIZE }
+    ensures { length result ≡ out_len }
+{
+    let prk = extract(salt, ikm);
+    expand(&prk, info, out_len)
+}
+
+/// TLS 1.3 specific labels
+pub mod labels {
+    pub const EXTERNAL_PSK_BINDER: &[u8] = b"ext binder";
+    pub const RESUMPTION_PSK_BINDER: &[u8] = b"res binder";
+    pub const CLIENT_EARLY_TRAFFIC: &[u8] = b"c e traffic";
+    pub const EARLY_EXPORTER_MASTER: &[u8] = b"e exp master";
+    pub const CLIENT_HANDSHAKE_TRAFFIC: &[u8] = b"c hs traffic";
+    pub const SERVER_HANDSHAKE_TRAFFIC: &[u8] = b"s hs traffic";
+    pub const CLIENT_APPLICATION_TRAFFIC: &[u8] = b"c ap traffic";
+    pub const SERVER_APPLICATION_TRAFFIC: &[u8] = b"s ap traffic";
+    pub const EXPORTER_MASTER: &[u8] = b"exp master";
+    pub const RESUMPTION_MASTER: &[u8] = b"res master";
+    pub const KEY: &[u8] = b"key";
+    pub const IV: &[u8] = b"iv";
+    pub const FINISHED: &[u8] = b"finished";
+    pub const DERIVED: &[u8] = b"derived";
+}
+
+/// Create HkdfLabel structure as per TLS 1.3 (RFC 8446 §7.1).
+/// The label is "tls13 " + Label — the earlier version omitted the
+/// "tls13 " prefix, so every derived secret was wrong and no real
+/// server would have accepted our Finished.
+#[total]
+fn make_label(label: &[u8], context: &[u8], length: u16) -> Vec<u8>
+    requires { length label ≤ 249 × length context ≤ 255 }
+    ensures { length result ≡ 2 + 1 + 6 + length label + 1 + length context }
+{
+    const TLS13_PREFIX: &[u8] = b"tls13 ";
+    let mut result =
+        Vec::with_capacity(2 + 1 + TLS13_PREFIX.len() + label.len() + 1 + context.len());
+
+    // Length
+    result.extend_from_slice(&length.to_be_bytes());
+
+    // Label length and label ("tls13 " + label)
+    result.push((TLS13_PREFIX.len() + label.len()) as u8);
+    result.extend_from_slice(TLS13_PREFIX);
+    result.extend_from_slice(label);
+
+    // Context length and context
+    result.push(context.len() as u8);
+    result.extend_from_slice(context);
+
+    result
+}
+
+/// TLS 1.3 HKDF-Expand-Label
+#[total]
+pub fn expand_label(
+    secret: &[u8; DIGEST_SIZE],
+    label: &[u8],
+    context: &[u8],
+    length: u16,
+) -> Vec<u8>
+    requires { length label ≤ 249 × length context ≤ 255 × length ≤ 255 * DIGEST_SIZE }
+    ensures { length result ≡ length }
+{
+    let hkdf_label = make_label(label, context, length);
+    expand(secret, &hkdf_label, length as usize)
+}
+
+/// TLS 1.3 Derive-Secret
+#[total]
+pub fn derive_secret(secret: &[u8; DIGEST_SIZE], label: &[u8], messages: &[u8]) -> [u8; DIGEST_SIZE]
+    requires { length label ≤ 249 }
+    ensures { length result ≡ DIGEST_SIZE }
+{
+    let hash = sha256::hash(messages);
+    let result = expand_label(secret, label, &hash, DIGEST_SIZE as u16);
+
+    let mut array = [0u8; DIGEST_SIZE];
+    array.copy_from_slice(&result);
+    array
+}

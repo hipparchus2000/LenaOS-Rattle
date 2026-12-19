@@ -1,0 +1,179 @@
+//! SHA-1, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle, and no
+//! server session is to be used until confident offline
+//! (Jeff, 19 Dec 2026). Contract clauses are in the
+//! documented Rattle shape (`requires`/`ensures` over AnTT
+//! propositions, `result`, `self.old`/`self.new`, `length`),
+//! following components/sha256 and docs/CONTRACT-FIXES.md
+//! (braced clauses, numeric literals rather than constants
+//! in clauses); exact AnTT syntax to be confirmed against
+//! the real toolchain when compiling resumes.
+//!
+//! Userspace within Unix/Linux (Hurd-style): this is a
+//! userspace library component for LenaOS running as
+//! cooperating servers on a Unix/Linux substrate, not
+//! kernel code. It has no dependencies and allocates
+//! nothing, so it needs no host shim.
+//!
+//! Source of truth translated as-is (LenaOS, 19 Dec 2026):
+//!   kernel/src/common/crypto/sha1.rs (143 lines,
+//!     FIPS 180-1; added Stage 76 for OCSP CertID issuer
+//!     hashes, RFC 6960)
+//! Converted: Sha1 (new/update/compress/finalize), Default,
+//! one-shot `hash` — verbatim bodies.
+//! Stubbed/omitted: `selftest()` only (its sole allocation,
+//! `alloc::vec::Vec` for the streaming check, goes with it;
+//! its "abc"/empty/streaming vectors are in
+//! tests/differential.rs, plus the million-a it skipped).
+//! Quirks preserved: `len` uses `wrapping_add` and
+//! `bit_len` `wrapping_mul(8)`, so the length field wraps
+//! past 2^64 bytes fed; `finalize` pads by feeding bytes
+//! through `update` (which also counts them in `len`, after
+//! `bit_len` is captured) until `buf_len == 56`, then writes
+//! the length manually. `finalize` consumes self, so a
+//! hasher cannot be reused or double-finalised — linearity
+//! in Rattle should make that structural, hence derive(Drop)
+//! on the state (syntax UNVERIFIED).
+//!
+//! SECURITY, as in the source: SHA-1 is an identifier here
+//! (OCSP issuer name/key hash), not a signature. Do NOT use
+//! this for anything security-bearing: signatures stay
+//! SHA-256+ (components/sha256).
+
+pub const DIGEST_SIZE: usize = 20;
+
+#[derive(Drop)]
+pub struct Sha1 {
+    state: [u32; 5],
+    len: u64,
+    buf: [u8; 64],
+    buf_len: usize,
+}
+
+impl Sha1 {
+    #[total]
+    pub fn new() -> Self
+        ensures { result.buf_len ≡ 0 }
+        ensures { result.len ≡ 0 }
+    {
+        Self {
+            state: [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0],
+            len: 0,
+            buf: [0u8; 64],
+            buf_len: 0,
+        }
+    }
+
+    /// Buffer invariant the source maintains: after update,
+    /// fewer than one block is buffered, and len has grown
+    /// by exactly the input length (mod 2^64, wrapping_add).
+    #[total]
+    pub fn update(&mut self, mut data: &[u8])
+        requires { self.buf_len < 64 }
+        ensures { self.new.buf_len < 64 }
+        ensures { self.new.len ≡ self.old.len + length data }
+    {
+        self.len = self.len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    #[total]
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) =
+            (self.state[0], self.state[1], self.state[2], self.state[3], self.state[4]);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let tmp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = tmp;
+        }
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+    }
+
+    /// Termination of the padding loop rests on the buffer
+    /// invariant: buf_len cycles modulo 64 through update,
+    /// so it reaches 56. That invariant is the requires
+    /// clause; a loop invariant will likely be needed to
+    /// prove totality (compile-later checklist).
+    #[total]
+    pub fn finalize(mut self) -> [u8; DIGEST_SIZE]
+        requires { self.buf_len < 64 }
+    {
+        let bit_len = self.len.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buf_len != 56 {
+            self.update(&[0]);
+        }
+        // Length appended manually (update() would count it).
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        self.compress(&block);
+        let mut out = [0u8; DIGEST_SIZE];
+        for i in 0..5 {
+            out[i * 4..i * 4 + 4].copy_from_slice(&self.state[i].to_be_bytes());
+        }
+        out
+    }
+}
+
+impl Default for Sha1 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[total]
+pub fn hash(data: &[u8]) -> [u8; DIGEST_SIZE] {
+    let mut h = Sha1::new();
+    h.update(data);
+    h.finalize()
+}

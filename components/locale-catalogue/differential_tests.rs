@@ -92,7 +92,7 @@ fn format_substitution() {
     // placeholder (checked by reading catalogue.txt), so
     // placeholder substitution cannot be exercised through
     // the public API with shipped data. The sequential-
-    // substitution quirk documented in i18n.rattle needs a
+    // substitution quirk documented in src/i18n.rt needs a
     // synthetic template to test; until then these vectors
     // pin only the no-placeholder behaviour.
     assert_eq!(format_message(Locale::EnGb, "welcome", &[]), "Welcome");

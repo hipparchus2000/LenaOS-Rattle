@@ -1,0 +1,190 @@
+//! "AES-GCM" as found in LenaOS, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are in the documented Rattle shape
+//! (`requires`/`ensures` over AnTT propositions, `result`,
+//! `self.old`/`self.new`, `ciphertext.old`/`ciphertext.new`),
+//! as in components/chacha20-poly1305 and per
+//! docs/CONTRACT-FIXES.md; exact AnTT syntax to be confirmed
+//! against the real toolchain.
+//!
+//! WARNING — THIS IS NOT AES AND NOT GCM. Inspection of the
+//! source (19 Dec 2026) found no AES block cipher at all:
+//! no S-box, no key schedule, no rounds, no GHASH, no
+//! counter mode. `encrypt_in_place` XORs the buffer with
+//! the raw key repeated (a repeating-key XOR) and derives
+//! a "tag" by XOR-folding the ciphertext into 16 bytes;
+//! nonce and AAD are ignored. The source says so itself
+//! ("placeholder", "not real AES-GCM", init prints "stub"),
+//! and LenaOS's crypto/mod.rs header says AES-GCM suites
+//! are unsupported; nothing in the kernel calls AesGcm.
+//! This translation is verbatim on purpose: converting the
+//! component must not silently invent a real AES-GCM and
+//! pass it off as LenaOS code. Writing a real AES-128/256
+//! block cipher + GCM is a separate, new component for
+//! Jeff to commission, at which point FIPS 197 / NIST GCM
+//! vectors become pass criteria instead of the
+//! non-conformance pins in tests/differential.rs.
+//! DO NOT USE THIS FOR ANYTHING. In particular do not link
+//! it into a LenaOS userspace server (LenaOS running in
+//! userspace within Unix/Linux, Hurd-style; see
+//! userspace/docs/USERSPACE.md) believing it provides
+//! authenticated encryption. It provides neither
+//! confidentiality (key repeats every 16/32 bytes, known
+//! plaintext recovers it) nor authentication (tag is an
+//! unkeyed XOR fold anyone can recompute).
+//!
+//! Source of truth translated as-is (LenaOS, 19 Dec 2026):
+//!   kernel/src/common/crypto/aes/mod.rs (99 lines)
+//!   kernel/src/common/crypto/mod.rs lines 43-54
+//!     (`constant_time_eq`, the decrypt path's only
+//!     dependency — inlined here verbatim so the component
+//!     is standalone, as in chacha20-poly1305)
+//! Converted: constants, AesGcm (new_128/new_256/
+//! encrypt_in_place/decrypt_in_place), the dead AesState
+//! struct (declared in the source, never used — kept so
+//! the translation is complete and its deadness visible).
+//! Stubbed/omitted: `init()` (kernel `println!` side
+//! effect; its "(stub)" wording is quoted above).
+//!
+//! Further quirks preserved, pinned in the tests:
+//! * Decrypt is broken even as a round-trip: it recomputes
+//!   the expected tag by running encrypt over a clone of
+//!   the ciphertext, so the tag it checks is the fold of
+//!   the *plaintext*, while encrypt returned the fold of
+//!   the *ciphertext*. Legitimate ciphertext therefore
+//!   fails verification (returns false, buffer untouched)
+//!   except when the two folds coincide — e.g. an all-zero
+//!   key, or empty input. Supplying the plaintext-fold as
+//!   the tag makes decrypt "succeed", which is the bug in
+//!   one line.
+//! * `decrypt_in_place` clones the ciphertext twice
+//!   (`ciphertext_copy`, then `.clone()` of it) and throws
+//!   both away; allocation behaviour preserved verbatim.
+//! * Key-bearing state gets derive(Drop) for Rattle
+//!   linearity (syntax UNVERIFIED), as in sha256/chacha.
+//! * Contracts below claim only what is true: key_len set
+//!   by constructors, buffer length preserved, and
+//!   decrypt-false leaves the buffer unchanged. No
+//!   round-trip, confidentiality or authenticity contract
+//!   is stated, because none holds.
+
+pub const BLOCK_SIZE: usize = 16;
+
+/// AES-128 key size
+pub const KEY_SIZE_128: usize = 16;
+
+/// AES-256 key size
+pub const AES_256_KEY_SIZE: usize = 32;
+
+/// GCM tag size
+pub const TAG_SIZE: usize = 16;
+
+/// AES-GCM instance
+#[derive(Drop)]
+pub struct AesGcm {
+    key: [u8; 32],
+    key_len: usize,
+}
+
+/// AES state (dead in the source: never constructed or read)
+struct AesState {
+    state: [[u8; 4]; 4],
+}
+
+/// Inlined from crypto/mod.rs:43-54 (verbatim).
+#[total]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { length a ≢ length b → result ≡ false }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut result = 0u8;
+    for i in 0..a.len() {
+        result |= a[i] ^ b[i];
+    }
+    result == 0
+}
+
+impl AesGcm {
+    /// Create new AES-128-GCM instance
+    #[total]
+    pub fn new_128(key: &[u8; KEY_SIZE_128]) -> AesGcm
+        ensures { result.key_len ≡ KEY_SIZE_128 }
+    {
+        let mut full_key = [0u8; 32];
+        full_key[..16].copy_from_slice(key);
+        AesGcm {
+            key: full_key,
+            key_len: KEY_SIZE_128,
+        }
+    }
+
+    /// Create new AES-256-GCM instance
+    #[total]
+    pub fn new_256(key: &[u8; AES_256_KEY_SIZE]) -> AesGcm
+        ensures { result.key_len ≡ AES_256_KEY_SIZE }
+    {
+        AesGcm {
+            key: *key,
+            key_len: AES_256_KEY_SIZE,
+        }
+    }
+
+    /// Encrypt in place and return tag
+    #[total]
+    pub fn encrypt_in_place(
+        &self,
+        _nonce: &[u8],
+        _aad: &[u8],
+        plaintext: &mut [u8],
+    ) -> [u8; TAG_SIZE]
+        ensures { length plaintext.new ≡ length plaintext.old }
+        ensures { length result ≡ TAG_SIZE }
+    {
+        // Simplified implementation - in production, use a proper AES implementation
+        // This is a placeholder that demonstrates the API
+
+        // XOR with key stream (simplified - not real AES-GCM)
+        for (i, byte) in plaintext.iter_mut().enumerate() {
+            *byte ^= self.key[i % self.key_len];
+        }
+
+        // Compute dummy tag
+        let mut tag = [0u8; TAG_SIZE];
+        for (i, &byte) in plaintext.iter().enumerate() {
+            tag[i % TAG_SIZE] ^= byte;
+        }
+
+        tag
+    }
+
+    /// Decrypt in place and verify tag
+    #[total]
+    pub fn decrypt_in_place(
+        &self,
+        nonce: &[u8],
+        aad: &[u8],
+        ciphertext: &mut [u8],
+        tag: &[u8; TAG_SIZE],
+    ) -> bool
+        ensures { result ≡ false → ciphertext.new ≡ ciphertext.old }
+        ensures { length ciphertext.new ≡ length ciphertext.old }
+    {
+        // Make a copy for tag verification
+        let ciphertext_copy: alloc::vec::Vec<u8> = ciphertext.iter().copied().collect();
+        let expected_tag = self.encrypt_in_place(nonce, aad, &mut ciphertext_copy.clone());
+
+        if !constant_time_eq(tag, &expected_tag) {
+            return false;
+        }
+
+        // Decrypt (same operation as encrypt for XOR cipher)
+        for (i, byte) in ciphertext.iter_mut().enumerate() {
+            *byte ^= self.key[i % self.key_len];
+        }
+
+        true
+    }
+}

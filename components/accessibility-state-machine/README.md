@@ -1,5 +1,9 @@
 # accessibility-state-machine
 
+> **Update 19 Dec 2026 (evening):** body compiled unproved on the
+> bootstrap VM; contract vocabulary transcribed (`types.*`,
+> `specs/Lib.antt`), still UNVERIFIED. See `../../docs/CONTRACT-FIXES.md`.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 The Rattle bootstrap needs a ≥32 GiB x86-64 Linux machine
 (`docs/PLAN.md` slice 0); until then this is a Rust-dialect

@@ -2,7 +2,7 @@
 
 **Status: UNVERIFIED.** Nothing here is compiled or proved (slice 0, the
 toolchain spike, is blocked on a ≥32 GiB machine). Contracts are written
-inline in `fat32_read.rattle` as `requires`/`ensures` clauses in the shape
+inline in `src/lib.rt` as `requires`/`ensures` clauses in the shape
 `docs/PLAN.md` describes; the exact Rattle surface syntax is unverified
 until the toolchain runs. This file is the plain-language record of what
 each contract claims, what is deliberately not claimed, and the holes.

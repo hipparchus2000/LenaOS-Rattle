@@ -1,0 +1,26 @@
+-- specs/Lib.antt — contract vocabulary for the supervisor
+-- policy (src/lib.rt).
+--
+-- UNVERIFIED, best-effort AnTT transcribed 19 Dec 2026 with
+-- the four components' contract fixes; the supervisor has
+-- never been compiled or proved. See docs/CONTRACT-FIXES.md
+-- for what to confirm first (Result/Option import module,
+-- recursive `abbrev` definitions, list patterns).
+--
+-- Models: arrays are List of the element model, so indexing
+-- `grants[i]` in a clause becomes the Nth relation below.
+
+from Prim.Native.Nat use ℕ, suc, zero
+from std.Path use ◌≡◌
+from std.Logic use ⊥
+from native.List use List
+from RattleGenerated.Prelude use Option, Some
+
+abbrev pub is_some {A : Type 0} : Option A → Type 0
+is_some r = (v : A) × r ≡ Some v
+
+-- Nth xs i x: x is the i-th element of xs (0-based).
+abbrev pub Nth {A : Type 0} : List A → ℕ → A → Type 0
+Nth [] i x = ⊥
+Nth (y ∷ ys) zero x = x ≡ y
+Nth (y ∷ ys) (suc i) x = Nth ys i x

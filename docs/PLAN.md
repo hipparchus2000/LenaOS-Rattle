@@ -1,8 +1,44 @@
 # LenaOS/Rattle — feasibility and starting plan
 
+> **Amendment (Jeff, 19 Dec 2026):** LenaOS/Rattle is specified as
+> **userspace within Unix/Linux** — Hurd-style LenaOS servers on a
+> Unix/Linux substrate, not a bootable kernel. Conversion continues
+> on that basis; a bootable kernel would be a separate later
+> decision needing a Rattle compiler fork.
+
 Prepared 19 December 2026, after Jeff said: when locales/accessibility is
 complete, start a new parallel project translating LenaOS into Anthropic
 Rattle, called LenaOS/Rattle, not otherwise impacting LenaOS.
+
+## Why userspace at all — proofs, portability, testbed
+
+Jeff, 19 Dec 2026, put the obvious question: there does not seem to
+be much point running LenaOS on Linux, since Linux already works.
+The answer, agreed the same evening, is that the userspace system is
+not the destination — it is how the verified core gets built:
+
+1. **Proofs.** The policy-bearing components (allocator, FAT parser,
+   accessibility gate, supervisor grants, locale, crypto) get Rattle
+   contracts stating properties for every input — non-overlapping
+   allocations, malformed images rejected, microphone capture only
+   in user-enabled states, no grant of another app's folder.
+   Differential tests against the Rust originals run alongside, and
+   findings feed back into LenaOS (first example: the FAT
+   long-filename ordering issue found in translation).
+2. **Portability.** The conversion inventory separates 179,670
+   convertible core lines from kernel-only arch/driver/boot code.
+   Narrow capability-checked IPC keeps the host shim thin, so the
+   same core runs under WSL2, on a Pi, in a VM or as a kiosk
+   session today, and carries to bare metal unchanged if/when a
+   freestanding Rattle target (upstream or fork) arrives. HTML apps
+   are untouched throughout.
+3. **Testbed.** Linux userspace is the lab bench: differential
+   testing, fuzzing, crash/restart drills and soak runs without
+   rebooting hardware or waiting on QEMU, plus measured evidence on
+   proof cost before committing to a compiler fork.
+
+Bootable LenaOS remains the appliance; LenaOS/Rattle is the verified
+core and the evidence-gathering stream beside it.
 
 ## Verdict in one paragraph
 

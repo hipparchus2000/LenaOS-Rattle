@@ -1,0 +1,314 @@
+path	lines	class	rationale
+bootloader/Cargo.toml	25	KERNEL-ONLY	UEFI bootloader/boot paging/memory setup; stays in bootable LenaOS, no Linux-userspace role
+bootloader/src/main.rs	1035	KERNEL-ONLY	LenaOS UEFI Bootloader — UEFI bootloader/boot paging/memory setup; stays in bootable LenaOS, no Linux-userspace role
+bootloader/src/memory.rs	32	KERNEL-ONLY	Memory management for bootloader — UEFI bootloader/boot paging/memory setup; stays in bootable LenaOS, no Linux-userspace role
+bootloader/src/paging.rs	392	KERNEL-ONLY	Paging setup for x86_64 — UEFI bootloader/boot paging/memory setup; stays in bootable LenaOS, no Linux-userspace role
+kernel/.cargo/config.toml	31	KERNEL-ONLY	kernel build/target/linker configuration; no userspace logic
+kernel/Cargo.toml	58	KERNEL-ONLY	kernel build/target/linker configuration; no userspace logic
+kernel/build.rs	15	KERNEL-ONLY	Build-profile cfg for security gating — kernel build-profile cfg gating; build plumbing only
+kernel/src/arch/aarch64/gdt.rs	23	KERNEL-ONLY	GDT shim for aarch64 — architecture entry/context/GDT shim code; kernel-only
+kernel/src/arch/aarch64/linker.ld	111	KERNEL-ONLY	architecture entry/context/GDT shim code; kernel-only
+kernel/src/arch/aarch64/mod.rs	54	KERNEL-ONLY	aarch64 architecture code for the full kernel crate — architecture entry/context/GDT shim code; kernel-only
+kernel/src/arch/f64.rs	238	KERNEL-ONLY	f64 architecture code (19 Dec 2026, LenaOS compiling slice) — architecture entry/context/GDT shim code; kernel-only
+kernel/src/arch/mod.rs	32	KERNEL-ONLY	Architecture-specific code, selected by target — architecture entry/context/GDT shim code; kernel-only
+kernel/src/common/ai/ask.rs	1056	HOST-SHIM	`ai ask` — the LLM tool loop end-to-end (Stage 72), plus the — AI orchestration/tool/eval/knowledge logic converts; host supplies files, tools, clock and model/audio I/O
+kernel/src/common/ai/cmd.rs	761	HOST-SHIM	Serial commands for the LenaOS inference slice (M3) — AI orchestration/tool/eval/knowledge logic converts; host supplies files, tools, clock and model/audio I/O
+kernel/src/common/ai/dequant.rs	747	CONVERT	GGML block dequantisation to f32 (LenaOS M3) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/ai/eval.rs	295	HOST-SHIM	AI evaluation framework (`ai eval`) — in-tree, no external libs — AI orchestration/tool/eval/knowledge logic converts; host supplies files, tools, clock and model/audio I/O
+kernel/src/common/ai/gguf.rs	699	CONVERT	GGUF v3 model-file reader (header + metadata + tensor table) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/ai/knowledge.rs	762	HOST-SHIM	Entropy-triggered local knowledge lookup — AI orchestration/tool/eval/knowledge logic converts; host supplies files, tools, clock and model/audio I/O
+kernel/src/common/ai/math.rs	145	CONVERT	Small float helpers for the no-std inference engine (LenaOS M3) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/ai/matmul.rs	530	CONVERT	Streaming matrix-vector products over GGUF tensors (LenaOS M3) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/ai/mod.rs	50	CONVERT	Local AI (LenaOS stage) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/ai/piper.rs	1427	CONVERT	Piper speech-out (Stage 74 slice A, VOICE_TOOLS_DESIGN §4b) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/ai/stream.rs	317	HOST-SHIM	Streaming/paged GGUF weight access (LenaOS M2) — AI orchestration/tool/eval/knowledge logic converts; host supplies files, tools, clock and model/audio I/O
+kernel/src/common/ai/tokenizer.rs	210	CONVERT	BPE tokenizer over a precomputed token table (LenaOS M4, partial) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/ai/tools.rs	351	HOST-SHIM	Tools layer for the LenaOS LLM loop (Stage 68) — AI orchestration/tool/eval/knowledge logic converts; host supplies files, tools, clock and model/audio I/O
+kernel/src/common/ai/transformer.rs	759	CONVERT	Qwen2 transformer forward pass, scalar f32 (LenaOS M3/M4) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/ai/whisper.rs	1397	CONVERT	Whisper speech-in (Stage 73 slice 1, VOICE_TOOLS_DESIGN §5a) — inference math/model-format/tokeniser logic over in-memory weights and PCM/token buffers; host loads models and captures/plays audio
+kernel/src/common/browser/css.rs	4347	CONVERT	CSS Parser and Engine — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/html.rs	2378	CONVERT	HTML Parser — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/image.rs	3592	CONVERT	Image decoding (Stage 72, browser leftovers): DEFLATE inflate, — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/imdct_fft.rs	253	CONVERT	Hand-rolled FFT core for the CELT and Vorbis — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/js.rs	29545	CONVERT	JavaScript Engine — tree-walking interpreter (TK-22, full JS) — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/layout.rs	35048	CONVERT	Layout Engine — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/mod.rs	5401	HOST-SHIM	WebbOS Browser Engine — browser session/navigation/fetch glue; engines convert, host supplies network, files, display, input
+kernel/src/common/browser/opus.rs	513	CONVERT	Opus packet layer (RFC 6716 §3, RFC 7845 §5.1), in-tree, — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_celt_alloc.rs	320	CONVERT	CELT time-frequency resolution, spreading, dynamic — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_celt_energy.rs	933	CONVERT	CELT frame header + coarse-energy decoding — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_celt_pvq.rs	1453	CONVERT	CELT PVQ band-shape decoding (RFC 6716 §4.3.4), — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_celt_rate.rs	619	CONVERT	CELT bit-allocation computation and fine-energy — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_celt_synth.rs	924	CONVERT	CELT synthesis to PCM (RFC 6716 §4.3.2.3, §4.3.5, — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_hybrid.rs	1174	CONVERT	Unified Opus PCM decoder (RFC 6716 §4.5 mode — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_range.rs	389	CONVERT	Opus range (entropy) decoder, RFC 6716 §4.1, in-tree, — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_silk.rs	1524	CONVERT	SILK layer decoding (RFC 6716 §4.2), in-tree, no — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/opus_silk_synth.rs	1377	CONVERT	SILK reconstruction to PCM (RFC 6716 §4.2.7.5.2- — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/prelude.js	3232	HTML-UNCHANGED	LenaOS browser prelude: the "don't-care list" APIs, — JavaScript prelude asset injected into pages; carries unchanged into the JS engine
+kernel/src/common/browser/regex.rs	954	CONVERT	Stage 61 (V8 compatability): a small backtracking regular — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/render.rs	4895	HOST-SHIM	Rendering Engine — paint/raster logic converts; needs canvas/framebuffer, font and input host shim
+kernel/src/common/browser/video.rs	1417	CONVERT	<video> playback: WebM/VP8 player state machine — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/vorbis.rs	1763	CONVERT	Vorbis audio decoder (Vorbis I spec), in-tree, no — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/vp8.rs	2348	CONVERT	VP8 decoding (RFC 6386), in-tree, no external crates: — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/wasm.rs	2942	CONVERT	WebAssembly engine: binary parser + interpreter for the — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/browser/webm.rs	751	CONVERT	WebM (EBML/Matroska subset) demuxer, in-tree, no crates — browser engine/parser/codec logic over buffers (HTML/CSS/JS/WASM/media); host I/O lives in browser/mod.rs and render.rs
+kernel/src/common/bundle2/drive.rs	1430	HOST-SHIM	Google Drive encrypted mirror — OFF by default — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/facepin.rs	430	HOST-SHIM	Face + PIN unlock — BOTH required, with a liveness challenge — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/mod.rs	299	HOST-SHIM	Bundle 2 (15 Dec 2026, Jeff's go-ahead): phone-companion — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/music.rs	665	HOST-SHIM	Voice music: play by artist / album / song / playlist — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/notify.rs	608	HOST-SHIM	Phone-companion notifications — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/podcast.rs	492	HOST-SHIM	Podcast player: RSS/Atom subscriptions, episode download, — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/selftest.rs	689	HOST-SHIM	`bundle2test`: in-guest verification for bundle 2 — in-guest bundle tests become host-harness differential tests
+kernel/src/common/bundle2/smb.rs	1455	HOST-SHIM	SMB2/3 file share (server), off by default — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/touch.rs	698	HOST-SHIM	Touchscreen + on-screen keyboard — touch/OSK policy and HID digitiser parsing convert; host supplies input events and display
+kernel/src/common/bundle2/vnc.rs	1835	HOST-SHIM	VNC (RFB) remote-desktop server, encrypted only, off by default — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/wallpaper.rs	454	HOST-SHIM	Wallpaper + dock icon theme: procedural presets + custom image — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/bundle2/wireguard.rs	749	HOST-SHIM	WireGuard inbound VPN (responder), off by default — service/feature logic converts; host supplies network, files, display/input or device access
+kernel/src/common/console/mod.rs	142	KERNEL-ONLY	Console output — serial/VGA console hardware access (ports/framebuffer); host stdio replaces it
+kernel/src/common/console/serial.rs	284	KERNEL-ONLY	Serial port driver — serial/VGA console hardware access (ports/framebuffer); host stdio replaces it
+kernel/src/common/console/vga.rs	182	KERNEL-ONLY	VGA text mode driver — serial/VGA console hardware access (ports/framebuffer); host stdio replaces it
+kernel/src/common/crypto/aes/mod.rs	99	CONVERT	AES-GCM AEAD — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/bignum.rs	255	CONVERT	Minimal big unsigned integers for RSA verification — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/blake2s.rs	135	CONVERT	BLAKE2s-256 (RFC 7693), in-tree, no external crates — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/chacha20/mod.rs	437	CONVERT	ChaCha20-Poly1305 AEAD — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/ecdsa.rs	363	CONVERT	ECDSA verification for NIST P-256 / P-384 / P-521 (Stage 69) — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/hkdf/mod.rs	122	CONVERT	HKDF (HMAC-based Extract-and-Expand Key Derivation Function) — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/mod.rs	71	CONVERT	Cryptographic primitives — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/rng.rs	239	HOST-SHIM	Random number generation for TLS and key exchange — RNG logic converts; entropy source is a Linux getrandom host shim
+kernel/src/common/crypto/rsa.rs	212	CONVERT	RSA signature verification (PKCS#1 v1.5 and RSASSA-PSS) — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/sha1.rs	143	CONVERT	SHA-1 (FIPS 180-1), added Stage 76 for OCSP CertID issuer — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/sha256/mod.rs	240	CONVERT	SHA-256 Hash Function — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/sha384/mod.rs	223	CONVERT	SHA-384 and SHA-512 hash functions (FIPS 180-4) — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/crypto/x25519/mod.rs	379	CONVERT	X25519 Elliptic Curve Diffie-Hellman (RFC 7748) — cryptographic primitive/protocol logic over buffers; pure, contract-friendly
+kernel/src/common/desktop/apps.rs	1194	HOST-SHIM	Native app windows for the graphical desktop — desktop/window/app policy and drawing logic converts; host supplies window/canvas, input, files and app launching
+kernel/src/common/desktop/embedded_icons.rs	4664	GENERATED-DATA	Embedded icon data — generated icon pixel data; regenerate/copy as asset, no logic to translate
+kernel/src/common/desktop/mod.rs	1529	HOST-SHIM	WebbOS Desktop Environment — desktop/window/app policy and drawing logic converts; host supplies window/canvas, input, files and app launching
+kernel/src/common/desktop/ui.rs	4114	HOST-SHIM	Graphical Desktop UI (macOS-style) — desktop/window/app policy and drawing logic converts; host supplies window/canvas, input, files and app launching
+kernel/src/common/drivers/audio/ac97.rs	451	KERNEL-ONLY	Intel AC97 audio driver — LenaOS M5 fallback backend (issue #88) — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/audio/hda.rs	1075	KERNEL-ONLY	Intel HD Audio (HDA) controller driver — LenaOS M5 (issue #88) — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/audio/mod.rs	1077	KERNEL-ONLY	Real audio I/O — LenaOS M5 (issue #88) — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/audio/mp3.rs	1705	CONVERT	MPEG Layer III (MP3) decoder — in-tree, no external crates — MP3 decoder over byte/PCM buffers; pure codec
+kernel/src/common/drivers/audio/pcm.rs	520	CONVERT	PCM plumbing for voice (Stage 72, VOICE_TOOLS_DESIGN §2) — PCM resample/VAD/WAV logic over slices (self-described pure); host captures/plays
+kernel/src/common/drivers/audio/tts.rs	844	CONVERT	Formant speech synthesis (Stage 72, VOICE_TOOLS_DESIGN §4a) — phonemiser + formant synthesis text-to-PCM; host plays samples
+kernel/src/common/drivers/input/mod.rs	1073	KERNEL-ONLY	Input Subsystem — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/mod.rs	46	KERNEL-ONLY	Device drivers — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/pci.rs	378	KERNEL-ONLY	PCI/PCIe bus driver — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/storage/ahci.rs	187	KERNEL-ONLY	AHCI (Advanced Host Controller Interface) driver — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/storage/mod.rs	94	KERNEL-ONLY	Storage drivers — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/timer.rs	383	KERNEL-ONLY	Programmable Interval Timer (PIT) and APIC Timer — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/usb/hid_report.rs	585	CONVERT	USB HID boot-protocol report parsing — shared (Stage 75) — HID report/descriptor parsing over byte buffers; host supplies reports
+kernel/src/common/drivers/usb/mod.rs	19	KERNEL-ONLY	USB host support (Stage 75 HID/hub; Stage 76 bulk/isoch) — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/usb/xhci.rs	4118	KERNEL-ONLY	xHCI USB host controller driver — polling, HID + hub (Stage 75), — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/vesa/arabic_forms.rs	41	GENERATED-DATA	GENERATED by scripts/gen_arabic_forms.py from Unicode — generated Unicode Arabic presentation-form table; data asset
+kernel/src/common/drivers/vesa/bidi.rs	647	CONVERT	Bidirectional text + Arabic shaping basics (15 Dec 2026, — bidirectional text algorithm; pure text logic
+kernel/src/common/drivers/vesa/font_aa.rs	2463	GENERATED-DATA	Anti-aliased proportional font atlas — GENERATED by — generated anti-aliased glyph atlas (scripts/gen_font_aa.py); data asset, not hand logic
+kernel/src/common/drivers/vesa/font_data.rs	2361	GENERATED-DATA	GENERATED by scripts/gen_vector_font.py — subsets of — generated compressed font subsets (scripts/gen_vector_font.py); data asset
+kernel/src/common/drivers/vesa/mod.rs	1525	KERNEL-ONLY	VESA/VBE Framebuffer Driver — hardware driver (PCI/timer/USB host controller/audio/input/framebuffer mode-setting); Linux drivers replace it
+kernel/src/common/drivers/vesa/ttf.rs	1277	CONVERT	TrueType/OpenType rasteriser, in-tree, no external — TrueType parsing/rasterisation over font bytes; pure engine
+kernel/src/common/fs/boot_disk.rs	1107	HOST-SHIM	Boot-disk file access (FAT32 or exFAT, Stage 64) — boot-disk mount/file-access logic converts over host file/block-image shim
+kernel/src/common/fs/exfat/mod.rs	1900	CONVERT	exFAT filesystem (Stage 64) — filesystem format parser/writer over block/image abstraction; pure format logic, host supplies image/file
+kernel/src/common/fs/ext2/mod.rs	575	CONVERT	EXT2 Filesystem — filesystem format parser/writer over block/image abstraction; pure format logic, host supplies image/file
+kernel/src/common/fs/ext4/mod.rs	2862	CONVERT	ext4 filesystem — second-drive support (15 Dec 2026) — filesystem format parser/writer over block/image abstraction; pure format logic, host supplies image/file
+kernel/src/common/fs/fat32/mod.rs	1947	CONVERT	FAT32 Filesystem — filesystem format parser/writer over block/image abstraction; pure format logic, host supplies image/file; read path ALREADY CONVERTED as components/fat-read-path (write path remains)
+kernel/src/common/fs/initrd.rs	351	CONVERT	Initial RAM Disk (initrd) — filesystem format parser/writer over block/image abstraction; pure format logic, host supplies image/file
+kernel/src/common/fs/mod.rs	443	HOST-SHIM	Virtual File System (VFS) — VFS dispatch/policy converts; host supplies Linux files/block images
+kernel/src/common/graphics/mod.rs	430	HOST-SHIM	Graphics Subsystem — drawing primitives convert over a pixel buffer; host owns window/canvas presentation
+kernel/src/common/install/mod.rs	745	HOST-SHIM	Installer (Stage 75 slice B): install LenaOS from the boot media — setup/install/update/user logic converts; host supplies disk/file, network, display/input and persistence
+kernel/src/common/login_screen.rs	523	HOST-SHIM	Pixel-Based Login Screen for WebbOS — login UI/auth policy converts; host supplies display, input and credential store
+kernel/src/common/mm/allocator.rs	149	KERNEL-ONLY	Kernel heap allocator — `GlobalAlloc` wrapper over the TLSF — GlobalAlloc/static heap/page-mapping wrapper; kernel plumbing excluded from TLSF conversion
+kernel/src/common/mm/bump.rs	111	KERNEL-ONLY	early-boot bump allocator; boot-only, TLSF/userspace allocation replaces it
+kernel/src/common/mm/heap.rs	508	CONVERT	Kernel heap core — two-level segregated fit (TLSF) with — TLSF heap core over a caller-supplied window; ALREADY CONVERTED as components/tlsf-allocator
+kernel/src/common/mm/mod.rs	519	KERNEL-ONLY	Memory management subsystem — physical/virtual memory management and page mapping; kernel-only
+kernel/src/common/net/arp.rs	330	CONVERT	ARP (Address Resolution Protocol) — network protocol state machine/parser over packet buffers; portable verified-library logic (Linux stack normally replaces it in userspace)
+kernel/src/common/net/dhcp.rs	628	CONVERT	DHCP (Dynamic Host Configuration Protocol) — network protocol state machine/parser over packet buffers; portable verified-library logic (Linux stack normally replaces it in userspace)
+kernel/src/common/net/dns.rs	253	CONVERT	DNS client (Stage 71 hardening) — network protocol state machine/parser over packet buffers; portable verified-library logic (Linux stack normally replaces it in userspace)
+kernel/src/common/net/drivers/cdc_ecm.rs	326	KERNEL-ONLY	CDC-ECM USB-Ethernet driver (Stage 75, Pi 3) — NIC driver/MMIO-DMA; Linux network drivers replace it
+kernel/src/common/net/drivers/mod.rs	25	KERNEL-ONLY	NIC driver/MMIO-DMA; Linux network drivers replace it
+kernel/src/common/net/drivers/smsc95xx.rs	344	KERNEL-ONLY	SMSC LAN9512/9514 USB-Ethernet driver (Stage 75, Pi 3) — NIC driver/MMIO-DMA; Linux network drivers replace it
+kernel/src/common/net/drivers/virtio_net.rs	712	KERNEL-ONLY	VirtIO Network Driver — NIC driver/MMIO-DMA; Linux network drivers replace it
+kernel/src/common/net/http/brotli.rs	825	CONVERT	Brotli decompression (RFC 7932), Stage 74 — Brotli decoder over byte buffers; pure codec (dictionary is GENERATED-DATA)
+kernel/src/common/net/http/brotli_dict.rs	2164	GENERATED-DATA	Brotli static dictionary and transforms (RFC 7932 — generated RFC 7932 Brotli static dictionary/transforms; data asset
+kernel/src/common/net/http/cookies.rs	853	CONVERT	Cookie jar (Stage 72, browser leftovers) — cookie parsing/policy logic; pure protocol logic
+kernel/src/common/net/http/mod.rs	1024	HOST-SHIM	HTTP/HTTPS Client — HTTP client logic converts; host supplies socket/TLS transport
+kernel/src/common/net/http/websocket.rs	558	CONVERT	WebSocket client transport (RFC 6455) over the existing TCP — WebSocket framing/protocol logic; host owns transport
+kernel/src/common/net/ip.rs	443	CONVERT	IP (Internet Protocol) layer — network protocol state machine/parser over packet buffers; portable verified-library logic (Linux stack normally replaces it in userspace)
+kernel/src/common/net/mod.rs	551	HOST-SHIM	network stack glue/polling converts only behind host packet/socket shim; Linux stack normally replaces it
+kernel/src/common/net/ntp.rs	66	CONVERT	SNTP client (Stage 71): UDP/123, originate-timestamp echo, — network protocol state machine/parser over packet buffers; portable verified-library logic (Linux stack normally replaces it in userspace)
+kernel/src/common/net/socket.rs	565	HOST-SHIM	BSD-style socket API surface maps to Linux sockets via host shim
+kernel/src/common/net/tcp.rs	656	CONVERT	TCP (Transmission Control Protocol) — network protocol state machine/parser over packet buffers; portable verified-library logic (Linux stack normally replaces it in userspace)
+kernel/src/common/net/udp.rs	220	CONVERT	UDP (User Datagram Protocol) — network protocol state machine/parser over packet buffers; portable verified-library logic (Linux stack normally replaces it in userspace)
+kernel/src/common/ota/mod.rs	627	HOST-SHIM	Signed OTA updates (Stage 75 slice B) — setup/install/update/user logic converts; host supplies disk/file, network, display/input and persistence
+kernel/src/common/panic.rs	213	KERNEL-ONLY	Panic handler for kernel, with panic-log persistence — kernel panic handler/halt + persistence; Linux process failure handling replaces it
+kernel/src/common/platform/appstore.rs	421	HOST-SHIM	App store (Jeff, 15 Dec 2026): the store URL lives in — platform feature/policy logic converts; host supplies files, network, settings persistence or device access
+kernel/src/common/platform/backup.rs	722	HOST-SHIM	OS backup/restore (Jeff, 16 Dec 2026, queued after app — platform feature/policy logic converts; host supplies files, network, settings persistence or device access
+kernel/src/common/platform/bluetooth.rs	2472	HOST-SHIM	Bluetooth Classic A2DP stack: HCI pairing/inquiry, — HCI/L2CAP/SDP/AVDTP packet logic converts; host supplies Bluetooth transport (Linux/BlueZ normally replaces it)
+kernel/src/common/platform/bundle1.rs	2245	HOST-SHIM	Bundle 1 (15 Dec 2026, Jeff's go-ahead; Welsh excluded): — platform feature/policy logic converts; host supplies files, network, settings persistence or device access
+kernel/src/common/platform/fixtures.rs	140	GENERATED-DATA	Revocation test fixtures (Stage 75): generated 12 Dec 2026 with — generated revocation test fixtures (hex DER); test data
+kernel/src/common/platform/fixtures76.rs	199	GENERATED-DATA	Revocation fixtures, Stage 76: generated 12 Dec 2026 with — generated Stage 76 revocation test fixtures (hex DER); test data
+kernel/src/common/platform/i18n.rs	279	CONVERT	Language support (15 Dec 2026, Jeff: major languages first, — locale lookup/fallback/formatting logic; ALREADY CONVERTED as components/locale-catalogue
+kernel/src/common/platform/i18n_table.rs	89	GENERATED-DATA	GENERATED by scripts/gen_i18n.py from system/i18n/catalogue.txt — generated locale catalogue table from system/i18n/catalogue.txt; already copied in locale component
+kernel/src/common/platform/mod.rs	1761	HOST-SHIM	Stage 75 slice C: later-list platform features completable in — platform feature/policy logic converts; host supplies files, network, settings persistence or device access
+kernel/src/common/platform/pdf.rs	2348	CONVERT	PDF viewer core (Stage 75 text, Stage 76 vector rendering): — PDF parser/rasteriser over a byte buffer; pure document engine
+kernel/src/common/platform/permissions.rs	2321	HOST-SHIM	HTML app permissions and sandbox (Jeff, 16 Dec 2026) — capability/sandbox policy core converts; persistence, prompts and enforcement points need host shim (supervisor-adjacent)
+kernel/src/common/platform/revocation.rs	850	HOST-SHIM	TLS revocation checking (Stage 75, fetching/EKU/PSS Stage 76): — CRL/OCSP verification converts; fetching needs host HTTP transport
+kernel/src/common/platform/sbc.rs	464	CONVERT	In-tree SBC encoder for A2DP (no crates) — SBC audio encoder over PCM buffers; pure codec
+kernel/src/common/platform/vault.rs	579	HOST-SHIM	Encrypted volume layer (Stage 75, format v2 Stage 76): — encrypted-volume logic converts; host supplies file/sector storage and passphrase entry
+kernel/src/common/process/context.rs	198	KERNEL-ONLY	CPU context management — task/context-switch/preemptive scheduling; Linux processes/threads replace it
+kernel/src/common/process/mod.rs	401	KERNEL-ONLY	Process and thread management — task/context-switch/preemptive scheduling; Linux processes/threads replace it
+kernel/src/common/process/scheduler.rs	289	KERNEL-ONLY	Round-robin task scheduler — task/context-switch/preemptive scheduling; Linux processes/threads replace it
+kernel/src/common/scheduler.rs	881	HOST-SHIM	Scheduled inference jobs (Settings pane backend) — scheduled-inference job policy/parsing converts; host supplies clock, timer and job execution
+kernel/src/common/setup/mod.rs	601	HOST-SHIM	First-boot setup (Stage 75 slice B) — setup/install/update/user logic converts; host supplies disk/file, network, display/input and persistence
+kernel/src/common/storage/ahci.rs	648	KERNEL-ONLY	AHCI (Advanced Host Controller Interface) Driver — block-device driver (ATA/AHCI/NVMe/SD) and registry; Linux storage replaces it
+kernel/src/common/storage/ata.rs	741	KERNEL-ONLY	ATA/IDE Driver — block-device driver (ATA/AHCI/NVMe/SD) and registry; Linux storage replaces it
+kernel/src/common/storage/boot_disk.rs	117	KERNEL-ONLY	Boot Disk Block Device — block-device driver (ATA/AHCI/NVMe/SD) and registry; Linux storage replaces it
+kernel/src/common/storage/mod.rs	212	KERNEL-ONLY	Storage subsystem — block-device driver (ATA/AHCI/NVMe/SD) and registry; Linux storage replaces it
+kernel/src/common/storage/nvme.rs	725	KERNEL-ONLY	NVMe (Non-Volatile Memory Express) Driver — block-device driver (ATA/AHCI/NVMe/SD) and registry; Linux storage replaces it
+kernel/src/common/storage/sd_pi.rs	102	KERNEL-ONLY	Pi SD card as a full-kernel block device (Stage 66, slice B) — block-device driver (ATA/AHCI/NVMe/SD) and registry; Linux storage replaces it
+kernel/src/common/storage/simple_disk.rs	54	KERNEL-ONLY	Simple Disk Block Device — block-device driver (ATA/AHCI/NVMe/SD) and registry; Linux storage replaces it
+kernel/src/common/syscall/mod.rs	399	HOST-SHIM	System call interface — syscall dispatch surface becomes capability-checked IPC dispatch; host owns IPC transport
+kernel/src/common/testing/mod.rs	535	HOST-SHIM	Testing Framework — test framework/assertions convert; host harness runs and reports
+kernel/src/common/tls/mod.rs	1373	HOST-SHIM	TLS 1.3 client (RFC 8446) for WebbOS — TLS 1.3 client logic converts; owns socket and RTC/timer today, so host transport/clock shim
+kernel/src/common/tls/roots.rs	2524	GENERATED-DATA	Full Mozilla root store, compact LRS1 form (Stage 69) — generated Mozilla root store (scripts/gen_root_store.py); refresh from upstream, do not hand-translate
+kernel/src/common/tls/server.rs	966	CONVERT	TLS 1.3 server (RFC 8446), the mirror of the client in — poll-driven TLS 1.3 server state machine fed raw bytes; host owns socket
+kernel/src/common/tls/test_ca.rs	73	GENERATED-DATA	TEST-ONLY trust anchor: the self-signed CA for the local TLS test — generated test-only CA trust anchor; test data, never a release trust root
+kernel/src/common/tls/x509.rs	1030	CONVERT	Minimal X.509 certificate parsing and chain verification — X.509 DER parsing and chain verification over buffers; pure parser/verifier
+kernel/src/common/users/mod.rs	657	HOST-SHIM	User Management System — setup/install/update/user logic converts; host supplies disk/file, network, display/input and persistence
+kernel/src/main.rs	3324	KERNEL-ONLY	WebbOS Kernel — kernel entry, hardware init and main loop; userspace role replaced by supervisor/host, not translated as-is
+kernel/vendor/f64-bsp/Cargo.toml	8	KERNEL-ONLY	f64 BSP/MMIO board support; arch/hardware only
+kernel/vendor/f64-bsp/boot.s	210	KERNEL-ONLY	f64 BSP/MMIO board support; arch/hardware only
+kernel/vendor/f64-bsp/src/lib.rs	1237	KERNEL-ONLY	f64 board support package — simulation SoC (19 Dec 2026) — f64 BSP/MMIO board support; arch/hardware only
+shared/Cargo.toml	15	CONVERT	shared-library crate manifest; becomes the converted userspace library manifest
+shared/src/bootinfo.rs	240	KERNEL-ONLY	Boot Information Structure — bootloader-to-kernel boot-information handoff at a known address; no userspace equivalent
+shared/src/lib.rs	11	CONVERT	WebbOS Shared Library — shared type crate root; userspace library surface
+shared/src/types.rs	247	CONVERT	Common type definitions for WebbOS — plain shared type definitions; drop physical-address/boot-only types at the boundary
+system/apps.html	281	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/OFFICE-CLOSE.md	131	HTML-UNCHANGED	Office-close features (branch `office-close`) — shipped documentation/test notes alongside the HTML apps; runs/carries unchanged
+system/apps/SHEET.TEST_RESULTS.md	123	HTML-UNCHANGED	Sheet.html Test Results — shipped documentation/test notes alongside the HTML apps; runs/carries unchanged
+system/apps/base-sw.js	67	HTML-UNCHANGED	Database service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/base.html	1995	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/base.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/calc-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'calculator-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/calc.html	1139	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/calc.manifest.json	33	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/calendar-sw.js	67	HTML-UNCHANGED	Calendar service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/calendar.html	329	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/calendar.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/clock-sw.js	67	HTML-UNCHANGED	Clock service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/clock.html	498	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/clock.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/companion.html	157	HTML-UNCHANGED	<!doctype html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/draw-sw.js	67	HTML-UNCHANGED	Draw service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/draw.html	2974	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/draw.manifest.json	0	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/email-sw.js	67	HTML-UNCHANGED	Email service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/email.html	159	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/email.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/math-sw.js	67	HTML-UNCHANGED	Math formula editor service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/math.html	2414	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/math.manifest.json	0	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/music-sw.js	67	HTML-UNCHANGED	Music service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/music.html	1325	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/music.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/notes-sw.js	67	HTML-UNCHANGED	Notes service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/notes.html	288	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/notes.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/photos-sw.js	67	HTML-UNCHANGED	Photos service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/photos.html	137	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/photos.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/richtext-editor-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'richtext-editor-v5'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/richtext-editor.html	6977	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/richtext-editor.manifest.json	33	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/sheet-sw.js	67	HTML-UNCHANGED	Spreadsheet service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/sheet.html	6145	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/sheet.manifest.json	33	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/sheet.test.html	336	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/sheet.tests.md	195	HTML-UNCHANGED	Sheet.html Test Suite — shipped documentation/test notes alongside the HTML apps; runs/carries unchanged
+system/apps/sheettest.md	195	HTML-UNCHANGED	Sheet.html Test Suite — shipped documentation/test notes alongside the HTML apps; runs/carries unchanged
+system/apps/slides-sw.js	67	HTML-UNCHANGED	Slides service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/slides.html	2795	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/slides.manifest.json	0	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/tests/office-close.test.js	629	HTML-UNCHANGED	/* Node tests for the office-close features across the single-file — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/weather-sw.js	67	HTML-UNCHANGED	Weather service worker — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/weather.html	413	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/apps/weather.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/backgammon-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'backgammon-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/backgammon.html	1047	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/backgammon.manifest.json	33	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/blocks-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'blocks-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/blocks.html	337	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/blocks.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/capy-kart-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'capy-kart-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/capy-kart.html	920	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/capy-kart.manifest.json	28	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/capybara-castle-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'capybara-castle-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/capybara-castle.html	397	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/capybara-castle.manifest.json	35	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/chess-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'chess-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/chess.html	503	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/chess.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/chicken-darts-sw.js	64	HTML-UNCHANGED	const CACHE_NAME = 'chicken-darts-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/chicken-darts.html	645	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/chicken-darts.manifest.json	19	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/decision-sw.js	86	HTML-UNCHANGED	const CACHE_NAME = 'decision-fatigue-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/decision.html	499	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/decision.manifest.json	33	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/game2048-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'game2048-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/game2048.html	273	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/game2048.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/invaders-sw.js	33	HTML-UNCHANGED	const CACHE_NAME = 'space-invaders-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/invaders.html	765	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/invaders.manifest.json	18	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/mahjong-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'mahjong-v2'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/mahjong-tasks.md	125	HTML-UNCHANGED	UX Tasks: Mahjong.html → xmahjongg.png Appearance Matching — shipped documentation/test notes alongside the HTML apps; runs/carries unchanged
+system/games/mahjong.html	1131	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/mahjong.manifest.json	33	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/minesweeper-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'minesweeper-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/minesweeper.html	272	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/minesweeper.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/platform-sw.js	65	HTML-UNCHANGED	const CACHE_NAME = 'platform-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/platform.html	507	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/platform.manifest.json	20	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/snake-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'snake-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/snake.html	266	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/snake.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/solitaire-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'solitaire-v2'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/solitaire.html	1406	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/solitaire.manifest.json	33	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/sudoku-sw.js	71	HTML-UNCHANGED	const CACHE_NAME = 'sudoku-v1'; — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/sudoku.html	354	HTML-UNCHANGED	<!DOCTYPE html> — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/sudoku.manifest.json	36	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/games/xmahjongg.png	437	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/i18n/catalogue.txt	90	GENERATED-DATA	locale catalogue source data feeding i18n_table.rs and HTML apps; carry as data
+system/i18n/lang-snippet.html	39	HTML-UNCHANGED	<!-- LenaOS language support: generated by scripts/gen_i18n.py from — single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/icons/file_icon_32.png	6	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/icons/file_icon_64.png	2	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/icons/filemanager_icon_32.png	7	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/icons/filemanager_icon_64.png	4	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/icons/folder_icon_32.png	4	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/icons/folder_icon_64.png	2	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/icons/globe_icon_32.png	13	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/icons/globe_icon_64.png	19	GENERATED-DATA	binary image asset; carry as data (wc -l is newline count in binary, not source lines)
+system/knowledge/eval/README.md	76	HTML-UNCHANGED	External eval datasets (periodic / on-demand) — shipped documentation/test notes alongside the HTML apps; runs/carries unchanged
+system/knowledge/eval/fever.tsv	511	GENERATED-DATA	AI evaluation dataset; carry as data
+system/knowledge/eval/halueval.tsv	511	GENERATED-DATA	AI evaluation dataset; carry as data
+system/knowledge/eval/ifeval.tsv	552	GENERATED-DATA	AI evaluation dataset; carry as data
+system/knowledge/eval/mmlu.tsv	511	GENERATED-DATA	AI evaluation dataset; carry as data
+system/knowledge/eval/nq.tsv	511	GENERATED-DATA	AI evaluation dataset; carry as data
+system/knowledge/eval/squad.tsv	511	GENERATED-DATA	AI evaluation dataset; carry as data
+system/knowledge/eval/triviaqa.tsv	511	GENERATED-DATA	AI evaluation dataset; carry as data
+system/knowledge/eval/truthfulqa.tsv	1591	GENERATED-DATA	AI evaluation dataset; carry as data
+system/knowledge/eval_cases.tsv	48	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/knowledge/seed.lkb	143	GENERATED-DATA	knowledge seed data; carry as data
+system/store/CATALOG.JSN	178	GENERATED-DATA	store catalogue data; carry as data
+system/store/CATALOG.TXT	10	GENERATED-DATA	store catalogue data; carry as data
+system/store/COLOURPI.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/DICEROLL.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/HABITTRA.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/METRONOM.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/MORSECOD.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/PASSWORD.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/POMODORO.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/README.MD	32	HTML-UNCHANGED	shipped documentation/test notes alongside the HTML apps; runs/carries unchanged
+system/store/SHOPPING.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/STORE.HTM	228	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/TIPSPLIT.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC
+system/store/UNITCONV.HTM	3	HTML-UNCHANGED	single-file HTML/JS app, game, service worker or manifest; runs as-is behind the LenaOS.* door/IPC

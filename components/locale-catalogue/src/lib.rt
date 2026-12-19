@@ -1,0 +1,3 @@
+pub mod catalogue_table;
+pub mod i18n;
+pub mod locale;

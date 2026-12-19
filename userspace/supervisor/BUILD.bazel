@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Proved target carries the canonical crate name: specs/Lib.antt
+# may import generated types as Rattle.supervisor.types, and the crate
+# name follows the target name (VM log: Rattle.a11y_proved.specs).
+# The 19 Dec 2026 VM build used the opposite naming
+# (supervisor = unproved, supervisor_proved = proved); see docs/CONTRACT-FIXES.md.
+rattle_library(name = "supervisor", deps = ["@rattle//library/std"])
+rattle_library(name = "supervisor_unproved", deps = ["@rattle//library/std"], proved = False)

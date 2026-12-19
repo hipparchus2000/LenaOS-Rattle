@@ -1,5 +1,10 @@
 # locale-catalogue
 
+> **Update 19 Dec 2026 (evening):** body compiled unproved on the
+> bootstrap VM; the one proved-build error (contract string
+> literal) transcribed to byte lists, still UNVERIFIED.
+> See `../../docs/CONTRACT-FIXES.md`.
+
 Slice 1 of LenaOS/Rattle (see `../../docs/PLAN.md`): the LenaOS
 locale string catalogue — lookup, English fallback, placeholder
 formatting, plural categories, month/weekday names, first
@@ -18,14 +23,14 @@ the `Locale` type itself (names, RTL flag, parsing, defaults).
 
 | File | Contents |
 |---|---|
-| `locale.rattle` | `Locale` + adjacent `KeyboardLayout`, contracts where clear |
-| `i18n.rattle` | Catalogue lookup/fallback and all `i18n.rs` helpers, contracts where clear |
-| `catalogue_table.rs` | `CATALOGUE` data, copied verbatim (160 keys × 13 columns) |
+| `src/locale.rt` | `Locale` + adjacent `KeyboardLayout`, contracts where clear |
+| `src/i18n.rt` | Catalogue lookup/fallback and all `i18n.rs` helpers, contracts where clear |
+| `src/catalogue_table.rs` | `CATALOGUE` data, copied verbatim (160 keys × 13 columns) |
 | `differential_tests.rs` | Differential vectors as assertions; run against Rust original and Rattle build on compile day |
 
-Assumed crate layout: `crate::locale`, `crate::i18n`,
-`crate::catalogue_table`. Rattle's own examples use the `.rt`
-extension; rename `.rattle` → `.rt` if the toolchain requires it.
+Crate layout (VM-proven 19 Dec 2026): `src/lib.rt` module root
+declaring `catalogue_table`, `i18n`, `locale`; sources are
+`.rt`. See `../../docs/CONTRACT-FIXES.md`.
 
 ## Source provenance
 

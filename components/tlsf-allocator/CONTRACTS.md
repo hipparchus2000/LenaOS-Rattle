@@ -1,8 +1,8 @@
 # TLSF allocator — contracts and proof status
 
 **UNVERIFIED. Compile pending.** Every contract below is stated, none
-is proved, and no Rattle/AnTT toolchain has been run. `src/heap.rt`
-carries the `requires`/`ensures` clauses; `specs/heap_spec.antt`
+is proved, and no Rattle/AnTT toolchain has been run. `src/lib.rt`
+carries the `requires`/`ensures` clauses; `specs/Lib.antt`
 defines the predicates they reference. This file maps the plan's
 headline properties to those clauses, records what is deliberately
 not contracted, and lists the holes and findings from reading the
@@ -27,7 +27,7 @@ returns a too-small block (mapping lemma), fallback is true best-fit,
 double-free narrow case is a no-op, `validate` returns `Ok` iff
 structurally valid.
 
-## Per-function clauses in `src/heap.rt`
+## Per-function clauses in `src/lib.rt`
 
 16 clauses inserted; bodies otherwise verbatim (diff against the Rust
 original is header + clauses only).
