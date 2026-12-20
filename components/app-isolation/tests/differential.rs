@@ -23,5 +23,20 @@ fn main() {
     assert!(!s.may(child, cap::CAMERA)); checks += 1;
     s.heartbeat(b, 9000); s.heartbeat(child, 9000);
     assert_eq!(s.watchdog_sweep(10000, 5000), 1); checks += 1;
+
+    let mut sh = ShellIsolation::new();
+    assert!(sh.open(10, DomainKind::BrowserTab, 0, cap::NETWORK, 0)); checks += 1;
+    assert!(sh.open(11, DomainKind::BrowserTab, 0, cap::NETWORK, 0)); checks += 1;
+    assert_eq!(sh.route_crash(10, CrashCause::Panic, 5), ShellEvent::CrashPage { object: 10 }); checks += 1;
+    assert!(sh.crash_page(10).unwrap().can_reload); checks += 1;
+    assert!(sh.crash_page(11).is_none()); checks += 1;
+    assert!(sh.reload_tab(10, 6)); checks += 1;
+    assert!(sh.open(20, DomainKind::App, 0, cap::FILES_OWN, 0)); checks += 1;
+    assert_eq!(sh.route_crash(20, CrashCause::Panic, 0), ShellEvent::RestartScheduled { object: 20, at: 100 }); checks += 1;
+    assert_eq!(sh.tick(99, 1_000_000).0, 0); checks += 1;
+    assert_eq!(sh.tick(100, 1_000_000).1[0], 20); checks += 1;
+    assert_eq!(plan_driver_recovery(CrashCause::Fault, 3).steps, driver_step::ALL); checks += 1;
+    assert!(!driver_may_restart(driver_step::MASK_INTERRUPTS)); checks += 1;
+    assert!(driver_may_restart(driver_step::MASK_INTERRUPTS | driver_step::QUIESCE_DMA | driver_step::RESET_DEVICE)); checks += 1;
     println!("app-isolation differential: {checks}/{checks} passed");
 }

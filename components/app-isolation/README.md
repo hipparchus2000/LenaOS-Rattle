@@ -17,3 +17,12 @@ This slice is policy only: no address-space mechanism, IPC or
 capability broker yet — those call into this core next slices.
 Differential tests run against contract-stripped Rust; preflight
 must pass before any proved-build attempt.
+
+Slice 2 (20 Dec 2026): shell integration — ShellIsolation binds
+shell object ids (tab/app/system-webapp/driver) to domains, panic
+routing by object, crash page + reload, restart timer tick(),
+watchdog routing, quarantine reset. Driver isolation design slice:
+fixed recovery order mask-interrupts → quiesce-DMA/IOMMU-revoke →
+reset-device → restart → regrant-DMA → unmask; driver_may_restart
+gates restart on pre-steps. Differential 26/26, LenaOS unit 10/10.
+Mechanism (address spaces/IPC/broker) still next slices.
