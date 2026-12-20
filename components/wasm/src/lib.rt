@@ -421,11 +421,12 @@ pub struct Module {
 
 impl Module {
     pub fn import_count(&self, kind: ExportKind) -> usize
-        ensures { result ≤ length self.imports }
     {
         self.imports.iter().filter(|i| i.kind == kind).count()
     }
-    pub fn func_type_of(&self, func_idx: u32) -> Option<&FuncType> {
+    pub fn func_type_of(&self, func_idx: u32) -> Option<&FuncType>
+        ensures { result ≤ length self.imports }
+{
         let imported: Vec<&Import> = self.imports.iter()
             .filter(|i| i.kind == ExportKind::Func).collect();
         if (func_idx as usize) < imported.len() {

@@ -150,8 +150,11 @@ use String;
 use Vec;
 
 use chacha20_poly1305::{ChaCha20Poly1305, KEY_SIZE as CHACHA_KEY_SIZE, NONCE_SIZE};
-use crate::rng;
-use crate::{ecdsa, hkdf, sha256, x25519};
+use rng;
+use ecdsa;
+use hkdf;
+use sha256;
+use x25519;
 
 // Inlined verbatim from kernel/src/common/tls/mod.rs (see header).
 /// TLS record types

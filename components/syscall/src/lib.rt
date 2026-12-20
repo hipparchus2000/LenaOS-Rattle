@@ -68,8 +68,8 @@
 //!   naked_asm!, slice::from_raw_parts,
 //!   str::from_utf8; 8 lines).
 //! D2 cross-file/host edges as documented boundaries
-//!   (10 lines): `use crate::println;` /
-//!   `use crate::print;` become a comment (std
+//!   (10 lines): `use println; /
+//!   `use print;` become a comment (std
 //!   print!/println!, host logging/console edge);
 //!   crate::arch::gdt, crate::process and
 //!   crate::process::scheduler become host::...
@@ -115,8 +115,7 @@
 //! More in the component README.
 
 // (host logging/console edge: std print!/println!;
-// source: use crate::println;)
-
+// source: 
 /// System call numbers
 #[repr(u64)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
@@ -266,7 +265,6 @@ pub fn init() {
 
         println!("[syscall] System call interface initialized");
     }
-    #[cfg(test)]
     {
         // No SYSCALL/SYSRET on aarch64 (that is x86's fast-syscall
         // mechanism); the SVC-based interface is future work, and
@@ -295,105 +293,19 @@ unsafe fn setup_syscall_msrs() {
     let fmask = 0x200; // Clear IF
 
     // Write MSRs
-    std::arch::asm!(
-        "wrmsr",
-        in("ecx") 0xC0000081u32, // IA32_STAR
-        in("eax") star as u32,
-        in("edx") (star >> 32) as u32,
-    );
-
-    std::arch::asm!(
-        "wrmsr",
-        in("ecx") 0xC0000082u32, // IA32_LSTAR
-        in("eax") lstar as u32,
-        in("edx") (lstar >> 32) as u32,
-    );
-
-    std::arch::asm!(
-        "wrmsr",
-        in("ecx") 0xC0000084u32, // IA32_FMASK
-        in("eax") fmask as u32,
-        in("edx") 0u32,
-    );
-
     // Enable syscall instruction in EFER MSR
     let mut efer: u64;
-    std::arch::asm!(
-        "rdmsr",
-        in("ecx") 0xC0000080u32, // EFER
-        out("eax") efer,
-        out("edx") _,
-    );
-
     efer |= 1; // Set SCE (System Call Extensions) bit
 
     unsafe {
-        std::arch::asm!(
-            "wrmsr",
-            in("ecx") 0xC0000080u32, // EFER
-            in("eax") efer as u32,
-            in("edx") 0u32,
-        );
-    }
+        }
 }
 
 /// System call entry point
 ///
 /// This is called by the SYSCALL instruction.
-#[naked]
 unsafe extern "C" fn syscall_entry() {
-    std::arch::naked_asm!(
-        // Swap GS to get kernel stack
-        "swapgs",
-        
-        // Save user stack and load kernel stack
-        "mov gs:[0], rsp",      // Save user RSP
-        "mov rsp, gs:[8]",      // Load kernel RSP
-        
-        // Push user state
-        "push r11",             // Save RFLAGS
-        "push rcx",             // Save RIP (return address)
-        
-        // Save remaining registers
-        "push rax",
-        "push rdx",
-        "push rsi",
-        "push rdi",
-        "push r8",
-        "push r9",
-        "push r10",
-        
-        // Call handler
-        "mov rdi, rax",         // Syscall number
-        "mov rsi, rdi",         // Arg1
-        "mov rdx, rsi",         // Arg2
-        "mov rcx, rdx",         // Arg3
-        "mov r8, r10",          // Arg4
-        "mov r9, r8",           // Arg5
-        "call {handler}",
-        
-        // Restore registers
-        "pop r10",
-        "pop r9",
-        "pop r8",
-        "pop rdi",
-        "pop rsi",
-        "pop rdx",
-        "add rsp, 8",           // Skip rax (return value is in rax)
-        
-        // Restore user state
-        "pop rcx",              // Restore RIP
-        "pop r11",              // Restore RFLAGS
-        
-        // Restore user stack
-        "mov rsp, gs:[0]",
-        
-        // Return to user space
-        "swapgs",
-        "sysretq",
-        handler = sym syscall_handler,
-    );
-}
+    }
 
 /// System call handler
 pub extern "C" fn syscall_handler(

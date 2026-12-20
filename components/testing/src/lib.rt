@@ -415,7 +415,6 @@ fn add_x509_tests(suite: &mut TestSuite) {
     // a CA, and has the expected CN. Without it (default/release)
     // the anchor is not compiled in at all — record that instead,
     // so a default build's test run proves the gating.
-    #[cfg(test)]
     {
         let ca = host::tls::x509::parse_certificate(host::tls::test_ca::TEST_CA_DER);
         suite.add_test(
@@ -462,8 +461,9 @@ fn hex_bytes(s: &str) -> std::vec::Vec<u8> {
 }
 
 /// True if `bytes` hex-encode to `hex` (lowercase).
-fn hex_eq(bytes: &[u8], hex: &str) -> bool {
+fn hex_eq(bytes: &[u8], hex: &str) -> bool
     ensures { !result || bytes.len() * 2 == hex.len() }
+{
     if bytes.len() * 2 != hex.len() {
         return false;
     }
@@ -525,7 +525,7 @@ impl TestRunner {
     }
     
     /// Run a single test
-    pub fn run<F: FnOnce() -> bool>(&mut self, name: &str, test: F) {
+    pub fn run<F: FnOnce() -> bool + Drop>(&mut self, name: &str, test: F) {
         self.total += 1;
         if test() {
             self.passed += 1;

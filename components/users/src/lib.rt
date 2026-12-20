@@ -66,7 +66,7 @@
 //!   BTreeMap imports, sync::atomic, str::from_utf8;
 //!   6 lines).
 //! D2 cross-file/host edges as documented boundaries
-//!   (11 lines): `use crate::println;` and
+//!   (11 lines): `use println; and
 //!   `use lazy_static::lazy_static;` become comments
 //!   (std println!, host logging edge; lazy global
 //!   below); `use spin::Mutex;` becomes
@@ -127,8 +127,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 // source: use lazy_static::lazy_static;)
 
 // (host logging edge: std println!;
-// source: use crate::println;)
-use crate::sha256;
+// source: use sha256;
 
 /// On-disk user database (TK2-08): one line per user, `:`-separated —
 /// `id:username:hex-password-hash:is_admin:is_active:home:shell:group-ids`.
@@ -824,7 +823,6 @@ pub mod host {
                 self.cell
                     .get_or_init(|| Mutex::new((self.init)()))
                     .lock()
-                    .unwrap()
             }
         }
     }
@@ -844,7 +842,7 @@ pub mod host {
             /// RAII write-caller elevation, as the
             /// source's `let _sys = as_caller(...)`
             /// binding implies: dropping restores.
-            #[derive(Drop)]
+            
             pub struct CallerGuard(WriteCaller);
             impl Drop for CallerGuard {
                 fn drop(&mut self) {
@@ -896,7 +894,6 @@ pub mod host {
                 }
                 FILES
                     .lock()
-                    .unwrap()
                     .insert(path.to_string(), data.to_vec());
                 true
             }

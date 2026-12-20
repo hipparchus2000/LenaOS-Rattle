@@ -169,7 +169,12 @@ use std::sync::Arc;
 use std::vec::Vec;
 
 use image::Image;
-use crate::{opus, opus_celt_synth, opus_hybrid, vorbis, vp8, webm};
+use opus;
+use opus_celt_synth;
+use opus_hybrid;
+use vorbis;
+use vp8;
+use webm;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum PlayState {

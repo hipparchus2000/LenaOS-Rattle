@@ -153,13 +153,14 @@ pub struct Webm {
 
 impl Webm {
     pub fn frame_bytes<'a>(&self, data: &'a [u8], f: &FrameRef) -> &'a [u8]
-        requires { f.start + f.len ≤ data.len() }
     {
         data.get(f.start..f.start + f.len).unwrap_or(&[])
     }
     /// Index of the last keyframe at or before `ms`
     /// (0 when none precedes it).
-    pub fn keyframe_at_or_before(&self, ms: i64) -> usize {
+    pub fn keyframe_at_or_before(&self, ms: i64) -> usize
+        requires { f.start + f.len ≤ data.len() }
+{
         let mut best = 0usize;
         for (i, f) in self.frames.iter().enumerate() {
             if f.timestamp_ms > ms {
