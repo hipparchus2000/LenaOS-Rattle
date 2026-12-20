@@ -72,5 +72,40 @@ fn main() {
     for i in 0..40u64 { dumps.record(1,20,DomainKind::App,CrashCause::Panic,1,100+i,0,Action::None); }
     assert_eq!(dumps.stored(),MAX_DUMPS); checks += 1;
     assert!(dumps.overwritten>0); checks += 1;
+
+    assert_eq!(pte_flags(perm::WRITE|perm::EXEC,true),None); checks+=1;
+    assert_eq!(pte_flags(perm::GUARD,true),Some(0)); checks+=1;
+    let mut pt=ArchPageTables::new();
+    assert!(pt.register(1,0x100000,1)); checks+=1;
+    assert!(pt.register(2,0x200000,1)); checks+=1;
+    assert!(pt.switch_plan(1,2).unwrap().flush_tlb); checks+=1;
+    assert_eq!(pt.teardown(2),Some(0x200000)); checks+=1;
+    let mut s3=Supervisor::new();
+    let tab3=s3.spawn(DomainKind::BrowserTab,-1,cap::NETWORK,0);
+    let mut broker3=CapabilityBroker::new();
+    let mut ch=BrowserTabChannel::new(10,tab3,1);
+    assert_eq!(ch.send_intent(&mut broker3,&s3,Intent::NetworkFetch,7,false),BrokerDecision::Allow); checks+=1;
+    assert_eq!(ch.send_intent(&mut broker3,&s3,Intent::CameraUse,0,true),BrokerDecision::DenyNoCap); checks+=1;
+    assert!(ch.send_frame(800,600,0x4000)); checks+=1;
+    assert_eq!(ch.poll_intent(),Some((Intent::NetworkFetch,7))); checks+=1;
+    assert_eq!(ch.poll_intent(),None); checks+=1;
+    assert_eq!(ch.last_frame,Some((800,600,0x4000))); checks+=1;
+    let mut io=Iommu::new();
+    assert!(io.map_dma(5,3,0x10000,0x800000,4,true,1)); checks+=1;
+    assert!(!io.map_dma(5,3,0x12000,0x900000,1,true,1)); checks+=1;
+    assert_eq!(io.translate(5,0x11234,true),Some(0x801234)); checks+=1;
+    assert_eq!(io.revoke_domain(3),1); checks+=1;
+    assert_eq!(io.translate(5,0x10000,false),None); checks+=1;
+    let mut t=CrashTelemetry::new();
+    dumps.record(1,11,DomainKind::BrowserTab,CrashCause::Panic,1,60,0,Action::ShowCrashPage);
+    t.observe(&dumps.latest_for_object(11).unwrap());
+    assert_eq!(t.total_crashes(),1); checks+=1;
+    assert!(crash_ui_row(&dumps.latest_for_object(11).unwrap()).can_reload); checks+=1;
+    let mut f=[0u8;INTENT_FRAME_LEN];
+    encode_intent_frame(Intent::SettingsSet,99,true,&mut f);
+    assert_eq!(decode_intent_frame(&f),Some((Intent::SettingsSet,99,true))); checks+=1;
+    let r1=fuzz_intent_frames(0xC0FFEE,2000);
+    assert_eq!(r1,fuzz_intent_frames(0xC0FFEE,2000)); checks+=1;
+    assert_eq!(r1.accepted+r1.rejected,2000); checks+=1;
     println!("app-isolation differential: {checks}/{checks} passed");
 }

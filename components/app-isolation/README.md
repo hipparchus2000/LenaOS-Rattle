@@ -39,3 +39,18 @@ route_and_dump so no crash path skips the dump, latest/count per
 shell object. Differential 48/48, LenaOS unit 14/14, kernel build
 clean, preflight clean (2 clauses). Arch page-table/IPC wiring and
 shell UI for dumps still next; unverified as Rattle.
+
+Slice 5 (20 Dec 2026): arch wiring mechanism models — per-domain
+page-table roots/ASIDs with PTE flag translation (W^X refused at
+translation, guard = not-present, generation switch flush plan,
+teardown returns root), BrowserTabChannel shared-memory rings
+(broker-decided intents + frames tab->shell, input shell->tab,
+stale generation dropped, dead-tab frame cleared), driver IOMMU
+DMA windows (overlap/align refused, translate faults counted,
+revoke-by-domain quiesce), crash-dump UI rows + telemetry counters
+(by cause/kind, broker/dump totals), deterministic seeded mutation
+fuzz of the untrusted intent-frame parser (total parser, WidenCaps
+frames rejected, round-trip invariant). Differential 70/70, LenaOS
+unit 19/19, kernel build clean, preflight clean, GUID checker
+128 entries problems=0. Arch CR3/IOMMU register writes and shell
+UI rendering still next; unverified as Rattle.
