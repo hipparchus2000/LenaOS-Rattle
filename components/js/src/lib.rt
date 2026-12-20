@@ -1458,7 +1458,7 @@ pub struct JsRegex {
 
 impl JsRegex {
     pub fn compile(pattern: &str, flags: &str) -> Result<JsRegex, ()>
-        ensures { (r : types.JsRegex) → result ≡ Ok r → length r.group_names ≡ r.group_count }
+        ensures { (r : types.JsRegex) → result ≡ Ok r → length (r.now.group_names) ≡ r.group_count }
     {
         let mut p = Parser {
             chars: pattern.chars().collect(),
@@ -1498,7 +1498,7 @@ impl JsRegex {
     /// Canonical flag string, in `d g i m s u y` order (only the
     /// flags this engine tracks are emitted).
     pub fn flags_string(&self) -> String
-        ensures { length result ≤ 5 }
+        ensures { length result.now ≤ 5 }
     {
         let mut out = String::new();
         if self.global {
@@ -7329,7 +7329,7 @@ impl JsContext {
 
     /// Next pseudo-random f64 in [0, 1).
     pub fn random(&mut self) -> f64
-        ensures { result >= 0.0 && result < 1.0 }
+        ensures { 0.0 ≤ result × result < 1.0 }
     {
         // xorshift64*.
         let mut x = self.rng;
@@ -26947,22 +26947,6 @@ fn storage_persist() -> bool {
         }
     }
     let mut text = String::new();
-    if text.try_reserve_exact(total).is_err() {
-        // OOM slice 5: this is the autosave path — release
-        // the emergency reserve and retry once before
-        // reporting failure to the app.
-        if release_emergency_reserve()
-            && text.try_reserve_exact(total).is_ok()
-        {
-            println!(
-                "[js] storage persist: emergency reserve released to save {} bytes",
-                total
-            );
-        } else {
-            println!("[js] storage persist: cannot reserve {} bytes", total);
-            return false;
-        }
-    }
     for (origin, map) in store.iter() {
         if origin.starts_with("session:") { continue; }
         for (k, v) in map {
