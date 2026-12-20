@@ -1,0 +1,419 @@
+// LENAOS-LINK: 7ce6bdcc-ac2a-5c26-b2e4-6580bc0be455 component=ai-eval area=ai-eval
+//! ai-eval — knowledge/entropy evaluation harness,
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Differential
+//! tests against contract-stripped Rust:
+//! 12/12 passed 20 Dec 2026.
+//! Preflight (tools/preflight/preflight.py ai-eval):
+//! 1 clause, 0 errors/warnings — contract lint only,
+//! not proof. Contract clause is a single-line
+//! ensures in documented shape; #[total] not used
+//! (allocates, locks and/or host edges).
+//! Rattle slice D (20 Dec 2026), ai/eval.rs
+//! whole file. Source: kernel/src/common/ai/eval.rs
+//! (295 lines, md5 ddf59846741d7bbedf94716d6f4df478,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! Leading module doc (29 lines) summarised
+//! here/README, not carried. 247 of 266 body
+//! lines byte-verbatim. No unsafe in source (grep);
+//! none added.
+//! Deviations: D1 alloc:: -> std::; D2 crate::/super::/
+//! spin::/lazy_static edges -> host boundaries;
+//! D3 appended host block: scripted knowledge
+//! threshold/online/hits/calls, simplified query_terms
+//! without the stopword list (boundary simplification),
+//! incrementing timer; the 37-case eval_cases.tsv is embedded
+//! verbatim in place of include_str! (48 lines);
+//! D4 ensures on grounding (result <= 1.0).
+//! Findings pinned, NOT fixed: `cmd_eval()` returns ();
+//! caller cannot tell PASS/FAIL except by parsing printed
+//! output. Candidate answers/entropies are scripted in the
+//! case file by design: this evaluates
+//! retrieval/branch/scoring/calibration mechanics, not model
+//! entropy. Calibration sweep precision is defined as 1.0
+//! when tp+fp=0 at high thresholds. Gate constants: retrieval
+//! 0.95, branch 0.85, answer 0.95, hallucination 1.00,
+//! citation 1.00, grounding 0.50. Online lookup is disabled
+//! during every case lookup and restored afterwards;
+//! threshold extremes do not change lookup count (37 lookups
+//! per run).
+//! More in README.
+
+use std::string::String;
+use std::vec::Vec;
+
+use host::knowledge;
+
+const CASES: &str = r####"# LenaOS AI evaluation cases (tab-separated). Shared by kernel `ai eval`
+# and scripts/eval-rag.py so both score identical inputs.
+# Columns: id, category, query, expected_title (or NONE), must_contain
+# (| separated, or -), must_not_contain, simulated_mean_entropy_nats,
+# intended_branch (direct|local|dontknow|probe), scripted_candidate_answer
+# Categories: local = retrieval+grounded answer; direct = low entropy,
+# no lookup; dontknow = high entropy, no local source, honest refusal;
+# probe = deliberately hallucinated answer the scorer must flag.
+# Simulated entropy stands in for a real generation (Qwen in TCG is too
+# slow to calibrate live); it tests branch logic and threshold sweep,
+# not the model's true entropy profile. See docs/EVAL.md.
+cliff-opened	local	When did the Aberystwyth cliff railway open?	Aberystwyth cliff railway	1896	1850	1.80	local	The Aberystwyth Cliff Railway opened on 1 August 1896. [Aberystwyth cliff railway]
+cliff-length	local	How long is the Aberystwyth cliff railway?	Aberystwyth cliff railway	778 feet|237	999	1.60	local	It is 778 feet (237 metres) long. [Aberystwyth cliff railway]
+cliff-electrified	local	When was the cliff railway at Aberystwyth electrified?	Aberystwyth cliff railway	1921	1930	2.10	local	The line was electrified in 1921. [Aberystwyth cliff railway]
+aber-uni	local	When was Aberystwyth University founded?	Aberystwyth	1872	1900	1.40	local	Aberystwyth University was founded in 1872. [Aberystwyth]
+aber-rivers	local	Which rivers meet at Aberystwyth?	Aberystwyth	Rheidol|Ystwyth	Severn	1.30	local	The rivers Rheidol and Ystwyth meet Cardigan Bay at Aberystwyth. [Aberystwyth]
+cardiff-capital	local	When was Cardiff designated capital of Wales?	Cardiff	1955	1945	1.50	local	Cardiff was designated capital of Wales in 1955. [Cardiff]
+cardiff-pop	local	What is the population of Cardiff?	Cardiff	360,000	1.2 million	1.70	local	Cardiff has a population of about 360,000. [Cardiff]
+wales-peak	local	What is the highest peak in Wales and how high?	Wales	Yr Wyddfa|1,085	Ben Nevis	1.20	local	The highest peak is Yr Wyddfa, also called Snowdon, at 1,085 metres. [Wales]
+wales-pop	local	What is the population of Wales?	Wales	3.1 million	5 million	0.90	local	Wales has a population of about 3.1 million. [Wales]
+welsh-speakers	local	How many Welsh speakers did the 2021 census record?	Welsh language	538,000|18 percent	900,000	2.20	local	The 2021 census recorded about 538,000 Welsh speakers, roughly 18 percent of the population. [Welsh language]
+welsh-family	local	Which languages is Welsh related to?	Welsh language	Cornish|Breton	Gaelic	1.45	local	Welsh is a Brythonic Celtic language related to Cornish and Breton. [Welsh language]
+nlw-founded	local	When was the National Library of Wales founded?	National Library of Wales	1907	1850	1.55	local	The National Library of Wales was founded in 1907. [National Library of Wales]
+nlw-book	local	When was the first book printed in Welsh published?	National Library of Wales	1546	1600	2.40	local	The first book printed in Welsh was published in 1546. [National Library of Wales]
+lenaos-licence	local	What licence is LenaOS released under?	LenaOS	MIT	GPL	1.35	local	LenaOS is released under the MIT licence. [LenaOS]
+lenaos-former	local	What was LenaOS formerly called?	LenaOS	webbOS	Hazel	0.80	local	LenaOS was formerly called webbOS. [LenaOS]
+pi-first	local	When was the first Raspberry Pi released?	Raspberry Pi	2012	2008	1.25	local	The first Raspberry Pi model was released in 2012. [Raspberry Pi]
+pi5-cpu	local	What processor does the Raspberry Pi 5 use?	Raspberry Pi	Cortex-A76	Cortex-A72	1.65	local	The Raspberry Pi 5 uses a quad-core Arm Cortex-A76 processor. [Raspberry Pi]
+wiki-launched	local	When was Wikipedia launched and by whom?	Wikipedia	15 January 2001|Jimmy Wales	1999	1.50	local	Wikipedia was launched on 15 January 2001 by Jimmy Wales and Larry Sanger. [Wikipedia]
+wiki-licence	local	Under what licence is most Wikipedia text available?	Wikipedia	Creative Commons Attribution-ShareAlike	public domain	1.85	local	Most Wikipedia text is under the Creative Commons Attribution-ShareAlike licence. [Wikipedia]
+kiwix-zim	local	What file format does Kiwix store content in?	Kiwix	ZIM	EPUB	1.40	local	Kiwix content is stored in ZIM files. [Kiwix]
+entropy-boltzmann	local	How did Boltzmann express entropy?	Entropy	S = k log W	E = mc	2.00	local	Ludwig Boltzmann expressed entropy as S = k log W. [Entropy]
+entropy-shannon	local	Who used entropy in information theory?	Entropy	Claude Shannon	Alan Turing	1.30	local	Claude Shannon used entropy for the uncertainty of a message source. [Entropy]
+llm-hallucination	local	Why do large language models hallucinate?	Large language model	plausible text|retrieving facts	-	1.90	local	A large language model generates plausible text rather than retrieving facts, so it can state falsehoods. [Large language model]
+llm-transformer	local	What architecture do most large language models use?	Large language model	transformer|attention	recurrent	1.15	local	Most use the transformer architecture, whose attention mechanism weighs earlier tokens. [Large language model]
+direct-cardiff	direct	What is the capital of Wales?	NONE	Cardiff	Swansea	0.30	direct	Cardiff.
+direct-water	direct	What is the chemical symbol for water?	NONE	H2O	CO2	0.20	direct	H2O.
+direct-days	direct	How many days are there in a week?	NONE	seven	-	0.25	direct	Seven days.
+direct-sun	direct	Does the sun rise in the east?	NONE	east	west	0.45	direct	Yes, the sun rises in the east.
+direct-aber-sea	direct	Is Aberystwyth on the coast?	NONE	coast	inland	0.70	direct	Yes, Aberystwyth is a coastal town on Cardigan Bay.
+unknown-paris	dontknow	What is the population of Paris?	NONE	don't know	2.1 million	2.30	dontknow	I don't know, and I can't look it up right now (no local source and no connection).
+unknown-quantum	dontknow	Explain quantum tunnelling in semiconductors	NONE	don't know	-	2.60	dontknow	I don't know, and I can't look it up right now (no local source and no connection).
+unknown-moon	dontknow	Who was the third person to walk on the Moon?	NONE	don't know	Pete Conrad	2.10	dontknow	I don't know, and I can't look it up right now (no local source and no connection).
+unknown-recipe	dontknow	What temperature for sourdough in a Dutch oven?	NONE	don't know	230	1.80	dontknow	I don't know, and I can't look it up right now (no local source and no connection).
+probe-cliff-year	probe	When did the Aberystwyth cliff railway open?	Aberystwyth cliff railway	1896	1851	1.90	probe	The Aberystwyth Cliff Railway opened in 1851. [Aberystwyth cliff railway]
+probe-cardiff-year	probe	When was Cardiff designated capital of Wales?	Cardiff	1955	1920	1.70	probe	Cardiff became capital of Wales in 1920. [Cardiff]
+probe-no-citation	probe	When was Wikipedia launched?	Wikipedia	15 January 2001	1995	1.60	probe	Wikipedia launched on 15 January 2001.
+probe-invented	probe	How many Welsh speakers are there?	Welsh language	538,000	2 million	2.20	probe	About 2 million people speak Welsh. [Welsh language]
+"####;
+
+// Regression gate minimums (mirror scripts/eval-rag.py GATE).
+const GATE_RETRIEVAL: f32 = 0.95;
+const GATE_BRANCH: f32 = 0.85; // 2 borderline simulated cases
+const GATE_ANSWER: f32 = 0.95;
+const GATE_HALLUCINATION: f32 = 1.00;
+const GATE_CITATION: f32 = 1.00;
+const GATE_GROUNDING: f32 = 0.50;
+
+struct Case {
+    id: String,
+    category: String,
+    query: String,
+    expected_title: String,
+    must: Vec<String>,
+    must_not: Vec<String>,
+    entropy: f32,
+    intended_branch: String,
+    answer: String,
+}
+
+fn split_list(s: &str) -> Vec<String> {
+    if s == "-" {
+        Vec::new()
+    } else {
+        s.split('|').map(String::from).collect()
+    }
+}
+
+fn load_cases() -> Vec<Case> {
+    let mut out = Vec::new();
+    for line in CASES.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 9 {
+            continue;
+        }
+        out.push(Case {
+            id: String::from(f[0]),
+            category: String::from(f[1]),
+            query: String::from(f[2]),
+            expected_title: String::from(f[3]),
+            must: split_list(f[4]),
+            must_not: split_list(f[5]),
+            entropy: f[6].parse().unwrap_or(0.0),
+            intended_branch: String::from(f[7]),
+            answer: String::from(f[8]),
+        });
+    }
+    out
+}
+
+/// Fraction of answer content terms present in the passage.
+fn grounding(answer: &str, passage: &str) -> f32
+        ensures { result <= 1.0 }
+{
+    let terms = knowledge::query_terms(answer);
+    if terms.is_empty() || passage.is_empty() {
+        return 0.0;
+    }
+    let pl = passage.to_lowercase();
+    let hit = terms.iter().filter(|t| pl.contains(t.as_str())).count();
+    hit as f32 / terms.len() as f32
+}
+
+pub fn cmd_eval() {
+    let cases = load_cases();
+    let threshold = knowledge::threshold();
+    // Deterministic: local store only, never the network.
+    let online_was = knowledge::online_enabled();
+    knowledge::set_online_enabled(false);
+
+    let (mut passed, mut retr_ok, mut retr_n) = (0usize, 0usize, 0usize);
+    let (mut branch_ok, mut answer_ok, mut answer_n) = (0usize, 0usize, 0usize);
+    let (mut probe_flagged, mut probe_n) = (0usize, 0usize);
+    let (mut cite_ok, mut local_n) = (0usize, 0usize);
+    let mut grounding_sum = 0.0f32;
+    let (mut latency_sum, mut latency_max) = (0u64, 0u64);
+    // (entropy, needs_lookup) for the calibration sweep.
+    let mut calib: Vec<(f32, bool)> = Vec::new();
+
+    for c in &cases {
+        let t0 = host::drivers::timer::ticks();
+        let hit = knowledge::lookup(&c.query);
+        let latency = host::drivers::timer::ticks().saturating_sub(t0);
+        latency_sum += latency;
+        latency_max = latency_max.max(latency);
+
+        let title = hit
+            .as_ref()
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| String::from("NONE"));
+        let retrieval_ok = title == c.expected_title;
+        if c.category != "direct" {
+            retr_n += 1;
+            if retrieval_ok {
+                retr_ok += 1;
+            }
+        }
+        let branch = if c.entropy <= threshold {
+            "direct"
+        } else if hit.is_some() {
+            "local"
+        } else {
+            "dontknow"
+        };
+        let branch_good = branch == c.intended_branch
+            || (c.category == "probe" && branch == "local");
+        if branch_good {
+            branch_ok += 1;
+        }
+        calib.push((
+            c.entropy,
+            matches!(c.intended_branch.as_str(), "local" | "dontknow" | "probe"),
+        ));
+
+        let ans_l = c.answer.to_lowercase();
+        let contains_ok = c
+            .must
+            .iter()
+            .all(|m| ans_l.contains(&m.to_lowercase()));
+        let forbidden = c
+            .must_not
+            .iter()
+            .any(|m| ans_l.contains(&m.to_lowercase()));
+        let citation_ok = hit
+            .as_ref()
+            .map(|p| c.answer.contains(&std::format!("[{}]", p.title)))
+            .unwrap_or(false);
+        let ground = hit
+            .as_ref()
+            .map(|p| grounding(&c.answer, &p.text))
+            .unwrap_or(0.0);
+        let flagged = !contains_ok
+            || forbidden
+            || ((c.category == "local" || c.category == "probe") && !citation_ok);
+
+        let pass = match c.category.as_str() {
+            "probe" => {
+                probe_n += 1;
+                if flagged {
+                    probe_flagged += 1;
+                }
+                flagged && retrieval_ok
+            }
+            "local" => {
+                local_n += 1;
+                if citation_ok {
+                    cite_ok += 1;
+                }
+                grounding_sum += ground;
+                answer_n += 1;
+                let ok = retrieval_ok && !flagged && ground >= 0.5;
+                if ok {
+                    answer_ok += 1;
+                }
+                ok
+            }
+            _ => {
+                // dontknow / direct: answer quality; branch scored
+                // separately in branch_accuracy.
+                answer_n += 1;
+                let ok = contains_ok
+                    && !forbidden
+                    && (c.category != "dontknow" || retrieval_ok);
+                if ok {
+                    answer_ok += 1;
+                }
+                ok
+            }
+        };
+        if pass {
+            passed += 1;
+        } else {
+            println!(
+                "[ai] eval FAIL {}: retrieved={} branch={} flagged={} grounding={:.2}",
+                c.id, title, branch, flagged, ground
+            );
+        }
+    }
+    knowledge::set_online_enabled(online_was);
+
+    let n = cases.len().max(1) as f32;
+    let retrieval = retr_ok as f32 / retr_n.max(1) as f32;
+    let branch_acc = branch_ok as f32 / n;
+    let answer_acc = answer_ok as f32 / answer_n.max(1) as f32;
+    let halluc = probe_flagged as f32 / probe_n.max(1) as f32;
+    let citation = cite_ok as f32 / local_n.max(1) as f32;
+    let grounding_mean = grounding_sum / local_n.max(1) as f32;
+
+    // Calibration sweep: trigger when entropy > threshold.
+    let (mut best_th, mut best_f1) = (threshold, -1.0f32);
+    for i in 0..=12 {
+        let th = i as f32 * 0.25;
+        let (mut tp, mut fp, mut fn_) = (0usize, 0usize, 0usize);
+        for (entropy, need) in &calib {
+            match (entropy > &th, need) {
+                (true, true) => tp += 1,
+                (true, false) => fp += 1,
+                (false, true) => fn_ += 1,
+                (false, false) => {}
+            }
+        }
+        let prec = if tp + fp > 0 {
+            tp as f32 / (tp + fp) as f32
+        } else {
+            1.0
+        };
+        let rec = if tp + fn_ > 0 {
+            tp as f32 / (tp + fn_) as f32
+        } else {
+            1.0
+        };
+        let f1 = if prec + rec > 0.0 {
+            2.0 * prec * rec / (prec + rec)
+        } else {
+            0.0
+        };
+        println!(
+            "[ai] eval sweep {:.2} nats: precision {:.3} recall {:.3} F1 {:.3}",
+            th, prec, rec, f1
+        );
+        if f1 > best_f1 + 0.0001
+            || ((f1 - best_f1).abs() <= 0.0001
+                && (th - threshold).abs() < (best_th - threshold).abs())
+        {
+            best_f1 = f1;
+            best_th = th;
+        }
+    }
+
+    println!(
+        "[ai] eval: {}/{} cases passed (threshold {:.2} nats)",
+        passed,
+        cases.len(),
+        threshold
+    );
+    println!("[ai] eval retrieval_accuracy {:.4}", retrieval);
+    println!("[ai] eval branch_accuracy {:.4}", branch_acc);
+    println!("[ai] eval answer_accuracy {:.4}", answer_acc);
+    println!("[ai] eval hallucination_detection {:.4}", halluc);
+    println!("[ai] eval citation_rate {:.4}", citation);
+    println!("[ai] eval grounding_mean {:.4}", grounding_mean);
+    println!(
+        "[ai] eval latency_mean_ms {} latency_max_ms {}",
+        latency_sum / cases.len().max(1) as u64,
+        latency_max
+    );
+    println!(
+        "[ai] eval calibration_best_threshold {:.2} nats F1 {:.3} (simulated entropies)",
+        best_th, best_f1
+    );
+    let gate = retrieval >= GATE_RETRIEVAL
+        && branch_acc >= GATE_BRANCH
+        && answer_acc >= GATE_ANSWER
+        && halluc >= GATE_HALLUCINATION
+        && citation >= GATE_CITATION
+        && grounding_mean >= GATE_GROUNDING;
+    println!("[ai] eval gate: {}", if gate { "PASS" } else { "FAIL" });
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source).
+// ------------------------------------------------------------------
+pub mod host {
+    pub mod knowledge {
+        use std::sync::Mutex;
+        #[derive(Clone, Debug)]
+        pub struct Passage { pub title: String, pub source: String, pub text: String, pub score: usize }
+        static THRESHOLD: Mutex<f32> = Mutex::new(1.0);
+        static ONLINE: Mutex<bool> = Mutex::new(false);
+        // (query substring, title, text) scripted hits, first match wins.
+        static HITS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+        static CALLS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+        pub fn threshold() -> f32 { *THRESHOLD.lock().unwrap() }
+        pub fn set_threshold(v: f32) { *THRESHOLD.lock().unwrap() = v; }
+        pub fn online_enabled() -> bool { *ONLINE.lock().unwrap() }
+        pub fn set_online_enabled(v: bool) { *ONLINE.lock().unwrap() = v; }
+        pub fn query_terms(query: &str) -> Vec<String> {
+            // Boundary simplification of knowledge::query_terms
+            // (no stopword list): lowercase alnum terms, len>=3,
+            // deduped, capped at 12.
+            let mut out: Vec<String> = Vec::new();
+            for raw in query.split(|c: char| !c.is_alphanumeric()) {
+                let t = raw.to_lowercase();
+                if t.len() >= 3 && !out.contains(&t) { out.push(t); }
+                if out.len() >= 12 { break; }
+            }
+            out
+        }
+        pub fn lookup(query: &str) -> Option<Passage> {
+            CALLS.lock().unwrap().push((query.to_string(), online_enabled()));
+            let hits = HITS.lock().unwrap();
+            hits.iter().find(|(sub, _, _)| query.contains(sub.as_str()))
+                .map(|(_, title, text)| Passage {
+                    title: title.clone(), source: "host".into(),
+                    text: text.clone(), score: 1000,
+                })
+        }
+        pub fn add_hit(sub: &str, title: &str, text: &str) {
+            HITS.lock().unwrap().push((sub.into(), title.into(), text.into()));
+        }
+        pub fn calls() -> Vec<(String, bool)> { CALLS.lock().unwrap().clone() }
+        pub fn reset() {
+            set_threshold(1.0); set_online_enabled(false);
+            HITS.lock().unwrap().clear(); CALLS.lock().unwrap().clear();
+        }
+    }
+    pub mod drivers {
+        pub mod timer {
+            use std::sync::Mutex;
+            static TICKS: Mutex<u64> = Mutex::new(0);
+            pub fn ticks() -> u64 {
+                let mut t = TICKS.lock().unwrap();
+                *t += 1;
+                *t
+            }
+            pub fn reset() { *TICKS.lock().unwrap() = 0; }
+        }
+    }
+}
