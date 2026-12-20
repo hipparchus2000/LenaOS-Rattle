@@ -34,6 +34,6 @@ back to the crashed app. Clean exits are never dumped.
 This slice is policy only: resource kinds, launch-vs-Resources,
 read-only enforcement by actor, bounded folder table
 (add/rename/remove gates), manifest + bookmark validation.
-Terminal rendering done slice 8; file-manager rendering, real filesystem backing and broker wiring are next. Differential tests run against
+Terminal rendering done slice 8 (`resources` command + boot proof line, QEMU-verified seed/render); file-manager rendering, real filesystem backing and broker wiring are next. Differential 59/59, LenaOS unit 7/7. Differential tests run against
 contract-stripped Rust; preflight must pass before any
 proved-build attempt.

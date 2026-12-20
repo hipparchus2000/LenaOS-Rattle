@@ -118,9 +118,10 @@ fully assigned or explicitly fault-isolated;
 vtd_enable_translation_proven accepts only that proof,
 bounded polls, refuses to swap root under live translation,
 and rolls TE back off on timeout or pending faults.
-Differential 132/132, LenaOS unit 31/31, boot self-test
+Differential 138/138, LenaOS unit 32/32, boot self-test
 23/23, preflight clean (2 clauses), kernel build clean.
-Not yet wired into boot/shell (arch only per slice scope):
-no domain root frame is allocated or switched to at runtime
-yet, and VT-d translation has not been enabled on QEMU or
-hardware; unverified as Rattle.
+Slice 8 wired into boot and QEMU-verified: live browser-tab
+CR3 switch+return (heap_ok, tab_proven) and VT-d enable
+proof on q35+intel-iommu (translation on, no fault, TE
+cleared pre-drivers). Not permanent VT-d enable and no
+per-tab runtime switching yet; unverified as Rattle.

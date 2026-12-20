@@ -99,3 +99,26 @@ before drivers start DMA (proof + rollback, not yet permanent
 enable). Fault decode/SAGAW/disable mirrored both sides.
 Folder-model `resources` shell command seeded/rendered.
 Buglist verify-before-fix subset in desktop UI.
+
+### Slice 8 verification (20 Dec 2026 evening)
+
+QEMU default: `[isolation] boot selftest 23/23 reload=ok`,
+`live tab CR3 switch=Ok heap_ok=true return=Ok
+tab_proven=true switches=1`, no DMAR, system ready.
+QEMU q35+intel-iommu: DMAR parsed, VT-d proof `aw=Aw39
+did=4 enabled=true translation=true fault_present=false
+disabled=true (TE cleared pre-drivers)`, system ready.
+Tests: LenaOS unit isolation 32/32 + folder-model 7/7
+(one test-compile bug found+fixed: non-mut gate),
+Rattle differential app-isolation 138/138 + folder-model
+59/59, preflight 0 errors/warnings, GUID checker
+index=129 problems=0, kernel build clean (16 pre-existing
+warnings). Folder shell: `resources`/`isolation` serial
+commands compile-wired but serial shell unreachable after
+desktop launch, so a `[resources] boot proof` line seeds+
+renders the same table at boot. Honest limits: VT-d proof
+rolls TE back before drivers (not permanent enable, no
+real device DMA fault-tested), tab root is boot proof not
+per-tab runtime switching, Rattle unverified as Rattle
+until paid compile/proof session (keep machine up until
+all verified, Jeff 20 Dec).
