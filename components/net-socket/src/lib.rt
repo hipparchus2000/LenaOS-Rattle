@@ -1,0 +1,848 @@
+// LENAOS-LINK: 585b225e-b09d-5b8d-ad93-5e3fc36c6220 component=net-socket area=net-socket
+//! net-socket — BSD-style socket API over the TCP/UDP edges,
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates, locks, host edges.
+//! Slice E (20 Dec 2026), net/socket.rs whole;
+//! siblings/cross-file edges are host boundaries.
+//! Source: kernel/src/common/net/socket.rs
+//! (565 lines, md5 146fdc9cc22d9de9ff42e8e6d69b432b,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! Unsafe occurrences in source (grep): 0; carried
+//! verbatim where present, none added.
+//! Deviations: D1 alloc::/core:: -> std::; D2 crate/spin/
+//! lazy_static edges -> host boundaries / lazy statics;
+//! D3 appended host block (recording/scripted stubs,
+//! shapes inferred from call sites); D4 ensures clause
+//! on one function (see README).
+//! Findings pinned, NOT fixed:
+//! domain/protocol/type combos unvalidated (Inet6 accepted, all
+//! IPv4 underneath); fds never reused, table only grows; 64 KiB
+//! rx_buffer per socket never used; non_blocking never read;
+//! no ephemeral UDP port (connected UDP cannot send unbound);
+//! connect has no state check and leaks the TCP connection on
+//! timeout; several ops hold SOCKETS across tcp/udp edges;
+//! close of unknown/double fd returns Ok; print_sockets panics
+//! (15-byte address copy into 16-byte buffer) once a socket has
+//! a port; get_socket snapshot
+//! drops rx_buffer.
+//! More in README.
+
+//! Socket API
+//!
+//! BSD-style socket interface for network programming.
+
+use std::vec::Vec;
+use std::boxed::Box;
+use host::spin::Mutex; // D2
+// lazy_static edge: host lazy statics below (D2)
+
+use host::net::{Ipv4Address, Port, tcp, udp};
+// host logging edge: std println! (D2)
+
+/// Socket domain
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketDomain {
+    Inet = 2,   // IPv4
+    Inet6 = 10, // IPv6
+}
+
+/// Socket type
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketType {
+    Stream = 1, // TCP
+    Dgram = 2,  // UDP
+}
+
+/// Socket protocol
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketProtocol {
+    Default = 0,
+    Tcp = 6,
+    Udp = 17,
+}
+
+/// Socket state
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketState {
+    Created,
+    Bound,
+    Listening,
+    Connecting,
+    Connected,
+    Closed,
+}
+
+/// Socket structure
+pub struct Socket {
+    /// Socket file descriptor
+    pub fd: usize,
+    /// Domain (IPv4/IPv6)
+    pub domain: SocketDomain,
+    /// Type (Stream/Dgram)
+    pub type_: SocketType,
+    /// Protocol
+    pub protocol: SocketProtocol,
+    /// Current state
+    pub state: SocketState,
+    /// Local address
+    pub local_addr: Option<Ipv4Address>,
+    /// Local port
+    pub local_port: Option<Port>,
+    /// Remote address
+    pub remote_addr: Option<Ipv4Address>,
+    /// Remote port
+    pub remote_port: Option<Port>,
+    /// TCP connection ID (if stream socket)
+    pub tcp_id: Option<tcp::ConnectionId>,
+    /// Receive buffer
+    pub rx_buffer: Vec<u8>,
+    /// Non-blocking mode
+    pub non_blocking: bool,
+}
+
+impl Socket {
+    pub fn new(fd: usize, domain: SocketDomain, type_: SocketType, protocol: SocketProtocol) -> Self {
+        Self {
+            fd,
+            domain,
+            type_,
+            protocol,
+            state: SocketState::Created,
+            local_addr: None,
+            local_port: None,
+            remote_addr: None,
+            remote_port: None,
+            tcp_id: None,
+            rx_buffer: Vec::with_capacity(65536),
+            non_blocking: false,
+        }
+    }
+}
+
+// Socket table
+// (lazy_static replacement: host lazy statics, D2)
+static SOCKETS: host::spin::LazyMutex<Vec<Option<Box<Socket>>>> =
+    host::spin::LazyMutex::new(|| Vec::new());
+static NEXT_FD: host::spin::LazyMutex<usize> =
+    host::spin::LazyMutex::new(|| 3);
+// (end lazy_static replacement)
+
+/// Create new socket
+pub fn socket(domain: SocketDomain, type_: SocketType, protocol: SocketProtocol) -> Result<usize, NetError> {
+    let fd = {
+        let mut next = NEXT_FD.lock();
+        let fd = *next;
+        *next += 1;
+        fd
+    };
+
+    let socket = Socket::new(fd, domain, type_, protocol);
+
+    let mut sockets = SOCKETS.lock();
+    
+    // Extend vector if needed
+    if fd >= sockets.len() {
+        sockets.resize_with(fd + 1, || None);
+    }
+    
+    sockets[fd] = Some(Box::new(socket));
+
+    Ok(fd)
+}
+
+/// Bind socket to address
+pub fn bind(fd: usize, addr: Ipv4Address, port: Port) -> Result<(), NetError> {
+    let mut sockets = SOCKETS.lock();
+    let socket = sockets.get_mut(fd)
+        .and_then(|s| s.as_mut())
+        .ok_or(NetError::InvalidSocket)?;
+
+    if socket.state != SocketState::Created {
+        return Err(NetError::InvalidState);
+    }
+
+    // For UDP sockets
+    if socket.type_ == SocketType::Dgram {
+        udp::bind(port).map_err(|_| NetError::AddressInUse)?;
+    }
+
+    socket.local_addr = Some(addr);
+    socket.local_port = Some(port);
+    socket.state = SocketState::Bound;
+
+    Ok(())
+}
+
+/// Listen for connections
+pub fn listen(fd: usize, _backlog: usize) -> Result<(), NetError> {
+    let mut sockets = SOCKETS.lock();
+    let socket = sockets.get_mut(fd)
+        .and_then(|s| s.as_mut())
+        .ok_or(NetError::InvalidSocket)?;
+
+    if socket.type_ != SocketType::Stream {
+        return Err(NetError::NotSupported);
+    }
+
+    if socket.state != SocketState::Bound {
+        return Err(NetError::InvalidState);
+    }
+
+    // Start listening on TCP port
+    tcp::listen(socket.local_port.unwrap()).map_err(|_| NetError::AddressInUse)?;
+
+    socket.state = SocketState::Listening;
+
+    Ok(())
+}
+
+/// Accept connection
+pub fn accept(fd: usize) -> Result<usize, NetError> {
+    let local_port = {
+        let mut sockets = SOCKETS.lock();
+        let socket = sockets.get_mut(fd)
+            .and_then(|s| s.as_mut())
+            .ok_or(NetError::InvalidSocket)?;
+
+        if socket.state != SocketState::Listening {
+            return Err(NetError::InvalidState);
+        }
+
+        socket.local_port.unwrap()
+    };
+
+    // Try to accept
+    let conn_id = tcp::accept(local_port).ok_or(NetError::WouldBlock)?;
+
+    // Create new socket for connection
+    let new_fd = {
+        let mut next = NEXT_FD.lock();
+        let fd = *next;
+        *next += 1;
+        fd
+    };
+
+    let mut new_socket = Socket::new(new_fd, SocketDomain::Inet, SocketType::Stream, SocketProtocol::Tcp);
+    new_socket.state = SocketState::Connected;
+    new_socket.local_addr = Some(conn_id.local_addr);
+    new_socket.local_port = Some(conn_id.local_port);
+    new_socket.remote_addr = Some(conn_id.remote_addr);
+    new_socket.remote_port = Some(conn_id.remote_port);
+    new_socket.tcp_id = Some(conn_id);
+
+    let mut sockets = SOCKETS.lock();
+    if new_fd >= sockets.len() {
+        sockets.resize_with(new_fd + 1, || None);
+    }
+    sockets[new_fd] = Some(Box::new(new_socket));
+
+    Ok(new_fd)
+}
+
+/// Connect to remote host
+pub fn connect(fd: usize, addr: Ipv4Address, port: Port) -> Result<(), NetError> {
+    // Take the socket type without holding the lock: tcp::connect sends
+    // a SYN, which can pump the RX queue, which takes the SOCKETS lock
+    // for UDP dispatch — holding it here would deadlock.
+    let sock_type = {
+        let sockets = SOCKETS.lock();
+        let socket = sockets.get(fd)
+            .and_then(|s| s.as_ref())
+            .ok_or(NetError::InvalidSocket)?;
+        socket.type_
+    };
+
+    match sock_type {
+        SocketType::Stream => {
+            // TCP connect: SYN goes out, then wait (pumping the RX queue)
+            // for the SYN-ACK to move the connection to Established. The
+            // old code returned right after sending SYN, so the socket
+            // was "connecting" forever and every send failed.
+            let conn_id = tcp::connect(addr, port).map_err(|_| NetError::ConnectionRefused)?;
+            let start = host::drivers::timer::elapsed_ms();
+            let established = loop {
+                match tcp::state(conn_id) {
+                    Some(host::net::tcp::TcpState::Established) => break true,
+                    Some(host::net::tcp::TcpState::Closed)
+                    | Some(host::net::tcp::TcpState::TimeWait) => break false,
+                    _ => {}
+                }
+                if host::drivers::timer::elapsed_ms() - start > 5000 {
+                    break false;
+                }
+                host::net::poll();
+                host::drivers::timer::sleep_ms(10);
+            };
+            if !established {
+                return Err(NetError::ConnectionRefused);
+            }
+            let mut sockets = SOCKETS.lock();
+            let socket = sockets.get_mut(fd)
+                .and_then(|s| s.as_mut())
+                .ok_or(NetError::InvalidSocket)?;
+            socket.tcp_id = Some(conn_id);
+            socket.state = SocketState::Connected;
+            socket.remote_addr = Some(addr);
+            socket.remote_port = Some(port);
+
+            // Get local port from connection
+            socket.local_port = Some(conn_id.local_port);
+        }
+        SocketType::Dgram => {
+            let mut sockets = SOCKETS.lock();
+            let socket = sockets.get_mut(fd)
+                .and_then(|s| s.as_mut())
+                .ok_or(NetError::InvalidSocket)?;
+            // UDP - just store remote address
+            socket.remote_addr = Some(addr);
+            socket.remote_port = Some(port);
+            socket.state = SocketState::Connected;
+        }
+    }
+
+    Ok(())
+}
+
+/// Send data
+pub fn send(fd: usize, data: &[u8], _flags: i32) -> Result<usize, NetError> {
+    let mut sockets = SOCKETS.lock();
+    let socket = sockets.get_mut(fd)
+        .and_then(|s| s.as_mut())
+        .ok_or(NetError::InvalidSocket)?;
+
+    match socket.type_ {
+        SocketType::Stream => {
+            let conn_id = socket.tcp_id.ok_or(NetError::NotConnected)?;
+            tcp::send(conn_id, data).map_err(|_| NetError::ConnectionReset)
+        }
+        SocketType::Dgram => {
+            let local_port = socket.local_port.ok_or(NetError::NotBound)?;
+            let remote_addr = socket.remote_addr.ok_or(NetError::NotConnected)?;
+            let remote_port = socket.remote_port.ok_or(NetError::NotConnected)?;
+            
+            udp::send_to(local_port, remote_addr, remote_port, data)
+                .map_err(|_| NetError::NetworkError)
+        }
+    }
+}
+
+/// Receive data
+pub fn recv(fd: usize, buf: &mut [u8], _flags: i32) -> Result<usize, NetError> {
+    // Take what we need, then drop the lock: the wait loop below pumps
+    // the RX queue, which takes the SOCKETS lock for UDP dispatch.
+    let (sock_type, tcp_id, local_port) = {
+        let sockets = SOCKETS.lock();
+        let socket = sockets.get(fd)
+            .and_then(|s| s.as_ref())
+            .ok_or(NetError::InvalidSocket)?;
+        (socket.type_, socket.tcp_id, socket.local_port)
+    };
+
+    match sock_type {
+        SocketType::Stream => {
+            let conn_id = tcp_id.ok_or(NetError::NotConnected)?;
+            // tcp::receive returns Ok(0) on an empty buffer, which the
+            // old code treated as EOF — so HTTP got zero bytes. Wait
+            // (pumping) for data, for the peer to close, or for a 10s
+            // timeout.
+            let start = host::drivers::timer::elapsed_ms();
+            loop {
+                match tcp::receive(conn_id, buf) {
+                    Ok(n) if n > 0 => return Ok(n),
+                    Ok(_) => {
+                        // Empty buffer: EOF only once the connection is
+                        // closing/closed, otherwise keep waiting.
+                        match tcp::state(conn_id) {
+                            Some(host::net::tcp::TcpState::CloseWait)
+                            | Some(host::net::tcp::TcpState::LastAck)
+                            | Some(host::net::tcp::TcpState::TimeWait)
+                            | Some(host::net::tcp::TcpState::Closed)
+                            | None => return Ok(0),
+                            _ => {}
+                        }
+                    }
+                    Err(_) => return Err(NetError::ConnectionReset),
+                }
+                if host::drivers::timer::elapsed_ms() - start > 10_000 {
+                    return Err(NetError::WouldBlock);
+                }
+                host::net::poll();
+                host::drivers::timer::sleep_ms(10);
+            }
+        }
+        SocketType::Dgram => {
+            let local_port = local_port.ok_or(NetError::NotBound)?;
+
+            match udp::receive_from(local_port, buf) {
+                Some((_, _, len)) => Ok(len),
+                None => Err(NetError::WouldBlock),
+            }
+        }
+    }
+}
+
+/// Send to specific address (UDP)
+pub fn sendto(fd: usize, data: &[u8], _flags: i32, addr: Ipv4Address, port: Port) -> Result<usize, NetError> {
+    let mut sockets = SOCKETS.lock();
+    let socket = sockets.get_mut(fd)
+        .and_then(|s| s.as_mut())
+        .ok_or(NetError::InvalidSocket)?;
+
+    if socket.type_ != SocketType::Dgram {
+        return Err(NetError::NotSupported);
+    }
+
+    let local_port = socket.local_port.ok_or(NetError::NotBound)?;
+
+    udp::send_to(local_port, addr, port, data)
+        .map_err(|_| NetError::NetworkError)
+}
+
+/// Receive from address (UDP)
+pub fn recvfrom(fd: usize, buf: &mut [u8], _flags: i32) -> Result<(usize, Ipv4Address, Port), NetError> {
+    let mut sockets = SOCKETS.lock();
+    let socket = sockets.get_mut(fd)
+        .and_then(|s| s.as_mut())
+        .ok_or(NetError::InvalidSocket)?;
+
+    if socket.type_ != SocketType::Dgram {
+        return Err(NetError::NotSupported);
+    }
+
+    let local_port = socket.local_port.ok_or(NetError::NotBound)?;
+
+    match udp::receive_from(local_port, buf) {
+        Some((addr, port, len)) => Ok((len, addr, port)),
+        None => Err(NetError::WouldBlock),
+    }
+}
+
+/// TCP connection id behind a stream socket, for non-blocking
+/// `tcp::receive` polling (WebSocket). None for UDP/unknown fds.
+pub fn tcp_id(fd: usize) -> Option<tcp::ConnectionId> {
+    let sockets = SOCKETS.lock();
+    sockets.get(fd).and_then(|s| s.as_ref()).and_then(|s| s.tcp_id)
+}
+
+/// Close socket
+pub fn close(fd: usize) -> Result<(), NetError> {
+    let mut sockets = SOCKETS.lock();
+    
+    if let Some(Some(socket)) = sockets.get_mut(fd) {
+        if socket.type_ == SocketType::Stream {
+            if let Some(conn_id) = socket.tcp_id {
+                let _ = tcp::close(conn_id);
+            }
+        } else if socket.type_ == SocketType::Dgram {
+            if let Some(port) = socket.local_port {
+                udp::close(port);
+            }
+        }
+        
+        socket.state = SocketState::Closed;
+    }
+
+    if fd < sockets.len() {
+        sockets[fd] = None;
+    }
+
+    Ok(())
+}
+
+/// Get socket by fd
+pub fn get_socket(fd: usize) -> Option<Box<Socket>> {
+    SOCKETS.lock().get(fd).and_then(|opt| opt.as_ref().map(|s| std::boxed::Box::new(Socket {
+        fd: s.fd,
+        domain: s.domain,
+        type_: s.type_,
+        protocol: s.protocol,
+        state: s.state,
+        local_addr: s.local_addr,
+        local_port: s.local_port,
+        remote_addr: s.remote_addr,
+        remote_port: s.remote_port,
+        tcp_id: s.tcp_id,
+        rx_buffer: std::vec::Vec::new(),
+        non_blocking: s.non_blocking,
+    })))
+}
+
+/// Print socket list
+pub fn print_sockets() {
+    let sockets = SOCKETS.lock();
+
+    println!("Open Sockets:");
+    println!("{:<6} {:<8} {:<10} {:<15} {:<15} {}",
+        "FD", "Type", "State", "Local", "Remote", "TCP ID");
+    println!("{}", "-".repeat(70));
+
+    for opt in sockets.iter() {
+        if let Some(socket) = opt {
+            let type_str = match socket.type_ {
+                SocketType::Stream => "TCP",
+                SocketType::Dgram => "UDP",
+            };
+
+            let state_str = match socket.state {
+                SocketState::Created => "CREATED",
+                SocketState::Bound => "BOUND",
+                SocketState::Listening => "LISTEN",
+                SocketState::Connecting => "CONNECTING",
+                SocketState::Connected => "CONNECTED",
+                SocketState::Closed => "CLOSED",
+            };
+
+            let local = if let Some(port) = socket.local_port {
+                let addr_str = socket.local_addr.map(|a| {
+                    let s = a.format();
+                    let mut buf = [0u8; 16];
+                    buf.copy_from_slice(&s[..16.min(s.len())]);
+                    buf
+                }).unwrap_or([b'*', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                let addr = std::str::from_utf8(&addr_str).unwrap_or("*").trim_end_matches('\0');
+                let mut buf = [0u8; 32];
+                let s = format_socket_addr(addr, port.as_u16(), &mut buf);
+                let s = std::str::from_utf8(s).unwrap_or("?");
+                std::string::String::from(s)
+            } else {
+                std::string::String::from("-")
+            };
+
+            let remote = if let Some(port) = socket.remote_port {
+                let addr_str = socket.remote_addr.map(|a| {
+                    let s = a.format();
+                    let mut buf = [0u8; 16];
+                    buf.copy_from_slice(&s[..16.min(s.len())]);
+                    buf
+                }).unwrap_or([b'*', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                let addr = std::str::from_utf8(&addr_str).unwrap_or("*").trim_end_matches('\0');
+                let mut buf = [0u8; 32];
+                let s = format_socket_addr(addr, port.as_u16(), &mut buf);
+                let s = std::str::from_utf8(s).unwrap_or("?");
+                std::string::String::from(s)
+            } else {
+                std::string::String::from("-")
+            };
+
+            println!("{:<6} {:<8} {:<10} {:<15} {:<15} {:?}",
+                socket.fd, type_str, state_str, local, remote,
+                socket.tcp_id.is_some());
+        }
+    }
+}
+
+fn format_socket_addr<'a>(addr: &str, port: u16, buf: &'a mut [u8]) -> &'a [u8]
+    ensures { result.len() <= buf.len() }
+{
+    let mut pos = 0;
+    for c in addr.bytes() {
+        if pos < buf.len() {
+            buf[pos] = c;
+            pos += 1;
+        }
+    }
+    if pos < buf.len() {
+        buf[pos] = b':';
+        pos += 1;
+    }
+    
+    // Format port number
+    let port_str = format_u16(port);
+    for c in port_str.iter().copied() {
+        if pos < buf.len() && c != 0 {
+            buf[pos] = c;
+            pos += 1;
+        }
+    }
+    
+    &buf[..pos]
+}
+
+fn format_u16(n: u16) -> [u8; 5] {
+    let mut buf = [0u8; 5];
+    let mut n = n;
+    let mut pos = 5;
+    
+    if n == 0 {
+        return [b'0', 0, 0, 0, 0];
+    }
+    
+    while n > 0 && pos > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    
+    // Rotate to beginning
+    let mut result = [0u8; 5];
+    for i in pos..5 {
+        result[i - pos] = buf[i];
+    }
+    result
+}
+
+/// Network error types
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetError {
+    Success = 0,
+    InvalidSocket = 1,
+    InvalidState = 2,
+    AddressInUse = 3,
+    NotBound = 4,
+    NotConnected = 5,
+    ConnectionRefused = 6,
+    ConnectionReset = 7,
+    WouldBlock = 8,
+    NotSupported = 9,
+    NetworkError = 10,
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). Scripted/recording
+// stubs for the net address types, TCP/UDP edges, poll pump and the
+// timer. Shapes are inferred from this file's call sites only;
+// Ipv4Address::format mirrors the net component's zero-padded
+// 15-byte form so print_sockets behaves as in source.
+// ------------------------------------------------------------------
+pub mod host {
+    pub mod spin {
+        pub struct Mutex<T>(std::sync::Mutex<T>);
+        impl<T> Mutex<T> {
+            pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+                // Poison-recovering: a spinlock has no poison state.
+                self.0.lock().unwrap_or_else(|e| e.into_inner())
+            }
+        }
+        pub struct LazyMutex<T> {
+            init: fn() -> T,
+            cell: std::sync::OnceLock<Mutex<T>>,
+        }
+        impl<T> LazyMutex<T> {
+            pub const fn new(init: fn() -> T) -> Self {
+                Self { init, cell: std::sync::OnceLock::new() }
+            }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+                self.cell.get_or_init(|| Mutex::new((self.init)())).lock()
+            }
+        }
+        impl<T> std::ops::Deref for LazyMutex<T> {
+            type Target = Mutex<T>;
+            fn deref(&self) -> &Mutex<T> {
+                self.cell.get_or_init(|| Mutex::new((self.init)()))
+            }
+        }
+        pub struct Lazy<T> {
+            init: fn() -> T,
+            cell: std::sync::OnceLock<T>,
+        }
+        impl<T> Lazy<T> {
+            pub const fn new(init: fn() -> T) -> Self {
+                Self { init, cell: std::sync::OnceLock::new() }
+            }
+        }
+        impl<T> std::ops::Deref for Lazy<T> {
+            type Target = T;
+            fn deref(&self) -> &T { self.cell.get_or_init(self.init) }
+        }
+    }
+    pub mod net {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Ipv4Address([u8; 4]);
+        impl Ipv4Address {
+            pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
+            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self {
+                Self([a, b, c, d])
+            }
+            pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
+            pub fn format(&self) -> [u8; 15] {
+                let mut buf = [0u8; 15];
+                let mut pos = 0;
+                for i in 0..4 {
+                    let num = self.0[i];
+                    if num >= 100 { buf[pos] = b'0' + num / 100; pos += 1; }
+                    if num >= 10 { buf[pos] = b'0' + (num % 100) / 10; pos += 1; }
+                    buf[pos] = b'0' + num % 10; pos += 1;
+                    if i < 3 { buf[pos] = b'.'; pos += 1; }
+                }
+                buf
+            }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Port(u16);
+        impl Port {
+            pub const fn new(num: u16) -> Self { Self(num) }
+            pub fn as_u16(&self) -> u16 { self.0 }
+        }
+        use std::sync::Mutex;
+        static POLLS: Mutex<u32> = Mutex::new(0);
+        pub fn poll() -> usize { *POLLS.lock().unwrap() += 1; 0 }
+        pub fn polls() -> u32 { *POLLS.lock().unwrap() }
+        pub fn reset_polls() { *POLLS.lock().unwrap() = 0; }
+        pub mod tcp {
+            use super::{Ipv4Address, Port};
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct ConnectionId {
+                pub local_addr: Ipv4Address,
+                pub local_port: Port,
+                pub remote_addr: Ipv4Address,
+                pub remote_port: Port,
+            }
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum TcpState {
+                Closed, Listen, SynSent, SynReceived, Established,
+                FinWait1, FinWait2, CloseWait, LastAck, TimeWait,
+            }
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct TcpError;
+            struct State {
+                listen_fail: bool, listens: Vec<u16>,
+                accept_queue: Vec<ConnectionId>,
+                connect_fail: bool, connects: Vec<(Ipv4Address, u16)>,
+                next_local_port: u16, state: Option<TcpState>,
+                recv: Vec<u8>, sent: Vec<u8>, send_fail: bool,
+                closes: u32,
+            }
+            static STATE: Mutex<State> = Mutex::new(State {
+                listen_fail: false, listens: Vec::new(), accept_queue: Vec::new(),
+                connect_fail: false, connects: Vec::new(), next_local_port: 49152,
+                state: None, recv: Vec::new(), sent: Vec::new(),
+                send_fail: false, closes: 0,
+            });
+            pub fn listen(port: Port) -> Result<(), TcpError> {
+                let mut s = STATE.lock().unwrap();
+                s.listens.push(port.as_u16());
+                if s.listen_fail { Err(TcpError) } else { Ok(()) }
+            }
+            pub fn accept(_port: Port) -> Option<ConnectionId> {
+                let mut s = STATE.lock().unwrap();
+                if s.accept_queue.is_empty() { None }
+                else { Some(s.accept_queue.remove(0)) }
+            }
+            pub fn connect(addr: Ipv4Address, port: Port)
+                -> Result<ConnectionId, TcpError> {
+                let mut s = STATE.lock().unwrap();
+                s.connects.push((addr, port.as_u16()));
+                if s.connect_fail { return Err(TcpError); }
+                let local_port = Port::new(s.next_local_port);
+                s.next_local_port += 1;
+                Ok(ConnectionId {
+                    local_addr: Ipv4Address::from_octets(192, 168, 1, 2),
+                    local_port, remote_addr: addr, remote_port: port,
+                })
+            }
+            pub fn state(_id: ConnectionId) -> Option<TcpState> {
+                STATE.lock().unwrap().state
+            }
+            pub fn send(_id: ConnectionId, data: &[u8]) -> Result<usize, TcpError> {
+                let mut s = STATE.lock().unwrap();
+                if s.send_fail { return Err(TcpError); }
+                s.sent.extend_from_slice(data);
+                Ok(data.len())
+            }
+            pub fn receive(_id: ConnectionId, buf: &mut [u8])
+                -> Result<usize, TcpError> {
+                let mut s = STATE.lock().unwrap();
+                let n = buf.len().min(s.recv.len());
+                buf[..n].copy_from_slice(&s.recv[..n]);
+                s.recv.drain(..n);
+                Ok(n)
+            }
+            pub fn close(_id: ConnectionId) -> Result<(), TcpError> {
+                STATE.lock().unwrap().closes += 1; Ok(())
+            }
+            pub fn reset() {
+                *STATE.lock().unwrap() = State {
+                    listen_fail: false, listens: Vec::new(), accept_queue: Vec::new(),
+                    connect_fail: false, connects: Vec::new(), next_local_port: 49152,
+                    state: None, recv: Vec::new(), sent: Vec::new(),
+                    send_fail: false, closes: 0,
+                };
+            }
+            pub fn set_state(v: Option<TcpState>) { STATE.lock().unwrap().state = v; }
+            pub fn set_connect_fail(v: bool) { STATE.lock().unwrap().connect_fail = v; }
+            pub fn set_listen_fail(v: bool) { STATE.lock().unwrap().listen_fail = v; }
+            pub fn queue_accept(id: ConnectionId) {
+                STATE.lock().unwrap().accept_queue.push(id);
+            }
+            pub fn queue_recv(data: &[u8]) {
+                STATE.lock().unwrap().recv.extend_from_slice(data);
+            }
+            pub fn sent() -> Vec<u8> { STATE.lock().unwrap().sent.clone() }
+            pub fn listens() -> Vec<u16> { STATE.lock().unwrap().listens.clone() }
+            pub fn closes() -> u32 { STATE.lock().unwrap().closes }
+        }
+        pub mod udp {
+            use super::{Ipv4Address, Port};
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct UdpError;
+            struct State {
+                bind_fail: bool, binds: Vec<u16>,
+                sent: Vec<(u16, Ipv4Address, u16, Vec<u8>)>,
+                recv: Vec<(Ipv4Address, Port, Vec<u8>)>,
+                closes: Vec<u16>,
+            }
+            static STATE: Mutex<State> = Mutex::new(State {
+                bind_fail: false, binds: Vec::new(), sent: Vec::new(),
+                recv: Vec::new(), closes: Vec::new(),
+            });
+            pub fn bind(port: Port) -> Result<(), UdpError> {
+                let mut s = STATE.lock().unwrap();
+                s.binds.push(port.as_u16());
+                if s.bind_fail { Err(UdpError) } else { Ok(()) }
+            }
+            pub fn send_to(local: Port, addr: Ipv4Address, port: Port, data: &[u8])
+                -> Result<usize, UdpError> {
+                STATE.lock().unwrap().sent.push((
+                    local.as_u16(), addr, port.as_u16(), data.to_vec(),
+                ));
+                Ok(data.len())
+            }
+            pub fn receive_from(_local: Port, buf: &mut [u8])
+                -> Option<(Ipv4Address, Port, usize)> {
+                let mut s = STATE.lock().unwrap();
+                if s.recv.is_empty() { return None; }
+                let (addr, port, data) = s.recv.remove(0);
+                let n = buf.len().min(data.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                Some((addr, port, n))
+            }
+            pub fn close(port: Port) { STATE.lock().unwrap().closes.push(port.as_u16()); }
+            pub fn reset() {
+                *STATE.lock().unwrap() = State {
+                    bind_fail: false, binds: Vec::new(), sent: Vec::new(),
+                    recv: Vec::new(), closes: Vec::new(),
+                };
+            }
+            pub fn set_bind_fail(v: bool) { STATE.lock().unwrap().bind_fail = v; }
+            pub fn queue_recv(addr: Ipv4Address, port: Port, data: &[u8]) {
+                STATE.lock().unwrap().recv.push((addr, port, data.to_vec()));
+            }
+            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> {
+                STATE.lock().unwrap().sent.clone()
+            }
+            pub fn binds() -> Vec<u16> { STATE.lock().unwrap().binds.clone() }
+            pub fn closes() -> Vec<u16> { STATE.lock().unwrap().closes.clone() }
+        }
+    }
+    pub mod drivers {
+        pub mod timer {
+            use std::sync::Mutex;
+            static ELAPSED: Mutex<u64> = Mutex::new(0);
+            static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+            pub fn elapsed_ms() -> u64 { *ELAPSED.lock().unwrap() }
+            pub fn sleep_ms(ms: u64) {
+                *ELAPSED.lock().unwrap() += ms;
+                SLEEPS.lock().unwrap().push(ms);
+            }
+            pub fn set_elapsed(v: u64) { *ELAPSED.lock().unwrap() = v; }
+            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().unwrap().clone() }
+            pub fn reset() { *ELAPSED.lock().unwrap() = 0; SLEEPS.lock().unwrap().clear(); }
+        }
+    }
+}

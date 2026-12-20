@@ -1,0 +1,353 @@
+// LENAOS-LINK: 3b4cd244-7934-51f6-8465-b8e9442d1d75 component=rng area=rng
+//! rng — entropy + ChaCha20 DRBG (RDRAND/BCM hardware, fallback mixer),
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates, locks, host edges.
+//! Slice E (20 Dec 2026), crypto/rng.rs whole;
+//! siblings/cross-file edges are host boundaries.
+//! Source: kernel/src/common/crypto/rng.rs
+//! (239 lines, md5 686b58cba631e4d209e0089a883e4ce3,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! Unsafe occurrences in source (grep): 5; carried
+//! verbatim where present, none added.
+//! Deviations: D1 alloc::/core:: -> std::; D2 crate/spin/
+//! lazy_static edges -> host boundaries / lazy statics;
+//! D3 appended host block (recording/scripted stubs,
+//! shapes inferred from call sites); D4 ensures clause
+//! on one function (see README).
+//! Findings pinned, NOT fixed:
+//! LAST_SOURCE initialises to Rdrand before any fill; fill_bytes
+//! only updates it at seed time (stale afterwards); DRBG seeded
+//! once, never reseeded, zero nonce, key retained unzeroised;
+//! fallback mixer is predictable (TSC/ticks/known counter);
+//! empty fill still rekeys; BCM MMIO base hard-coded per board;
+//! unsafe arch/MMIO paths carried verbatim.
+//! More in README.
+
+//! Random number generation for TLS and key exchange.
+//!
+//! x86_64: RDRAND (CPUID leaf 1, ECX bit 30), retried up to 10 times
+//! per 64-bit word as Intel recommends; if RDRAND is unavailable or
+//! keeps failing, fall back to mixing the TSC with the PIT tick count
+//! and a monotonic counter. The fallback is NOT a CSPRNG — it exists
+//! only so a handshake can still be attempted on hardware without
+//! RDRAND, and `fill_bytes` records which source was used so the TLS
+//! handshake log says so loudly.
+//!
+//! aarch64: CNTVCT (virtual counter) mixed with a counter — the Pi
+//! bring-up kernel never performs a TLS handshake; this path only
+//! needs to compile and return non-constant bytes there.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0x9E3779B97F4A7C15);
+
+/// Which entropy source filled the last request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RngSource {
+    /// Hardware RDRAND.
+    Rdrand,
+    /// Fallback mixer (TSC + timer + counter). NOT a CSPRNG.
+    Fallback,
+}
+
+static LAST_SOURCE: AtomicU64 = AtomicU64::new(0); // 0 = Rdrand, 1 = Fallback
+
+/// Source used by the most recent `fill_bytes` call.
+pub fn last_source() -> RngSource {
+    if LAST_SOURCE.load(Ordering::Relaxed) == 0 {
+        RngSource::Rdrand
+    } else {
+        RngSource::Fallback
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn cpuid_rdrand_supported() -> bool {
+    // __cpuid (stable intrinsic) — the inline-asm version cannot
+    // declare ebx as an output: LLVM reserves rbx in this build.
+    let r = unsafe { std::arch::x86_64::__cpuid(1) };
+    r.ecx & (1 << 30) != 0
+}
+
+#[cfg(target_arch = "x86_64")]
+fn rdrand64() -> Option<u64> {
+    for _ in 0..10 {
+        let mut val: u64;
+        let ok: u8;
+        unsafe {
+            std::arch::asm!(
+                "rdrand {0}",
+                "setc {1}",
+                out(reg) val,
+                out(reg_byte) ok,
+                options(nostack),
+            );
+        }
+        if ok != 0 {
+            return Some(val);
+        }
+    }
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
+fn tsc() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        std::arch::asm!(
+            "rdtsc",
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack),
+        );
+    }
+    ((hi as u64) << 32) | lo as u64
+}
+
+#[cfg(target_arch = "riscv64")]
+fn cntvct() -> u64 { f64_bsp::timer::mtime() }
+#[cfg(target_arch = "aarch64")]
+fn cntvct() -> u64 {
+    let v: u64;
+    unsafe {
+        std::arch::asm!("mrs {0}, cntvct_el0", out(reg) v, options(nomem, nostack));
+    }
+    v
+}
+
+/// One 64-bit word of entropy from the best available source.
+fn next_u64() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if cpuid_rdrand_supported() {
+            if let Some(v) = rdrand64() {
+                LAST_SOURCE.store(0, Ordering::Relaxed);
+                return v;
+            }
+        }
+        // Fallback: TSC ^ PIT ticks ^ counter, xorshift-mixed.
+        let mut x = tsc()
+            ^ (host::drivers::timer::ticks() << 32)
+            ^ COUNTER.fetch_add(0x9E3779B97F4A7C15, Ordering::Relaxed);
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        LAST_SOURCE.store(1, Ordering::Relaxed);
+        x.wrapping_mul(0x2545F4914F6CDD1D)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut x = cntvct() ^ COUNTER.fetch_add(0x9E3779B97F4A7C15, Ordering::Relaxed);
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        LAST_SOURCE.store(1, Ordering::Relaxed);
+        x.wrapping_mul(0x2545F4914F6CDD1D)
+    }
+}
+
+// ---- ChaCha20 DRBG (Stage 71) ----
+// Seeded once from hardware entropy where available (RDRAND on
+// x86, BCM283x RNG on Pi), else from the fallback mixer with a
+// loud warning. Each fill rekeys from its own keystream
+// (forward secrecy). RngSource reports the seed quality.
+use host::spin::Mutex; // D2
+struct Drbg {
+    key: [u8; 32],
+    seeded: bool,
+    hardware: bool,
+}
+static DRBG: Mutex<Drbg> = Mutex::new(Drbg { key: [0; 32], seeded: false, hardware: false });
+
+#[cfg(target_arch = "aarch64")]
+fn bcm_rng_word() -> Option<u32> {
+    // BCM283x RNG at peripheral base + 0x104000 (Pi 3 base
+    // 0x3F000000; Pi 4 0xFE000000 — board feature selects).
+    #[cfg(feature = "board-pi4")]
+    let base = 0xFE10_4000usize;
+    #[cfg(not(feature = "board-pi4"))]
+    let base = 0x3F10_4000usize;
+    unsafe {
+        let ctrl = base as *mut u32;
+        let status = (base + 4) as *mut u32;
+        let data = (base + 8) as *const u32;
+        // Enable RNG (bit 0) with default warm-up.
+        std::ptr::write_volatile(ctrl, 0x40000);
+        for _ in 0..100_000 {
+            if std::ptr::read_volatile(status) & 0xFF != 0 {
+                return Some(std::ptr::read_volatile(data));
+            }
+        }
+        None
+    }
+}
+
+fn seed_drbg(drbg: &mut Drbg) {
+    let mut seed = [0u8; 32];
+    let mut hardware = false;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if cpuid_rdrand_supported() {
+            hardware = true;
+            for chunk in seed.chunks_mut(8) {
+                match rdrand64() {
+                    Some(v) => chunk.copy_from_slice(&v.to_le_bytes()[..chunk.len()]),
+                    None => { hardware = false; break; }
+                }
+            }
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        hardware = true;
+        for chunk in seed.chunks_mut(4) {
+            match bcm_rng_word() {
+                Some(v) => chunk.copy_from_slice(&v.to_le_bytes()[..chunk.len()]),
+                None => { hardware = false; break; }
+            }
+        }
+    }
+    if !hardware {
+        println!("[rng] WARNING: no hardware entropy; DRBG seeded from fallback mixer (NOT a CSPRNG seed)");
+        for chunk in seed.chunks_mut(8) {
+            let v = next_u64();
+            chunk.copy_from_slice(&v.to_le_bytes()[..chunk.len()]);
+        }
+    }
+    drbg.key = seed;
+    drbg.seeded = true;
+    drbg.hardware = hardware;
+    LAST_SOURCE.store(if hardware { 0 } else { 1 }, Ordering::Relaxed);
+}
+
+/// Fill `buf` with random bytes from the ChaCha20 DRBG.
+pub fn fill_bytes(buf: &mut [u8]) {
+    let mut drbg = DRBG.lock();
+    if !drbg.seeded {
+        seed_drbg(&mut drbg);
+    }
+    // Generate buf + 32 rekey bytes in one keystream.
+    let total = buf.len() + 32;
+    let mut stream = std::vec![0u8; total];
+    let nonce = [0u8; 12];
+    let mut cipher = host::crypto::chacha20::ChaCha20::new(&drbg.key, &nonce);
+    cipher.apply_keystream(&mut stream);
+    buf.copy_from_slice(&stream[..buf.len()]);
+    drbg.key.copy_from_slice(&stream[buf.len()..]);
+}
+
+/// Random u64 (DNS IDs, DHCP XID, ephemeral ports).
+pub fn random_u64() -> u64
+    ensures { result >= 0 }
+{
+    let mut b = [0u8; 8];
+    fill_bytes(&mut b);
+    u64::from_le_bytes(b)
+}
+
+/// True if the CPU reports RDRAND (x86_64 only; false elsewhere).
+pub fn has_rdrand() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        cpuid_rdrand_supported()
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+pub fn init() {
+    println!(
+        "[rng] RNG: RDRAND {} (fallback mixer available)",
+        if has_rdrand() { "available" } else { "NOT available" }
+    );
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). Stubs for the spin
+// mutex, timer tick edge and the ChaCha20 keystream edge (the real
+// cipher lives in its own component; this stub is a consistent
+// key-dependent stream so DRBG rekey behaviour can be exercised).
+// The arch entropy paths (RDRAND/TSC/CNTVCT/BCM MMIO) stay verbatim
+// in the body above; on a host build they run as written.
+// ------------------------------------------------------------------
+pub mod host {
+    pub mod spin {
+        pub struct Mutex<T>(std::sync::Mutex<T>);
+        impl<T> Mutex<T> {
+            pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+                // Poison-recovering: a spinlock has no poison state.
+                self.0.lock().unwrap_or_else(|e| e.into_inner())
+            }
+        }
+        pub struct LazyMutex<T> {
+            init: fn() -> T,
+            cell: std::sync::OnceLock<Mutex<T>>,
+        }
+        impl<T> LazyMutex<T> {
+            pub const fn new(init: fn() -> T) -> Self {
+                Self { init, cell: std::sync::OnceLock::new() }
+            }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+                self.cell.get_or_init(|| Mutex::new((self.init)())).lock()
+            }
+        }
+        impl<T> std::ops::Deref for LazyMutex<T> {
+            type Target = Mutex<T>;
+            fn deref(&self) -> &Mutex<T> {
+                self.cell.get_or_init(|| Mutex::new((self.init)()))
+            }
+        }
+        pub struct Lazy<T> {
+            init: fn() -> T,
+            cell: std::sync::OnceLock<T>,
+        }
+        impl<T> Lazy<T> {
+            pub const fn new(init: fn() -> T) -> Self {
+                Self { init, cell: std::sync::OnceLock::new() }
+            }
+        }
+        impl<T> std::ops::Deref for Lazy<T> {
+            type Target = T;
+            fn deref(&self) -> &T { self.cell.get_or_init(self.init) }
+        }
+    }
+    pub mod drivers {
+        pub mod timer {
+            use std::sync::Mutex;
+            static TICKS: Mutex<u64> = Mutex::new(0);
+            pub fn ticks() -> u64 { *TICKS.lock().unwrap() }
+            pub fn set_ticks(v: u64) { *TICKS.lock().unwrap() = v; }
+        }
+    }
+    pub mod crypto {
+        pub mod chacha20 {
+            pub struct ChaCha20 { seed: Vec<u8> }
+            impl ChaCha20 {
+                pub fn new(key: &[u8; 32], nonce: &[u8; 12]) -> Self {
+                    let mut seed = key.to_vec();
+                    seed.extend_from_slice(nonce);
+                    Self { seed }
+                }
+                pub fn apply_keystream(&mut self, buf: &mut [u8]) {
+                    let mut x: u64 = 0xcbf29ce484222325;
+                    for &b in &self.seed {
+                        x ^= b as u64;
+                        x = x.wrapping_mul(0x100000001b3);
+                    }
+                    for chunk in buf.chunks_mut(8) {
+                        x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
+                        let v = x.wrapping_mul(0x2545F4914F6CDD1D).to_le_bytes();
+                        for i in 0..chunk.len() { chunk[i] ^= v[i]; }
+                    }
+                }
+            }
+        }
+    }
+}
