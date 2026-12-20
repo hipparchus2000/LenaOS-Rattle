@@ -220,6 +220,7 @@ use std::vec::Vec;
 
 /// BOUNDARY: reduced Document (html.rs) -- css.rs reads only
 /// `root` and `stylesheets`.
+#[derive(Drop)]
 pub struct Document {
     pub root: Element,
     pub stylesheets: Vec<StylesheetRef>,
@@ -228,7 +229,7 @@ pub struct Document {
 /// BOUNDARY: reduced Element (html.rs) -- css.rs reads only
 /// tag/attributes/children/computed_styles and get_attr.
 /// computed_styles holds JS inline overrides (el.style.x).
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Element {
     pub tag: String,
     pub attributes: Vec<(String, String)>,
@@ -258,7 +259,7 @@ impl Element {
 }
 
 /// BOUNDARY: Node (html.rs), verbatim.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub enum Node {
     Element(Element),
     Text(String),
@@ -266,13 +267,14 @@ pub enum Node {
 }
 
 /// BOUNDARY: StylesheetRef (html.rs), verbatim fields.
+#[derive(Drop)]
 pub struct StylesheetRef {
     pub href: Option<String>,
     pub content: String,
 }
 
 /// BOUNDARY: BrowserError (browser/mod.rs), verbatim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BrowserError {
     Success = 0,
     InvalidUrl = 1,
@@ -292,13 +294,14 @@ pub enum BrowserError {
 /// BOUNDARY: spin::Mutex surface over std::sync::Mutex.
 /// lock() unwraps: a poisoned lock panics (spin would spin).
 mod spin {
+    #[derive(Drop)]
     pub struct Mutex<T>(std::sync::Mutex<T>);
     impl<T> Mutex<T> {
         pub const fn new(v: T) -> Self {
             Self(std::sync::Mutex::new(v))
         }
         pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-            self.0.lock().unwrap()
+            self.0.lock()
         }
     }
 }
@@ -310,6 +313,7 @@ mod spin {
 mod drivers {
     pub mod vesa {
         pub mod font_aa {
+            #[derive(Drop)]
             pub struct AaGlyph {
                 pub adv4: u32,
             }
@@ -334,6 +338,7 @@ mod drivers {
 
 
 /// CSS Stylesheet
+#[derive(Drop)]
 pub struct Stylesheet {
     /// Style rules
     pub rules: Vec<Rule>,
@@ -342,7 +347,7 @@ pub struct Stylesheet {
 }
 
 /// CSS Rule
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct Rule {
     /// Selectors (comma list)
     pub selectors: Vec<Selector>,
@@ -351,7 +356,7 @@ pub struct Rule {
 }
 
 /// Combinator between two compound selectors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Combinator {
     Descendant,
     Child,
@@ -360,7 +365,7 @@ pub enum Combinator {
 }
 
 /// Pseudo-class.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Pseudo {
     Root,
     FirstChild,
@@ -399,7 +404,7 @@ pub enum Pseudo {
 }
 
 /// Attribute selector: name, operator (None = presence), value.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct AttrSel {
     pub name: String,
     pub op: Option<String>,
@@ -408,7 +413,7 @@ pub struct AttrSel {
 }
 
 /// One compound selector: `div.card#id[attr]:hover`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Compound {
     /// Tag name (lowercase); None = universal/absent.
     pub tag: Option<String>,
@@ -452,7 +457,7 @@ impl Compound {
 /// A complex selector: compounds joined by combinators.
 /// `combinators[i]` joins `compounds[i]` (left) to
 /// `compounds[i + 1]` (right); matching starts at the rightmost.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Selector {
     pub compounds: Vec<Compound>,
     pub combinators: Vec<Combinator>,
@@ -475,7 +480,7 @@ impl Selector {
 /// interpretation (lengths, colours, shorthands) happens in the
 /// cascade/layout so percentages and `calc()` can resolve against
 /// the real containing block instead of a fixed guess.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Declaration {
     pub property: String,
     pub value: Value,
@@ -484,7 +489,7 @@ pub struct Declaration {
 
 /// CSS Value (kept for API compatibility; the parser stores the
 /// raw value text as `Keyword`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Value {
     Keyword(String),
     Length(f32, Unit),
@@ -495,7 +500,7 @@ pub enum Value {
 }
 
 /// CSS Unit
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Unit {
     Px,
     Em,
@@ -510,7 +515,7 @@ pub enum Unit {
 }
 
 /// CSS Color
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct Color {
     pub r: u8,
     pub g: u8,
@@ -1791,6 +1796,7 @@ pub fn supports_condition(text: &str) -> bool {
     result.unwrap_or(false) && parser.i >= parser.s.len()
 }
 
+#[derive(Drop)]
 struct SupportsParser<'a> {
     s: &'a str,
     i: usize,
@@ -2804,7 +2810,7 @@ fn media_feature(feature: &str, vw: f32, vh: f32) -> bool {
 
 /// Element context for selector matching: the element plus its
 /// position among element siblings.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct ElemCtx<'a> {
     pub element: &'a Element,
     /// 0-based index among element siblings.
@@ -2828,7 +2834,7 @@ impl<'a> ElemCtx<'a> {
 /// Layout currently receives no mouse/focus state from mod.rs, so
 /// these stay None there; the matching machinery is ready for the
 /// coordinator to wire hover/focus paths through.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Drop)]
 pub struct InteractionState {
     pub hover_path: Option<String>,
     pub focus_path: Option<String>,
@@ -2837,6 +2843,7 @@ pub struct InteractionState {
 
 /// A parsed set of stylesheets ready to answer "what declarations
 /// apply to this element, in cascade order?".
+#[derive(Drop)]
 pub struct Cascade {
     pub sheet: Stylesheet,
     pub state: InteractionState,
@@ -4329,7 +4336,7 @@ pub fn parse_length_token(tok: &str) -> Option<(f32, String)> {
 }
 
 /// Context for resolving a length expression to px.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct LengthCtx {
     /// Basis for `%` (containing-block width or height).
     pub percent_basis: f32,

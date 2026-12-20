@@ -245,7 +245,7 @@ fn icon_label(label: &str) -> &str {
 }
 
 /// Desktop icon
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Icon {
     pub x: i32,
     pub y: i32,
@@ -258,7 +258,7 @@ pub struct Icon {
     pub is_folder: bool,           // For desktop icons
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum IconAction {
     LaunchApp(String),      // Launch application by name
     OpenFolder(String),     // Open folder in file manager
@@ -273,7 +273,7 @@ pub enum IconAction {
 }
 
 /// Which launcher panel is open (dock Apps / Games icons).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 enum LauncherKind { Apps, Games }
 
 /// One launcher tile. `glyph` + `colour` are the app's own
@@ -284,6 +284,7 @@ enum LauncherKind { Apps, Games }
 /// page. Emoji glyphs from apps.html are not in the font, so
 /// the manifest's letter/symbol glyph is used where it has
 /// one, else the app's initial.
+#[derive(Drop)]
 struct LauncherItem {
     name: &'static str,
     url: &'static str,
@@ -337,7 +338,7 @@ const CURSOR_SIZE: usize = 48;
 const SAVE_BUFFER_SIZE: usize = CURSOR_SIZE * CURSOR_SIZE;
 
 /// Which desktop window a point belongs to, for stacking order.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 enum WinId {
     Browser,
     FileManager,
@@ -362,7 +363,7 @@ impl WinId {
 /// Slice C: one physical key event from the desktop loop,
 /// with modifiers and press/release (the old char batch lost
 /// both, so games could not see keyup or Shift/Ctrl state).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct KeyEvent {
     pub ch: char,
     pub ascii: u8,
@@ -373,6 +374,7 @@ pub struct KeyEvent {
 }
 
 /// Desktop UI state
+#[derive(Drop)]
 pub struct DesktopUI {
     menu_bar_height: u32,
     dock_height: u32,
@@ -6632,11 +6634,13 @@ pub fn open_named(name: &str) -> bool {
 // D3 host boundary block (appended; not source).
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> { init: fn() -> T, cell: std::sync::OnceLock<Mutex<T>> }
         impl<T> LazyMutex<T> {
             pub const fn new(init: fn() -> T) -> Self { Self { init, cell: std::sync::OnceLock::new() } }
@@ -6648,12 +6652,12 @@ pub mod host {
     pub mod hanglog {
         use std::sync::Mutex;
         static EVENTS: Mutex<Vec<(String,String)>> = Mutex::new(Vec::new());
-        pub fn event(kind: &str, detail: &str) { EVENTS.lock().unwrap().push((kind.into(), detail.into())); }
-        pub fn events() -> Vec<(String,String)> { EVENTS.lock().unwrap().clone() }
-        pub fn reset() { EVENTS.lock().unwrap().clear(); }
+        pub fn event(kind: &str, detail: &str) { EVENTS.lock().push((kind.into(), detail.into())); }
+        pub fn events() -> Vec<(String,String)> { EVENTS.lock().clone() }
+        pub fn reset() { EVENTS.lock().clear(); }
     }
     pub mod login_screen {
-        #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+        #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)]
         pub enum LoginAction { None, LoginSuccess, LoginFailed }
         pub fn show() {}
         pub fn handle_key(_key: u8) -> LoginAction { LoginAction::None }
@@ -6668,8 +6672,8 @@ pub mod host {
         pub mod interrupts {
         use std::sync::Mutex;
         static TICKS: Mutex<u64> = Mutex::new(0);
-        pub fn get_timer_ticks() -> u64 { *TICKS.lock().unwrap() }
-        pub fn set_ticks(v: u64) { *TICKS.lock().unwrap() = v; }
+        pub fn get_timer_ticks() -> u64 { *TICKS.lock() }
+        pub fn set_ticks(v: u64) { *TICKS.lock() = v; }
     }}
     pub mod drivers {
         pub mod timer {
@@ -6677,10 +6681,10 @@ pub mod host {
             #[derive(Debug,Clone,Copy)] pub struct Rtc { pub hour:u8, pub minute:u8, pub second:u8, pub day:u8, pub month:u8, pub year:u16 }
             static MS: Mutex<u64> = Mutex::new(0);
             static RTC: Mutex<Rtc> = Mutex::new(Rtc{hour:12,minute:34,second:56,day:20,month:12,year:2026});
-            pub fn elapsed_ms() -> u64 { *MS.lock().unwrap() }
-            pub fn set_elapsed_ms(v:u64){*MS.lock().unwrap()=v;}
-            pub fn read_rtc() -> Rtc { *RTC.lock().unwrap() }
-            pub fn set_rtc(r:Rtc){*RTC.lock().unwrap()=r;}
+            pub fn elapsed_ms() -> u64 { *MS.lock() }
+            pub fn set_elapsed_ms(v:u64){*MS.lock()=v;}
+            pub fn read_rtc() -> Rtc { *RTC.lock() }
+            pub fn set_rtc(r:Rtc){*RTC.lock()=r;}
             pub fn reset(){set_elapsed_ms(0);set_rtc(Rtc{hour:12,minute:34,second:56,day:20,month:12,year:2026});}
         }
         pub mod input {
@@ -6692,15 +6696,15 @@ pub mod host {
             pub const KEY_INSERT:u8=0x8A;
             static BUTTONS: Mutex<u8> = Mutex::new(0);
             static RELEASE: Mutex<Option<(i32,i32)>> = Mutex::new(None);
-            pub fn mouse_buttons() -> u8 { *BUTTONS.lock().unwrap() }
-            pub fn set_mouse_buttons(v:u8){*BUTTONS.lock().unwrap()=v;}
-            pub fn take_button_release() -> Option<(i32,i32)> { RELEASE.lock().unwrap().take() }
-            pub fn set_button_release(v:Option<(i32,i32)>){*RELEASE.lock().unwrap()=v;}
+            pub fn mouse_buttons() -> u8 { *BUTTONS.lock() }
+            pub fn set_mouse_buttons(v:u8){*BUTTONS.lock()=v;}
+            pub fn take_button_release() -> Option<(i32,i32)> { RELEASE.lock().take() }
+            pub fn set_button_release(v:Option<(i32,i32)>){*RELEASE.lock()=v;}
             pub fn reset(){set_mouse_buttons(0);set_button_release(None);}
         }
         pub mod vesa {
             use std::sync::Mutex;
-            #[derive(Debug,Clone,Copy)] pub struct VesaInfo { pub width:u32, pub height:u32 }
+            #[derive(Debug,Clone,Copy, Drop)] pub struct VesaInfo { pub width:u32, pub height:u32 }
             pub struct VesaDriver { initialized:bool, width:u32, height:u32,
                 pub texts:Vec<String>, pub rects:usize, pub frames:usize, pub presents:usize,
                 pixels:Vec<u32> }
@@ -6761,7 +6765,7 @@ pub mod host {
             // behaviour lives in that component, not re-implemented here.
             pub const APP_X:i32=180; pub const APP_Y:i32=60;
             pub const APP_W:i32=760; pub const APP_H:i32=560;
-            #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+            #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)]
             pub enum AppKind{Notepad,Terminal,TaskManager,UserManager,Paint,Settings}
             impl AppKind{
                 pub fn from_name(name:&str)->Option<Self>{match name{
@@ -6772,7 +6776,7 @@ pub mod host {
                     Self::TaskManager=>"task_manager",Self::UserManager=>"user_manager",
                     Self::Paint=>"paint",Self::Settings=>"settings"}}
             }
-            #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+            #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)]
             pub enum PaintTool{Brush,Eraser,Fill,Line,Rect,Ellipse,Eyedropper,Text}
             impl PaintTool{
                 pub fn label(&self)->&'static str{match self{Self::Brush=>"brush",Self::Eraser=>"eraser",
@@ -6780,7 +6784,7 @@ pub mod host {
                     Self::Eyedropper=>"pick",Self::Text=>"text"}}
                 pub fn all()->[PaintTool;8]{[Self::Brush,Self::Eraser,Self::Fill,Self::Line,Self::Rect,Self::Ellipse,Self::Eyedropper,Self::Text]}
             }
-            #[derive(Debug,Clone)] pub struct ProcessInfo{pub pid:u64,pub parent:Option<u64>,pub state:String,pub name:String,pub threads:u32,pub children:u32}
+            #[derive(Debug,Clone, Drop)] pub struct ProcessInfo{pub pid:u64,pub parent:Option<u64>,pub state:String,pub name:String,pub threads:u32,pub children:u32}
             pub struct AppWindow{
                 pub kind:AppKind, pub pos:(i32,i32),
                 pub note_text:String, pub note_file:String, pub note_status:String,
@@ -6871,15 +6875,15 @@ pub mod host {
         static NAV: Mutex<Vec<String>> = Mutex::new(Vec::new());
         static KEYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
         static POINTER: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        pub fn current_url()->String{URL.lock().unwrap().clone()}
-        pub fn set_current_url(u:&str){*URL.lock().unwrap()=u.into();}
-        pub fn get_title()->String{TITLE.lock().unwrap().clone()}
-        pub fn is_fullscreen()->bool{*FULLSCREEN.lock().unwrap()}
-        pub fn set_fullscreen(v:bool){*FULLSCREEN.lock().unwrap()=v;}
-        pub fn viewport()->(u32,u32){*VIEWPORT.lock().unwrap()}
-        pub fn set_viewport(w:u32,h:u32){*VIEWPORT.lock().unwrap()=(w,h);}
-        pub fn navigate(url:&str)->Result<(),String>{NAV.lock().unwrap().push(url.into());set_current_url(url);Ok(())}
-        pub fn navigations()->Vec<String>{NAV.lock().unwrap().clone()}
+        pub fn current_url()->String{URL.lock().clone()}
+        pub fn set_current_url(u:&str){*URL.lock()=u.into();}
+        pub fn get_title()->String{TITLE.lock().clone()}
+        pub fn is_fullscreen()->bool{*FULLSCREEN.lock()}
+        pub fn set_fullscreen(v:bool){*FULLSCREEN.lock()=v;}
+        pub fn viewport()->(u32,u32){*VIEWPORT.lock()}
+        pub fn set_viewport(w:u32,h:u32){*VIEWPORT.lock()=(w,h);}
+        pub fn navigate(url:&str)->Result<(),String>{NAV.lock().push(url.into());set_current_url(url);Ok(())}
+        pub fn navigations()->Vec<String>{NAV.lock().clone()}
         pub fn with_framebuffer<F:FnMut(u32,u32,&[u32])>(_f:F)->Option<()>{None}
         pub fn resource_counts()->Option<usize>{None}
         pub mod js { pub fn cycle_sweep_stats()->(u64,u64,u64){(0,0,0)} }
@@ -6888,37 +6892,37 @@ pub mod host {
         pub fn a11y_activate(){}
         pub fn focus_next(_shift:bool){}
         pub fn dispatch_key_event(key:&str,_code:&str,_text:Option<char>,_mods:u8,_down:bool,_repeat:bool)->bool{
-            KEYS.lock().unwrap().push(key.into());false}
+            KEYS.lock().push(key.into());false}
         pub fn key_name_for_char(c:char)->(String,String){(c.to_string(),c.to_string())}
-        pub fn pointer_down(x:f32,y:f32,b:u8,_m:u8){POINTER.lock().unwrap().push(format!("down {} {} {}",x,y,b));}
-        pub fn pointer_up(x:f32,y:f32,b:u8,_m:u8){POINTER.lock().unwrap().push(format!("up {} {} {}",x,y,b));}
-        pub fn pointer_move(x:f32,y:f32,b:u8,_m:u8)->bool{POINTER.lock().unwrap().push(format!("move {} {} {}",x,y,b));false}
+        pub fn pointer_down(x:f32,y:f32,b:u8,_m:u8){POINTER.lock().push(format!("down {} {} {}",x,y,b));}
+        pub fn pointer_up(x:f32,y:f32,b:u8,_m:u8){POINTER.lock().push(format!("up {} {} {}",x,y,b));}
+        pub fn pointer_move(x:f32,y:f32,b:u8,_m:u8)->bool{POINTER.lock().push(format!("move {} {} {}",x,y,b));false}
         pub fn wheel_at(_x:f32,_y:f32,_dx:f32,_dy:f32,_m:u8){}
         pub fn scroll_by(_dy:i32,_h:u32)->bool{false}
-        pub fn take_page_dirty()->bool{let mut d=DIRTY.lock().unwrap();let v=*d;*d=false;v}
-        pub fn pointer_events()->Vec<String>{POINTER.lock().unwrap().clone()}
-        pub fn reset(){set_current_url("");*TITLE.lock().unwrap()=String::new();set_fullscreen(false);
-            set_viewport(0,0);NAV.lock().unwrap().clear();KEYS.lock().unwrap().clear();POINTER.lock().unwrap().clear();}
+        pub fn take_page_dirty()->bool{let mut d=DIRTY.lock();let v=*d;*d=false;v}
+        pub fn pointer_events()->Vec<String>{POINTER.lock().clone()}
+        pub fn reset(){set_current_url("");*TITLE.lock()=String::new();set_fullscreen(false);
+            set_viewport(0,0);NAV.lock().clear();KEYS.lock().clear();POINTER.lock().clear();}
     }
     pub mod fs { pub mod boot_disk {
         use std::collections::BTreeMap;
         use std::sync::Mutex;
         static FILES: Mutex<Option<BTreeMap<String,Vec<u8>>>> = Mutex::new(None);
         static DIRS: Mutex<Option<Vec<String>>> = Mutex::new(None);
-        pub fn reset(){*FILES.lock().unwrap()=Some(BTreeMap::new());*DIRS.lock().unwrap()=Some(vec!["/".into()]);}
-        pub fn seed(p:&str,d:&[u8]){FILES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(p.into(),d.to_vec());}
-        pub fn read_file(p:&str)->Option<Vec<u8>>{FILES.lock().unwrap().as_ref().and_then(|f|f.get(p).cloned())}
+        pub fn reset(){*FILES.lock()=Some(BTreeMap::new());*DIRS.lock()=Some(vec!["/".into()]);}
+        pub fn seed(p:&str,d:&[u8]){FILES.lock().get_or_insert_with(BTreeMap::new).insert(p.into(),d.to_vec());}
+        pub fn read_file(p:&str)->Option<Vec<u8>>{FILES.lock().as_ref().and_then(|f|f.get(p).cloned())}
         pub fn write_file(p:&str,d:&[u8])->bool{seed(p,d);true}
-        pub fn is_file(p:&str)->bool{FILES.lock().unwrap().as_ref().map(|f|f.contains_key(p)).unwrap_or(false)}
-        pub fn is_dir(p:&str)->bool{DIRS.lock().unwrap().as_ref().map(|d|d.iter().any(|x|x==p)).unwrap_or(p=="/")}
+        pub fn is_file(p:&str)->bool{FILES.lock().as_ref().map(|f|f.contains_key(p)).unwrap_or(false)}
+        pub fn is_dir(p:&str)->bool{DIRS.lock().as_ref().map(|d|d.iter().any(|x|x==p)).unwrap_or(p=="/")}
         pub fn list_dir(p:&str)->Option<Vec<String>>{
             if !is_dir(p){return None;}
             let prefix=if p=="/"{"/".to_string()}else{format!("{}/",p.trim_end_matches('/'))};
             let mut out=Vec::new();
-            if let Some(f)=FILES.lock().unwrap().as_ref(){for k in f.keys(){if let Some(r)=k.strip_prefix(&prefix){if !r.contains('/'){out.push(r.into());}}}}
-            if let Some(d)=DIRS.lock().unwrap().as_ref(){for k in d{if k!=p{if let Some(r)=k.strip_prefix(&prefix){if !r.contains('/'){out.push(r.into());}}}}}
+            if let Some(f)=FILES.lock().as_ref(){for k in f.keys(){if let Some(r)=k.strip_prefix(&prefix){if !r.contains('/'){out.push(r.into());}}}}
+            if let Some(d)=DIRS.lock().as_ref(){for k in d{if k!=p{if let Some(r)=k.strip_prefix(&prefix){if !r.contains('/'){out.push(r.into());}}}}}
             Some(out)}
-        pub fn create_dir(p:&str)->Result<(),String>{let mut d=DIRS.lock().unwrap();let d=d.get_or_insert_with(||vec!["/".into()]);
+        pub fn create_dir(p:&str)->Result<(),String>{let mut d=DIRS.lock();let d=d.get_or_insert_with(||vec!["/".into()]);
             if d.iter().any(|x|x==p){Err("exists".into())}else{d.push(p.into());Ok(())}}
         pub fn sync_linux() {}
     }}
@@ -6954,9 +6958,9 @@ pub mod host {
     pub mod ai { pub mod wake {
         use std::sync::Mutex;
         static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        pub fn capture_and_act(why:&str){CALLS.lock().unwrap().push(why.into());}
-        pub fn calls()->Vec<String>{CALLS.lock().unwrap().clone()}
-        pub fn reset(){CALLS.lock().unwrap().clear();}
+        pub fn capture_and_act(why:&str){CALLS.lock().push(why.into());}
+        pub fn calls()->Vec<String>{CALLS.lock().clone()}
+        pub fn reset(){CALLS.lock().clear();}
     }}
     pub mod bundle2 {
         pub mod wallpaper {
@@ -6965,19 +6969,19 @@ pub mod host {
             impl IconTheme{pub fn label(&self)->&'static str{match self{Self::Coastal=>"coastal",Self::DarkGlass=>"dark glass",Self::WarmPaper=>"warm paper"}}}
             static THEME: Mutex<IconTheme> = Mutex::new(IconTheme::Coastal);
             static DRAW_OK: Mutex<bool> = Mutex::new(false);
-            pub fn draw(_d:&mut super::super::drivers::vesa::VesaDriver)->bool{*DRAW_OK.lock().unwrap()}
+            pub fn draw(_d:&mut super::super::drivers::vesa::VesaDriver)->bool{*DRAW_OK.lock()}
             pub fn describe()->String{"stub wallpaper".into()}
             pub fn cycle(){}
-            pub fn cycle_icon_theme(){let mut t=THEME.lock().unwrap();*t=match *t{IconTheme::Coastal=>IconTheme::DarkGlass,IconTheme::DarkGlass=>IconTheme::WarmPaper,IconTheme::WarmPaper=>IconTheme::Coastal};}
-            pub fn icon_theme()->IconTheme{*THEME.lock().unwrap()}
-            pub fn reset(){*THEME.lock().unwrap()=IconTheme::Coastal;*DRAW_OK.lock().unwrap()=false;}
+            pub fn cycle_icon_theme(){let mut t=THEME.lock();*t=match *t{IconTheme::Coastal=>IconTheme::DarkGlass,IconTheme::DarkGlass=>IconTheme::WarmPaper,IconTheme::WarmPaper=>IconTheme::Coastal};}
+            pub fn icon_theme()->IconTheme{*THEME.lock()}
+            pub fn reset(){*THEME.lock()=IconTheme::Coastal;*DRAW_OK.lock()=false;}
         }
         pub mod touch {
             use std::sync::Mutex;
             static OSK: Mutex<bool> = Mutex::new(false);
             pub fn set_screen(_w:i32,_h:i32){}
-            pub fn osk_on()->bool{*OSK.lock().unwrap()}
-            pub fn set_osk(v:bool){*OSK.lock().unwrap()=v;}
+            pub fn osk_on()->bool{*OSK.lock()}
+            pub fn set_osk(v:bool){*OSK.lock()=v;}
             pub fn draw_osk(_d:&mut super::super::drivers::vesa::VesaDriver,_w:i32,_h:i32){}
             pub fn osk_click(_w:i32,_h:i32,_x:i32,_y:i32)->Option<Vec<char>>{None}
             pub fn reset(){set_osk(false);}
@@ -6986,24 +6990,24 @@ pub mod host {
             use std::sync::Mutex;
             #[derive(Debug,Clone)] pub struct Toast{pub title:String,pub body:String}
             static TOASTS: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
-            pub fn post(title:&str,_sub:&str,body:&str){TOASTS.lock().unwrap().push(Toast{title:title.into(),body:body.into()});}
-            pub fn toasts()->Vec<Toast>{TOASTS.lock().unwrap().clone()}
+            pub fn post(title:&str,_sub:&str,body:&str){TOASTS.lock().push(Toast{title:title.into(),body:body.into()});}
+            pub fn toasts()->Vec<Toast>{TOASTS.lock().clone()}
             pub fn toast_rects(_w:i32,_n:usize)->Vec<(i32,i32,i32,i32)>{Vec::new()}
             pub fn draw_toasts(_d:&mut super::super::drivers::vesa::VesaDriver,_w:i32){}
-            pub fn dismiss_toasts(){TOASTS.lock().unwrap().clear();}
+            pub fn dismiss_toasts(){TOASTS.lock().clear();}
             pub fn reset(){dismiss_toasts();}
         }
         pub mod drive {
             use std::sync::Mutex;
             static ON: Mutex<bool> = Mutex::new(false);
-            pub fn settings_value()->&'static str{if *ON.lock().unwrap(){"on"}else{"off"}}
-            pub fn toggle_enabled()->bool{let mut o=ON.lock().unwrap();*o=!*o;*o}
-            pub fn reset(){*ON.lock().unwrap()=false;}
+            pub fn settings_value()->&'static str{if *ON.lock(){"on"}else{"off"}}
+            pub fn toggle_enabled()->bool{let mut o=ON.lock();*o=!*o;*o}
+            pub fn reset(){*ON.lock()=false;}
         }
     }
     pub mod platform {
         use std::sync::Mutex;
-        #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+        #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)]
         pub enum Locale{EnGb,EnUs,EsEs,DeDe,FrFr,PtPt,ItIt,NlNl,PlPl,RuRu,ZhCn,JaJp,ArEg,HeIl}
         impl Locale{
             pub const ALL:[Locale;14]=[Self::EnGb,Self::EnUs,Self::EsEs,Self::DeDe,Self::FrFr,Self::PtPt,Self::ItIt,Self::NlNl,Self::PlPl,Self::RuRu,Self::ZhCn,Self::JaJp,Self::ArEg,Self::HeIl];
@@ -7015,7 +7019,7 @@ pub mod host {
             pub fn name(&self)->&'static str{match self{Self::Uk=>"UK",Self::Us=>"US"}}
             pub fn next(&self)->Self{match self{Self::Uk=>Self::Us,Self::Us=>Self::Uk}}
         }
-        #[derive(Debug,Clone,Copy)] pub struct DisplayMode{pub width:u32,pub height:u32}
+        #[derive(Debug,Clone,Copy, Drop)] pub struct DisplayMode{pub width:u32,pub height:u32}
         struct Settings{high_contrast:bool,text_scale:u32,screen_reader:bool,reader_voice_piper:bool,
             locale:Locale,keyboard_layout:KeyboardLayout,dock_labels:bool,clipboard:String}
         static SETTINGS: Mutex<Settings> = Mutex::new(Settings{high_contrast:false,text_scale:1,
@@ -7029,30 +7033,30 @@ pub mod host {
                 "app_store"=>"app_store","apps"=>"apps","games"=>"games","documents"=>"documents",
                 "downloads"=>"downloads","calendar"=>"calendar","logout"=>"logout",
                 "restart"=>"restart","shutdown"=>"shutdown","cancel"=>"cancel",_=>"unknown_key"}}
-        pub fn high_contrast()->bool{SETTINGS.lock().unwrap().high_contrast}
-        pub fn set_high_contrast(v:bool){SETTINGS.lock().unwrap().high_contrast=v;}
-        pub fn text_scale()->u32{SETTINGS.lock().unwrap().text_scale}
-        pub fn set_text_scale(v:u32){SETTINGS.lock().unwrap().text_scale=v;}
-        pub fn screen_reader()->bool{SETTINGS.lock().unwrap().screen_reader}
-        pub fn set_screen_reader(v:bool){SETTINGS.lock().unwrap().screen_reader=v;}
-        pub fn reader_voice_piper()->bool{SETTINGS.lock().unwrap().reader_voice_piper}
-        pub fn set_reader_voice_piper(v:bool){SETTINGS.lock().unwrap().reader_voice_piper=v;}
-        pub fn locale()->Locale{SETTINGS.lock().unwrap().locale}
-        pub fn set_locale(v:Locale){SETTINGS.lock().unwrap().locale=v;}
-        pub fn keyboard_layout()->KeyboardLayout{SETTINGS.lock().unwrap().keyboard_layout}
-        pub fn set_keyboard_layout(v:KeyboardLayout){SETTINGS.lock().unwrap().keyboard_layout=v;}
-        pub fn dock_labels()->bool{SETTINGS.lock().unwrap().dock_labels}
-        pub fn set_dock_labels(v:bool){SETTINGS.lock().unwrap().dock_labels=v;}
-        pub fn clipboard_set(t:&str){SETTINGS.lock().unwrap().clipboard=t.into();}
-        pub fn clipboard_get()->String{SETTINGS.lock().unwrap().clipboard.clone()}
-        pub fn speak(t:&str){SPOKEN.lock().unwrap().push(t.into());}
-        pub fn spoken()->Vec<String>{SPOKEN.lock().unwrap().clone()}
+        pub fn high_contrast()->bool{SETTINGS.lock().high_contrast}
+        pub fn set_high_contrast(v:bool){SETTINGS.lock().high_contrast=v;}
+        pub fn text_scale()->u32{SETTINGS.lock().text_scale}
+        pub fn set_text_scale(v:u32){SETTINGS.lock().text_scale=v;}
+        pub fn screen_reader()->bool{SETTINGS.lock().screen_reader}
+        pub fn set_screen_reader(v:bool){SETTINGS.lock().screen_reader=v;}
+        pub fn reader_voice_piper()->bool{SETTINGS.lock().reader_voice_piper}
+        pub fn set_reader_voice_piper(v:bool){SETTINGS.lock().reader_voice_piper=v;}
+        pub fn locale()->Locale{SETTINGS.lock().locale}
+        pub fn set_locale(v:Locale){SETTINGS.lock().locale=v;}
+        pub fn keyboard_layout()->KeyboardLayout{SETTINGS.lock().keyboard_layout}
+        pub fn set_keyboard_layout(v:KeyboardLayout){SETTINGS.lock().keyboard_layout=v;}
+        pub fn dock_labels()->bool{SETTINGS.lock().dock_labels}
+        pub fn set_dock_labels(v:bool){SETTINGS.lock().dock_labels=v;}
+        pub fn clipboard_set(t:&str){SETTINGS.lock().clipboard=t.into();}
+        pub fn clipboard_get()->String{SETTINGS.lock().clipboard.clone()}
+        pub fn speak(t:&str){SPOKEN.lock().push(t.into());}
+        pub fn spoken()->Vec<String>{SPOKEN.lock().clone()}
         pub fn display_modes()->Vec<DisplayMode>{vec![DisplayMode{width:1280,height:800}]}
         pub fn display_current_index()->u32{0}
-        pub fn reset(){let mut s=SETTINGS.lock().unwrap();*s=Settings{high_contrast:false,text_scale:1,
+        pub fn reset(){let mut s=SETTINGS.lock();*s=Settings{high_contrast:false,text_scale:1,
             screen_reader:false,reader_voice_piper:false,locale:Locale::EnGb,
             keyboard_layout:KeyboardLayout::Uk,dock_labels:true,clipboard:String::new()};
-            SPOKEN.lock().unwrap().clear();}
+            SPOKEN.lock().clear();}
         pub mod appstore { pub fn store_url()->String{"https://store.example/".into()} }
         pub mod backup { pub fn status_summary()->Vec<String>{vec!["no backup".into()]} }
         pub mod bundle1 {
@@ -7060,12 +7064,12 @@ pub mod host {
             static MIC_MUTED: Mutex<bool> = Mutex::new(false);
             static WAKE_ARMED: Mutex<bool> = Mutex::new(false);
             static CAPTURING: Mutex<bool> = Mutex::new(false);
-            pub fn mic_muted()->bool{*MIC_MUTED.lock().unwrap()}
-            pub fn set_mic_muted(v:bool){*MIC_MUTED.lock().unwrap()=v;}
-            pub fn wake_armed()->bool{*WAKE_ARMED.lock().unwrap()}
-            pub fn set_wake_armed(v:bool){*WAKE_ARMED.lock().unwrap()=v;}
-            pub fn capture_active()->bool{*CAPTURING.lock().unwrap()}
-            pub fn reset(){set_mic_muted(false);set_wake_armed(false);*CAPTURING.lock().unwrap()=false;}
+            pub fn mic_muted()->bool{*MIC_MUTED.lock()}
+            pub fn set_mic_muted(v:bool){*MIC_MUTED.lock()=v;}
+            pub fn wake_armed()->bool{*WAKE_ARMED.lock()}
+            pub fn set_wake_armed(v:bool){*WAKE_ARMED.lock()=v;}
+            pub fn capture_active()->bool{*CAPTURING.lock()}
+            pub fn reset(){set_mic_muted(false);set_wake_armed(false);*CAPTURING.lock()=false;}
         }
         pub mod bluetooth {
             pub fn snapshot()->(bool,String,Vec<String>){(false,"no controller".into(),Vec::new())}
@@ -7086,18 +7090,18 @@ pub mod host {
             #[derive(Debug,Clone)] pub struct Prompt{pub id:u64,pub principal:Principal,pub capability:String}
             static PROMPTS: Mutex<Vec<Prompt>> = Mutex::new(Vec::new());
             static RESOLVED: Mutex<Vec<(u64,GrantMode)>> = Mutex::new(Vec::new());
-            pub fn pending_prompts()->Vec<Prompt>{PROMPTS.lock().unwrap().clone()}
+            pub fn pending_prompts()->Vec<Prompt>{PROMPTS.lock().clone()}
             pub fn seed_prompt(id:u64,name:&str,capability:&str){
-                PROMPTS.lock().unwrap().push(Prompt{id,principal:Principal{name:name.into(),tier:Tier::ThirdParty},capability:capability.into()});}
+                PROMPTS.lock().push(Prompt{id,principal:Principal{name:name.into(),tier:Tier::ThirdParty},capability:capability.into()});}
             pub fn describe_capability(c:&str)->String{format!("use {}",c)}
             pub fn resolve_prompt(id:u64,mode:GrantMode)->Option<String>{
-                let mut p=PROMPTS.lock().unwrap();
+                let mut p=PROMPTS.lock();
                 if let Some(i)=p.iter().position(|q|q.id==id){p.remove(i);
-                    RESOLVED.lock().unwrap().push((id,mode));
+                    RESOLVED.lock().push((id,mode));
                     Some(format!("resolved {:?}",mode))}else{None}}
-            pub fn resolved()->Vec<(u64,GrantMode)>{RESOLVED.lock().unwrap().clone()}
+            pub fn resolved()->Vec<(u64,GrantMode)>{RESOLVED.lock().clone()}
             pub fn settings_lines_cached()->Vec<String>{vec!["no grants".into()]}
-            pub fn reset(){PROMPTS.lock().unwrap().clear();RESOLVED.lock().unwrap().clear();}
+            pub fn reset(){PROMPTS.lock().clear();RESOLVED.lock().clear();}
         }
         pub mod accessibility {
             use std::sync::Mutex;
@@ -7117,6 +7121,7 @@ pub mod host {
                     if scan_ms==0||count==0{return false;}
                     if now.saturating_sub(self.last)>=scan_ms as u64{self.last=now;self.index=(self.index+1)%count;true}else{false}}
             }
+            #[derive(Drop)]
             struct A11y{listen_mode:ListenMode,gguf_autoload:bool,sticky_keys:bool,slow_keys_ms:u32,
                 dwell_ms:u32,switch_access:bool,switch_scan_ms:u32,magnifier:u32,cursor_size:u32,
                 visual_alerts:bool,reduced_motion:bool,braille:bool,idle_unload_min:u32}
@@ -7124,46 +7129,46 @@ pub mod host {
                 sticky_keys:false,slow_keys_ms:0,dwell_ms:0,switch_access:false,switch_scan_ms:1200,
                 magnifier:1,cursor_size:1,visual_alerts:false,reduced_motion:false,braille:false,idle_unload_min:5});
             static ANNOUNCED: Mutex<Vec<(String,String)>> = Mutex::new(Vec::new());
-            pub fn announce(kind:&str,text:&str){ANNOUNCED.lock().unwrap().push((kind.into(),text.into()));}
-            pub fn announced()->Vec<(String,String)>{ANNOUNCED.lock().unwrap().clone()}
-            pub fn listen_mode()->ListenMode{A11Y.lock().unwrap().listen_mode}
-            pub fn set_listen_mode(m:ListenMode)->Result<(),String>{A11Y.lock().unwrap().listen_mode=m;Ok(())}
-            pub fn cycle_listen_mode(){let mut a=A11Y.lock().unwrap();a.listen_mode=match a.listen_mode{ListenMode::Off=>ListenMode::PushToTalk,ListenMode::PushToTalk=>ListenMode::WakeWord,ListenMode::WakeWord=>ListenMode::Off};}
+            pub fn announce(kind:&str,text:&str){ANNOUNCED.lock().push((kind.into(),text.into()));}
+            pub fn announced()->Vec<(String,String)>{ANNOUNCED.lock().clone()}
+            pub fn listen_mode()->ListenMode{A11Y.lock().listen_mode}
+            pub fn set_listen_mode(m:ListenMode)->Result<(),String>{A11Y.lock().listen_mode=m;Ok(())}
+            pub fn cycle_listen_mode(){let mut a=A11Y.lock();a.listen_mode=match a.listen_mode{ListenMode::Off=>ListenMode::PushToTalk,ListenMode::PushToTalk=>ListenMode::WakeWord,ListenMode::WakeWord=>ListenMode::Off};}
             pub fn listen_indicator()->String{format!("listen: {}",listen_mode().name())}
             pub fn wake_phrase()->String{"hey lena".into()}
-            pub fn gguf_autoload()->bool{A11Y.lock().unwrap().gguf_autoload}
-            pub fn set_gguf_autoload(v:bool){A11Y.lock().unwrap().gguf_autoload=v;}
+            pub fn gguf_autoload()->bool{A11Y.lock().gguf_autoload}
+            pub fn set_gguf_autoload(v:bool){A11Y.lock().gguf_autoload=v;}
             pub fn resident_report()->String{"none resident".into()}
-            pub fn sticky_keys()->bool{A11Y.lock().unwrap().sticky_keys}
-            pub fn set_sticky_keys(v:bool){A11Y.lock().unwrap().sticky_keys=v;}
-            pub fn slow_keys_ms()->u32{A11Y.lock().unwrap().slow_keys_ms}
-            pub fn set_slow_keys_ms(v:u32){A11Y.lock().unwrap().slow_keys_ms=v;}
-            pub fn dwell_ms()->u32{A11Y.lock().unwrap().dwell_ms}
-            pub fn set_dwell_ms(v:u32){A11Y.lock().unwrap().dwell_ms=v;}
-            pub fn switch_access()->bool{A11Y.lock().unwrap().switch_access}
-            pub fn set_switch_access(v:bool){A11Y.lock().unwrap().switch_access=v;}
-            pub fn switch_scan_ms()->u32{A11Y.lock().unwrap().switch_scan_ms}
-            pub fn magnifier()->u32{A11Y.lock().unwrap().magnifier}
-            pub fn set_magnifier(v:u32){A11Y.lock().unwrap().magnifier=v;}
-            pub fn cursor_size()->u32{A11Y.lock().unwrap().cursor_size}
-            pub fn set_cursor_size(v:u32){A11Y.lock().unwrap().cursor_size=v;}
-            pub fn visual_alerts()->bool{A11Y.lock().unwrap().visual_alerts}
-            pub fn set_visual_alerts(v:bool){A11Y.lock().unwrap().visual_alerts=v;}
-            pub fn reduced_motion()->bool{A11Y.lock().unwrap().reduced_motion}
-            pub fn set_reduced_motion(v:bool){A11Y.lock().unwrap().reduced_motion=v;}
-            pub fn braille_on()->bool{A11Y.lock().unwrap().braille}
-            pub fn set_braille(v:bool){A11Y.lock().unwrap().braille=v;}
+            pub fn sticky_keys()->bool{A11Y.lock().sticky_keys}
+            pub fn set_sticky_keys(v:bool){A11Y.lock().sticky_keys=v;}
+            pub fn slow_keys_ms()->u32{A11Y.lock().slow_keys_ms}
+            pub fn set_slow_keys_ms(v:u32){A11Y.lock().slow_keys_ms=v;}
+            pub fn dwell_ms()->u32{A11Y.lock().dwell_ms}
+            pub fn set_dwell_ms(v:u32){A11Y.lock().dwell_ms=v;}
+            pub fn switch_access()->bool{A11Y.lock().switch_access}
+            pub fn set_switch_access(v:bool){A11Y.lock().switch_access=v;}
+            pub fn switch_scan_ms()->u32{A11Y.lock().switch_scan_ms}
+            pub fn magnifier()->u32{A11Y.lock().magnifier}
+            pub fn set_magnifier(v:u32){A11Y.lock().magnifier=v;}
+            pub fn cursor_size()->u32{A11Y.lock().cursor_size}
+            pub fn set_cursor_size(v:u32){A11Y.lock().cursor_size=v;}
+            pub fn visual_alerts()->bool{A11Y.lock().visual_alerts}
+            pub fn set_visual_alerts(v:bool){A11Y.lock().visual_alerts=v;}
+            pub fn reduced_motion()->bool{A11Y.lock().reduced_motion}
+            pub fn set_reduced_motion(v:bool){A11Y.lock().reduced_motion=v;}
+            pub fn braille_on()->bool{A11Y.lock().braille}
+            pub fn set_braille(v:bool){A11Y.lock().braille=v;}
             pub fn braille_status()->String{if braille_on(){"on".into()}else{"off".into()}}
-            pub fn idle_unload_min()->u32{A11Y.lock().unwrap().idle_unload_min}
-            pub fn set_idle_unload_min(v:u32){A11Y.lock().unwrap().idle_unload_min=v;}
+            pub fn idle_unload_min()->u32{A11Y.lock().idle_unload_min}
+            pub fn set_idle_unload_min(v:u32){A11Y.lock().idle_unload_min=v;}
             pub fn alert_flash_active()->bool{false}
             pub fn modifier_bit(keycode:u16)->Option<u8>{match keycode{0x2A|0x36=>Some(0x01),0x1D=>Some(0x02),0x38=>Some(0x04),_=>None}}
             pub fn sticky_modifier_tap(_bit:u8){}
             pub fn sticky_apply(physical:u8)->u8{physical}
-            pub fn reset(){let mut a=A11Y.lock().unwrap();*a=A11y{listen_mode:ListenMode::Off,gguf_autoload:false,
+            pub fn reset(){let mut a=A11Y.lock();*a=A11y{listen_mode:ListenMode::Off,gguf_autoload:false,
                 sticky_keys:false,slow_keys_ms:0,dwell_ms:0,switch_access:false,switch_scan_ms:1200,
                 magnifier:1,cursor_size:1,visual_alerts:false,reduced_motion:false,braille:false,idle_unload_min:5};
-                ANNOUNCED.lock().unwrap().clear();}
+                ANNOUNCED.lock().clear();}
         }
     }
 }

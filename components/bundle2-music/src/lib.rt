@@ -25,7 +25,7 @@ use host::spin::Mutex;
 
 // host logging edge: std println!
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Drop)]
 pub struct Track {
     pub path: String,
     pub title: String,
@@ -34,13 +34,14 @@ pub struct Track {
     pub track_no: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Drop)]
 pub struct Playlist {
     pub name: String,
     pub path: String,
     pub entries: Vec<String>, // track paths
 }
 
+#[derive(Drop)]
 struct State {
     tracks: Vec<Track>,
     playlists: Vec<Playlist>,
@@ -299,7 +300,7 @@ pub fn match_score(query: &str, value: &str) -> u32
     token_score.max(edit_score) as u32
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 pub enum VoiceCommand {
     PlayArtist(String),
     PlayAlbum(String),
@@ -679,10 +680,11 @@ pub fn handle_command(rest: &str) {
 pub mod host {
 
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
         }
     }
 
@@ -690,19 +692,20 @@ pub mod host {
         pub mod boot_disk {
             use std::collections::{BTreeMap, BTreeSet};
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum WriteCaller { System, User, App }
+            #[derive(Drop)]
             pub struct CallerGuard;
             static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
             static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
             static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
-            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock().unwrap() }
-            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock().unwrap() }
-            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock().unwrap() = WriteCaller::System; }
+            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock() }
+            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock() }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock() = WriteCaller::System; }
             pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
             pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
             pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
-            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock().unwrap() = c; CallerGuard }
+            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock() = c; CallerGuard }
             pub fn is_system_path(path: &str) -> bool {
                 let p = path.replace('\\', "/");
                 // Resolve .. lexically for the policy stub.
@@ -724,7 +727,7 @@ pub mod host {
                     WriteCaller::App => path == "/WEBSTOR.TXT",
                 }
             }
-            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock().unwrap(), path) }
+            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock(), path) }
             pub fn read_file(path: &str) -> Option<Vec<u8>> { snapshot(path) }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
                 if !allowed(path) { return false; }
@@ -781,9 +784,9 @@ pub mod host {
         pub mod rng {
             use std::sync::Mutex;
             static STATE: Mutex<u64> = Mutex::new(0x9E37_79B9_7F4A_7C15);
-            pub fn reset() { *STATE.lock().unwrap() = 0x9E37_79B9_7F4A_7C15; }
+            pub fn reset() { *STATE.lock() = 0x9E37_79B9_7F4A_7C15; }
             pub fn random_u64() -> u64 {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
                 *s
             }
@@ -828,6 +831,7 @@ pub mod host {
             }
         }
         pub mod chacha20 {
+            #[derive(Drop)]
             pub struct ChaCha20Poly1305;
             impl ChaCha20Poly1305 {
                 pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
@@ -844,7 +848,7 @@ pub mod host {
             }
         }
         pub mod ecdsa {
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum Curve { P256 }
             pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32]) {
                 let mut priv_key = [0u8; 32];
@@ -866,36 +870,36 @@ pub mod host {
                 use std::sync::Mutex;
                 static DECODED: Mutex<Option<Result<(Vec<i16>, u32, u16), String>>> = Mutex::new(None);
                 static PROBE: Mutex<Option<u32>> = Mutex::new(None);
-                pub fn set_decoded(v: Result<(Vec<i16>, u32, u16), String>) { *DECODED.lock().unwrap() = Some(v); }
-                pub fn set_probe(v: Option<u32>) { *PROBE.lock().unwrap() = v; }
+                pub fn set_decoded(v: Result<(Vec<i16>, u32, u16), String>) { *DECODED.lock() = Some(v); }
+                pub fn set_probe(v: Option<u32>) { *PROBE.lock() = v; }
                 pub fn decode(_data: &[u8]) -> Result<(Vec<i16>, u32, u16), String> {
-                    DECODED.lock().unwrap().clone().unwrap_or_else(|| Err("no stub decode".to_string()))
+                    DECODED.lock().clone().unwrap_or_else(|| Err("no stub decode".to_string()))
                 }
-                pub fn probe(_data: &[u8]) -> Option<u32> { *PROBE.lock().unwrap() }
-                pub fn reset() { *DECODED.lock().unwrap() = None; set_probe(None); }
+                pub fn probe(_data: &[u8]) -> Option<u32> { *PROBE.lock() }
+                pub fn reset() { *DECODED.lock() = None; set_probe(None); }
             }
             static PLAYED: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
             static RESULT: Mutex<Option<Result<String, String>>> = Mutex::new(None);
-            pub fn set_result(v: Result<String, String>) { *RESULT.lock().unwrap() = Some(v); }
+            pub fn set_result(v: Result<String, String>) { *RESULT.lock() = Some(v); }
             pub fn play_pcm(samples: &[i16], rate: u32) -> Result<String, String> {
-                PLAYED.lock().unwrap().push((samples.len(), rate));
-                RESULT.lock().unwrap().clone().unwrap_or_else(|| Ok("stub".to_string()))
+                PLAYED.lock().push((samples.len(), rate));
+                RESULT.lock().clone().unwrap_or_else(|| Ok("stub".to_string()))
             }
-            pub fn played() -> Vec<(usize, u32)> { PLAYED.lock().unwrap().clone() }
-            pub fn reset() { PLAYED.lock().unwrap().clear(); *RESULT.lock().unwrap() = None; mp3::reset(); }
+            pub fn played() -> Vec<(usize, u32)> { PLAYED.lock().clone() }
+            pub fn reset() { PLAYED.lock().clear(); *RESULT.lock() = None; mp3::reset(); }
         }    }
     pub mod ai {
         pub mod whisper {
             use std::sync::Mutex;
             static TEXT: Mutex<Option<String>> = Mutex::new(None);
             static CALLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-            pub fn set_text(v: Option<String>) { *TEXT.lock().unwrap() = v; }
+            pub fn set_text(v: Option<String>) { *TEXT.lock() = v; }
             pub fn transcribe_source(model: &str, source: &str) -> Option<String> {
-                CALLS.lock().unwrap().push((model.to_string(), source.to_string()));
-                TEXT.lock().unwrap().clone()
+                CALLS.lock().push((model.to_string(), source.to_string()));
+                TEXT.lock().clone()
             }
-            pub fn calls() -> Vec<(String, String)> { CALLS.lock().unwrap().clone() }
-            pub fn reset() { set_text(None); CALLS.lock().unwrap().clear(); }
+            pub fn calls() -> Vec<(String, String)> { CALLS.lock().clone() }
+            pub fn reset() { set_text(None); CALLS.lock().clear(); }
         }
     }
 }

@@ -45,6 +45,7 @@ pub struct Poly1305 {
     buffer_len: usize,
 }
 
+#[derive(Drop)]
 pub struct ChaCha20Poly1305;
 
 /// Inlined from crypto/mod.rs:43-54 (verbatim).

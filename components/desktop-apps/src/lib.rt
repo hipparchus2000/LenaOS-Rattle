@@ -37,7 +37,7 @@ use std::vec::Vec;
 // host logging edge: std println!
 
 /// Which app a window is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum AppKind {
     Notepad,
     Terminal,
@@ -74,7 +74,7 @@ impl AppKind {
 }
 
 /// One paint stroke segment (screen coords inside the canvas).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct Stroke {
     pub x0: i32,
     pub y0: i32,
@@ -84,7 +84,7 @@ pub struct Stroke {
     pub size: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum PaintTool { Brush, Eraser, Fill, Line, Rect, Ellipse, Eyedropper, Text }
 impl PaintTool {
     pub fn label(&self) -> &'static str {
@@ -100,6 +100,7 @@ impl PaintTool {
 
 /// State for one open app window. Only one app window is open at a
 /// time (same as the browser / File Manager windows in `ui.rs`).
+#[derive(Drop)]
 pub struct AppWindow {
     pub kind: AppKind,
     /// Top-left corner of the window on screen (TK-11: windows
@@ -1243,8 +1244,8 @@ pub mod host {
         pub mod permissions {
             use std::sync::Mutex;
             static ALLOW: Mutex<bool> = Mutex::new(true);
-            pub fn guard_user_write(_path:&str)->bool{*ALLOW.lock().unwrap()}
-            pub fn set_allow(v:bool){*ALLOW.lock().unwrap()=v;}
+            pub fn guard_user_write(_path:&str)->bool{*ALLOW.lock()}
+            pub fn set_allow(v:bool){*ALLOW.lock()=v;}
             pub fn reset(){set_allow(true);}
         }
     }
@@ -1254,8 +1255,8 @@ pub mod host {
             use std::sync::Mutex;
             static FILES: Mutex<Option<BTreeMap<String,Vec<u8>>>> = Mutex::new(None);
             static DIRS: Mutex<Option<Vec<String>>> = Mutex::new(None);
-            fn files()->std::sync::MutexGuard<'static,Option<BTreeMap<String,Vec<u8>>>>{FILES.lock().unwrap()}
-            pub fn reset(){*files()=Some(BTreeMap::new());*DIRS.lock().unwrap()=Some(vec!["/".to_string()]);}
+            fn files()->std::sync::MutexGuard<'static,Option<BTreeMap<String,Vec<u8>>>>{FILES.lock()}
+            pub fn reset(){*files()=Some(BTreeMap::new());*DIRS.lock()=Some(vec!["/".to_string()]);}
             pub fn seed(path:&str,data:&[u8]){let mut f=files();f.get_or_insert_with(BTreeMap::new).insert(path.to_string(),data.to_vec());}
             pub fn read_file(path:&str)->Option<Vec<u8>>{files().as_ref().and_then(|f|f.get(path).cloned())}
             pub fn write_file(path:&str,data:&[u8])->bool{seed(path,data);true}
@@ -1266,8 +1267,8 @@ pub mod host {
                 if let Some(f)=files().as_ref(){for k in f.keys(){if let Some(rest)=k.strip_prefix(&prefix){if !rest.contains('/'){out.push(rest.to_string());}}}}
                 Some(out)
             }
-            pub fn is_dir(path:&str)->bool{DIRS.lock().unwrap().as_ref().map(|d|d.iter().any(|x|x==path)).unwrap_or(path=="/")}
-            pub fn create_dir(path:&str)->Result<(),String>{let mut d=DIRS.lock().unwrap();let d=d.get_or_insert_with(||vec!["/".to_string()]);if d.iter().any(|x|x==path){Err("exists".into())}else{d.push(path.to_string());Ok(())}}
+            pub fn is_dir(path:&str)->bool{DIRS.lock().as_ref().map(|d|d.iter().any(|x|x==path)).unwrap_or(path=="/")}
+            pub fn create_dir(path:&str)->Result<(),String>{let mut d=DIRS.lock();let d=d.get_or_insert_with(||vec!["/".to_string()]);if d.iter().any(|x|x==path){Err("exists".into())}else{d.push(path.to_string());Ok(())}}
             pub fn delete_file(path:&str)->bool{files().as_mut().map(|f|f.remove(path).is_some()).unwrap_or(false)}
             pub fn copy_file(a:&str,b:&str)->Result<(),String>{match read_file(a){Some(d)=>{seed(b,&d);Ok(())}None=>Err("not found".into())}}
             pub fn rename_file(a:&str,b:&str)->Result<(),String>{copy_file(a,b)?;delete_file(a);Ok(())}
@@ -1279,32 +1280,32 @@ pub mod host {
         #[derive(Debug)] pub enum UserError{NotFound,Exists}
         static USERS: Mutex<Option<Vec<User>>> = Mutex::new(None);
         static CURRENT: Mutex<Option<User>> = Mutex::new(None);
-        pub fn reset(){*USERS.lock().unwrap()=Some(vec![User{id:1,username:"jeff".into(),is_admin:true,is_active:true}]);*CURRENT.lock().unwrap()=Some(User{id:1,username:"jeff".into(),is_admin:true,is_active:true});}
-        pub fn list_users()->Vec<User>{USERS.lock().unwrap().clone().unwrap_or_default()}
-        pub fn current_user()->Option<User>{CURRENT.lock().unwrap().clone()}
-        pub fn set_current(u:Option<User>){*CURRENT.lock().unwrap()=u;}
+        pub fn reset(){*USERS.lock()=Some(vec![User{id:1,username:"jeff".into(),is_admin:true,is_active:true}]);*CURRENT.lock()=Some(User{id:1,username:"jeff".into(),is_admin:true,is_active:true});}
+        pub fn list_users()->Vec<User>{USERS.lock().clone().unwrap_or_default()}
+        pub fn current_user()->Option<User>{CURRENT.lock().clone()}
+        pub fn set_current(u:Option<User>){*CURRENT.lock()=u;}
         pub fn create_user(name:&str,_pw:&str,admin:bool)->Result<u32,UserError>{
-            let mut g=USERS.lock().unwrap();let v=g.get_or_insert_with(Vec::new);
+            let mut g=USERS.lock();let v=g.get_or_insert_with(Vec::new);
             if v.iter().any(|u|u.username==name){return Err(UserError::Exists);}
             let id=v.iter().map(|u|u.id).max().unwrap_or(0)+1;
             v.push(User{id,username:name.into(),is_admin:admin,is_active:true});Ok(id)
         }
-        pub fn delete_user(id:u32)->Result<(),UserError>{let mut g=USERS.lock().unwrap();let v=g.get_or_insert_with(Vec::new);let n=v.len();v.retain(|u|u.id!=id);if v.len()==n{Err(UserError::NotFound)}else{Ok(())}}
-        pub fn set_user_admin(id:u32,admin:bool)->Result<(),UserError>{let mut g=USERS.lock().unwrap();match g.get_or_insert_with(Vec::new).iter_mut().find(|u|u.id==id){Some(u)=>{u.is_admin=admin;Ok(())}None=>Err(UserError::NotFound)}}
-        pub fn set_user_active(id:u32,active:bool)->Result<(),UserError>{let mut g=USERS.lock().unwrap();match g.get_or_insert_with(Vec::new).iter_mut().find(|u|u.id==id){Some(u)=>{u.is_active=active;Ok(())}None=>Err(UserError::NotFound)}}
+        pub fn delete_user(id:u32)->Result<(),UserError>{let mut g=USERS.lock();let v=g.get_or_insert_with(Vec::new);let n=v.len();v.retain(|u|u.id!=id);if v.len()==n{Err(UserError::NotFound)}else{Ok(())}}
+        pub fn set_user_admin(id:u32,admin:bool)->Result<(),UserError>{let mut g=USERS.lock();match g.get_or_insert_with(Vec::new).iter_mut().find(|u|u.id==id){Some(u)=>{u.is_admin=admin;Ok(())}None=>Err(UserError::NotFound)}}
+        pub fn set_user_active(id:u32,active:bool)->Result<(),UserError>{let mut g=USERS.lock();match g.get_or_insert_with(Vec::new).iter_mut().find(|u|u.id==id){Some(u)=>{u.is_active=active;Ok(())}None=>Err(UserError::NotFound)}}
     }
     pub mod process {
         use std::sync::Mutex;
         #[derive(Debug,Clone)] pub struct ProcessInfo{pub pid:u64,pub state:String,pub name:String,pub threads:u32}
         static PROCS: Mutex<Option<Vec<ProcessInfo>>> = Mutex::new(None);
         static KILLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-        pub fn reset(){*PROCS.lock().unwrap()=Some(vec![
+        pub fn reset(){*PROCS.lock()=Some(vec![
             ProcessInfo{pid:0,state:"run".into(),name:"kernel".into(),threads:1},
             ProcessInfo{pid:2,state:"sleep".into(),name:"browser".into(),threads:4},
-            ProcessInfo{pid:1,state:"run".into(),name:"desktop".into(),threads:2}]);KILLED.lock().unwrap().clear();}
-        pub fn list_processes()->Vec<ProcessInfo>{PROCS.lock().unwrap().clone().unwrap_or_default()}
-        pub fn kill_process(pid:u64){KILLED.lock().unwrap().push(pid);}
-        pub fn killed()->Vec<u64>{KILLED.lock().unwrap().clone()}
+            ProcessInfo{pid:1,state:"run".into(),name:"desktop".into(),threads:2}]);KILLED.lock().clear();}
+        pub fn list_processes()->Vec<ProcessInfo>{PROCS.lock().clone().unwrap_or_default()}
+        pub fn kill_process(pid:u64){KILLED.lock().push(pid);}
+        pub fn killed()->Vec<u64>{KILLED.lock().clone()}
     }
     pub mod scheduler {
         use std::sync::Mutex;
@@ -1312,25 +1313,25 @@ pub mod host {
         impl Schedule{pub fn spec(&self)->String{self.0.clone()}pub fn describe(&self)->String{self.0.clone()}}
         #[derive(Debug,Clone)] pub struct Job{pub id:u32,pub name:String,pub schedule:Schedule,pub prompt:String,pub enabled:bool,pub next_run:u64}
         static JOBS: Mutex<Option<Vec<Job>>> = Mutex::new(None);
-        pub fn reset(){*JOBS.lock().unwrap()=Some(vec![Job{id:1,name:"paper".into(),schedule:Schedule("daily 07:30".into()),prompt:"news".into(),enabled:true,next_run:0}]);}
-        pub fn list_jobs()->Vec<Job>{JOBS.lock().unwrap().clone().unwrap_or_default()}
+        pub fn reset(){*JOBS.lock()=Some(vec![Job{id:1,name:"paper".into(),schedule:Schedule("daily 07:30".into()),prompt:"news".into(),enabled:true,next_run:0}]);}
+        pub fn list_jobs()->Vec<Job>{JOBS.lock().clone().unwrap_or_default()}
         pub fn clock_status()->String{"clock ok".into()}
         pub fn fmt_time(_unix:u64)->String{"07:30".into()}
         pub fn add_job(name:&str,spec:&str,prompt:&str)->Result<Job,String>{
             if name.is_empty(){return Err("name required".into());}
-            let mut g=JOBS.lock().unwrap();let v=g.get_or_insert_with(Vec::new);
+            let mut g=JOBS.lock();let v=g.get_or_insert_with(Vec::new);
             let id=v.iter().map(|j|j.id).max().unwrap_or(0)+1;
             let j=Job{id,name:name.into(),schedule:Schedule(spec.into()),prompt:prompt.into(),enabled:true,next_run:0};
             v.push(j.clone());Ok(j)
         }
         pub fn update_job(id:u32,name:&str,spec:&str,prompt:&str)->Result<Job,String>{
-            let mut g=JOBS.lock().unwrap();match g.get_or_insert_with(Vec::new).iter_mut().find(|j|j.id==id){
+            let mut g=JOBS.lock();match g.get_or_insert_with(Vec::new).iter_mut().find(|j|j.id==id){
                 Some(j)=>{j.name=name.into();j.schedule=Schedule(spec.into());j.prompt=prompt.into();Ok(j.clone())}
                 None=>Err("not found".into())}
         }
-        pub fn set_enabled(id:u32,enabled:bool)->Result<(),String>{let mut g=JOBS.lock().unwrap();match g.get_or_insert_with(Vec::new).iter_mut().find(|j|j.id==id){Some(j)=>{j.enabled=enabled;Ok(())}None=>Err("not found".into())}}
+        pub fn set_enabled(id:u32,enabled:bool)->Result<(),String>{let mut g=JOBS.lock();match g.get_or_insert_with(Vec::new).iter_mut().find(|j|j.id==id){Some(j)=>{j.enabled=enabled;Ok(())}None=>Err("not found".into())}}
         pub fn run_now(id:u32)->Result<String,String>{if list_jobs().iter().any(|j|j.id==id){Ok("ran".into())}else{Err("not found".into())}}
-        pub fn delete_job(id:u32)->Result<(),String>{let mut g=JOBS.lock().unwrap();let v=g.get_or_insert_with(Vec::new);let n=v.len();v.retain(|j|j.id!=id);if v.len()==n{Err("not found".into())}else{Ok(())}}
+        pub fn delete_job(id:u32)->Result<(),String>{let mut g=JOBS.lock();let v=g.get_or_insert_with(Vec::new);let n=v.len();v.retain(|j|j.id!=id);if v.len()==n{Err("not found".into())}else{Ok(())}}
     }
     pub mod mm { pub mod allocator {
         pub fn used_heap()->usize{1234} pub fn free_heap()->usize{5678}

@@ -96,7 +96,7 @@ use host::parent::Url;
 
 /// SameSite mode (Stage 74). `Lax` is the default when the
 /// attribute is absent or unrecognised.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 pub enum SameSite {
     Strict,
     Lax,
@@ -128,7 +128,7 @@ impl SameSite {
 /// (Stage 74). Built by the HTTP client from the request's
 /// initiator / top-level flag; `document.cookie` does not use
 /// it (first-party context, see the module header).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct RequestContext<'a> {
     /// URL of the page that initiated the request, or None
     /// for a typed / history top-level navigation (no
@@ -145,7 +145,7 @@ pub struct RequestContext<'a> {
     pub partition: &'a str,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Cookie {
     name: String,
     value: String,
@@ -537,6 +537,7 @@ fn parse_expires(s: &str) -> Option<u64> {
     }
 }
 
+#[derive(Drop)]
 enum Parsed {
     Store(Cookie),
     Delete { name: String, domain: String, path: String, partition: String },
@@ -873,11 +874,13 @@ pub fn count() -> usize {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> { init: fn() -> T, cell: std::sync::OnceLock<Mutex<T>> }
         impl<T> LazyMutex<T> {
             pub const fn new(init: fn() -> T) -> Self { Self { init, cell: std::sync::OnceLock::new() } }
@@ -894,33 +897,33 @@ pub mod host {
             static WALL: Mutex<Option<u64>> = Mutex::new(None);
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-            pub fn elapsed_ms() -> u64 { *NOW.lock().unwrap() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().unwrap().push(ms); *NOW.lock().unwrap() += ms; }
-            pub fn set_now(v: u64) { *NOW.lock().unwrap() = v; }
-            pub fn advance(ms: u64) { *NOW.lock().unwrap() += ms; }
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
-            pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn elapsed_ms() -> u64 { *NOW.lock() }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            pub fn set_now(v: u64) { *NOW.lock() = v; }
+            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
+            pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
-                SET_WALL.lock().unwrap().push((unix, synced));
-                *WALL.lock().unwrap() = Some(unix);
+                SET_WALL.lock().push((unix, synced));
+                *WALL.lock() = Some(unix);
             }
-            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().unwrap().clone() }
-            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().unwrap().clone() }
+            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().clone() }
+            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().clone() }
             pub fn reset() {
                 set_now(0); set_wall(None);
-                SET_WALL.lock().unwrap().clear(); SLEEPS.lock().unwrap().clear();
+                SET_WALL.lock().clear(); SLEEPS.lock().clear();
             }
         }
     }
 
     pub mod parent {
         // Url boundary: shape/parse as net/http/mod.rs (not in slice).
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct Url {
             pub scheme: String, pub host: String, pub port: u16,
             pub path: String, pub query: String,
         }
-        #[derive(Debug)]
+        #[derive(Debug, Drop)]
         pub struct InvalidUrl;
         impl Url {
             pub fn parse(url: &str) -> Result<Self, InvalidUrl> {
@@ -956,18 +959,18 @@ pub mod host {
             static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
             static WRITES: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
             pub fn read_file(path: &str) -> Option<Vec<u8>> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
             }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
-                WRITES.lock().unwrap().push((path.to_string(), data.to_vec()));
-                FILES.lock().unwrap().insert(path.to_string(), data.to_vec());
+                WRITES.lock().push((path.to_string(), data.to_vec()));
+                FILES.lock().insert(path.to_string(), data.to_vec());
                 true
             }
             pub fn set_file(path: &str, data: Vec<u8>) {
-                FILES.lock().unwrap().insert(path.to_string(), data);
+                FILES.lock().insert(path.to_string(), data);
             }
-            pub fn writes() -> Vec<(String, Vec<u8>)> { WRITES.lock().unwrap().clone() }
-            pub fn reset() { FILES.lock().unwrap().clear(); WRITES.lock().unwrap().clear(); }
+            pub fn writes() -> Vec<(String, Vec<u8>)> { WRITES.lock().clone() }
+            pub fn reset() { FILES.lock().clear(); WRITES.lock().clear(); }
         }
     }
     pub mod platform {
@@ -975,11 +978,11 @@ pub mod host {
             use std::sync::Mutex;
             static BROKER_CALLS: Mutex<u64> = Mutex::new(0);
             pub fn with_system_broker<F: FnOnce() -> R, R>(f: F) -> R {
-                *BROKER_CALLS.lock().unwrap() += 1;
+                *BROKER_CALLS.lock() += 1;
                 f()
             }
-            pub fn broker_calls() -> u64 { *BROKER_CALLS.lock().unwrap() }
-            pub fn reset() { *BROKER_CALLS.lock().unwrap() = 0; }
+            pub fn broker_calls() -> u64 { *BROKER_CALLS.lock() }
+            pub fn reset() { *BROKER_CALLS.lock() = 0; }
         }
     }
 }

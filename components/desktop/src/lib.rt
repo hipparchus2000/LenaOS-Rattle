@@ -57,7 +57,7 @@ pub type WindowId = u32;
 pub type AppId = u32;
 
 /// Window state
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum WindowState {
     Normal,
     Minimized,
@@ -66,7 +66,7 @@ pub enum WindowState {
 }
 
 /// Window structure
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Window {
     pub id: WindowId,
     pub app_id: AppId,
@@ -82,7 +82,7 @@ pub struct Window {
 }
 
 /// Application structure
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Application {
     pub id: AppId,
     pub name: String,
@@ -96,7 +96,7 @@ pub struct Application {
 }
 
 /// Desktop item (icon on desktop)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct DesktopItem {
     pub id: u32,
     pub name: String,
@@ -108,6 +108,7 @@ pub struct DesktopItem {
 }
 
 /// Desktop manager
+#[derive(Drop)]
 pub struct DesktopManager {
     windows: BTreeMap<WindowId, Window>,
     applications: BTreeMap<AppId, Application>,
@@ -1570,11 +1571,13 @@ window.addEventListener('message', (e) => {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<Mutex<T>>,
@@ -1590,27 +1593,27 @@ pub mod host {
     }
     pub mod users {
         use std::sync::Mutex;
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct User { pub username: String, pub is_admin: bool }
         static VERDICT: Mutex<Option<u64>> = Mutex::new(None);
         static CURRENT: Mutex<Option<User>> = Mutex::new(None);
         static ATTEMPTS: Mutex<Vec<(String,String)>> = Mutex::new(Vec::new());
         pub fn login(username: &str, password: &str) -> Option<u64> {
-            ATTEMPTS.lock().unwrap().push((username.to_string(), password.to_string()));
-            *VERDICT.lock().unwrap()
+            ATTEMPTS.lock().push((username.to_string(), password.to_string()));
+            *VERDICT.lock()
         }
-        pub fn current_user() -> Option<User> { CURRENT.lock().unwrap().clone() }
-        pub fn set_verdict(v: Option<u64>) { *VERDICT.lock().unwrap() = v; }
-        pub fn set_current(u: Option<User>) { *CURRENT.lock().unwrap() = u; }
-        pub fn attempts() -> Vec<(String,String)> { ATTEMPTS.lock().unwrap().clone() }
-        pub fn reset() { set_verdict(None); set_current(None); ATTEMPTS.lock().unwrap().clear(); }
+        pub fn current_user() -> Option<User> { CURRENT.lock().clone() }
+        pub fn set_verdict(v: Option<u64>) { *VERDICT.lock() = v; }
+        pub fn set_current(u: Option<User>) { *CURRENT.lock() = u; }
+        pub fn attempts() -> Vec<(String,String)> { ATTEMPTS.lock().clone() }
+        pub fn reset() { set_verdict(None); set_current(None); ATTEMPTS.lock().clear(); }
     }
     pub mod ui {
         use std::sync::Mutex;
         static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        pub fn open_app(name: &str) { OPENED.lock().unwrap().push(name.to_string()); }
-        pub fn opened() -> Vec<String> { OPENED.lock().unwrap().clone() }
-        pub fn reset() { OPENED.lock().unwrap().clear(); }
+        pub fn open_app(name: &str) { OPENED.lock().push(name.to_string()); }
+        pub fn opened() -> Vec<String> { OPENED.lock().clone() }
+        pub fn reset() { OPENED.lock().clear(); }
     }
 }
 

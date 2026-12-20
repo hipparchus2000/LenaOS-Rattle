@@ -48,7 +48,7 @@ const HANDSHAKE_TIMEOUT_MS: u64 = 30_000;
 
 // ============================ pixel format ============================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct PixelFormat {
     pub bpp: u8,
     pub depth: u8,
@@ -149,11 +149,11 @@ pub(crate) fn convert_pixels(pixels: &[u32], fmt: &PixelFormat, out: &mut Vec<u8
             out.extend_from_slice(&p.to_le_bytes());
         }
         return;
-        #[cfg(not(target_endian = "little"))]
+        #[cfg(test)]
         for &p in pixels {
             out.extend_from_slice(&p.to_le_bytes());
         }
-        #[cfg(not(target_endian = "little"))]
+        #[cfg(test)]
         return;
     }
     let scale = |v: u32, max: u16| -> u32 {
@@ -524,7 +524,7 @@ pub(crate) fn keysym_to_event(keysym: u32, down: bool, modifiers: u8) -> Option<
 const SUBTYPE_X509_NONE: u32 = 260;
 const SUBTYPE_X509_VNC: u32 = 261;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 enum Stage {
     /// Sent our version, waiting for the client's 12-byte version.
     Version,
@@ -544,6 +544,7 @@ enum Stage {
     Active,
 }
 
+#[derive(Drop)]
 struct Conn {
     id: tcp::ConnectionId,
     stage: Stage,
@@ -627,6 +628,7 @@ impl Conn {
     }
 }
 
+#[derive(Drop)]
 struct State {
     enabled: bool,
     allow_none: bool,
@@ -837,6 +839,7 @@ pub fn init() {
 /// input can redraw the desktop — neither may run under our lock).
 /// Send carries wire bytes: preamble in clear, RFB already
 /// TLS-encrypted by the queueing code.
+#[derive(Drop)]
 enum Action {
     Send(tcp::ConnectionId, Vec<u8>),
     Close(tcp::ConnectionId),
@@ -1803,10 +1806,11 @@ pub fn handle_command(rest: &str) {
 pub mod host {
 
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
         }
     }
 
@@ -1814,19 +1818,20 @@ pub mod host {
         pub mod boot_disk {
             use std::collections::{BTreeMap, BTreeSet};
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum WriteCaller { System, User, App }
+            #[derive(Drop)]
             pub struct CallerGuard;
             static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
             static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
             static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
-            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock().unwrap() }
-            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock().unwrap() }
-            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock().unwrap() = WriteCaller::System; }
+            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock() }
+            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock() }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock() = WriteCaller::System; }
             pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
             pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
             pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
-            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock().unwrap() = c; CallerGuard }
+            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock() = c; CallerGuard }
             pub fn is_system_path(path: &str) -> bool {
                 let p = path.replace('\\', "/");
                 // Resolve .. lexically for the policy stub.
@@ -1848,7 +1853,7 @@ pub mod host {
                     WriteCaller::App => path == "/WEBSTOR.TXT",
                 }
             }
-            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock().unwrap(), path) }
+            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock(), path) }
             pub fn read_file(path: &str) -> Option<Vec<u8>> { snapshot(path) }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
                 if !allowed(path) { return false; }
@@ -1897,7 +1902,7 @@ pub mod host {
 
     pub mod net {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Ipv4Address([u8; 4]);
         impl Ipv4Address {
             pub const fn new(b: [u8; 4]) -> Self { Self(b) }
@@ -1905,52 +1910,52 @@ pub mod host {
             pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a,b,c,d]) }
             pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Port(u16);
         impl Port { pub fn new(p: u16) -> Self { Self(p) } pub fn as_u16(&self) -> u16 { self.0 } }
-        #[derive(Debug, Clone, Copy)]
+        #[derive(Debug, Clone, Copy, Drop)]
         pub struct Config { pub ip: Ipv4Address }
         impl Config { pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] } }
         static IP: Mutex<[u8; 4]> = Mutex::new([0, 0, 0, 0]);
-        pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock().unwrap()) } }
-        pub fn set_ip(b: [u8; 4]) { *IP.lock().unwrap() = b; }
+        pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock()) } }
+        pub fn set_ip(b: [u8; 4]) { *IP.lock() = b; }
         pub mod dhcp {
             use std::sync::Mutex;
             static RESULT: Mutex<bool> = Mutex::new(true);
             static CALLS: Mutex<u32> = Mutex::new(0);
-            pub fn start_dhcp() -> bool { *CALLS.lock().unwrap() += 1; *RESULT.lock().unwrap() }
-            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
-            pub fn calls() -> u32 { *CALLS.lock().unwrap() }
-            pub fn reset() { set_result(true); *CALLS.lock().unwrap() = 0; }
+            pub fn start_dhcp() -> bool { *CALLS.lock() += 1; *RESULT.lock() }
+            pub fn set_result(v: bool) { *RESULT.lock() = v; }
+            pub fn calls() -> u32 { *CALLS.lock() }
+            pub fn reset() { set_result(true); *CALLS.lock() = 0; }
         }
         pub mod tcp {
             use super::Port;
             use std::collections::BTreeMap;
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
             pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
             impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum TcpState { Established, Closed, LastAck }
             static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());
             static INBOX: Mutex<Option<BTreeMap<ConnectionId, Vec<u8>>>> = Mutex::new(None);
             static SENT: Mutex<Vec<(ConnectionId, Vec<u8>)>> = Mutex::new(Vec::new());
             static STATES: Mutex<Option<BTreeMap<ConnectionId, TcpState>>> = Mutex::new(None);
             static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-            pub fn reset() { ESTABLISHED.lock().unwrap().clear(); *INBOX.lock().unwrap() = Some(BTreeMap::new()); SENT.lock().unwrap().clear(); *STATES.lock().unwrap() = Some(BTreeMap::new()); LISTENING.lock().unwrap().clear(); }
+            pub fn reset() { ESTABLISHED.lock().clear(); *INBOX.lock() = Some(BTreeMap::new()); SENT.lock().clear(); *STATES.lock() = Some(BTreeMap::new()); LISTENING.lock().clear(); }
             pub fn inject(port: u16, seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
-                ESTABLISHED.lock().unwrap().push((port, id));
-                INBOX.lock().unwrap().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
-                STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
+                ESTABLISHED.lock().push((port, id));
+                INBOX.lock().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
+                STATES.lock().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
             }
-            pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().unwrap().clone() }
-            pub fn listening() -> Vec<u16> { LISTENING.lock().unwrap().clone() }
-            pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().unwrap().push(port.as_u16()); Ok(()) }
-            pub fn unlisten(port: Port) { LISTENING.lock().unwrap().retain(|p| *p != port.as_u16()); }
-            pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
-            pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().unwrap().push((id, data.to_vec())); Ok(data.len()) }
+            pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().clone() }
+            pub fn listening() -> Vec<u16> { LISTENING.lock().clone() }
+            pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().push(port.as_u16()); Ok(()) }
+            pub fn unlisten(port: Port) { LISTENING.lock().retain(|p| *p != port.as_u16()); }
+            pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
+            pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().push((id, data.to_vec())); Ok(data.len()) }
             pub fn receive(id: ConnectionId, buf: &mut [u8]) -> Result<usize, String> {
-                let mut inbox = INBOX.lock().unwrap();
+                let mut inbox = INBOX.lock();
                 let q = inbox.get_or_insert_with(BTreeMap::new).entry(id).or_default();
                 let n = q.len().min(buf.len());
                 buf[..n].copy_from_slice(&q[..n]);
@@ -1958,9 +1963,9 @@ pub mod host {
                 Ok(n)
             }
             pub fn established_on(port: Port) -> Vec<ConnectionId> {
-                ESTABLISHED.lock().unwrap().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
+                ESTABLISHED.lock().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
             }
-            pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied()) }
+            pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().as_ref().and_then(|m| m.get(&id).copied()) }
         }
         pub mod udp {
             use super::{Ipv4Address, Port};
@@ -1968,14 +1973,14 @@ pub mod host {
             static INBOX: Mutex<Vec<(u16, Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
             static SENT: Mutex<Vec<(u16, Ipv4Address, u16, Vec<u8>)>> = Mutex::new(Vec::new());
             static BOUND: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-            pub fn reset() { INBOX.lock().unwrap().clear(); SENT.lock().unwrap().clear(); BOUND.lock().unwrap().clear(); }
-            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().unwrap().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
-            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().unwrap().clone() }
-            pub fn bound() -> Vec<u16> { BOUND.lock().unwrap().clone() }
-            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().unwrap().push(port.as_u16()); Ok(()) }
-            pub fn close(port: Port) { BOUND.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn reset() { INBOX.lock().clear(); SENT.lock().clear(); BOUND.lock().clear(); }
+            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
+            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().clone() }
+            pub fn bound() -> Vec<u16> { BOUND.lock().clone() }
+            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().push(port.as_u16()); Ok(()) }
+            pub fn close(port: Port) { BOUND.lock().retain(|p| *p != port.as_u16()); }
             pub fn receive_from(port: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
-                let mut inbox = INBOX.lock().unwrap();
+                let mut inbox = INBOX.lock();
                 let idx = inbox.iter().position(|(p, _, _, _)| *p == port.as_u16())?;
                 let (_, src, src_port, data) = inbox.remove(idx);
                 let n = data.len().min(buf.len());
@@ -1983,16 +1988,16 @@ pub mod host {
                 Some((src, src_port, n))
             }
             pub fn send_to(port: Port, dst: Ipv4Address, dst_port: Port, data: &[u8]) -> Result<usize, String> {
-                SENT.lock().unwrap().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
+                SENT.lock().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
                 Ok(data.len())
             }
         }
         pub mod ip {
             use std::sync::Mutex;
             static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().unwrap().push(p.to_vec()); }
-            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().unwrap().clone() }
-            pub fn reset() { PACKETS.lock().unwrap().clear(); }
+            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().push(p.to_vec()); }
+            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().clone() }
+            pub fn reset() { PACKETS.lock().clear(); }
         }
         pub fn reset_all() { set_ip([0, 0, 0, 0]); dhcp::reset(); tcp::reset(); udp::reset(); ip::reset(); }
     }
@@ -2093,24 +2098,24 @@ pub mod host {
         }
         static NET_OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
         static NET_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-        pub fn ensure_network() -> bool { *NET_CALLS.lock().unwrap() += 1; *NET_OK.lock().unwrap() }
-        pub fn set_network_ok(v: bool) { *NET_OK.lock().unwrap() = v; }
-        pub fn network_calls() -> u32 { *NET_CALLS.lock().unwrap() }
+        pub fn ensure_network() -> bool { *NET_CALLS.lock() += 1; *NET_OK.lock() }
+        pub fn set_network_ok(v: bool) { *NET_OK.lock() = v; }
+        pub fn network_calls() -> u32 { *NET_CALLS.lock() }
         pub mod notify {
             use std::sync::Mutex;
             static POSTS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
-            pub fn post(app: &str, title: &str, body: &str) { POSTS.lock().unwrap().push((app.to_string(), title.to_string(), body.to_string())); }
-            pub fn posts() -> Vec<(String, String, String)> { POSTS.lock().unwrap().clone() }
-            pub fn reset() { POSTS.lock().unwrap().clear(); }
+            pub fn post(app: &str, title: &str, body: &str) { POSTS.lock().push((app.to_string(), title.to_string(), body.to_string())); }
+            pub fn posts() -> Vec<(String, String, String)> { POSTS.lock().clone() }
+            pub fn reset() { POSTS.lock().clear(); }
         }
         pub mod music {
             use std::sync::Mutex;
             static PLAYS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
             static RESULT: Mutex<bool> = Mutex::new(true);
-            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool { PLAYS.lock().unwrap().push((path.to_string(), offset_ms)); *RESULT.lock().unwrap() }
-            pub fn plays() -> Vec<(String, u32)> { PLAYS.lock().unwrap().clone() }
-            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
-            pub fn reset() { PLAYS.lock().unwrap().clear(); set_result(true); }
+            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool { PLAYS.lock().push((path.to_string(), offset_ms)); *RESULT.lock() }
+            pub fn plays() -> Vec<(String, u32)> { PLAYS.lock().clone() }
+            pub fn set_result(v: bool) { *RESULT.lock() = v; }
+            pub fn reset() { PLAYS.lock().clear(); set_result(true); }
         }
     }
     pub mod crypto {
@@ -2124,9 +2129,9 @@ pub mod host {
         pub mod rng {
             use std::sync::Mutex;
             static STATE: Mutex<u64> = Mutex::new(0x9E37_79B9_7F4A_7C15);
-            pub fn reset() { *STATE.lock().unwrap() = 0x9E37_79B9_7F4A_7C15; }
+            pub fn reset() { *STATE.lock() = 0x9E37_79B9_7F4A_7C15; }
             pub fn random_u64() -> u64 {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
                 *s
             }
@@ -2171,6 +2176,7 @@ pub mod host {
             }
         }
         pub mod chacha20 {
+            #[derive(Drop)]
             pub struct ChaCha20Poly1305;
             impl ChaCha20Poly1305 {
                 pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
@@ -2187,7 +2193,7 @@ pub mod host {
             }
         }
         pub mod ecdsa {
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum Curve { P256 }
             pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32]) {
                 let mut priv_key = [0u8; 32];
@@ -2205,25 +2211,25 @@ pub mod host {
     pub mod platform {
         use std::sync::Mutex;
         static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
-        pub fn clipboard_get() -> String { CLIPBOARD.lock().unwrap().clone() }
-        pub fn clipboard_set(text: &str) { *CLIPBOARD.lock().unwrap() = text.to_string(); }
+        pub fn clipboard_get() -> String { CLIPBOARD.lock().clone() }
+        pub fn clipboard_set(text: &str) { *CLIPBOARD.lock() = text.to_string(); }
         pub fn reset_clipboard() { clipboard_set(""); }    }
     pub mod drivers {
         pub mod timer {
             use std::sync::Mutex;
             static NOW: Mutex<u64> = Mutex::new(0);
             static WALL: Mutex<Option<u64>> = Mutex::new(None);
-            pub fn elapsed_ms() -> u64 { *NOW.lock().unwrap() }
-            pub fn set_ms(v: u64) { *NOW.lock().unwrap() = v; }
-            pub fn advance_ms(v: u64) { *NOW.lock().unwrap() += v; }
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
-            pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn elapsed_ms() -> u64 { *NOW.lock() }
+            pub fn set_ms(v: u64) { *NOW.lock() = v; }
+            pub fn advance_ms(v: u64) { *NOW.lock() += v; }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
+            pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn reset() { set_ms(0); set_wall(None); }
         }
         pub mod vesa {
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, Drop)]
             pub struct Info { pub width: u32, pub height: u32 }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct VesaDriver {
                 pub width: u32,
                 pub height: u32,
@@ -2268,9 +2274,9 @@ pub mod host {
             pub const KEY_DOWN: u8 = 0xE5;
             pub const KEY_PGUP: u8 = 0xE6;
             pub const KEY_PGDN: u8 = 0xE7;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum EventType { KeyPress, KeyRelease }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct InputEvent {
                 pub event_type: EventType,
                 pub keycode: u16,
@@ -2284,25 +2290,25 @@ pub mod host {
             }
             static MOUSE: Mutex<Vec<(i32, i32, u8)>> = Mutex::new(Vec::new());
             static KEYS: Mutex<Vec<InputEvent>> = Mutex::new(Vec::new());
-            pub fn inject_mouse_state(x: i32, y: i32, buttons: u8) { MOUSE.lock().unwrap().push((x, y, buttons)); }
-            pub fn inject_key_event(ev: InputEvent) { KEYS.lock().unwrap().push(ev); }
-            pub fn mouse() -> Vec<(i32, i32, u8)> { MOUSE.lock().unwrap().clone() }
-            pub fn keys() -> Vec<InputEvent> { KEYS.lock().unwrap().clone() }
-            pub fn reset() { MOUSE.lock().unwrap().clear(); KEYS.lock().unwrap().clear(); }
+            pub fn inject_mouse_state(x: i32, y: i32, buttons: u8) { MOUSE.lock().push((x, y, buttons)); }
+            pub fn inject_key_event(ev: InputEvent) { KEYS.lock().push(ev); }
+            pub fn mouse() -> Vec<(i32, i32, u8)> { MOUSE.lock().clone() }
+            pub fn keys() -> Vec<InputEvent> { KEYS.lock().clone() }
+            pub fn reset() { MOUSE.lock().clear(); KEYS.lock().clear(); }
         }
     }
     pub mod desktop {
         pub mod ui {
             use std::sync::Mutex;
             static WHEELS: Mutex<Vec<(i32, i32, i32)>> = Mutex::new(Vec::new());
-            pub fn handle_wheel(x: i32, y: i32, delta_y: i32) { WHEELS.lock().unwrap().push((x, y, delta_y)); }
-            pub fn wheels() -> Vec<(i32, i32, i32)> { WHEELS.lock().unwrap().clone() }
-            pub fn reset() { WHEELS.lock().unwrap().clear(); }
+            pub fn handle_wheel(x: i32, y: i32, delta_y: i32) { WHEELS.lock().push((x, y, delta_y)); }
+            pub fn wheels() -> Vec<(i32, i32, i32)> { WHEELS.lock().clone() }
+            pub fn reset() { WHEELS.lock().clear(); }
         }
     }
     pub mod tls {
         pub mod server {
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct ServerIdentity { pub cert_der: Vec<u8>, pub private_key: [u8; 32], pub spki_pin: String }
             fn fake_hash(parts: &[&[u8]]) -> [u8; 32] {
                 let mut h = [0u8; 32];
@@ -2330,6 +2336,7 @@ pub mod host {
                 let h = fake_hash(&[cert_der]);
                 h.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(":")
             }
+            #[derive(Drop)]
             pub struct TlsServerSession { established: bool, closed: bool }
             impl TlsServerSession {
                 pub fn new(_identity: &ServerIdentity) -> Self { Self { established: true, closed: false } }

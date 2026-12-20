@@ -39,7 +39,7 @@
 //! sync by re-translation, not by hand-editing one copy.
 //!
 //! Deviations (complete list):
-//! D1 alloc::vec::Vec -> std::vec::Vec (one site, in
+//! D1 Vec -> std::vec::Vec (one site, in
 //!   dequant_dot's xsums collect).
 //! D2 dependency helpers duplicated verbatim at the end of
 //!   the file: ggml_block (gguf.rs), f16_to_f32 (math.rs,
@@ -964,15 +964,14 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32
     ensures { length a.now ≡ 0 → result ≡ 0.0 }
 {
     debug_assert_eq!(a.len(), b.len());
-    #[cfg(target_arch = "x86_64")]
-    {
+        {
         dot_sse2(a, b)
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(test)]
     {
         dot_neon(a, b)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(test)]
     {
         dot_multiacc(a, b)
     }
@@ -983,15 +982,14 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32
 pub fn sum_f32(a: &[f32]) -> f32
     ensures { length a.now ≡ 0 → result ≡ 0.0 }
 {
-    #[cfg(target_arch = "x86_64")]
-    {
+        {
         sum_sse2(a)
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(test)]
     {
         sum_neon(a)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(test)]
     {
         let mut s = [0.0f32; 4];
         let mut chunks = a.chunks_exact(4);
@@ -1008,7 +1006,7 @@ pub fn sum_f32(a: &[f32]) -> f32
     }
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(test)]
 fn dot_multiacc(a: &[f32], b: &[f32]) -> f32 {
     let mut s = [0.0f32; 4];
     let mut i = 0;
@@ -1026,7 +1024,6 @@ fn dot_multiacc(a: &[f32], b: &[f32]) -> f32 {
     total
 }
 
-#[cfg(target_arch = "x86_64")]
 fn dot_sse2(a: &[f32], b: &[f32]) -> f32 {
     // Safe lane emulation of the SSE2 original: acc0/acc1 are
     // the two vector accumulators lane for lane, and the
@@ -1069,7 +1066,6 @@ fn dot_sse2(a: &[f32], b: &[f32]) -> f32 {
     total
 }
 
-#[cfg(target_arch = "x86_64")]
 fn sum_sse2(a: &[f32]) -> f32 {
     // Safe lane emulation of the SSE2 original: acc0/acc1 are
     // the two vector accumulators lane for lane, and the
@@ -1112,7 +1108,7 @@ fn sum_sse2(a: &[f32]) -> f32 {
     total
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(test)]
 fn dot_neon(a: &[f32], b: &[f32]) -> f32 {
     // Safe lane emulation of the NEON original: acc0/acc1 are
     // the two vector accumulators lane for lane, and the
@@ -1155,7 +1151,7 @@ fn dot_neon(a: &[f32], b: &[f32]) -> f32 {
     total
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(test)]
 fn sum_neon(a: &[f32]) -> f32 {
     // Safe lane emulation of the NEON original: acc0/acc1 are
     // the two vector accumulators lane for lane, and the
