@@ -75,7 +75,7 @@
 //!   format! sites ride on D2 lines below and
 //!   are counted there, once).
 //! D2 cross-file/host edges as documented boundaries
-//!   (17 lines): `use crate::println;` becomes a
+//!   (17 lines): `use println; becomes a
 //!   comment (std println!, host logging edge);
 //!   spin::Mutex becomes host::spin::Mutex; the
 //!   lazy_static global becomes a plain static over
@@ -158,8 +158,7 @@ use host::spin::Mutex;
 // use lazy_static::lazy_static;)
 
 // (host logging edge: std println!;
-// source: use crate::println;)
-use host::drivers::vesa::{self, VesaDriver, colors};
+// source: use host::drivers::vesa::{self, VesaDriver, colors};
 use host::desktop;
 
 /// Color palette for login screen
@@ -284,7 +283,6 @@ impl LoginScreen {
         // (19 Dec 2026 emulator run) -- flat background until
         // aligned codegen / the blitter makes it cheap. Flagged
         // for Jeff: visual difference on the f64 variant only.
-        #[cfg(test)]
         driver.clear(palette::BG_TOP);
         if !host::bundle2::wallpaper::draw(&mut driver) {
             driver.clear(palette::BG_TOP);

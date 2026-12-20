@@ -28,7 +28,7 @@ use host::net::{Ipv4Address, Port, IpProtocol, ip};
 // host logging edge: std println!
 
 /// TCP header
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Debug, Clone, Copy, Drop)]
 pub struct TcpHeader {
     pub src_port: u16,
@@ -83,8 +83,9 @@ impl TcpHeader {
         buf
     }
 
-    pub fn header_len(&self) -> usize {
+    pub fn header_len(&self) -> usize
         ensures { result <= 60 }
+    {
         (((self.data_offset >> 4) & 0x0F) as usize) * 4
     }
 

@@ -610,8 +610,9 @@ fn parse_ack(data: &[u8]) -> bool {
 }
 
 /// Check if DHCP is bound
-pub fn is_bound() -> bool {
+pub fn is_bound() -> bool
     ensures { result == true || result == false }
+{
     unsafe {
         matches!(*DHCP_STATE.lock(), DhcpState::Bound)
     }

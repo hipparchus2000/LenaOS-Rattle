@@ -428,9 +428,7 @@ pub fn poll() -> usize {
     // Stage 75: claim the Pi 3 SMSC95xx USB-Ethernet once USB
     // enumeration has discovered it (enumeration happens after
     // net::init, in the shell/desktop poll loops).
-    #[cfg(test)]
     drivers::smsc95xx::try_register();
-    #[cfg(test)]
     drivers::cdc_ecm::try_register();
     dhcp::tick();
     let count = interface_count();
@@ -596,7 +594,7 @@ pub mod host {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
             pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
                 // Poison-recovering: a spinlock has no poison state.
-                self.0.lock().unwrap_or_else(|e| e.into_inner())
+                self.0.lock()
             }
         }
         #[derive(Drop)]

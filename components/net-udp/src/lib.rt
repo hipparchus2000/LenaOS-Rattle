@@ -27,7 +27,7 @@ use host::net::{Ipv4Address, Port, IpProtocol, ip};
 // host logging edge: std println!
 
 /// UDP header
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Debug, Clone, Copy, Drop)]
 pub struct UdpHeader {
     pub src_port: u16,
@@ -50,8 +50,9 @@ impl UdpHeader {
         })
     }
 
-    pub fn to_bytes(&self) -> [u8; 8] {
+    pub fn to_bytes(&self) -> [u8; 8]
         ensures { result.len() == 8 }
+    {
         let mut buf = [0u8; 8];
         buf[0..2].copy_from_slice(&self.src_port.to_be_bytes());
         buf[2..4].copy_from_slice(&self.dst_port.to_be_bytes());
