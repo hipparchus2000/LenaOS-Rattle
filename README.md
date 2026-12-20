@@ -1398,3 +1398,96 @@ line 23938 (execute/init + Stage 70 web-API tail,
 23938–~26200 suggested, split at a clean boundary),
 then the remaining JS slices completing 4b, then 4c
 media codecs (19,350), 4d other pure engines (8,669).
+
+20 Dec 2026 (offline, browser tranche 4b slice 10 — JS
+programme slice 10): js lines 23938–26227 added to
+`components/js` (execute/init, the Stage 70 web-API
+first part — storage, URL/URLSearchParams, text codecs,
+atob/btoa, encode/decodeURIComponent, matchMedia,
+history, location snapshot, typed arrays, Date, the
+LenaOS broker, clipboard/beacon/performance/crypto/CSS
+handlers, event/computed-style methods, FormData/
+WebSocket methods, dom_exception_code — and
+`native_ctor` whole, 25605–26227; the suggested end
+~26200 straddles it, so the slice extends to its close,
+26228 blank; slice map in `components/js/README.md`).
+Storage/URL/history/location, encodeURIComponent/atob,
+Date statics, typed-array construction, the Error family
+(`new Error('x').message` is `'x'`) and the other native
+constructors are real now; the prelude global count
+rises 301 → 312 (the 11 typed-array globals). But 12
+native handlers still return Undefined (collection/
+classlist/character-data/symbol-iterator/text-node/style
+plus the new stream/mutation-observer/FileReader/
+DOMParser/XMLSerializer/empty-array stubs) and
+insertion/attribute-mutation/collection helpers and
+`builtin_object_get` are still stubbed, so
+appendChild/setAttribute validate/return but do not
+mutate the tree here, collections have no length,
+Date/typed-array/ArrayBuffer property access is
+stub-shaped undefined, and fetch/XHR reject at the
+network boundary. 39 components still under
+`components/`. All UNVERIFIED as Rattle; bodies verified
+by stripped-Rust differential tests (js 385/385: 131
+slice-1 + 45 slice-2 + 37 slice-3 + 31 slice-4 + 23
+slice-5 + 27 slice-6 + 27 slice-7 + 20 slice-8 + 20
+slice-9 + 24 new; stub-shaped pins honestly re-pinned as
+storage/location/Error/encodeURIComponent/atob/Date/
+typed/customElements.getName/preventDefault behaviour
+became real). Later-line stubs are marked (D3): 12
+native handlers returning Undefined, make_audio_context
+bare, deliver_mutations/make_selection/
+queue_attribute_mutation inert/bare, builtin_object_get,
+collection/dataset/classList/text-node/mutation helpers,
+shift_sibling_wrappers/detach_text_wrapper inert,
+child_wrapper_at/html_attr_name/is_comment_path/
+remove_attr_mutating None/identity/false/None,
+is_xml_name minimal functional, validate_qualified_name
+accepting, take_node None, dom_insert inert,
+node_index_of None, element_matches_detached false,
+make_range/make_tree_walker/canvas_context bare,
+exec_command false; host edges (principal_for_url,
+actor/write-caller, hanglog, timer clock incl. ticks and
+no-RTC wall clock, en-GB locale, WsMessage duplicated
+with inert poll_message and always-failing connect,
+resolve_url identity, reduced html Document/Element/
+Node with no parser and compound-selector-only matching,
+Principal tier/can/request/effective_capabilities with
+allowing checks, layout always failing, inert cookies,
+empty storage_partition, reduced CSS cascade plus
+reduced media/supports, JsRegex duplicated whole from
+components/regex, reduced net/http/fs shapes so
+http_request always returns Err, wasm module with load()
+always failing, slice 10's boot-disk write
+accepted-and-discarded so localStorage is in-memory
+only, emergency reserve never releasing, system-broker
+wrapper, real STORAGE_QUOTA/MAX_WEBSOCKETS values, perm
+broker surface failing file/collection reads/writes,
+process-global clipboard, plus slice 1's DOM/image/
+websocket/spin/BrowserError) are documented boundaries,
+so the component compiles standalone stripped. No
+`unsafe` in the slice (105 documented non-verbatim
+lines: 30 D1, 23 D2, 52 D6). Findings pinned in
+component README/tests, fixes are Jeff's call:
+encodeURIComponent and encodeURI are the same pct_encode
+(encodeURI encodes `/`, both encode `!'()*`), decodeURI
+decodes `%2F`, atob ignores invalid characters and btoa
+encodes UTF-8 bytes, `storage.length` is a function,
+URLSearchParams toString uses `%20` and `set()` moves
+the key to the end, `new URL('not a url')` does not
+throw, location with no base has protocol `:`, history
+starts length 1 with an empty stack, 
+`String.fromCodePoint(0x1F600).length` is 1, `Object(5)`
+is `{}`, DOMException default name is `"DOMException"`,
+Uint8Clamped rounds via round_js, crypto UUIDs ride the
+fixed-seed random. Pushed: the previous twenty-seven
+tranches went up in batches to remote main 567d088
+(146 files verified pushed; no server used), and this
+slice-10 tidy — differential re-pins and READMEs —
+is pushed on top of that (the lib.rt header tidy
+rides with slice 11, already in progress locally). Next: JS
+slice 11 from source line 26229 (audio +
+builtin_object_get + typed/dataview/blob/stream methods,
+26229–~28500 suggested, split at a clean boundary),
+then the remaining JS slices completing 4b, then 4c
+media codecs (19,350), 4d other pure engines (8,669).

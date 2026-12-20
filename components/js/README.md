@@ -1,4 +1,4 @@
-# js — JavaScript engine (programme slices 1–9: core types + `impl JsContext` + promises/tokenizer/AST/parser + evaluator core + spread/member/DOM wrappers + window/style/events/native builtins + DOM helpers/WASM bridge/custom elements + DOM methods/window/postMessage, lines 1–23936)
+# js — JavaScript engine (programme slices 1–10: core types + `impl JsContext` + promises/tokenizer/AST/parser + evaluator core + spread/member/DOM wrappers + window/style/events/native builtins + DOM helpers/WASM bridge/custom elements + DOM methods/window/postMessage + execute/init/Stage-70 web-API/native constructors, lines 1–26227)
 
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
@@ -6,20 +6,53 @@ this is a Rust-dialect translation with contract clauses in the
 documented shape. Never present this as verified.
 Converted offline; no server was used. The differential tests
 *have* been run against the contract-stripped Rust (recipe in
-the test header): 361/361 passed 20 Dec 2026 with
+the test header): 385/385 passed 20 Dec 2026 with
 `~/.cargo/bin/rustc --edition 2021 -O` (131 slice-1 checks +
 45 slice-2 checks + 37 slice-3 checks + 31 slice-4 checks +
 23 slice-5 checks + 27 slice-6 checks + 27 slice-7 checks +
-20 slice-8 checks + 20 slice-9 checks;
+20 slice-8 checks + 20 slice-9 checks + 24 slice-10 checks;
 stub-shaped pins honestly re-pinned as member
 access/binding/arguments, then window/native, then
-Map/Set/RegExp/Symbol/Promise/prototype-method behaviour
+Map/Set/RegExp/Symbol/Promise/prototype-method, then
+DOM-method, then web-API/native-constructor behaviour
 became real). That proves the
 translated bodies behave as the vectors expect — including
 the finding pins below; it proves nothing about the Rattle
 contracts.
 
-**Headline findings.** Slice 9: DOM methods proper are
+**Headline findings.** Slice 10: storage/URL/history/
+location, encodeURIComponent/atob, Date statics,
+typed-array construction, the Error family
+(`new Error('x').message` is `'x'`) and the other native
+constructors are real now; global count 301 → 312 (the
+11 typed-array globals). Findings:
+**encodeURIComponent and encodeURI are the same
+pct_encode** (encodeURI encodes `/`, both encode `!'()*`);
+**decodeURI decodes `%2F`**; **atob ignores invalid
+characters, btoa encodes UTF-8 bytes** (U+00E9 → `w6k=`,
+JS Latin-1 `6Q==`); **`storage.length` is a function**;
+**URLSearchParams toString uses `%20` not `+` and `set()`
+moves the key to the end**; **`new URL('not a url')` does
+not throw** (href verbatim, protocol `:`, origin
+`null`), and location with no base has protocol `:`;
+**history starts length 1 with an empty stack** (first
+pushState keeps length 1, popstate never dispatched);
+**`String.fromCodePoint(0x1F600).length` is 1**,
+`fromCharCode(-1)` is NUL; **`Object(5)` is `{}`**;
+**DOMException default name is `"DOMException"`**;
+**Uint8Clamped rounds via round_js** (2.5 → 3);
+**crypto.randomUUID rides the fixed-seed random**.
+Stub-shaped here, pinned as such: Date/typed-array/
+ArrayBuffer property access (`getTime`, `length`,
+`byteLength`) via `builtin_object_get`, stream/
+mutation-observer/FileReader/DOMParser/XMLSerializer/
+audio handlers. Boundary-shaped: localStorage in-memory
+only (boot-disk write discarded), no RTC (timeOrigin is
+the 2026-01-01 fallback base), broker file/collection
+reads/writes fail null/false, clipboard a process-global
+string, CSS media/supports reduced, WebSocket connect
+always fails (error + close 1006 async), sendBeacon
+false. Slice 9: DOM methods proper are
 real now — `getElementById`, `querySelector`,
 `createElement` (lowercasing, invalid names throw),
 `removeChild`, `contains`/`closest`/`matches`,
@@ -184,27 +217,38 @@ slice 7 the native builtins remainder (Map/Set, RegExp,
 http_request/Response/XHR, iterators/generators, Symbol,
 Promise statics, parseInt/parseFloat, Object/Function/
 Boolean/Number/String/Array prototype methods and kind
-tables).
+tables); slice 8 DOM helpers/WASM bridge/custom
+elements; slice 9 `native_dom_method` whole plus
+postMessage/event-listener/window methods; slice 10
+execute/init, the Stage 70 web-API first part (storage,
+URL/URLSearchParams, text codecs, atob/btoa,
+encode/decodeURIComponent, matchMedia, history, location
+snapshot, typed arrays, Date, LenaOS broker,
+clipboard/beacon/performance/crypto/CSS, event/computed-
+style methods, FormData/WebSocket methods) and
+`native_ctor` whole.
 **Scripts now run for real** — arithmetic, control flow,
 closures, classes, try/catch, template literals, modules,
 member/index access, destructuring, window/style/events,
 Math/Object/JSON, Map/Set/RegExp, `[].push`,
 `Promise.resolve`, `parseInt`, a settling Promise
 executor — and the prelude eval inside `install_builtins`
-runs to completion (global count 301).
-**But 25 native handlers still return Undefined**
-(incl. `native_noop`, whose real body is also
-Undefined) and insertion/attribute-mutation/
-collection/dataset/classList helpers are still D3
-stubs, so `appendChild`/`setAttribute` do not mutate
-the tree here, collections have no length,
-`encodeURIComponent`/`atob` and `new Error('x').message`
-are stub-shaped (pinned as such), and fetch/XHR reject
-at the network boundary. Slice 9 landed
-`native_dom_method` whole plus percent-decode/
-postMessage/event-listener/window methods
-(21687–23936; planned end 23939 is execute's doc
-comment, so the slice stops at the clean 23936). `prelude.js` itself is copied verbatim to
+runs to completion (global count 312).
+**But 12 native handlers still return Undefined**
+(collection/classlist/character-data/symbol-iterator/
+text-node/style plus slice 10's new stream/mutation-
+observer/FileReader/DOMParser/XMLSerializer/empty-array
+stubs) and insertion/attribute-mutation/collection/
+dataset/classList helpers and `builtin_object_get` are
+still D3 stubs, so `appendChild`/`setAttribute` do not
+mutate the tree here, collections have no length, and
+Date/typed-array/ArrayBuffer property access is
+stub-shaped undefined (pinned as such), and fetch/XHR
+reject at the network boundary. Slice 10 landed
+execute/init + the Stage 70 web-API first part +
+`native_ctor` whole (23938–26227; the suggested end
+~26200 straddles `native_ctor` 25605–26227, so the slice
+extends to its close). `prelude.js` itself is copied verbatim to
 `src/prelude.js` for the `include_str!`.
 
 Browser tranche 4b (20 Dec 2026): the JS engine as a Rattle
@@ -233,43 +277,35 @@ is deleted and replaced verbatim when its slice lands.
 | 17137–19597 | Native builtins, remainder: Map/Set (`new_map` 17139), RegExp, http_request/Response/XHR, iterators/generators, Symbol, Headers/Response/XHR/Map/Set methods, Promise resolve/statics, parse_int/float, Object.prototype, Function call/apply/bind, bool/number/string/array methods, method-kind tables (19598 blank; 19599 is the DOM banner) | **done (slice 7)** |
 | 19599–21685 | DOM helpers + WASM bridge + custom elements: DomScope, take/rekey wrappers, dom_append/remove_child, Attr/NamedNodeMap, compare/normalize/equality, validate_insert, XML/PI helpers, namespace lookup, custom-element upgrade/subtree, wasm_to_js/js_to_wasm, native_wasm_prim, wasm_host_call, native_custom_elements (21686 blank) | **done (slice 8)** |
 | 21687–23936 | `native_dom_method` whole (21687–23806) + percent_decode_str (23808), native_post_message (23838), native_add/remove_event_listener (23875/23899), native_window_method (23912) | **done (slice 9)** |
-| 23938–30326 | execute/init (23938–23948) + Stage 70 web-API/native tail (23950+; url_object 24102, storage 24403, typed_values 24586, date_to_string 24715, native_ctor 25605, collection/classlist/character-data methods 27965+) | planned |
+| 23938–26227 | execute/init (23938–23948) + Stage 70 web-API first part (storage 23956+, url_object 24102, search_params 24147, b64/webapi 24254+, text codec/history 24417+, typed arrays 24508+, Date 24654+, LenaOS broker 24976+, clipboard/beacon/performance/crypto/css/computed/event 25163+, FormData/WebSocket methods 25431+, dom_exception_code 25576) + `native_ctor` whole (25605–26227) | **done (slice 10)** |
+| 26229–30326 | audio (26229+), `builtin_object_get` 26332, typed/dataview/blob/stream methods, collection/classlist/character-data/text-node/mutation helpers 27965+, FileReader/DOMParser/XMLSerializer/style tail | planned |
 
 Each planned range splits further at clean function
 boundaries as needed, like layout. Exact next boundary:
-**line 23938** (`execute`'s doc comment; 23937 blank).
-Suggested next range: slice 10 = 23938–~26200
-(execute/init + Stage 70 web-API first part: storage,
-url/URLSearchParams, text codecs, atob/btoa,
-encode/decodeURIComponent, matchMedia, history,
-location, native_webapi/date/error/string/number/
-typed/object-url/clipboard/beacon/performance/crypto/
-css handlers and native_ctor at 25605 — split at the
-nearest clean function boundary at or before the
-suggested end, verified in source) — the watchdog
-chains it; not started here.
+**line 26229** (`native_empty_array`; 26228 blank).
+Suggested next range: slice 11 = 26229–~28500 (audio
+helpers/context, `builtin_object_get` — which makes
+Date/typed-array/ArrayBuffer/collection property access
+real — typed/dataview/blob/stream methods, then
+collection/classlist/character-data methods from 27965
+— split at the nearest clean function boundary at or
+before the suggested end, verified in source) — the
+watchdog chains it; not started here.
 
 Later-slice stubs (D3, all marked in `src/lib.rt`):
-`date_to_string`/`date_to_iso`/`typed_values` return empty,
-`url_object`/`storage_object`/`history_object`/
-`lenaos_broker_object` return empty objects,
-`dom_exception_code` 0, `now_ms` 0, `TYPED_ARRAY_NAMES`
-empty (no typed-array globals), `typed_elem_size` 0,
-25 `native_*` handlers returning `Undefined` (slice 9
-deleted native_dom_method/native_window_method/
-native_post_message, so DOM/window/postMessage methods
-are real; native_noop is a new stub whose real body is
-also Undefined; event preventDefault/stopPropagation
-and style/computed getPropertyValue remain
-stub-shaped), `values_same_object`
-false (so `customElements.getName` is null here),
-`origin_of` empty, `make_array_buffer`/`make_blob`/
-`make_typed`/`make_stream` bare objects, `event_flag` a
-minimal functional flag reader, `JsContext::{deliver_mutations,
-make_selection, queue_attribute_mutation}` inert/bare, and
-the later-slice helpers slices 4–7 call:
-`builtin_object_get`, collection/dataset/classList/
-text-node/mutation helpers (`collection_wrapper`,
+12 `native_*` handlers returning `Undefined`
+(collection/classlist/character-data/symbol-iterator/
+text-node/style methods, plus slice 10's references
+`native_empty_array` — real body returns `[]` —
+`native_stream_method`, `native_mutation_observer_method`,
+`native_filereader_method`, `native_parser_method`,
+`native_serializer_method`), `make_audio_context` a bare
+object, `JsContext::{deliver_mutations, make_selection,
+queue_attribute_mutation}` inert/bare, and the
+later-slice helpers slices 4–7 call: `builtin_object_get`
+(so Date/typed-array/ArrayBuffer property access is
+undefined here), collection/dataset/classList/text-node/
+mutation helpers (`collection_wrapper`,
 `child_collection_wrapper`, `set_interface_proto`,
 `scoped_descendants`, `collection_get`, `class_list_get`,
 `dataset_set`, `path_is_connected`, `form_owner`,
@@ -278,20 +314,16 @@ text-node/mutation helpers (`collection_wrapper`,
 `text_wrapper`, `text_node_text`/`set`/`get`,
 `style_set_css_text`, `class_list`,
 `collection_entries`/`collection_named`, `dataset_get`,
-`element_namespace`, `is_html_element`), free
-`search_params_object`/`parse_url_parts` (None),
-`b64_decode` empty, `typed_set`
-inert, slice 8's references: `bytes_of_value` empty,
-`shift_sibling_wrappers`/`detach_text_wrapper` inert,
-`JsContext::{child_wrapper_at, html_attr_name,
+`element_namespace`, `is_html_element`), slice 8's
+references: `shift_sibling_wrappers`/`detach_text_wrapper`
+inert, `JsContext::{child_wrapper_at, html_attr_name,
 is_comment_path, remove_attr_mutating}` None/identity/
 false/None (so `removeNamedItem` does not remove), and
-slice 9's references: `native_noop` Undefined,
-`is_xml_name` a minimal functional name check,
-`validate_qualified_name` accepting with no prefix,
-`take_node` None, `dom_insert` 0 inert (appendChild/
-append/prepend/insertBefore-style insertion does not
-insert), `node_index_of` None,
+slice 9's references: `is_xml_name` a minimal functional
+name check, `validate_qualified_name` accepting with no
+prefix, `take_node` None, `dom_insert` 0 inert
+(appendChild/append/prepend/insertBefore-style insertion
+does not insert), `node_index_of` None,
 `element_matches_detached` false, and
 `JsContext::{make_range, make_tree_walker,
 canvas_context}` bare objects / `exec_command` false. Boundary types/services (D2)
@@ -326,39 +358,51 @@ selectors, and the `wasm` module reduced to the shapes
 the bridge reads with `load()` always failing (no WASM
 engine wired in; the real engine is components/wasm), so
 `WebAssembly.validate` is false and `compile` rejects,
-and (slice 9) `html::find_by_id(_from)`/`query_all_from`/
+(slice 9) `html::find_by_id(_from)`/`query_all_from`/
 `clone_element`/`closest_path`/`matches_path` minimal
 functional walks with selector matching reduced to one
 compound selector (tag/#id/.class/[attr], no
 combinators/pseudo-classes; `query_all` widened to the
 same matching, root included, element-scoped searches
-exclude the scope) and `Principal::authorize` allowing.
+exclude the scope) and `Principal::authorize` allowing,
+and (slice 10) boot-disk write accepted-and-discarded
+(localStorage in-memory only), emergency reserve never
+releases, `with_system_broker` runs its closure,
+`STORAGE_QUOTA`/`MAX_WEBSOCKETS` at their real values
+(5 MiB/8), css media/supports reduced (empty/all/screen
+and width/height features vs 1024×768; declaration =
+non-empty identifier-ish property and value; condition =
+parenthesised with a colon), no RTC (`now_ms` fixed-base
+fallback, timeOrigin 2026-01-01 + ticks), `Principal`
+can/request/effective_capabilities/tier-name reduced and
+allowing, the `perm` broker surface failing file/
+collection reads/writes (null/false to JS; notify
+allowed, compose inert, mail_drafts empty), the platform
+clipboard a process-global string, and websocket
+`connect` always failing (new WebSocket queues
+`__ws_fail`: error + close 1006 async).
 
 ## Provenance
 
 - Source: `kernel/src/common/browser/js.rs` in LenaOS
   (read from `~/workspace/lenaos-beta101/slice6-docs`),
-  30,326 lines. Converted so far: lines 1–23936.
-  `prelude.js` (3,232 lines, 108,348 bytes, same folder)
-  copied verbatim to `src/prelude.js`, md5-checked
-  identical. No `unsafe` in lines 1–23936 (verified by
-  grep); none added.
-- Slice 9 converted lines 21687–23936 verbatim (2,250
-  lines; `native_dom_method` whole 21687–23806, one
-  2,120-line function, not split; planned end 23939 is
-  not clean — 23938–23939 are `execute`'s doc comment,
-  23937 blank — so the slice stops at 23936, the
-  nearest clean boundary at or before it).
+  30,326 lines, md5 29d6b97b38eb076672bb4218d9472ae4
+  re-verified at slice 10. Converted so far: lines
+  1–26227. `prelude.js` (3,232 lines, 108,348 bytes,
+  same folder) copied verbatim to `src/prelude.js`,
+  md5-checked identical. No `unsafe` in lines 1–26227
+  (verified by grep); none added.
+- Slice 10 converted lines 23938–26227 verbatim (2,290
+  lines; suggested end ~26200 straddles `native_ctor`
+  25605–26227, so the slice extends to its close, 26228
+  blank, next boundary 26229 `native_empty_array`).
   Extraction was mechanical; a line check confirms every
   source line in range is verbatim in `src/lib.rt` apart
-  from 39 documented non-verbatim lines (33 `alloc::` →
-  `std::` D1, 6 visibility widenings D6:
-  native_dom_method/percent_decode_str/
-  native_post_message/native_add_event_listener/
-  native_remove_event_listener/native_window_method;
-  no D2 rewrites in range).
-  No `unsafe` in the slice (grep). Slice 8 had converted
-  19599–21685 (2,087 lines, 48 non-verbatim).
+  from 105 documented non-verbatim lines (30 `alloc::` →
+  `std::` D1, 23 `crate::` host paths → boundary names
+  D2, 52 visibility widenings D6).
+  No `unsafe` in the slice (grep). Slice 9 had converted
+  21687–23936 (2,250 lines, 39 non-verbatim).
 - Deviations: D1 `alloc::` → `std::` everywhere. D2 host
   edges as the marked BOUNDARY blocks (above). D3
   later-slice stubs (above). D4 2 ensures clauses
@@ -367,12 +411,30 @@ exclude the scope) and `Principal::authorize` allowing.
   **not** claimed. D6 visibility widenings for the tests
   (38 in slice 1; 6 in slice 2; 20 in slice 3; 4 in
   slice 4; 4 in slice 5; 5 in slice 6; 10 in slice 7;
-  16 in slice 8; 6 in slice 9).
+  16 in slice 8; 6 in slice 9; 52 in slice 10).
   (D5 unused;
   numbering follows layout.)
 
 ## Limits and bugs preserved (honest list)
 
+- **Web-API/native constructors (slice 10):**
+  encodeURIComponent == encodeURI (both encode `!'()*`,
+  encodeURI encodes `/`), decodeURI decodes `%2F`, atob
+  lenient, btoa UTF-8, `storage.length` a function,
+  URLSearchParams `%20` + set-moves-to-end, invalid URL
+  does not throw, empty-base location protocol `:`,
+  history length-1-empty-stack/no popstate,
+  fromCodePoint length 1, fromCharCode(-1) NUL,
+  `Object(5)` is `{}`, DOMException default name
+  `"DOMException"`, Uint8Clamped round_js rounding,
+  deterministic crypto UUIDs. Stub-shaped here:
+  Date/typed/ArrayBuffer property access, stream/
+  mutation-observer/FileReader/DOMParser/XMLSerializer/
+  audio handlers, 12 native handlers Undefined.
+  Boundary-shaped: localStorage in-memory only, no RTC,
+  broker file/collection failure, global clipboard,
+  reduced CSS media/supports, WebSocket connect failure,
+  sendBeacon false.
 - **DOM methods/window/postMessage (slice 9):**
   confirm auto-accepts, prompt returns default/`""`,
   alert logs; hasFocus/queryCommandSupported hard-coded
@@ -384,16 +446,16 @@ exclude the scope) and `Principal::authorize` allowing.
   insertBefore do not insert, set/remove/toggleAttribute
   do not mutate, collections have no length,
   createRange/getContext bare, execCommand false,
-  postMessage origin `""`, 25 native handlers Undefined
-  (encodeURIComponent, atob, Error message).
+  postMessage origin `""` without a base (real with one,
+  slice 10).
   Boundary-shaped: compound selectors only.
 - **DOM helpers/WASM/custom elements (slice 8):**
   i64 crosses the WASM bridge as Number (precision loss
   past 2^53, documented); `dom_append_child` silently
   Undefined/child-returning for invalid/self append
   (JS appendChild validates and throws, slice 9).
-  Stub-shaped here: `customElements.getName` null,
-  `removeNamedItem` inert. Boundary-shaped: WebAssembly
+  Stub-shaped here: `removeNamedItem` inert
+  (`customElements.getName` was null until slice 10). Boundary-shaped: WebAssembly
   validate false / compile CompileError (no engine
   wired in).
 - **Native remainder (slice 7):**
@@ -468,8 +530,8 @@ exclude the scope) and `Principal::authorize` allowing.
   kind aliases clearImmediate/scrollBy/close/focus/blur/
   toLocaleString; most native functions have 0 dummy
   params (arity table is DOM-only, slice 1). Global count
-  301 here is stub-shaped only in that typed-array globals
-  are still absent.
+  is 312 since slice 10 installed the 11 typed-array
+  globals (301 before that).
 - **Scope/hoisting (slice 2):** sloppy set defines in the
   current scope; `pop_scope` at global is a no-op;
   `hoist_vars` recurses block/if/while/do/for/switch/try/
@@ -498,11 +560,11 @@ exclude the scope) and `Principal::authorize` allowing.
 
 ## Files
 
-- `src/lib.rt` — the translation (26,674 lines), findings
+- `src/lib.rt` — the translation (29,147 lines), findings
   in its header.
 - `src/prelude.js` — verbatim copy of the source prelude
   (3,232 lines), for the `include_str!`; not translated.
-- `tests/differential.rs` — 361 checks: slice 1 (131)
+- `tests/differential.rs` — 385 checks: slice 1 (131)
   constants/registry, `Value` conversions, fmt/parse,
   float helpers, equality, JsObject/Scope/Function,
   GraphNode, state types; slice 2 (45) construction and
@@ -587,8 +649,21 @@ exclude the scope) and `Principal::authorize` allowing.
   STUB origin, percent_decode_str direct, document.write
   BOUNDARY, STUB createRange/execCommand/getContext,
   FINDING hasFocus/queryCommandSupported/animations,
-  unknown-kind direct, body.remove/getBoundingClientRect.
-  Run against stripped Rust, 361/361 passed.
+  unknown-kind direct, body.remove/getBoundingClientRect;
+  slice 10 (24) execute/init + parse_url_parts/origin_of,
+  URL parts + FINDING invalid URL, URLSearchParams
+  FINDING %20/set-move, encode/decode FINDING, atob/btoa
+  FINDING, storage FINDING length-function, history
+  FINDING first-push, location snapshot, text codecs +
+  STUB typed length, typed direct/clamp FINDING + STUB
+  index, Date statics/iso + STUB methods, Error family,
+  String/Number statics FINDING, Blob/File/ArrayBuffer
+  + STUB byteLength, object URLs, clipboard BOUNDARY,
+  beacon/performance/crypto, CSS/matchMedia BOUNDARY,
+  event methods, FormData, WebSocket BOUNDARY fail,
+  LenaOS broker BOUNDARY, native_ctor misc + STUB
+  handlers, Array/Object ctor FINDING.
+  Run against stripped Rust, 385/385 passed.
   `tests/lib.rs` and `tests/prelude.js` are generated by
   the recipe and deleted afterwards.
 
@@ -618,7 +693,12 @@ exclude the scope) and `Principal::authorize` allowing.
    Symbol description, Set string seed, bound name,
    WASM i64-as-Number, dom_append_child silent invalid
    append, confirm auto-accept/prompt default,
-   hasFocus/queryCommandSupported hard-coded true) get
+   hasFocus/queryCommandSupported hard-coded true,
+   encodeURI==encodeURIComponent, atob lenient/btoa
+   UTF-8, storage.length a function, URLSearchParams
+   %20, invalid URL not throwing, history empty-stack,
+   fromCodePoint length, Object(5) {}, DOMException
+   default name) get
    fixed in the
    LenaOS source first — then re-translate and invert the
    finding pins — or proved as-is. A JS engine oracle

@@ -1,5 +1,5 @@
-// Differential vectors for src/lib.rt (JS slices 1-9:
-// source lines 1-23936). UNVERIFIED as Rattle; expected
+// Differential vectors for src/lib.rt (JS slices 1-10:
+// source lines 1-26227). UNVERIFIED as Rattle; expected
 // results are hand-computed from ECMAScript conversion/
 // equality/grammar rules, the source's stated registration
 // tables, caps and ordinary mathematics, NOT by echoing
@@ -68,12 +68,27 @@
 // getAnimations [], animate finished stub, and
 // appendChild/setAttribute not mutating the tree /
 // collections without length are stub-shaped
-// (dom_insert/set_attr_mutating/collection_wrapper).
-// Stub-shaped checks are labelled STUB (25 native
-// handlers return Undefined, no typed-array globals,
-// empty location/storage/history, DOM
-// methods/collections inert, encodeURIComponent/atob
-// undefined, new Error message empty)
+// (dom_insert/set_attr_mutating/collection_wrapper);
+// slice 10 -- encodeURIComponent and encodeURI are the
+// same pct_encode (encodeURI encodes '/', both encode
+// !'()*), decodeURI decodes %2F, atob ignores invalid
+// characters and btoa takes UTF-8 bytes (no Latin-1
+// throw), storage.length is a function, URLSearchParams
+// toString uses %20 not '+' and set() moves the key to
+// the end, new URL('not a url') does not throw (href
+// verbatim, protocol ':', origin 'null'), location with
+// no base has protocol ':', history starts length 1 with
+// an empty stack (first pushState keeps length 1),
+// String.fromCodePoint(0x1F600).length is 1 and
+// fromCharCode(-1) is NUL, Object(5) is {}, DOMException
+// default name is 'DOMException', crypto.randomUUID is
+// driven by the fixed-seed random (slice 2).
+// Stub-shaped checks are labelled STUB (12 native
+// handlers return Undefined incl. the new stream/
+// mutation-observer/FileReader/DOMParser/XMLSerializer
+// stubs, Date/typed-array/ArrayBuffer property access
+// via builtin_object_get undefined, DOM
+// methods/collections inert)
 // and boundary checks
 // BOUNDARY (en-GB locale, principal keeps only the URL,
 // std-clock ticks, inert websocket stream, no HTML
@@ -85,10 +100,10 @@
 //     tests/differential.rs -o /tmp/diff-js \
 //     && timeout 90 /tmp/diff-js
 // (Delete tests/lib.rs and tests/prelude.js afterwards;
-// both are generated. 361/361 passed 20 Dec 2026:
+// both are generated. 385/385 passed 20 Dec 2026:
 // 131 slice-1 + 45 slice-2 + 37 slice-3 + 31 slice-4
 // + 23 slice-5 + 27 slice-6 + 27 slice-7 + 20 slice-8
-// + 20 slice-9,
+// + 20 slice-9 + 24 slice-10,
 // stub-shaped
 // pins honestly re-pinned as native behaviour became
 // real.)
@@ -223,15 +238,18 @@ fn main() {
     { let mut g = o.lock();
       g.regex = Some(Arc::new(spin::Mutex::new(RegExpData { compiled: JsRegex::compile("a+", "gi").unwrap(), last_index: 0 }))); }
     check!("ts regex BOUNDARY", Value::Object(o).to_string() == "/a+/gi");
-    // STUB: date_to_string / typed_values are D3 stubs.
+    // Slice 10 re-pin: date_to_string / typed_values are
+    // real now.
     let o = JsObject::arc();
     { let mut g = o.lock(); g.date_ms = Some(0.0); }
-    check!("ts date STUB empty", Value::Object(o).to_string() == "");
+    check!("ts date real (slice 10)",
+        Value::Object(o).to_string()
+            == "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)");
     let o = JsObject::arc();
     { let mut g = o.lock();
       g.typed = Some(TypedData { elem: 0, buffer: Arc::new(spin::Mutex::new(vec![1, 0])),
                                  byte_offset: 0, length: 1 }); }
-    check!("ts typed STUB empty", Value::Object(o).to_string() == "");
+    check!("ts typed real (slice 10)", Value::Object(o).to_string() == "1");
     let o = JsObject::arc();
     { let mut g = o.lock(); g.ctor = Some(String::from("DataView"));
       g.typed = Some(TypedData { elem: 255, buffer: Arc::new(spin::Mutex::new(vec![1])),
@@ -612,15 +630,16 @@ fn main() {
     // even though the native handlers it calls still
     // return Undefined (stub-shaped). Global count was
     // 300 at slice 5; slice 6's real native handlers let
-    // the prelude define one more (301; typed-array
-    // globals still absent, STUB).
+    // the prelude define one more (301); slice 10's real
+    // TYPED_ARRAY_NAMES installs the 11 typed-array
+    // globals (312).
     check!("new defaults + prelude runs clean, defines globals",
         ctx.viewport_width == 1024.0 && ctx.viewport_height == 768.0
         && ctx.base_url.is_empty() && !ctx.needs_rerender
         && ctx.get_output().is_empty()
         && is_obj(&ctx.get("Temporal")) && is_obj(&ctx.get("Intl")));
-    check!("global count 301 (slice 6, STUB no typed arrays)",
-        ctx.global.vars.lock().len() == 301);
+    check!("global count 312 (slice 10, typed arrays real)",
+        ctx.global.vars.lock().len() == 312);
     check!("console/Math/JSON objects",
         is_obj(&ctx.get("console")) && is_fn(&prop(&ctx.get("console"), "log"), "log", 0)
         && is_fn(&prop(&ctx.get("console"), "warn"), "warn", 2)
@@ -664,10 +683,10 @@ fn main() {
         && is_fn(&ctx.get("scrollBy"), "scrollBy", 26)
         && is_fn(&ctx.get("close"), "close", 28)
         && is_fn(&ctx.get("focus"), "focus", 28));
-    check!("STUB storage/history/LenaOS empty, webapi fns real",
+    check!("storage/history/LenaOS real (slice 10), webapi fns real",
         is_obj(&ctx.get("localStorage")) && is_obj(&ctx.get("sessionStorage"))
         && is_obj(&ctx.get("history")) && is_obj(&ctx.get("LenaOS"))
-        && matches!(prop(&ctx.get("localStorage"), "getItem"), Value::Undefined)
+        && is_fn(&prop(&ctx.get("localStorage"), "getItem"), "getItem", 0)
         && is_fn(&ctx.get("atob"), "atob", 0)
         && is_fn(&ctx.get("encodeURIComponent"), "encodeURIComponent", 2));
     check!("String/Number statics",
@@ -746,7 +765,10 @@ fn main() {
         && ctx.get("Infinity").to_number() == f64::INFINITY
         && ctx.global.vars.lock().contains_key("undefined")
         && is_fn(&prop(&ctx.get("performance"), "now"), "now", 0)
-        && prop(&ctx.get("performance"), "timeOrigin").to_number() == 0.0
+        // BOUNDARY (slice 10): no RTC, so timeOrigin is
+        // now_ms()'s fixed 2026-01-01 base (+ ticks).
+        && prop(&ctx.get("performance"), "timeOrigin").to_number()
+            >= 1_767_225_600_000.0
         && is_fn(&prop(&ctx.get("crypto"), "randomUUID"), "randomUUID", 1)
         && is_fn(&prop(&ctx.get("CSS"), "escape"), "escape", 0)
         && prop(&ctx.get("screen"), "width").to_number() == 1024.0
@@ -809,11 +831,12 @@ fn main() {
                     &dom_ctx.get("window"))
         && is_obj(&dom_ctx.get("location")));
     dom_ctx.set_base_url("https://example.test/page");
-    check!("set_base_url (BOUNDARY principal, STUB location)",
+    check!("set_base_url (BOUNDARY principal, location real slice 10)",
         dom_ctx.base_url == "https://example.test/page"
         && dom_ctx.principal.source_url == "https://example.test/page"
         && is_obj(&dom_ctx.get("location"))
-        && matches!(prop(&dom_ctx.get("location"), "href"), Value::Undefined));
+        && prop(&dom_ctx.get("location"), "href").to_string()
+            == "https://example.test/page");
     dom_ctx.set_viewport(800.0, 600.0);
     dom_ctx.set_viewport(0.0, -5.0);
     dom_ctx.set_viewport(f64::NAN, f64::INFINITY);
@@ -835,12 +858,13 @@ fn main() {
     check!("make_error empty msg stack is bare name",
         prop(&ctx.make_error("Error", String::new()), "stack").to_string() == "Error");
     // FINDING: dom_exception always formats "name: msg"
-    // (empty msg keeps the colon); code is STUB 0 here.
-    check!("dom_exception shape (STUB code 0)",
+    // (empty msg keeps the colon); legacy code is real
+    // since slice 10 (NotFoundError = 8).
+    check!("dom_exception shape (code real slice 10)",
         match ctx.dom_exception("NotFoundError", String::new()) {
             JsErr::Throw(v) => prop(&v, "name").to_string() == "NotFoundError"
                 && prop(&v, "stack").to_string() == "NotFoundError: "
-                && prop(&v, "code").to_number() == 0.0
+                && prop(&v, "code").to_number() == 8.0
                 && same_obj(&prop(&v, "constructor"), &ctx.get("DOMException")),
             _ => false,
         });
@@ -1611,15 +1635,15 @@ fn main() {
         && ok("window.innerWidth", "1024")
         && ok("window.window===window", "true")
         && ok("globalThis===window", "true"));
-    // Slice 7: Promise statics/hasOwnProperty real; the
-    // Error constructor message (native_ctor) still stub.
-    check!("Object/JSON/Array/Promise/hasOwnProperty real, STUB Error",
+    // Slice 7: Promise statics/hasOwnProperty real; slice
+    // 10: the Error constructor message is real too.
+    check!("Object/JSON/Array/Promise/hasOwnProperty/Error real",
         ok("Object.keys({a:1})", "a")
         && ok("JSON.stringify({a:1})", "{\"a\":1}")
         && ok("Array.isArray([1])", "true")
         && ok("typeof Promise.resolve(1)", "object")
         && ok("let o={a:1}; o.hasOwnProperty('a')", "true")
-        && ok("new Error('x').message", ""));
+        && ok("new Error('x').message", "x"));
     check!("prelude globals Temporal/Intl/serviceWorker",
         ok("typeof Temporal", "object")
         && ok("typeof Temporal.Now", "object")
@@ -1784,16 +1808,15 @@ fn main() {
     check!("Proxy get trap / passthrough",
         ok("new Proxy({a:1},{get:function(t,p){return 99}}).a", "99")
         && ok("new Proxy({a:1},{}).a", "1"));
-    // Slice 7: parseInt/parseFloat real;
-    // encodeURIComponent/atob/btoa are native_webapi
-    // (later slice, undefined).
-    check!("global fns/parseInt real, STUB encodeURIComponent/atob",
+    // Slice 7: parseInt/parseFloat real; slice 10:
+    // encodeURIComponent/atob/btoa (native_webapi) real.
+    check!("global fns/parseInt/encodeURIComponent/atob real",
         ok("isNaN('x')", "true") && ok("isFinite(1/0)", "false")
         && ok("String(42)", "42") && ok("Number('42')", "42")
         && ok("Boolean(0)", "false")
         && ok("parseInt('42')", "42") && ok("parseFloat('1.5')", "1.5")
-        && ok("encodeURIComponent('a b')", "undefined")
-        && ok("atob('aGk=')", "undefined")
+        && ok("encodeURIComponent('a b')", "a%20b")
+        && ok("atob('aGk=')", "hi")
         && ok("open('x')", "null") && ok("scrollTo(0,0)", "undefined"));
     let mut tctx = JsContext::new();
     let timer_queued = ok_dom(&mut tctx,
@@ -1906,8 +1929,8 @@ fn main() {
     // (inline attr + JS writes, no stylesheet); inherited
     // font-size comes from the root, colour serialises,
     // initial values are reported. getPropertyValue is
-    // STUB (native_computed_style, later slice).
-    check!("computed style BOUNDARY cascade + STUB getPropertyValue",
+    // real since slice 10 (native_computed_style).
+    check!("computed style BOUNDARY cascade + getPropertyValue real",
         ok_dom(&mut dom6,
             "getComputedStyle(document.body.firstChild).color", "rgb(255, 0, 0)")
         && ok_dom(&mut dom6,
@@ -1922,29 +1945,28 @@ fn main() {
             "getComputedStyle(document.body.firstChild).position", "static")
         && ok_dom(&mut dom6,
             "getComputedStyle(document.body.firstChild).getPropertyValue('color')",
-            "undefined"));
+            "rgb(255, 0, 0)"));
     check!("inline handler compiles to function (compile_inline_handler)",
         ok_dom(&mut dom6, "typeof document.body.firstChild.onclick", "function"));
     // Dispatch: listener + inline handlers bubble
-    // div -> body; event fields are real. STUB:
-    // preventDefault (native_event_method) does not set
-    // defaultPrevented, so dispatch reports not prevented.
+    // div -> body; event fields are real. Slice 10:
+    // preventDefault (native_event_method) sets
+    // defaultPrevented, so dispatch reports prevented.
     let _ = dom6.eval_code(
         "let el=document.body.firstChild; el.__listeners_click=[function(e){globalThis.__l=e.type+':'+e.currentTarget.tagName+':'+e.isTrusted; e.preventDefault();}]; 1",
         false);
     let target6 = dom6.element_wrapper("1/0");
     let dispatch6 = dom6.dispatch_event_init(&target6, &EventInit::new("click"));
-    check!("dispatch bubbling/listener/inline, STUB preventDefault",
-        matches!(dispatch6, Ok((true, false)))
+    check!("dispatch bubbling/listener/inline, preventDefault real",
+        matches!(dispatch6, Ok((true, true)))
         && ok_dom(&mut dom6, "globalThis.__c", "1")
         && ok_dom(&mut dom6, "globalThis.__b", "1")
         && ok_dom(&mut dom6, "globalThis.__l", "click:div:true"));
-    // STUB: constructed events go through native_ctor
-    // (later slice), so new Event('click').type is
-    // undefined even though make_typed_event is real.
-    check!("STUB new Event/MouseEvent fields undefined (native_ctor)",
-        ok("new Event('click').type", "undefined")
-        && ok("new MouseEvent('click',{clientX:5}).clientX", "undefined")
+    // Slice 10: constructed events go through the real
+    // native_ctor into make_typed_event.
+    check!("new Event/MouseEvent fields real (native_ctor slice 10)",
+        ok("new Event('click').type", "click")
+        && ok("new MouseEvent('click',{clientX:5}).clientX", "5")
         && ok("typeof Event", "function"));
     // postMessage delivers a message event to onmessage
     // as a microtask (make_event real).
@@ -2169,11 +2191,10 @@ fn main() {
         && ok_dom(&mut dom8, "try{customElements.define('nodash',class extends HTMLElement{})}catch(e){e.name+':'+e.message}", "SyntaxError:'nodash' is not a valid custom element name")
         && ok_dom(&mut dom8, "try{customElements.define('font-face',class extends HTMLElement{})}catch(e){e.name}", "SyntaxError")
         && ok_dom(&mut dom8, "try{customElements.define('x-bar',42)}catch(e){e.name}", "TypeError"));
-    // STUB: getName compares constructors with
-    // values_same_object (24049, later slice; always false
-    // here), so it returns null even for a registered ctor.
-    check!("STUB customElements.getName null (values_same_object)",
-        ok_dom(&mut dom8, "customElements.getName(customElements.get('x-foo'))", "null"));
+    // Slice 10: getName compares constructors with the
+    // real values_same_object (24049).
+    check!("customElements.getName real (slice 10)",
+        ok_dom(&mut dom8, "customElements.getName(customElements.get('x-foo'))", "x-foo"));
     check!("customElements extends validation",
         ok_dom(&mut dom8, "customElements.define('x-div',class extends HTMLElement{},{extends:'div'}); typeof customElements.get('x-div')", "function")
         && ok_dom(&mut dom8, "try{customElements.define('x-bad',class extends HTMLElement{},{extends:'x-foo'})}catch(e){e.name}", "NotSupportedError"));
@@ -2328,14 +2349,15 @@ fn main() {
     check!("window alert/confirm/prompt FINDING auto-accept/default",
         ok_dom(&mut d9, "alert('hi')+','+confirm('ok?')+','+prompt('q','def')+','+prompt('q')", "undefined,true,def,")
         && d9.get_output() == "alert: hi\nconfirm (auto-accepted): ok?\n");
-    // STUB: origin reads via parse_url_parts (later slice;
-    // empty here); delivery is a microtask.
+    // Origin reads via the real parse_url_parts (slice
+    // 10); with no base_url it is still empty here.
+    // Delivery is a microtask.
     let mut d9 = dom9_ctx();
     let _ = d9.eval_code(
         "globalThis.__m=''; window.addEventListener('message',e=>{globalThis.__m=e.data+':'+e.origin+':'+e.type}); window.postMessage('yo','*'); 1", false);
     let pm_before = ok_dom(&mut d9, "globalThis.__m", "");
     d9.drain_microtasks();
-    check!("postMessage microtask delivery, STUB origin empty",
+    check!("postMessage microtask delivery, origin empty w/o base",
         pm_before && ok_dom(&mut d9, "globalThis.__m", "yo::message"));
     check!("percent_decode_str direct incl invalid/incomplete",
         percent_decode_str("a%20b%41") == "a bA"
@@ -2368,6 +2390,212 @@ fn main() {
     check!("body.remove real, getBoundingClientRect shape",
         ok_dom(&mut d9, "document.getElementById('x').getBoundingClientRect().width", "100")
         && ok_dom(&mut d9, "document.body.remove(); document.body", "null"));
+
+    // ---- slice 10: execute/init + Stage 70 web-API first
+    // part + native constructors (23938-26227). Date/
+    // typed-array/ArrayBuffer property access goes through
+    // builtin_object_get (26332, next slice) and stays
+    // stub-shaped; stream/mutation-observer/FileReader/
+    // DOMParser/XMLSerializer/audio handlers are new D3
+    // stubs. ----
+    check!("execute/init + parse_url_parts/origin_of direct",
+        execute(b"1+1").is_ok()
+        && matches!(execute(b"let = ;"), Err(BrowserError::JsError))
+        && parse_url_parts("https://u@h.test:81/p?q#f")
+            .map(|p| (p.scheme, p.host, p.port, p.pathname, p.search, p.hash))
+            == Some((String::from("https"), String::from("h.test"),
+                     String::from("81"), String::from("/p"),
+                     String::from("?q"), String::from("#f")))
+        && parse_url_parts("no-scheme").is_none()
+        && origin_of("https://h.test/p") == "https://h.test"
+        && origin_of("relative") == "file://");
+    let mut w = JsContext::new();
+    check!("URL ctor parts + FINDING invalid URL does not throw",
+        ok_dom(&mut w, "let u=new URL('https://user@example.test:8080/p?q=1#h'); u.protocol+','+u.host+','+u.hostname+','+u.port+','+u.pathname+','+u.search+','+u.hash+','+u.origin",
+            "https:,example.test:8080,example.test,8080,/p,?q=1,#h,https://example.test:8080")
+        && ok_dom(&mut w, "new URL('not a url').href+','+new URL('not a url').protocol+','+new URL('not a url').origin",
+            "not a url,:,null")
+        && ok_dom(&mut w, "try{URL('https://x.test/')}catch(e){e.name}",
+            "TypeError"));
+    check!("URLSearchParams get/getAll/set-move/toString FINDING %20",
+        ok_dom(&mut w, "let u=new URLSearchParams('a=1&a=2&b=two+words'); u.get('a')+','+u.getAll('a')+','+u.get('b')+','+u.has('z')+','+u.get('z')",
+            "1,1,2,two words,false,null")
+        && ok_dom(&mut w, "let u=new URLSearchParams('a=1&b=2'); u.set('a','9'); u.toString()",
+            "b=2&a=9")
+        && ok_dom(&mut w, "new URLSearchParams('q=a b').toString()",
+            "q=a%20b"));
+    check!("webapi encode/decode FINDING encodeURI==encodeURIComponent",
+        ok_dom(&mut w, "encodeURIComponent('a b!')+','+encodeURI('a b/')+','+encodeURIComponent(\"!'()*~\")",
+            "a%20b%21,a%20b%2F,%21%27%28%29%2A~")
+        && ok_dom(&mut w, "decodeURIComponent('%41%zz')+','+decodeURI('%2F')",
+            "A%zz,/"));
+    check!("atob/btoa FINDING lenient decode, UTF-8 encode",
+        ok_dom(&mut w, "atob('aGk=')+','+btoa('hi')+','+atob('a!Gk')+','+atob('YQ')",
+            "hi,aGk=,hi,a")
+        && ok_dom(&mut w, "btoa('\\u00e9')", "w6k=")
+        && b64_encode(b"hello?") == "aGVsbG8/"
+        && b64_decode("aGVsbG8/") == b"hello?".to_vec());
+    check!("storage local/session, FINDING length is a function",
+        ok_dom(&mut w, "localStorage.clear(); sessionStorage.clear(); localStorage.setItem('k','v'); localStorage.getItem('k')+','+typeof localStorage.length+','+localStorage.length()+','+localStorage.key(0)+','+localStorage.getItem('nope')",
+            "v,function,1,k,null")
+        && ok_dom(&mut w, "sessionStorage.setItem('a','1'); sessionStorage.getItem('a')+','+localStorage.getItem('a')",
+            "1,null")
+        && ok_dom(&mut w, "localStorage.removeItem('k'); localStorage.length()+','+localStorage.key(9)",
+            "0,null"));
+    check!("history push/back/forward/go, FINDING first push keeps length 1",
+        ok_dom(&mut w, "history.length+','+history.state", "1,null")
+        && ok_dom(&mut w, "history.pushState({n:1},'','/x'); history.length+','+history.state.n", "1,1")
+        && ok_dom(&mut w, "history.pushState({n:2},'','/y'); history.length+','+history.state.n", "2,2")
+        && ok_dom(&mut w, "history.back(); history.state.n", "1")
+        && ok_dom(&mut w, "history.forward(); history.state.n", "2")
+        && ok_dom(&mut w, "history.go(-5); history.state.n", "1"));
+    let mut wloc = JsContext::new();
+    let loc_empty = ok_dom(&mut wloc,
+        "location.href+','+location.protocol+','+location.host", ",:,");
+    wloc.set_base_url("https://example.test:8443/dir/page?q=1#frag");
+    check!("location snapshot real, FINDING empty-base protocol ':'",
+        loc_empty
+        && ok_dom(&mut wloc, "location.href+','+location.protocol+','+location.host+','+location.hostname+','+location.port+','+location.pathname+','+location.search+','+location.hash+','+location.origin",
+            "https://example.test:8443/dir/page?q=1#frag,https:,example.test:8443,example.test,8443,/dir/page,?q=1,#frag,https://example.test:8443"));
+    check!("TextEncoder/Decoder real, STUB typed length undefined",
+        ok_dom(&mut w, "new TextEncoder().encode('hi')+','+typeof new TextEncoder().encode('hi')+','+new TextEncoder().encode('hi').length",
+            "104,105,object,undefined")
+        && ok_dom(&mut w, "new TextDecoder().decode([104,105])", "hi"));
+    check!("typed arrays direct get/set/clamp + STUB index/length",
+        typed_elem_size(0) == 1 && typed_elem_size(3) == 2
+        && typed_elem_size(7) == 4 && typed_elem_size(8) == 8
+        && TYPED_ARRAY_NAMES.len() == 11
+        && {
+            let buf = Arc::new(spin::Mutex::new(vec![0u8; 4]));
+            let t = TypedData { elem: 2, buffer: buf.clone(),
+                                byte_offset: 0, length: 4 };
+            typed_set(&t, 0, 2.5);
+            typed_set(&t, 1, -2.6);
+            typed_set(&t, 2, 300.0);
+            typed_set(&t, 3, f64::NAN);
+            // FINDING: Uint8Clamped rounds via round_js
+            // (2.5 -> 3; JS rounds to even, 2).
+            typed_values(&t) == vec![3.0, 0.0, 255.0, 0.0]
+        }
+        && ok_dom(&mut w, "typeof Uint8Array+','+new Uint8Array([300,-1])[0]+','+new Uint8Array(3).length+','+Uint8Array.of(1,2)",
+            "function,undefined,undefined,1,2"));
+    check!("Date statics/iso/string real, STUB Date methods undefined",
+        ok_dom(&mut w, "Date.parse('2026-01-02T03:04:05Z')+','+Date.UTC(2026,0,2)+','+Date.parse('garbage')",
+            "1767323045000,1767312000000,NaN")
+        && date_to_iso(0.0) == "1970-01-01T00:00:00.000Z"
+        && date_to_string(0.0)
+            == "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)"
+        && date_to_iso(f64::NAN) == "Invalid Date"
+        && civil_from_ms(0.0) == (1970, 1, 1, 0, 0, 0, 0, 4)
+        && ms_from_civil(1970, 0, 1, 0, 0, 0, 0) == 0.0
+        && ok_dom(&mut w, "JSON.stringify(new Date(0))",
+            "\"1970-01-01T00:00:00.000Z\"")
+        && ok_dom(&mut w, "typeof new Date(0).getTime+','+typeof new Date(0).toISOString",
+            "undefined,undefined"));
+    check!("Error family/Aggregate/DOMException ctor real",
+        ok_dom(&mut w, "new Error('x').message+','+new Error('x').name+','+new TypeError('y').stack",
+            "x,Error,TypeError: y")
+        && ok_dom(&mut w, "new AggregateError([1,2],'many').message+','+new AggregateError([1],'m').errors",
+            "many,1")
+        && ok_dom(&mut w, "new DOMException('m','NotFoundError').code+','+new DOMException('m').name+','+new DOMException('m').code",
+            "8,DOMException,0")
+        && dom_exception_code("QuotaExceededError") == 22
+        && dom_exception_code("NopeError") == 0);
+    check!("String/Number statics + FINDING fromCodePoint length 1",
+        ok_dom(&mut w, "String.fromCharCode(65,66)+','+String.fromCodePoint(0x1F600).length+','+String.raw({raw:['a','b']},1)",
+            "AB,1,a1b")
+        && ok_dom(&mut w, "String.fromCharCode(-1).charCodeAt(0)+','+String.fromCharCode(65.9)",
+            "0,A")
+        && ok_dom(&mut w, "Number.isInteger(3)+','+Number.isInteger(3.5)+','+Number.isNaN('x')+','+Number.isFinite('1')+','+Number.parseInt('42')+','+Number.isSafeInteger(9007199254740992)",
+            "true,false,false,false,42,false"));
+    check!("Blob/File/ArrayBuffer/DataView ctor, STUB byteLength/getUint8",
+        ok_dom(&mut w, "new Blob(['hi'],{type:'text/plain'}).size+','+new Blob(['hi'],{type:'text/plain'}).type+','+new Blob(['hi']).type",
+            "2,text/plain,")
+        && ok_dom(&mut w, "new File(['hi'],'f.txt').name+','+new File(['hi'],'f.txt').size",
+            "f.txt,2")
+        && ok_dom(&mut w, "new ArrayBuffer(4).byteLength+','+typeof new DataView(new ArrayBuffer(8)).getUint8",
+            "undefined,undefined")
+        && bytes_of_value(&mut w, &s("hi")) == b"hi".to_vec());
+    let mut wurl = JsContext::new();
+    check!("URL.createObjectURL/revokeObjectURL real",
+        ok_dom(&mut wurl, "URL.createObjectURL(new Blob(['x']))",
+            "blob:lenaos/1")
+        && ok_dom(&mut wurl, "URL.createObjectURL(new Blob(['y']))",
+            "blob:lenaos/2")
+        && ok_dom(&mut wurl, "URL.revokeObjectURL('blob:lenaos/1')",
+            "undefined"));
+    let mut wclip = JsContext::new();
+    let _ = wclip.eval_code(
+        "globalThis.__c=''; navigator.clipboard.writeText('hello').then(()=>navigator.clipboard.readText()).then(t=>{globalThis.__c=t}); 1",
+        false);
+    wclip.drain_microtasks();
+    wclip.drain_microtasks();
+    check!("clipboard writeText/readText BOUNDARY round-trip",
+        ok_dom(&mut wclip, "globalThis.__c", "hello"));
+    check!("beacon BOUNDARY false, performance/crypto shape",
+        ok_dom(&mut w, "navigator.sendBeacon('https://example.test/x')",
+            "false")
+        && ok_dom(&mut w, "performance.now()>=0", "true")
+        && ok_dom(&mut w, "let u=crypto.randomUUID(); u.length+','+u[14]+','+'89ab'.includes(u[19])",
+            "36,4,true"));
+    check!("CSS.escape/supports + matchMedia BOUNDARY reduced",
+        ok_dom(&mut w, "CSS.escape('a b')+','+CSS.escape('1a')+','+CSS.supports('color','red')+','+CSS.supports('(color: red)')+','+CSS.supports('')",
+            "a\\ b,\\31 a,true,true,false")
+        && ok_dom(&mut w, "matchMedia('screen').matches+','+matchMedia('(min-width: 2000px)').matches+','+matchMedia('print').matches+','+matchMedia('screen').media",
+            "true,false,false,screen"));
+    check!("event methods preventDefault/stop/init/composedPath real",
+        ok_dom(&mut w, "let e=new Event('click'); e.preventDefault(); e.defaultPrevented+','+e.composedPath().length",
+            "true,0")
+        && ok_dom(&mut w, "let e=new Event('x'); e.initEvent('y',true,false); e.type+','+e.bubbles+','+e.cancelable",
+            "y,true,false")
+        && ok_dom(&mut w, "new CustomEvent('x',{detail:7}).detail+','+new MouseEvent('click',{clientX:5}).clientX",
+            "7,5"));
+    check!("FormData append/set/get/getAll/has/delete real",
+        ok_dom(&mut w, "let f=new FormData(); f.append('a','1'); f.append('a','2'); f.get('a')+','+f.getAll('a')+','+f.has('a')+','+f.get('z')",
+            "1,1,2,true,null")
+        && ok_dom(&mut w, "let f=new FormData(); f.append('a','1'); f.set('a','9'); f.getAll('a')",
+            "9"));
+    let mut wws = JsContext::new();
+    let ws_before = ok_dom(&mut wws,
+        "globalThis.__ws=new WebSocket('ws://example.test/'); globalThis.__ws.readyState+','+globalThis.__ws.url",
+        "0,ws://example.test/");
+    wws.drain_microtasks();
+    check!("WebSocket BOUNDARY connect fails async (readyState 3)",
+        ws_before
+        && ok_dom(&mut wws, "globalThis.__ws.readyState", "3")
+        && ok_dom(&mut wws, "try{new WebSocket('http://x')}catch(e){e.name}",
+            "SyntaxError")
+        // close() on a CLOSED socket returns before code
+        // validation; a fresh (CONNECTING) one validates.
+        && ok_dom(&mut wws, "globalThis.__ws.close(42)",
+            "undefined")
+        && ok_dom(&mut wws, "try{new WebSocket('ws://example.test/').close(42)}catch(e){e.name}",
+            "InvalidAccessError"));
+    check!("LenaOS broker BOUNDARY identity/permissions/private null",
+        ok_dom(&mut w, "LenaOS.identity().tier+','+LenaOS.hasPermission('x')+','+LenaOS.requestPermission('x')+','+LenaOS.permissions().length",
+            "other,true,true,0")
+        && ok_dom(&mut w, "LenaOS.privateRead('f')+','+LenaOS.privateList().length+','+LenaOS.privateWrite('f','v')+','+LenaOS.collectionList('c')",
+            "null,0,false,null")
+        && ok_dom(&mut w, "LenaOS.composeEmail('a','b','c')+','+LenaOS.notify('t','b')+','+LenaOS.mailDrafts()",
+            "true,true,null"));
+    check!("native_ctor Response/Headers/streams/observers, STUB handlers",
+        ok_dom(&mut w, "new Response('hi').status+','+new Response('hi',{status:404}).ok+','+new Headers({A:'b'}).get('a')",
+            "200,false,b")
+        && ok_dom(&mut w, "typeof ReadableStream+','+new ReadableStream().getReader()+','+typeof new AudioContext()",
+            "function,undefined,object")
+        && ok_dom(&mut w, "try{new CompressionStream('zip')}catch(e){e.name}",
+            "TypeError")
+        && ok_dom(&mut w, "new IntersectionObserver(()=>{}).takeRecords()+','+typeof new MutationObserver(()=>{}).observe",
+            "undefined,function")
+        && ok_dom(&mut w, "try{new MutationObserver(42)}catch(e){e.name}",
+            "TypeError")
+        && ok_dom(&mut w, "typeof new FileReader().readAsText+','+new FileReader().readyState+','+typeof new DOMParser().parseFromString+','+typeof new XMLSerializer().serializeToString+','+new Image(10,20).tagName",
+            "function,0,function,function,img"));
+    check!("Array/Object ctor FINDING Object(5) is {}",
+        ok_dom(&mut w, "Array(3).length+','+Array(1,2)+','+Object(5)+','+typeof Object()+','+Object('x')",
+            "3,1,2,[object Object],object,[object Object]")
+        && ok_dom(&mut w, "try{Array(-1)}catch(e){e.name}",
+            "RangeError"));
 
     unsafe { println!("{}/{} passed", PASS, PASS + FAIL); }
     if unsafe { FAIL } > 0 { std::process::exit(1); }
