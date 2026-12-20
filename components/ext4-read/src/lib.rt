@@ -175,7 +175,7 @@
 //!   the unit mismatch in D1 applies.
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     Success = 0,
     PermissionDenied = 1,
@@ -196,7 +196,7 @@ pub enum FsError {
 
 pub type FsResult<T> = Result<T, FsError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     Regular,
     Directory,
@@ -208,7 +208,7 @@ pub enum FileType {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -221,7 +221,7 @@ pub struct Permissions {
     pub other_execute: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     pub file_type: FileType,
     pub size: u64,
@@ -237,7 +237,7 @@ pub struct Metadata {
 }
 
 /// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -369,6 +369,7 @@ fn read_blocks(
 }
 
 // ---- filesystem state -------------------------------------------------
+#[derive(Drop)]
 struct Inner {
     image: Vec<u8>,
     device_block_size: usize,
@@ -404,13 +405,14 @@ struct Inner {
 }
 
 
+#[derive(Drop)]
 struct Extent {
     logical: u32,
     physical: u64,
     len: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct InodeInfo {
     num: u32,
     raw: Vec<u8>,
@@ -443,6 +445,7 @@ impl InodeInfo {
     }
 }
 
+#[derive(Drop)]
 pub struct Ext4Fs {
     inner: Inner,
 }
@@ -1117,6 +1120,7 @@ impl Ext4Fs {
     }
 }
 
+#[derive(Drop)]
 pub struct Ext4PagedFile {
     fs: Arc<Ext4Fs>,
     size: u64,

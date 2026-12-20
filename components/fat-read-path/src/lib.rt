@@ -31,7 +31,7 @@
 // Discriminants preserved exactly.
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     Success = 0,
     PermissionDenied = 1,
@@ -52,7 +52,7 @@ pub enum FsError {
 
 pub type FsResult<T> = Result<T, FsError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     Regular,
     Directory,
@@ -64,7 +64,7 @@ pub enum FileType {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -77,7 +77,7 @@ pub struct Permissions {
     pub other_execute: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     pub file_type: FileType,
     pub size: u64,
@@ -93,7 +93,7 @@ pub struct Metadata {
 }
 
 /// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -114,7 +114,7 @@ impl INode {
 // original makes (DirEntry is cast from a possibly unaligned offset).
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct BootSector {
     pub jmp: [u8; 3],              // offset 0
     pub oem: [u8; 8],              // 3
@@ -146,7 +146,7 @@ pub struct BootSector {
 }
 
 /// Directory entry (32 bytes).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct DirEntry {
     pub name: [u8; 11],            // offset 0
     pub attrs: u8,                 // 11
@@ -163,7 +163,7 @@ pub struct DirEntry {
 }
 
 /// Long file name entry (32 bytes).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct LfnEntry {
     pub order: u8,        // offset 0
     pub name1: [u16; 5],  // 1
@@ -313,6 +313,7 @@ const FAT_ENTRY_EOF: u32 = 0x0FFFFFFF;
 // plain count because mount computes it.
 // ---------------------------------------------------------------------------
 
+#[derive(Drop)]
 pub struct Fat32Fs {
     image: Vec<u8>,
     block_size: usize,
@@ -1072,6 +1073,7 @@ impl Fat32Fs {
 /// A cursor for paged/streaming reads of one FAT32 file. One cluster
 /// window; sequential reads walk the chain forward, a backwards seek
 /// rewinds to the first cluster and walks again.
+#[derive(Drop)]
 pub struct PagedFile<'a> {
     fs: &'a Fat32Fs,
     start_cluster: u32,

@@ -99,7 +99,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     Success = 0,
     PermissionDenied = 1,
@@ -120,7 +120,7 @@ pub enum FsError {
 
 pub type FsResult<T> = Result<T, FsError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     Regular,
     Directory,
@@ -132,7 +132,7 @@ pub enum FileType {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -145,7 +145,7 @@ pub struct Permissions {
     pub other_execute: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     pub file_type: FileType,
     pub size: u64,
@@ -161,7 +161,7 @@ pub struct Metadata {
 }
 
 /// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -227,6 +227,7 @@ impl Metadata {
 }
 
 /// Inode data
+#[derive(Drop)]
 struct InodeData {
     /// Inode number
     num: INode,
@@ -239,6 +240,7 @@ struct InodeData {
 }
 
 /// Initial RAM Disk filesystem
+#[derive(Drop)]
 pub struct InitRamFs {
     /// Filesystem name
     name: String,

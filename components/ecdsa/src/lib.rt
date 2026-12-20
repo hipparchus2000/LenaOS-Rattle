@@ -36,7 +36,7 @@
 //! dependencies:
 //!
 //! Dependencies (stub boundaries, honest):
-//! * crate::bignum::BigUint (source: super::bignum) --
+//! * bignum::BigUint (source: super::bignum) --
 //!   THERE IS NO bignum COMPONENT YET. This component
 //!   cannot compile or prove until bignum (255 lines,
 //!   inventory CONVERT) is converted; the API surface used
@@ -47,10 +47,10 @@
 //!   add); that invariant lives in the callers, not in any
 //!   contract yet -- it is the first contract bignum/Fp
 //!   needs. BigUint::sub likewise assumes self >= other.
-//! * crate::sha256::hmac (source: super::sha256::hmac) --
+//! * sha256::hmac (source: super::sha256::hmac) --
 //!   components/sha256 exists; sibling linking spelling is
 //!   the same compile-later question as components/hkdf.
-//! * crate::rng::fill_bytes (source: super::rng) -- no rng
+//! * rng::fill_bytes (source: super::rng) -- no rng
 //!   component; entropy is the linking server's business,
 //!   as in components/x25519. Nothing here supplies it.
 //!
@@ -92,10 +92,10 @@
 //!   2^256 - n < n. Worth a contract when bignum lands.
 //! * coord_len is pub but unused inside the file.
 
-use crate::bignum::BigUint;
+use bignum::BigUint;
 use core::cmp::Ordering;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Curve {
     P256,
     P384,
@@ -104,8 +104,8 @@ pub enum Curve {
 
 impl Curve {
     #[total]
-    ensures { result ≡ 32 ∨ result ≡ 48 ∨ result ≡ 66 }
     pub fn coord_len(self) -> usize {
+    ensures { result ≡ 32 ∨ result ≡ 48 ∨ result ≡ 66 }
         match self {
             Curve::P256 => 32,
             Curve::P384 => 48,
@@ -158,10 +158,10 @@ impl Curve {
 
 #[total]
 requires { length s mod 2 ≡ 0 }
+fn hex(s: &str) -> Vec<u8> {
 ensures { length result ≡ length s / 2 }
-fn hex(s: &str) -> alloc::vec::Vec<u8> {
     let b = s.as_bytes();
-    let mut out = alloc::vec::Vec::with_capacity(b.len() / 2);
+    let mut out = Vec::with_capacity(b.len() / 2);
     let mut i = 0;
     while i + 1 < b.len() {
         let hi = (b[i] as char).to_digit(16).unwrap() as u8;
@@ -172,6 +172,7 @@ fn hex(s: &str) -> alloc::vec::Vec<u8> {
     out
 }
 
+#[derive(Drop)]
 struct Fp {
     p: BigUint,
 }
@@ -204,7 +205,7 @@ impl Fp {
 }
 
 /// Jacobian point (X, Y, Z); Z=0 is infinity.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Pt {
     x: BigUint,
     y: BigUint,
@@ -383,11 +384,11 @@ pub fn public_from_private_p256(private_key: &[u8; 32]) -> Option<([u8; 32], [u8
 }
 
 /// Generate a fresh P-256 keypair: (private scalar, qx, qy).
-ensures { length result.0 ≡ 32 }
 pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32]) {
+ensures { length result.0 ≡ 32 }
     loop {
         let mut private_key = [0u8; 32];
-        crate::rng::fill_bytes(&mut private_key);
+        rng::fill_bytes(&mut private_key);
         if let Some((qx, qy)) = public_from_private_p256(&private_key) {
             return (private_key, qx, qy);
         }
@@ -411,17 +412,17 @@ pub fn sign_p256(private_key: &[u8; 32], digest: &[u8; 32]) -> Option<([u8; 32],
     }
 
     // RFC 6979 §3.2 HMAC_DRBG with H = SHA-256.
-    let mut bx = alloc::vec::Vec::with_capacity(64);
+    let mut bx = Vec::with_capacity(64);
     bx.extend_from_slice(private_key);
     bx.extend_from_slice(&z.to_be_bytes(32));
     let mut v = [0x01u8; 32];
     let mut k = [0x00u8; 32];
     let hmac = |key: &[u8], parts: &[&[u8]]| -> [u8; 32] {
-        let mut data = alloc::vec::Vec::new();
+        let mut data = Vec::new();
         for part in parts {
             data.extend_from_slice(part);
         }
-        crate::sha256::hmac(key, &data)
+        sha256::hmac(key, &data)
     };
     k = hmac(&k, &[&v, &[0x00], &bx]);
     v = hmac(&k, &[&v]);

@@ -122,7 +122,7 @@
 //!   high bits in dir_acl ignored), blocks is integer-
 //!   divided down. INode numbers truncate u64 -> u32 in
 //!   every fs_* operation (inode 2^32+2 aliases the root).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     Success = 0,
     PermissionDenied = 1,
@@ -143,7 +143,7 @@ pub enum FsError {
 
 pub type FsResult<T> = Result<T, FsError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     Regular,
     Directory,
@@ -155,7 +155,7 @@ pub enum FileType {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -168,7 +168,7 @@ pub struct Permissions {
     pub other_execute: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     pub file_type: FileType,
     pub size: u64,
@@ -184,7 +184,7 @@ pub struct Metadata {
 }
 
 /// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -212,7 +212,7 @@ fn rd_u32(b: &[u8], off: usize) -> u32
 }
 
 /// EXT2 superblock (located at offset 1024)
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct Superblock {
     pub inodes_count: u32,
     pub blocks_count: u32,
@@ -256,7 +256,7 @@ pub struct Superblock {
 const EXT2_MAGIC: u16 = 0xEF53;
 
 /// Block group descriptor
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct GroupDescriptor {
     pub block_bitmap: u32,
     pub inode_bitmap: u32,
@@ -269,7 +269,7 @@ pub struct GroupDescriptor {
 }
 
 /// Inode structure
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct Inode {
     pub mode: u16,
     pub uid: u16,
@@ -292,7 +292,7 @@ pub struct Inode {
 }
 
 /// Directory entry
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct DirEntry {
     pub inode: u32,
     pub rec_len: u16,
@@ -474,6 +474,7 @@ fn read_blocks(
 
 /// EXT2 filesystem instance. Original holds Box<dyn BlockDevice>;
 /// translation holds the owned image plus the device block size (D1).
+#[derive(Drop)]
 pub struct Ext2Fs {
     image: Vec<u8>,
     device_block_size: usize,

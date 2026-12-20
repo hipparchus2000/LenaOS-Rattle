@@ -124,7 +124,7 @@ use host::spin::Mutex;
 // source: use crate::println;)
 
 /// Framebuffer info
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct FramebufferInfo {
     pub width: u32,
     pub height: u32,
@@ -136,6 +136,7 @@ pub struct FramebufferInfo {
 }
 
 /// Framebuffer structure
+#[derive(Drop)]
 pub struct Framebuffer {
     info: FramebufferInfo,
     buffer: *mut u8,
@@ -143,6 +144,7 @@ pub struct Framebuffer {
 }
 
 /// Graphics context for drawing
+#[derive(Drop)]
 pub struct GraphicsContext {
     width: u32,
     height: u32,
@@ -560,13 +562,14 @@ pub mod host {
         /// (spin would spin). Const new, as statics
         /// need -- this replaces the source's
         /// lazy_static global with a plain static.
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self {
                 Self(std::sync::Mutex::new(v))
             }
             pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-                self.0.lock().unwrap()
+                self.0.lock()
             }
         }
     }
@@ -578,13 +581,14 @@ pub mod host {
             /// the fields print_info touches are
             /// modelled; no drawing reaches this
             /// stub, as none does in the source.
-            #[derive(Clone, Copy)]
+            #[derive(Clone, Copy, Drop)]
             pub struct VesaInfo {
                 pub width: u32,
                 pub height: u32,
                 pub size: usize,
             }
 
+            #[derive(Drop)]
             pub struct VesaDriver {
                 initialized: bool,
                 info: VesaInfo,

@@ -151,7 +151,7 @@ use std::vec::Vec;
 // kernel/src/common/browser/mod.rs (BrowserError) so this
 // component compiles standalone; the browser server owns
 // the real type. parse/build never construct an Err.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BrowserError {
     Success = 0,
     InvalidUrl = 1,
@@ -180,6 +180,7 @@ pub enum BrowserError {
 // kernel/src/common/browser/image.rs (Image struct and its
 // Debug impl only; decoding stays with the image
 // component/server). Only ever held behind Arc here.
+#[derive(Drop)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -204,6 +205,7 @@ impl core::fmt::Debug for Image {
     }
 }
 /// HTML Document
+#[derive(Drop)]
 pub struct Document {
     /// Document type
     pub doctype: Option<String>,
@@ -228,7 +230,7 @@ impl Document {
 }
 
 /// HTML Element
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Element {
     /// Tag name
     pub tag: String,
@@ -314,7 +316,7 @@ impl Element {
 }
 
 /// DOM Node
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub enum Node {
     Element(Element),
     Text(String),
@@ -322,6 +324,7 @@ pub enum Node {
 }
 
 /// Script element
+#[derive(Drop)]
 pub struct Script {
     /// Script source URL (if external)
     pub src: Option<String>,
@@ -337,6 +340,7 @@ pub struct Script {
 }
 
 /// Stylesheet reference
+#[derive(Drop)]
 pub struct StylesheetRef {
     /// URL (if external)
     pub href: Option<String>,
@@ -345,7 +349,7 @@ pub struct StylesheetRef {
 }
 
 /// HTML Token
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 enum Token {
     Doctype(String),
     StartTag(String, Vec<(String, String)>, bool),
@@ -358,6 +362,7 @@ enum Token {
 }
 
 /// Tokenize HTML
+#[derive(Drop)]
 struct Tokenizer<'a> {
     input: &'a [u8],
     pos: usize,
@@ -856,6 +861,7 @@ pub fn decode_entities(s: &str) -> String
 }
 
 /// Build DOM from tokens
+#[derive(Drop)]
 struct DomBuilder {
     stack: Vec<Element>,
     scripts: Vec<Script>,
@@ -1554,7 +1560,7 @@ fn child_path_str(parent: &str, index: usize) -> String {
 /// `>`-relative). Pseudo-elements (`::before` etc.) match their
 /// element. Unknown pseudo-classes match nothing.
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Drop)]
 enum Combinator {
     Descendant,
     Child,
@@ -1562,7 +1568,7 @@ enum Combinator {
     Sibling,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct AttrSel {
     name: String,
     op: Option<String>,
@@ -1570,7 +1576,7 @@ struct AttrSel {
     insensitive: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 enum Pseudo {
     Scope,
     Root,
@@ -1592,7 +1598,7 @@ enum Pseudo {
     Never,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Compound {
     tag: Option<String>,
     id: Option<String>,
@@ -1601,7 +1607,7 @@ struct Compound {
     pseudos: Vec<Pseudo>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Complex {
     /// (combinator linking this compound to the previous one,
     /// compound); the first entry's combinator is ignored.
@@ -2088,6 +2094,7 @@ fn parse_selector_list(s: &str) -> Vec<Complex> {
 /// One element in a matching chain: the element, its parent
 /// (None at the scope/root), and its index within the parent's
 /// children (node index, for sibling combinators).
+#[derive(Drop)]
 struct Frame<'a> {
     elem: &'a Element,
     parent: Option<&'a Element>,

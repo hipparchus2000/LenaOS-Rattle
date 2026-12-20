@@ -123,6 +123,7 @@ use std::string::String;
 use std::vec;
 use std::vec::Vec;
 
+#[derive(Drop)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -162,6 +163,7 @@ pub fn check_dims(w: u32, h: u32) -> Result<(), &'static str> {
 
 /// One composited animation frame (full canvas) and how
 /// long it shows.
+#[derive(Drop)]
 pub struct AnimFrame {
     pub image: Image,
     pub duration_ms: u32,
@@ -170,6 +172,7 @@ pub struct AnimFrame {
 /// A decoded GIF/WebP animation: every frame composited
 /// onto the canvas, with per-frame durations and the loop
 /// count (0 = loop forever).
+#[derive(Drop)]
 pub struct Animation {
     pub width: u32,
     pub height: u32,
@@ -271,6 +274,7 @@ pub fn decode(data: &[u8]) -> Result<Image, &'static str> {
 
 // ================= DEFLATE inflate (RFC 1951) =================
 
+#[derive(Drop)]
 struct BitReader<'a> {
     data: &'a [u8],
     pos: usize, // byte position
@@ -306,6 +310,7 @@ impl<'a> BitReader<'a> {
 }
 
 /// Canonical Huffman decoder (puff-style counts + symbols).
+#[derive(Drop)]
 struct Huffman {
     counts: [u16; 16], // number of codes of each length (1..=15)
     symbols: Vec<u16>,
@@ -989,7 +994,7 @@ const ZIGZAG: [usize; 64] = [
     58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct JpegComp {
     id: u8,
     h: usize,
@@ -1002,7 +1007,7 @@ struct JpegComp {
 
 /// JPEG Huffman table: counts per length + symbols, decoded by
 /// walking bits MSB-first.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct JpegHuff {
     counts: [u16; 17],
     symbols: Vec<u8>,
@@ -1029,6 +1034,7 @@ impl JpegHuff {
 /// Entropy-coded bit reader: MSB first, FF00 unstuffing, stops
 /// at markers (records the marker instead of consuming it as
 /// data).
+#[derive(Drop)]
 struct JpegBits<'a> {
     data: &'a [u8],
     pos: usize,
@@ -2397,6 +2403,7 @@ fn gif_lzw(data: &[u8], min_code: u8, expected: usize) -> Result<Vec<u8>, &'stat
 // animated files (all frames composited, Stage 76). Lossy
 // VP8 and ALPH alpha live in vp8.rs (Stage 76).
 
+#[derive(Drop)]
 struct Vp8lBits<'a> {
     data: &'a [u8],
     pos: usize, // bit position
@@ -2423,6 +2430,7 @@ impl<'a> Vp8lBits<'a> {
 /// Canonical prefix code for VP8L. `single` is the
 /// one-symbol tree (decodes consuming no bits); an empty
 /// code errors if used.
+#[derive(Drop)]
 struct Vp8lHuff {
     counts: [u16; 16],
     symbols: Vec<u16>,
@@ -2596,6 +2604,7 @@ fn vp8l_read_huff(br: &mut Vp8lBits, alphabet: usize) -> Result<Vp8lHuff, &'stat
     Vp8lHuff::from_lengths(&lengths)
 }
 
+#[derive(Drop)]
 struct Vp8lGroup {
     codes: [Vp8lHuff; 5], // green/length/cache, red, blue, alpha, distance
 }
@@ -2740,6 +2749,7 @@ fn vp8l_decode_pixels(
     Ok(pixels)
 }
 
+#[derive(Drop)]
 enum Vp8lTransform {
     Predictor { size_bits: u32, tiles: Vec<u32>, tile_w: usize, width: usize },
     CrossColor { size_bits: u32, tiles: Vec<u32>, tile_w: usize, width: usize },
@@ -3056,7 +3066,7 @@ fn vp8l_inverse_cross_color(
 
 /// Apply an ALPH chunk's alpha to a decoded VP8 image.
 fn apply_alpha(mut img: Image, alph: &[u8]) -> Result<Image, &'static str> {
-    let alpha = crate::vp8::decode_alpha(alph, img.width, img.height)?;
+    let alpha = vp8::decode_alpha(alph, img.width, img.height)?;
     for (px, &a) in img.pixels.iter_mut().zip(alpha.iter()) {
         *px = (*px & 0x00FF_FFFF) | ((a as u32) << 24);
     }
@@ -3073,7 +3083,7 @@ fn decode_webp_still(
     if let Some(chunk) = vp8l {
         decode_vp8l(chunk)
     } else if let Some(chunk) = vp8 {
-        let img = crate::vp8::decode_vp8(chunk)?;
+        let img = vp8::decode_vp8(chunk)?;
         match alph {
             Some(alph) => apply_alpha(img, alph),
             None => Ok(img),
@@ -3135,7 +3145,7 @@ fn parse_webp(data: &[u8]) -> Result<(Image, Option<Animation>), &'static str> {
         match fourcc {
             b"VP8L" => still = Some(decode_vp8l(chunk)?),
             b"VP8 " => {
-                let img = crate::vp8::decode_vp8(chunk)?;
+                let img = vp8::decode_vp8(chunk)?;
                 still = Some(match alph {
                     Some(alph) => apply_alpha(img, alph)?,
                     None => img,

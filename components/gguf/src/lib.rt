@@ -107,7 +107,7 @@ use std::fmt;
 
 /// Errors from GGUF parsing. Kept small and printable on the serial
 /// console; no allocation in the error path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum GgufError {
     /// Fewer bytes than the field needs.
     Truncated,
@@ -139,7 +139,7 @@ impl fmt::Display for GgufError {
 
 /// One metadata value. Arrays are represented by element type + count
 /// only — see the module docs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum MetaValue {
     Uint(u64),
     Int(i64),
@@ -177,7 +177,7 @@ impl MetaValue {
 }
 
 /// One tensor descriptor from the tensor table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct TensorInfo {
     pub name: String,
     /// Dimensions as stored (innermost first in the file).
@@ -304,7 +304,7 @@ pub fn ggml_type_name(ty: u32) -> String
 }
 
 /// A parsed GGUF header: metadata + tensor table, no tensor data.
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct GgufFile {
     pub version: u32,
     pub metadata: Vec<(String, MetaValue)>,
@@ -373,6 +373,7 @@ pub trait ByteSource {
 }
 
 /// `ByteSource` over an in-memory slice (the M1 `parse(&[u8])` path).
+#[derive(Drop)]
 pub struct SliceSource<'a> {
     data: &'a [u8],
     off: usize,
@@ -422,6 +423,7 @@ impl<'a> ByteSource for SliceSource<'a> {
 }
 
 /// Cursor over a byte source with little-endian reads.
+#[derive(Drop)]
 struct Reader<S: ByteSource> {
     src: S,
     pos: u64,

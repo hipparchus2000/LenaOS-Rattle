@@ -58,7 +58,7 @@ pub use host::cookies; // sibling boundary (D3)
 pub mod websocket {} // sibling not in this component
 
 /// HTTP methods
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Method {
     Get,
     Post,
@@ -89,7 +89,7 @@ impl Method {
 }
 
 /// HTTP version
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Version {
     Http10,
     Http11,
@@ -107,7 +107,7 @@ impl Version {
 }
 
 /// HTTP request
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Request {
     pub method: Method,
     pub url: Url,
@@ -248,7 +248,7 @@ impl Request {
 }
 
 /// HTTP response
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Response {
     pub version: Version,
     pub status: u16,
@@ -427,7 +427,7 @@ impl Response {
 }
 
 /// URL parser
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Url {
     pub scheme: String,
     pub host: String,
@@ -593,6 +593,7 @@ fn normalize_dot_segments(path: &str) -> String
 }
 
 /// HTTP client
+#[derive(Drop)]
 pub struct Client {
     timeout_ms: u64,
     follow_redirects: bool,
@@ -875,7 +876,7 @@ impl Default for Client {
 }
 
 /// HTTP error types
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum HttpError {
     Success = 0,
     InvalidUrl = 1,
@@ -1064,6 +1065,7 @@ pub fn print_response(response: &Response) {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
@@ -1072,6 +1074,7 @@ pub mod host {
                 self.0.lock().unwrap_or_else(|e| e.into_inner())
             }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<Mutex<T>>,
@@ -1090,6 +1093,7 @@ pub mod host {
                 self.cell.get_or_init(|| Mutex::new((self.init)()))
             }
         }
+        #[derive(Drop)]
         pub struct Lazy<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<T>,
@@ -1105,19 +1109,19 @@ pub mod host {
         }
     }
     pub mod net {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct Ipv4Address([u8; 4]);
         impl Ipv4Address {
             pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct Port(u16);
         impl Port {
             pub const fn new(num: u16) -> Self { Self(num) }
             pub fn as_u16(&self) -> u16 { self.0 }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct SocketAddr { pub ip: Ipv4Address, pub port: Port }
         impl SocketAddr {
             pub fn new_v4(ip: Ipv4Address, port: Port) -> Self { Self { ip, port } }
@@ -1125,14 +1129,15 @@ pub mod host {
         pub mod socket {
             use super::{Ipv4Address, Port};
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum SocketDomain { Inet = 2, Inet6 = 10 }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum SocketType { Stream = 1, Dgram = 2 }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum SocketProtocol { Default = 0, Tcp = 6, Udp = 17 }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct SocketError;
+            #[derive(Drop)]
             struct State {
                 recv: Vec<u8>, scripts: std::collections::VecDeque<Vec<u8>>,
                 sent: Vec<u8>, next_fd: usize,
@@ -1148,13 +1153,13 @@ pub mod host {
             });
             pub fn socket(_d: SocketDomain, _t: SocketType, _p: SocketProtocol)
                 -> Result<usize, SocketError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 if s.fail_socket { return Err(SocketError); }
                 let fd = s.next_fd; s.next_fd += 1; Ok(fd)
             }
             pub fn connect(_fd: usize, addr: Ipv4Address, port: Port)
                 -> Result<(), SocketError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.connects.push((addr, port.as_u16()));
                 // Each connection drains its own queued script.
                 s.recv = s.scripts.pop_front().unwrap_or_default();
@@ -1162,7 +1167,7 @@ pub mod host {
             }
             pub fn send(_fd: usize, data: &[u8], _flags: i32)
                 -> Result<usize, SocketError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 if s.fail_send { return Err(SocketError); }
                 let n = s.send_cap.map_or(data.len(), |c| c.min(data.len()));
                 s.sent.extend_from_slice(&data[..n]);
@@ -1170,17 +1175,17 @@ pub mod host {
             }
             pub fn recv(_fd: usize, buf: &mut [u8], _flags: i32)
                 -> Result<usize, SocketError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 let n = buf.len().min(s.recv.len());
                 buf[..n].copy_from_slice(&s.recv[..n]);
                 s.recv.drain(..n);
                 Ok(n)
             }
             pub fn close(_fd: usize) -> Result<(), SocketError> {
-                STATE.lock().unwrap().closes += 1; Ok(())
+                STATE.lock().closes += 1; Ok(())
             }
             pub fn reset() {
-                *STATE.lock().unwrap() = State {
+                *STATE.lock() = State {
                     recv: Vec::new(), scripts: std::collections::VecDeque::new(),
                     sent: Vec::new(), next_fd: 3,
                     connects: Vec::new(), closes: 0, fail_socket: false,
@@ -1188,13 +1193,13 @@ pub mod host {
                 };
             }
             pub fn queue_recv(data: &[u8]) {
-                STATE.lock().unwrap().scripts.push_back(data.to_vec());
+                STATE.lock().scripts.push_back(data.to_vec());
             }
-            pub fn sent() -> Vec<u8> { STATE.lock().unwrap().sent.clone() }
-            pub fn connects() -> Vec<(Ipv4Address, u16)> { STATE.lock().unwrap().connects.clone() }
-            pub fn closes() -> u32 { STATE.lock().unwrap().closes }
-            pub fn set_fail_connect(v: bool) { STATE.lock().unwrap().fail_connect = v; }
-            pub fn set_send_cap(v: Option<usize>) { STATE.lock().unwrap().send_cap = v; }
+            pub fn sent() -> Vec<u8> { STATE.lock().sent.clone() }
+            pub fn connects() -> Vec<(Ipv4Address, u16)> { STATE.lock().connects.clone() }
+            pub fn closes() -> u32 { STATE.lock().closes }
+            pub fn set_fail_connect(v: bool) { STATE.lock().fail_connect = v; }
+            pub fn set_send_cap(v: Option<usize>) { STATE.lock().send_cap = v; }
         }
         pub mod dns {
             use super::Ipv4Address;
@@ -1202,21 +1207,22 @@ pub mod host {
             static MAP: Mutex<Vec<(String, Ipv4Address)>> = Mutex::new(Vec::new());
             static QUERIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
             pub fn resolve(host: &str) -> Option<Ipv4Address> {
-                QUERIES.lock().unwrap().push(host.to_string());
-                MAP.lock().unwrap().iter().find(|(h, _)| h == host).map(|(_, ip)| *ip)
+                QUERIES.lock().push(host.to_string());
+                MAP.lock().iter().find(|(h, _)| h == host).map(|(_, ip)| *ip)
             }
-            pub fn reset() { MAP.lock().unwrap().clear(); QUERIES.lock().unwrap().clear(); }
+            pub fn reset() { MAP.lock().clear(); QUERIES.lock().clear(); }
             pub fn set(host: &str, ip: Ipv4Address) {
-                MAP.lock().unwrap().push((host.to_string(), ip));
+                MAP.lock().push((host.to_string(), ip));
             }
-            pub fn queries() -> Vec<String> { QUERIES.lock().unwrap().clone() }
+            pub fn queries() -> Vec<String> { QUERIES.lock().clone() }
         }
     }
     pub mod tls {
         use super::net::Ipv4Address;
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct TlsError;
+        #[derive(Drop)]
         struct State {
             recv: Vec<u8>, sent: Vec<u8>, fail_connect: bool,
             connects: Vec<(String, Ipv4Address, u16)>, closes: u32,
@@ -1225,48 +1231,50 @@ pub mod host {
             recv: Vec::new(), sent: Vec::new(), fail_connect: false,
             connects: Vec::new(), closes: 0,
         });
+        #[derive(Drop)]
         pub struct TlsStream;
         impl TlsStream {
             pub fn connect(server_name: &str, ip: Ipv4Address, port: u16)
                 -> Result<Self, TlsError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.connects.push((server_name.to_string(), ip, port));
                 if s.fail_connect { Err(TlsError) } else { Ok(TlsStream) }
             }
             pub fn write_all(&mut self, data: &[u8]) -> Result<(), TlsError> {
-                STATE.lock().unwrap().sent.extend_from_slice(data); Ok(())
+                STATE.lock().sent.extend_from_slice(data); Ok(())
             }
             pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, TlsError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 let n = buf.len().min(s.recv.len());
                 buf[..n].copy_from_slice(&s.recv[..n]);
                 s.recv.drain(..n);
                 Ok(n)
             }
-            pub fn close(&mut self) { STATE.lock().unwrap().closes += 1; }
+            pub fn close(&mut self) { STATE.lock().closes += 1; }
         }
         pub fn reset() {
-            *STATE.lock().unwrap() = State {
+            *STATE.lock() = State {
                 recv: Vec::new(), sent: Vec::new(), fail_connect: false,
                 connects: Vec::new(), closes: 0,
             };
         }
-        pub fn queue_recv(data: &[u8]) { STATE.lock().unwrap().recv.extend_from_slice(data); }
-        pub fn sent() -> Vec<u8> { STATE.lock().unwrap().sent.clone() }
-        pub fn connects() -> Vec<(String, Ipv4Address, u16)> { STATE.lock().unwrap().connects.clone() }
-        pub fn closes() -> u32 { STATE.lock().unwrap().closes }
-        pub fn set_fail_connect(v: bool) { STATE.lock().unwrap().fail_connect = v; }
+        pub fn queue_recv(data: &[u8]) { STATE.lock().recv.extend_from_slice(data); }
+        pub fn sent() -> Vec<u8> { STATE.lock().sent.clone() }
+        pub fn connects() -> Vec<(String, Ipv4Address, u16)> { STATE.lock().connects.clone() }
+        pub fn closes() -> u32 { STATE.lock().closes }
+        pub fn set_fail_connect(v: bool) { STATE.lock().fail_connect = v; }
     }
     pub mod platform {
         pub mod permissions {
             use std::sync::Mutex;
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct Principal { pub app_id: String }
             impl Principal {
                 pub fn storage_partition(&self) -> String {
                     format!("app:{}", self.app_id)
                 }
             }
+            #[derive(Drop)]
             struct State {
                 check: Result<(), String>, record: Result<(), String>,
                 resolved: Result<(), String>,
@@ -1282,40 +1290,40 @@ pub mod host {
             });
             pub fn check_network(p: &Principal, url: &str, user_navigation: bool)
                 -> Result<(), String> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.checks.push((p.app_id.clone(), url.to_string(), user_navigation));
                 s.check.clone()
             }
             pub fn record_network(p: &Principal, host: &str, n: u64)
                 -> Result<(), String> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.records.push((p.app_id.clone(), host.to_string(), n));
                 s.record.clone()
             }
             pub fn check_resolved_ip(p: &Principal, host: &str, ip: [u8; 4],
                 user_navigation: bool) -> Result<(), String> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.resolved_checks.push((p.app_id.clone(), host.to_string(), ip, user_navigation));
                 s.resolved.clone()
             }
             pub fn record_network_bytes(p: &Principal, n: u64) {
-                STATE.lock().unwrap().bytes.push((p.app_id.clone(), n));
+                STATE.lock().bytes.push((p.app_id.clone(), n));
             }
             pub fn reset() {
-                *STATE.lock().unwrap() = State {
+                *STATE.lock() = State {
                     check: Ok(()), record: Ok(()), resolved: Ok(()),
                     checks: Vec::new(), records: Vec::new(),
                     resolved_checks: Vec::new(), bytes: Vec::new(),
                 };
             }
-            pub fn set_check(v: Result<(), String>) { STATE.lock().unwrap().check = v; }
-            pub fn set_record(v: Result<(), String>) { STATE.lock().unwrap().record = v; }
-            pub fn set_resolved(v: Result<(), String>) { STATE.lock().unwrap().resolved = v; }
-            pub fn checks() -> Vec<(String, String, bool)> { STATE.lock().unwrap().checks.clone() }
+            pub fn set_check(v: Result<(), String>) { STATE.lock().check = v; }
+            pub fn set_record(v: Result<(), String>) { STATE.lock().record = v; }
+            pub fn set_resolved(v: Result<(), String>) { STATE.lock().resolved = v; }
+            pub fn checks() -> Vec<(String, String, bool)> { STATE.lock().checks.clone() }
             pub fn resolved_checks() -> Vec<(String, String, [u8; 4], bool)> {
-                STATE.lock().unwrap().resolved_checks.clone()
+                STATE.lock().resolved_checks.clone()
             }
-            pub fn bytes() -> Vec<(String, u64)> { STATE.lock().unwrap().bytes.clone() }
+            pub fn bytes() -> Vec<(String, u64)> { STATE.lock().bytes.clone() }
         }
     }
     pub mod browser {
@@ -1325,23 +1333,23 @@ pub mod host {
             static DEFLATE: Mutex<Option<Result<Vec<u8>, String>>> = Mutex::new(None);
             static CALLS: Mutex<Vec<(&'static str, usize, usize)>> = Mutex::new(Vec::new());
             pub fn gunzip(data: &[u8], cap: usize) -> Result<Vec<u8>, String> {
-                CALLS.lock().unwrap().push(("gunzip", data.len(), cap));
-                GUNZIP.lock().unwrap().clone()
+                CALLS.lock().push(("gunzip", data.len(), cap));
+                GUNZIP.lock().clone()
                     .unwrap_or_else(|| Err("host stub".to_string()))
             }
             pub fn http_deflate(data: &[u8], cap: usize) -> Result<Vec<u8>, String> {
-                CALLS.lock().unwrap().push(("deflate", data.len(), cap));
-                DEFLATE.lock().unwrap().clone()
+                CALLS.lock().push(("deflate", data.len(), cap));
+                DEFLATE.lock().clone()
                     .unwrap_or_else(|| Err("host stub".to_string()))
             }
             pub fn reset() {
-                *GUNZIP.lock().unwrap() = None;
-                *DEFLATE.lock().unwrap() = None;
-                CALLS.lock().unwrap().clear();
+                *GUNZIP.lock() = None;
+                *DEFLATE.lock() = None;
+                CALLS.lock().clear();
             }
-            pub fn set_gunzip(v: Result<Vec<u8>, String>) { *GUNZIP.lock().unwrap() = Some(v); }
-            pub fn set_deflate(v: Result<Vec<u8>, String>) { *DEFLATE.lock().unwrap() = Some(v); }
-            pub fn calls() -> Vec<(&'static str, usize, usize)> { CALLS.lock().unwrap().clone() }
+            pub fn set_gunzip(v: Result<Vec<u8>, String>) { *GUNZIP.lock() = Some(v); }
+            pub fn set_deflate(v: Result<Vec<u8>, String>) { *DEFLATE.lock() = Some(v); }
+            pub fn calls() -> Vec<(&'static str, usize, usize)> { CALLS.lock().clone() }
         }
     }
     pub mod brotli {
@@ -1349,17 +1357,18 @@ pub mod host {
         static RESULT: Mutex<Option<Result<Vec<u8>, String>>> = Mutex::new(None);
         static CALLS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
         pub fn brotli_decompress(data: &[u8], cap: usize) -> Result<Vec<u8>, String> {
-            CALLS.lock().unwrap().push((data.len(), cap));
-            RESULT.lock().unwrap().clone()
+            CALLS.lock().push((data.len(), cap));
+            RESULT.lock().clone()
                 .unwrap_or_else(|| Err("host stub".to_string()))
         }
-        pub fn reset() { *RESULT.lock().unwrap() = None; CALLS.lock().unwrap().clear(); }
-        pub fn set_result(v: Result<Vec<u8>, String>) { *RESULT.lock().unwrap() = Some(v); }
-        pub fn calls() -> Vec<(usize, usize)> { CALLS.lock().unwrap().clone() }
+        pub fn reset() { *RESULT.lock() = None; CALLS.lock().clear(); }
+        pub fn set_result(v: Result<Vec<u8>, String>) { *RESULT.lock() = Some(v); }
+        pub fn calls() -> Vec<(usize, usize)> { CALLS.lock().clone() }
     }
     pub mod cookies {
         use super::super::Url;
         use std::sync::Mutex;
+        #[derive(Drop)]
         pub struct RequestContext<'a> {
             pub initiator: Option<&'a str>,
             pub top_level: bool,
@@ -1371,14 +1380,14 @@ pub mod host {
             Mutex::new(Vec::new());
         static STORED: Mutex<Vec<(String, Vec<String>, String)>> = Mutex::new(Vec::new());
         pub fn header_for(url: &Url, ctx: &RequestContext) -> Option<String> {
-            HEADER_CALLS.lock().unwrap().push((
+            HEADER_CALLS.lock().push((
                 format!("{}", url), ctx.initiator.map(|s| s.to_string()),
                 ctx.top_level, ctx.method_safe, ctx.partition.to_string(),
             ));
-            HEADER.lock().unwrap().clone()
+            HEADER.lock().clone()
         }
         pub fn store_from_response(url: &Url, set_cookies: &[String], partition: &str) {
-            STORED.lock().unwrap().push((
+            STORED.lock().push((
                 format!("{}", url), set_cookies.to_vec(), partition.to_string(),
             ));
         }
@@ -1390,14 +1399,14 @@ pub mod host {
             else { labels[labels.len() - 2..].join(".") }
         }
         pub fn reset() {
-            *HEADER.lock().unwrap() = None;
-            HEADER_CALLS.lock().unwrap().clear();
-            STORED.lock().unwrap().clear();
+            *HEADER.lock() = None;
+            HEADER_CALLS.lock().clear();
+            STORED.lock().clear();
         }
-        pub fn set_header(v: Option<String>) { *HEADER.lock().unwrap() = v; }
+        pub fn set_header(v: Option<String>) { *HEADER.lock() = v; }
         pub fn header_calls() -> Vec<(String, Option<String>, bool, bool, String)> {
-            HEADER_CALLS.lock().unwrap().clone()
+            HEADER_CALLS.lock().clone()
         }
-        pub fn stored() -> Vec<(String, Vec<String>, String)> { STORED.lock().unwrap().clone() }
+        pub fn stored() -> Vec<(String, Vec<String>, String)> { STORED.lock().clone() }
     }
 }

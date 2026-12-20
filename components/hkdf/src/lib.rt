@@ -34,7 +34,7 @@
 //! shortened; how a sibling Rattle component is named and
 //! linked in the userspace build is a compile-later
 //! question (README checklist), not something to invent
-//! offline. `alloc::vec::Vec` in the source becomes the
+//! offline. `Vec` in the source becomes the
 //! userspace Vec here (same operations, verbatim bodies).
 //!
 //! Quirks preserved, with contracts stating the safe
@@ -59,7 +59,7 @@
 //!   in the source; none added here. In userspace that is
 //!   the linking server's obligation, stated in the README.
 
-use crate::sha256::{self, DIGEST_SIZE};
+use sha256::{self, DIGEST_SIZE};
 
 /// HKDF-Extract using SHA-256
 #[total]

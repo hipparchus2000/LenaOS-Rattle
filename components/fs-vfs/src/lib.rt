@@ -38,7 +38,7 @@ use host::spin::Mutex; // D2
 // host logging edge: std println! (D2)
 
 /// File permissions
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -86,7 +86,7 @@ impl Permissions {
 }
 
 /// File type
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     /// Regular file
     Regular,
@@ -107,7 +107,7 @@ pub enum FileType {
 }
 
 /// File metadata
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     /// File type
     pub file_type: FileType,
@@ -170,7 +170,7 @@ impl Metadata {
 }
 
 /// Directory entry
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct DirEntry {
     /// Entry name
     pub name: String,
@@ -181,7 +181,7 @@ pub struct DirEntry {
 }
 
 /// File system error
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     /// Success
     Success = 0,
@@ -261,7 +261,7 @@ pub trait Directory: Send + Sync {
 }
 
 /// Seek position
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub enum SeekFrom {
     /// Start of file
     Start(u64),
@@ -272,7 +272,7 @@ pub enum SeekFrom {
 }
 
 /// Inode number
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -312,6 +312,7 @@ pub trait FileSystem: Send + Sync {
 }
 
 /// Mount point
+#[derive(Drop)]
 pub struct MountPoint {
     /// Mount path
     pub path: String,
@@ -405,7 +406,7 @@ pub fn open(path: &str, _flags: OpenFlags) -> FsResult<FileHandle> {
 }
 
 /// File handle
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct FileHandle {
     /// File descriptor
     fd: u32,
@@ -419,7 +420,7 @@ impl FileHandle {
 }
 
 /// Open flags
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct OpenFlags {
     /// Read only
     pub read: bool,
@@ -482,6 +483,7 @@ pub fn print_stats() {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
@@ -490,6 +492,7 @@ pub mod host {
                 self.0.lock().unwrap_or_else(|e| e.into_inner())
             }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<Mutex<T>>,
@@ -508,6 +511,7 @@ pub mod host {
                 self.cell.get_or_init(|| Mutex::new((self.init)()))
             }
         }
+        #[derive(Drop)]
         pub struct Lazy<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<T>,
@@ -527,9 +531,9 @@ pub mod host {
             pub mod $name {
                 use std::sync::Mutex;
                 static INITS: Mutex<u32> = Mutex::new(0);
-                pub fn init() { *INITS.lock().unwrap() += 1; }
-                pub fn inits() -> u32 { *INITS.lock().unwrap() }
-                pub fn reset() { *INITS.lock().unwrap() = 0; }
+                pub fn init() { *INITS.lock() += 1; }
+                pub fn inits() -> u32 { *INITS.lock() }
+                pub fn reset() { *INITS.lock() = 0; }
             }
         };
     }

@@ -241,7 +241,7 @@
 //!   unlike fat32-write's masking); untouched sectors of a
 //!   garbage second FAT stay garbage.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     Success = 0,
     PermissionDenied = 1,
@@ -262,7 +262,7 @@ pub enum FsError {
 
 pub type FsResult<T> = Result<T, FsError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     Regular,
     Directory,
@@ -274,7 +274,7 @@ pub enum FileType {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -287,7 +287,7 @@ pub struct Permissions {
     pub other_execute: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     pub file_type: FileType,
     pub size: u64,
@@ -303,7 +303,7 @@ pub struct Metadata {
 }
 
 /// Inode number; for exFAT the inode IS the start cluster (as in LenaOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -422,7 +422,7 @@ const FIXED_TIMESTAMP: u32 = ((46) << 25) | (12 << 21) | (11 << 16) | (22 << 11)
 /// One file (or directory) found by scanning a directory: the
 /// parsed entry set, plus where it lives so the write path can
 /// find it again on disk.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct ExFatEntry {
     /// File name, decoded from UTF-16.
     pub name: String,
@@ -451,6 +451,7 @@ pub struct ExFatEntry {
 /// holds the owned mutable image plus its block size (D1) and
 /// RefCells for the mutexes (D2), since every write method
 /// takes &self in the original.
+#[derive(Drop)]
 pub struct ExFatFs {
     image: std::cell::RefCell<Vec<u8>>,
     device_block_size: usize,
@@ -1900,6 +1901,7 @@ impl ExFatFs {
 
 /// Streaming file writer (Stage 76): see
 /// `ExFatFs::create_stream_writer`.
+#[derive(Drop)]
 pub struct ExFatStreamWriter<'a> {
     fs: &'a ExFatFs,
     parent_cluster: u32,

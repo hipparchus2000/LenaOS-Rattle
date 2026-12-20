@@ -127,7 +127,7 @@ pub const KEY_END: u8 = 0x88;
 
 /// One parsed HID event. Field-for-field the same shape as the
 /// kernel's `InputEvent`s so conversion is a copy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum HidEventKind {
     KeyPress,
     KeyRelease,
@@ -136,7 +136,7 @@ pub enum HidEventKind {
     MouseButtonRelease,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct HidEvent {
     pub kind: HidEventKind,
     /// USB HID usage code for key events, else 0.
@@ -241,7 +241,7 @@ fn keycode_to_ascii(keycode: u8, shift: bool, caps: bool) -> u8
 /// appliance does not carry, stated honestly in the docs.
 /// `feed` returns the character to emit, or None when the
 /// key was absorbed (dead key / hex digit / trigger).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct Ime {
     dead: Option<char>,
     hex: Option<(u32, u8)>, // (value, digits) in Ctrl+Shift+U entry
@@ -373,6 +373,7 @@ fn combine_dead(dead: char, ch: char) -> Option<char> {
 /// Stateful boot-report parser (one per HID function set; the
 /// transports keep a single instance, as the Pi driver always
 /// did — two keyboards would share modifier/caps state).
+#[derive(Drop)]
 pub struct HidParser {
     // Keyboard state.
     modifier_keys: u8,

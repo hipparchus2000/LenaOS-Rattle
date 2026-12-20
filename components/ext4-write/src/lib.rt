@@ -201,7 +201,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     Success = 0,
     PermissionDenied = 1,
@@ -222,7 +222,7 @@ pub enum FsError {
 
 pub type FsResult<T> = Result<T, FsError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     Regular,
     Directory,
@@ -234,7 +234,7 @@ pub enum FileType {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -247,7 +247,7 @@ pub struct Permissions {
     pub other_execute: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     pub file_type: FileType,
     pub size: u64,
@@ -263,7 +263,7 @@ pub struct Metadata {
 }
 
 /// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -605,6 +605,7 @@ fn write_blocks(
 }
 
 // ---- filesystem state -------------------------------------------------
+#[derive(Drop)]
 struct Inner {
     image: RefCell<Vec<u8>>,
     device_block_size: usize,
@@ -644,13 +645,14 @@ struct Inner {
 }
 
 
+#[derive(Drop)]
 struct Extent {
     logical: u32,
     physical: u64,
     len: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct InodeInfo {
     num: u32,
     raw: Vec<u8>,
@@ -683,6 +685,7 @@ impl InodeInfo {
     }
 }
 
+#[derive(Drop)]
 pub struct Ext4Fs {
     inner: RefCell<Inner>,
 }
@@ -1463,6 +1466,7 @@ impl Ext4Fs {
 }
 
 /// writes it whole on finish, through the ordered write path.
+#[derive(Drop)]
 pub struct Ext4StreamWriter {
     fs: Arc<Ext4Fs>,
     path: String,
@@ -1497,6 +1501,7 @@ impl Ext4StreamWriter {
 // File data and file extent-tree leaves are written directly and
 
 // anything and clean after phase 4 (see module docs).
+#[derive(Drop)]
 struct Tx {
     staged: Vec<(u8, u64, Vec<u8>)>,
     /// Reserved (not yet bitmap-committed) block runs.
@@ -2201,6 +2206,7 @@ impl Inner {
 
 // ---- directory mutation ------------------------------------------------
 
+#[derive(Drop)]
 struct DirEntryRaw {
     off: usize,
     inode: u32,

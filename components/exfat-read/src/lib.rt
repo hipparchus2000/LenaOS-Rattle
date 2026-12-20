@@ -169,7 +169,7 @@
 //!   as an ordinary character.
 use std::rc::Rc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     Success = 0,
     PermissionDenied = 1,
@@ -190,7 +190,7 @@ pub enum FsError {
 
 pub type FsResult<T> = Result<T, FsError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     Regular,
     Directory,
@@ -202,7 +202,7 @@ pub enum FileType {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -215,7 +215,7 @@ pub struct Permissions {
     pub other_execute: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     pub file_type: FileType,
     pub size: u64,
@@ -231,7 +231,7 @@ pub struct Metadata {
 }
 
 /// Inode number; for exFAT the inode IS the start cluster (as in LenaOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -315,7 +315,7 @@ const MAX_DIR_BYTES: u64 = 4 * 1024 * 1024;
 /// One file (or directory) found by scanning a directory: the
 /// parsed entry set, plus where it lives so the write path can
 /// find it again on disk.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct ExFatEntry {
     /// File name, decoded from UTF-16.
     pub name: String,
@@ -344,6 +344,7 @@ pub struct ExFatEntry {
 /// plain caches (D8). Fields only the write side reads are
 /// retained for that tranche.
 #[allow(dead_code)]
+#[derive(Drop)]
 pub struct ExFatFs {
     image: Vec<u8>,
     device_block_size: usize,
@@ -1054,6 +1055,7 @@ impl ExFatFs {
     }
 }
 /// Paged/streaming reader for one exFAT file (Stage 76).
+#[derive(Drop)]
 pub struct ExFatPagedFile {
     fs: Rc<ExFatFs>,
     start_cluster: u32,

@@ -128,7 +128,7 @@ pub fn fft_smooth(mut m: usize) -> bool
 }
 
 /// Cached twiddle table for one DFT size.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct FftPlan {
     m: usize,
     /// tw[j] = exp(i pi j / (2m)), j in 0..4m.

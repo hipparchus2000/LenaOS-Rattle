@@ -90,7 +90,7 @@
 //!   and StreamWriter's Arc<Fat32Fs> -> StreamWriter<'a>
 //!   borrowing &'a Fat32Fs (as fat-read-path's PagedFile).
 //! D6 println! diagnostics dropped (mount, write_file
-//!   progress); control flow unchanged. alloc::format! ->
+//!   progress); control flow unchanged. format! ->
 //!   format! in name_error.
 //! D7 FileSystem trait impl -> fs_* inherent methods
 //!   (write/create/remove/write_metadata only; the read
@@ -192,7 +192,7 @@
 //!   in the freed clusters; a zero-size stream creates a
 //!   cluster-0 entry (which fs_write then refuses).
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FsError {
     Success = 0,
     PermissionDenied = 1,
@@ -213,7 +213,7 @@ pub enum FsError {
 
 pub type FsResult<T> = Result<T, FsError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FileType {
     Regular,
     Directory,
@@ -225,7 +225,7 @@ pub enum FileType {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Permissions {
     pub owner_read: bool,
     pub owner_write: bool,
@@ -238,7 +238,7 @@ pub struct Permissions {
     pub other_execute: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Metadata {
     pub file_type: FileType,
     pub size: u64,
@@ -254,7 +254,7 @@ pub struct Metadata {
 }
 
 /// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct INode(u64);
 
 impl INode {
@@ -266,7 +266,7 @@ impl INode {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct BootSector {
     pub jmp: [u8; 3],              // offset 0
     pub oem: [u8; 8],              // 3
@@ -298,7 +298,7 @@ pub struct BootSector {
 }
 
 /// Directory entry (32 bytes).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct DirEntry {
     pub name: [u8; 11],            // offset 0
     pub attrs: u8,                 // 11
@@ -315,7 +315,7 @@ pub struct DirEntry {
 }
 
 /// Long file name entry (32 bytes).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct LfnEntry {
     pub order: u8,        // offset 0
     pub name1: [u16; 5],  // 1
@@ -541,6 +541,7 @@ fn write_blocks(
 /// spin-Mutex write state; translation holds the owned mutable image
 /// plus its block size (D1) and RefCells for the mutexes (D2), since
 /// every write method takes &self in the original.
+#[derive(Drop)]
 pub struct Fat32Fs {
     image: std::cell::RefCell<Vec<u8>>,
     block_size: usize,
@@ -1982,6 +1983,7 @@ impl Fat32Fs {
 /// `Fat32Fs::create_stream_writer`. Feed exactly `size` bytes via
 /// `write_chunk`, then `finish`. `abort` (or drop) frees the new
 /// chain without touching any existing file.
+#[derive(Drop)]
 pub struct StreamWriter<'a> {
     fs: &'a Fat32Fs,
     parent_cluster: u32,
