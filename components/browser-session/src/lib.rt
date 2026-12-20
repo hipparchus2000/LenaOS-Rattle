@@ -2660,7 +2660,7 @@ pub fn current_url() -> String {
 /// has been rendered. The browser lock is held while `f` runs, so `f`
 /// should not call back into the browser. Used by the desktop to blit the
 /// page into the browser window.
-pub fn with_framebuffer<R, F: FnOnce(u32, u32, &[u32]) -> R>(f: F) -> Option<R> {
+pub fn with_framebuffer<R, F: FnOnce(u32, u32, &[u32]) -> R + Drop>(f: F) -> Option<R> {
     let browser = BROWSER.lock();
     let browser = browser.as_ref()?;
     let fb = browser.render_context.framebuffer.as_ref()?;

@@ -518,7 +518,7 @@ fn fill_rect_clip(
 
 /// Rounded-rect fill (radius r). `color_at` gives per-pixel colour
 /// for gradients; pass a closure returning a constant for solid.
-fn fill_rounded<F: Fn(i32, i32) -> u32>(
+fn fill_rounded<F: Fn(i32, i32) -> u32 + Drop>(
     fb: &mut Framebuffer,
     clip: Clip,
     x: i32,
