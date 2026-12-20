@@ -212,7 +212,7 @@ fn send_discover() -> Result<(), NetError> {
     
     // XID
     unsafe {
-        packet[4..8].copy_from_slice(&*DHCP_XID.lock().to_be_bytes());
+        packet[4..8].copy_from_slice(&DHCP_XID.lock().to_be_bytes());
     }
     
     // secs, flags
@@ -290,7 +290,7 @@ fn send_request(offer: &DhcpOffer) {
     packet[3] = 0; // Hops
     
     unsafe {
-        packet[4..8].copy_from_slice(&*DHCP_XID.lock().to_be_bytes());
+        packet[4..8].copy_from_slice(&DHCP_XID.lock().to_be_bytes());
     }
     
     packet[8..12].copy_from_slice(&[0, 0, 0x80, 0x00]); // Broadcast
@@ -611,7 +611,7 @@ fn parse_ack(data: &[u8]) -> bool {
 
 /// Check if DHCP is bound
 pub fn is_bound() -> bool
-    ensures { result == true || result == false }
+    ensures { result ≡ true + result ≡ false }
 {
     unsafe {
         matches!(*DHCP_STATE.lock(), DhcpState::Bound)

@@ -355,7 +355,7 @@ pub fn register_interface(iface: Box<dyn NetworkInterface>) {
 
 /// Get number of interfaces
 pub fn interface_count() -> usize
-    ensures { result >= 0 }
+    ensures { 0 ≤ result }
 {
     INTERFACES.lock().len()
 }

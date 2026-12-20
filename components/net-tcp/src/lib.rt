@@ -84,7 +84,7 @@ impl TcpHeader {
     }
 
     pub fn header_len(&self) -> usize
-        ensures { result <= 60 }
+        ensures { result ≤ 60 }
     {
         (((self.data_offset >> 4) & 0x0F) as usize) * 4
     }

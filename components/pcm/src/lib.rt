@@ -48,7 +48,7 @@
 //!
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the Vec import and the
-//!   eight alloc::vec! sites (9 lines).
+//!   eight std::vec! sites (9 lines).
 //! D2 cross-file dependencies as documented
 //!   boundaries (8 lines): crate::ai::math::sqrt_f32
 //!   and the three crate::ai::math::sin_cos_f32 sites
@@ -146,7 +146,7 @@ pub fn rms(samples: &[i16]) -> f32 {
 /// Peak absolute sample (0..32768).
 #[total]
 pub fn peak(samples: &[i16]) -> u32
-    ensures { result <= 32768 }
+    ensures { result ≤ 32768 }
 {
     samples.iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0)
 }

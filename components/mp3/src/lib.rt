@@ -52,7 +52,7 @@
 //!
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the Vec import and the one
-//!   alloc::vec! site, and `extern crate alloc;`
+//!   std::vec! site, and `extern crate alloc;`
 //!   dropped/replaced by a comment (3 lines).
 //! D4 contract clause: skip_id3v2 carries an ensures
 //!   stating empty input skips 0 bytes, plus #[total].
@@ -539,7 +539,7 @@ fn parse_header(b: &[u8]) -> Option<Header> {
 
 #[total]
 fn skip_id3v2(data: &[u8]) -> usize
-    ensures { data.len() ≡ 0 ⇒ result ≡ 0 }
+    ensures { length (data.now) ≡ 0 ⇒ result ≡ 0 }
 {
     if data.len() >= 10 && &data[0..3] == b"ID3" {
         let flags = data[5];

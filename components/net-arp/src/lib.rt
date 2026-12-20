@@ -76,7 +76,7 @@ impl ArpPacket {
     }
 
     fn to_bytes(&self) -> [u8; 28]
-        ensures { result.len() == 28 }
+        ensures { length result.now ≡ 28 }
     {
         let mut buf = [0u8; 28];
         buf[0..2].copy_from_slice(&self.hw_type.to_be_bytes());

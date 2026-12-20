@@ -109,7 +109,7 @@ impl Ipv4Header {
 
     /// Get header length in bytes
     pub fn header_len(&self) -> usize
-        ensures { result <= 60 }
+        ensures { result ≤ 60 }
     {
         ((self.ver_ihl & 0x0F) as usize) * 4
     }
@@ -455,8 +455,8 @@ static PACKET_ID: std::sync::Mutex<u16> = std::sync::Mutex::new(0);
 /// Get next packet ID
 pub fn next_packet_id() -> u16 {
     unsafe {
-        *PACKET_ID.lock() = PACKET_ID.wrapping_add(1);
-        PACKET_ID
+        { let mut g = PACKET_ID.lock(); *g = g.wrapping_add(1); }
+        *PACKET_ID.lock()
     }
 }
 

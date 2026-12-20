@@ -1,4 +1,797 @@
 // LENAOS-LINK: e2d3b3ac-0857-5d9b-a6b4-9ca0fe0b2463 component=locale-catalogue area=locale-catalogue
-pub mod catalogue_table;
-pub mod i18n;
-pub mod locale;
+pub mod locale {
+//! Locale type — Rattle translation, as-is, of the `Locale`
+//! (and adjacent `KeyboardLayout`) definitions in LenaOS
+//! `kernel/src/common/platform/mod.rs` lines 74-176
+//! (slice2 tree, sha256
+//! 3e9a8883b27de495700f75a384c400052e495ebbd72f39f53904d10d8ba9c2a0).
+//!
+//! Body compiled UNPROVED on the 19 Dec 2026 bootstrap VM
+//! (as src/locale.rt); its clauses (`result < 14`,
+//! `result < 5`) passed the contracts step — the locale
+//! proved build's only error was in i18n.rt. Still
+//! UNVERIFIED (nothing proved) until the next VM session;
+//! see docs/CONTRACT-FIXES.md.
+//!
+//! Behaviour preserved exactly, including quirks (flagged
+//! QUIRK inline). Nothing here fixes or improves LenaOS;
+//! findings go back as LenaOS issues per docs/PLAN.md.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
+pub enum Locale {
+    EnGb, EnUs, EsEs, DeDe, FrFr, PtPt, ItIt, NlNl, PlPl, RuRu, ZhCn, JaJp,
+    ArEg, HeIl,
+}
+
+impl Locale {
+    pub const ALL: [Locale; 14] = [
+        Locale::EnGb, Locale::EnUs, Locale::EsEs, Locale::DeDe,
+        Locale::FrFr, Locale::PtPt, Locale::ItIt, Locale::NlNl,
+        Locale::PlPl, Locale::RuRu, Locale::ZhCn, Locale::JaJp,
+        Locale::ArEg, Locale::HeIl,
+    ];
+
+    /// Position in ALL. The `unwrap_or(0)` is unreachable for
+    /// any value of the enum (ALL lists every variant); it is
+    /// kept as-is. Contract worth proving at compile time:
+    /// `from_index(self.index()) ≡ self` for every variant —
+    /// needs an AnTT spec for ALL/index, so not stated here.
+    #[total]
+    pub fn index(self) -> u32
+        ensures { result < 14 }
+    {
+        Locale::ALL.iter().position(|l| *l == self).unwrap_or(0) as u32
+    }
+
+    /// Out-of-range index falls back to EnGb (never panics).
+    #[total]
+    pub fn from_index(i: u32) -> Locale
+    {
+        Locale::ALL.get(i as usize).copied().unwrap_or(Locale::EnGb)
+    }
+
+    /// Cycles through ALL, wrapping HeIl -> EnGb.
+    /// `index() + 1` cannot overflow given index's contract.
+    #[total]
+    pub fn next(self) -> Locale
+    {
+        Locale::from_index((self.index() + 1) % 14)
+    }
+
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Locale::EnGb => "en-GB", Locale::EnUs => "en-US",
+            Locale::EsEs => "es-ES", Locale::DeDe => "de-DE",
+            Locale::FrFr => "fr-FR", Locale::PtPt => "pt-PT",
+            Locale::ItIt => "it-IT", Locale::NlNl => "nl-NL",
+            Locale::PlPl => "pl-PL", Locale::RuRu => "ru-RU",
+            Locale::ZhCn => "zh-CN", Locale::JaJp => "ja-JP",
+            Locale::ArEg => "ar-EG", Locale::HeIl => "he-IL",
+        }
+    }
+
+    /// Right-to-left locales (Arabic, Hebrew). This is the
+    /// RTL flag the slice-1 contract in docs/PLAN.md calls
+    /// for: true exactly for ArEg and HeIl, false otherwise.
+    /// (Stated here in words; the AnTT form needs enum
+    /// equality in specs, to confirm at compile time.)
+    #[total]
+    pub fn is_rtl(self) -> bool {
+        matches!(self, Locale::ArEg | Locale::HeIl)
+    }
+
+    /// Native name for the language picker.
+    #[total]
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Locale::EnGb => "English (UK)", Locale::EnUs => "English (US)",
+            Locale::EsEs => "Español", Locale::DeDe => "Deutsch",
+            Locale::FrFr => "Français", Locale::PtPt => "Português",
+            Locale::ItIt => "Italiano", Locale::NlNl => "Nederlands",
+            Locale::PlPl => "Polski", Locale::RuRu => "Русский",
+            Locale::ZhCn => "中文", Locale::JaJp => "日本語",
+            Locale::ArEg => "العربية", Locale::HeIl => "עברית",
+        }
+    }
+
+    /// Parse a locale name. Allocates (ASCII-lowercased copy),
+    /// so no `#[total]`: allocation failure may abort.
+    ///
+    /// Semantics as-is, quirks included:
+    /// - Case-insensitive for ASCII only ("EN-GB" works;
+    ///   non-ASCII is untouched and will not match).
+    /// - Only "en-gb"/"gb" and "en-us"/"us" are matched as
+    ///   whole strings; everything else matches on the first
+    ///   '-'/ '_'-separated segment (the language subtag).
+    /// - QUIRK: "en-au" -> EnGb and "fr-ca" -> FrFr (region
+    ///   ignored), but "us-en" -> None ("us" is only a
+    ///   whole-string alias, not a language subtag).
+    /// - QUIRK: "" -> None, "-gb" -> None (empty first
+    ///   segment), "iw" -> HeIl (legacy Hebrew code).
+    /// Contract worth proving: `from_name(self.name())`
+    /// is `Some(self)` for every variant.
+    pub fn from_name(s: &str) -> Option<Self> {
+        let lower = s.to_ascii_lowercase();
+        let lang = lower.split(['-', '_']).next().unwrap_or("");
+        match lower.as_str() {
+            "en-gb" | "gb" => return Some(Locale::EnGb),
+            "en-us" | "us" => return Some(Locale::EnUs),
+            _ => {}
+        }
+        match lang {
+            "en" => Some(Locale::EnGb), "es" => Some(Locale::EsEs),
+            "de" => Some(Locale::DeDe), "fr" => Some(Locale::FrFr),
+            "pt" => Some(Locale::PtPt), "it" => Some(Locale::ItIt),
+            "nl" => Some(Locale::NlNl), "pl" => Some(Locale::PlPl),
+            "ru" => Some(Locale::RuRu), "zh" => Some(Locale::ZhCn),
+            "ja" => Some(Locale::JaJp), "ar" => Some(Locale::ArEg),
+            "he" | "iw" => Some(Locale::HeIl),
+            _ => None,
+        }
+    }
+
+    /// Default timezone for the onboarding location step (the
+    /// user can type a different Area/City there; this is only
+    /// the pre-filled suggestion, like a normal OS setup).
+    #[total]
+    pub fn default_timezone(self) -> &'static str {
+        match self {
+            Locale::EnGb => "Europe/London",
+            Locale::EnUs => "America/New_York",
+            Locale::EsEs => "Europe/Madrid",
+            Locale::DeDe => "Europe/Berlin",
+            Locale::FrFr => "Europe/Paris",
+            Locale::PtPt => "Europe/Lisbon",
+            Locale::ItIt => "Europe/Rome",
+            Locale::NlNl => "Europe/Amsterdam",
+            Locale::PlPl => "Europe/Warsaw",
+            Locale::RuRu => "Europe/Moscow",
+            Locale::ZhCn => "Asia/Shanghai",
+            Locale::JaJp => "Asia/Tokyo",
+            Locale::ArEg => "Africa/Cairo",
+            Locale::HeIl => "Asia/Jerusalem",
+        }
+    }
+
+    /// Default keyboard layout for this locale. Only UK/US/ES/
+    /// DE/FR layouts exist; other locales fall back to US (the
+    /// layout row in Settings stays changeable either way).
+    #[total]
+    pub fn default_keyboard_layout(self) -> KeyboardLayout {
+        match self {
+            Locale::EnGb => KeyboardLayout::Uk,
+            Locale::EsEs => KeyboardLayout::Es,
+            Locale::DeDe => KeyboardLayout::De,
+            Locale::FrFr => KeyboardLayout::Fr,
+            _ => KeyboardLayout::Us,
+        }
+    }
+}
+
+/// Adjacent dependency of `default_keyboard_layout`, copied
+/// as-is from the same source file (lines 178-208) so this
+/// component is self-contained. Not itself locale-catalogue
+/// logic.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
+pub enum KeyboardLayout {
+    Uk, Us, Es, De, Fr,
+}
+
+impl KeyboardLayout {
+    pub const ALL: [KeyboardLayout; 5] = [
+        KeyboardLayout::Uk, KeyboardLayout::Us, KeyboardLayout::Es,
+        KeyboardLayout::De, KeyboardLayout::Fr,
+    ];
+
+    #[total]
+    pub fn index(self) -> u32
+        ensures { result < 5 }
+    {
+        KeyboardLayout::ALL.iter().position(|l| *l == self).unwrap_or(0) as u32
+    }
+
+    /// Out-of-range index falls back to Uk (note: Locale's
+    /// fallback is its first variant too, EnGb).
+    #[total]
+    pub fn from_index(i: u32) -> KeyboardLayout {
+        KeyboardLayout::ALL.get(i as usize).copied().unwrap_or(KeyboardLayout::Uk)
+    }
+
+    #[total]
+    pub fn next(self) -> KeyboardLayout {
+        KeyboardLayout::from_index((self.index() + 1) % 5)
+    }
+
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyboardLayout::Uk => "UK", KeyboardLayout::Us => "US",
+            KeyboardLayout::Es => "ES", KeyboardLayout::De => "DE",
+            KeyboardLayout::Fr => "FR",
+        }
+    }
+
+    /// Allocates (ASCII-uppercased copy); no `#[total]`.
+    /// QUIRK: no trimming — " uk" and "uk " are None.
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.to_ascii_uppercase().as_str() {
+            "UK" => Some(KeyboardLayout::Uk), "US" => Some(KeyboardLayout::Us),
+            "ES" => Some(KeyboardLayout::Es), "DE" => Some(KeyboardLayout::De),
+            "FR" => Some(KeyboardLayout::Fr), _ => None,
+        }
+    }
+}
+
+}
+pub mod catalogue_table {
+//! Rattle translation (Rust dialect, data only) — UNVERIFIED,
+//! compile pending on a >=32 GiB machine (see README.md).
+//! Copied as-is 19 Dec 2026 from LenaOS
+//! kernel/src/common/platform/i18n_table.rs (slice2 tree,
+//! sha256 fdbbcc71cfca832913d32dd59b418ac1c8296a62118eb596c33fa11b4f48f130),
+//! itself generated from system/i18n/catalogue.txt
+//! (160 keys x 13 columns; sha256
+//! 92bc93ece08c94520b6ef164b0e84a66cd61cb5696cc7dac7d213829e1d817c1).
+//! Data invariant needed by contracts in i18n.rt (to be
+//! stated/proved in AnTT specs at compile time): keys unique,
+//! every English (column 0) cell non-empty. In the source
+//! catalogue every cell of every column is filled, so the
+//! empty-cell fallback in message_in is currently dead code
+//! for shipped data — preserved as-is anyway.
+//!
+//! GENERATED by scripts/gen_i18n.py from system/i18n/catalogue.txt.
+//! Do not edit — edit the catalogue (single source of truth).
+//! Column order: en es de fr pt it nl pl ru zh ja ar he.
+pub static CATALOGUE: &[(&str, [&str; 13])] = &[
+    ("welcome", ["Welcome", "Bienvenido", "Willkommen", "Bienvenue", "Bem-vindo", "Benvenuto", "Welkom", "Witaj", "Добро пожаловать", "欢迎", "ようこそ", "مرحباً", "ברוכים הבאים"]),
+    ("settings", ["Settings", "Ajustes", "Einstellungen", "Paramètres", "Definições", "Impostazioni", "Instellingen", "Ustawienia", "Настройки", "设置", "設定", "الإعدادات", "הגדרות"]),
+    ("shutdown", ["Shut down", "Apagar", "Herunterfahren", "Éteindre", "Desligar", "Spegnere", "Afsluiten", "Wyłącz", "Выключить", "关机", "シャットダウン", "إيقاف التشغيل", "כיבוי"]),
+    ("restart", ["Restart", "Reiniciar", "Neustart", "Redémarrer", "Reiniciar", "Riavvia", "Herstarten", "Uruchom ponownie", "Перезагрузить", "重启", "再起動", "إعادة التشغيل", "הפעלה מחדש"]),
+    ("sleep", ["Sleep", "Reposo", "Ruhezustand", "Veille", "Suspender", "Sospensione", "Slaapstand", "Uśpienie", "Сон", "睡眠", "スリープ", "السكون", "שינה"]),
+    ("copy", ["Copy", "Copiar", "Kopieren", "Copier", "Copiar", "Copia", "Kopiëren", "Kopiuj", "Копировать", "复制", "コピー", "نسخ", "העתקה"]),
+    ("paste", ["Paste", "Pegar", "Einfügen", "Coller", "Colar", "Incolla", "Plakken", "Wklej", "Вставить", "粘贴", "貼り付け", "لصق", "הדבקה"]),
+    ("cut", ["Cut", "Cortar", "Ausschneiden", "Couper", "Cortar", "Taglia", "Knippen", "Wytnij", "Вырезать", "剪切", "切り取り", "قص", "גזירה"]),
+    ("print", ["Print", "Imprimir", "Drucken", "Imprimer", "Imprimir", "Stampa", "Afdrukken", "Drukuj", "Печать", "打印", "印刷", "طباعة", "הדפסה"]),
+    ("file", ["File", "Archivo", "Datei", "Fichier", "Ficheiro", "File", "Bestand", "Plik", "Файл", "文件", "ファイル", "ملف", "קובץ"]),
+    ("edit", ["Edit", "Editar", "Bearbeiten", "Modifier", "Editar", "Modifica", "Bewerken", "Edytuj", "Правка", "编辑", "編集", "تحرير", "עריכה"]),
+    ("view", ["View", "Ver", "Ansicht", "Affichage", "Ver", "Vista", "Weergave", "Widok", "Вид", "查看", "表示", "عرض", "תצוגה"]),
+    ("help", ["Help", "Ayuda", "Hilfe", "Aide", "Ajuda", "Aiuto", "Help", "Pomoc", "Справка", "帮助", "ヘルプ", "مساعدة", "עזרה"]),
+    ("search", ["Search", "Buscar", "Suchen", "Rechercher", "Pesquisar", "Cerca", "Zoeken", "Wyszukaj", "Поиск", "搜索", "検索", "بحث", "חיפוש"]),
+    ("save", ["Save", "Guardar", "Speichern", "Enregistrer", "Guardar", "Salva", "Opslaan", "Zapisz", "Сохранить", "保存", "保存", "حفظ", "שמירה"]),
+    ("open", ["Open", "Abrir", "Öffnen", "Ouvrir", "Abrir", "Apri", "Openen", "Otwórz", "Открыть", "打开", "開く", "فتح", "פתיחה"]),
+    ("close", ["Close", "Cerrar", "Schließen", "Fermer", "Fechar", "Chiudi", "Sluiten", "Zamknij", "Закрыть", "关闭", "閉じる", "إغلاق", "סגירה"]),
+    ("cancel", ["Cancel", "Cancelar", "Abbrechen", "Annuler", "Cancelar", "Annulla", "Annuleren", "Anuluj", "Отмена", "取消", "キャンセル", "إلغاء", "ביטול"]),
+    ("ok", ["OK", "Aceptar", "OK", "OK", "OK", "OK", "OK", "OK", "ОК", "确定", "OK", "موافق", "אישור"]),
+    ("delete", ["Delete", "Eliminar", "Löschen", "Supprimer", "Eliminar", "Elimina", "Verwijderen", "Usuń", "Удалить", "删除", "削除", "حذف", "מחיקה"]),
+    ("rename", ["Rename", "Renombrar", "Umbenennen", "Renommer", "Renomear", "Rinomina", "Hernoemen", "Zmień nazwę", "Переименовать", "重命名", "名前の変更", "إعادة تسمية", "שינוי שם"]),
+    ("new", ["New", "Nuevo", "Neu", "Nouveau", "Novo", "Nuovo", "Nieuw", "Nowy", "Новый", "新建", "新規", "جديد", "חדש"]),
+    ("back", ["Back", "Atrás", "Zurück", "Retour", "Voltar", "Indietro", "Terug", "Wstecz", "Назад", "返回", "戻る", "رجوع", "חזרה"]),
+    ("home", ["Home", "Inicio", "Startseite", "Accueil", "Início", "Home", "Home", "Strona główna", "Главная", "主页", "ホーム", "الرئيسية", "בית"]),
+    ("refresh", ["Refresh", "Actualizar", "Aktualisieren", "Actualiser", "Atualizar", "Aggiorna", "Vernieuwen", "Odśwież", "Обновить", "刷新", "更新", "تحديث", "רענון"]),
+    ("install", ["Install", "Instalar", "Installieren", "Installer", "Instalar", "Installa", "Installeren", "Instaluj", "Установить", "安装", "インストール", "تثبيت", "התקנה"]),
+    ("update", ["Update", "Actualizar", "Aktualisieren", "Mettre à jour", "Atualizar", "Aggiorna", "Bijwerken", "Aktualizuj", "Обновить", "更新", "アップデート", "تحديث", "עדכון"]),
+    ("language", ["Language", "Idioma", "Sprache", "Langue", "Idioma", "Lingua", "Taal", "Język", "Язык", "语言", "言語", "اللغة", "שפה"]),
+    ("keyboard", ["Keyboard", "Teclado", "Tastatur", "Clavier", "Teclado", "Tastiera", "Toetsenbord", "Klawiatura", "Клавиатура", "键盘", "キーボード", "لوحة المفاتيح", "מקלדת"]),
+    ("weather", ["Weather", "Tiempo", "Wetter", "Météo", "Tempo", "Meteo", "Weer", "Pogoda", "Погода", "天气", "天気", "الطقس", "מזג אוויר"]),
+    ("calendar", ["Calendar", "Calendario", "Kalender", "Calendrier", "Calendário", "Calendario", "Kalender", "Kalendarz", "Календарь", "日历", "カレンダー", "التقويم", "לוח שנה"]),
+    ("clock", ["Clock", "Reloj", "Uhr", "Horloge", "Relógio", "Orologio", "Klok", "Zegar", "Часы", "时钟", "時計", "الساعة", "שעון"]),
+    ("photos", ["Photos", "Fotos", "Fotos", "Photos", "Fotografias", "Foto", "Foto's", "Zdjęcia", "Фотографии", "照片", "写真", "الصور", "תמונות"]),
+    ("music", ["Music", "Música", "Musik", "Musique", "Música", "Musica", "Muziek", "Muzyka", "Музыка", "音乐", "音楽", "الموسيقى", "מוזיקה"]),
+    ("email", ["Email", "Correo", "E-Mail", "E-mail", "E-mail", "E-mail", "E-mail", "Poczta", "Почта", "邮件", "メール", "البريد الإلكتروني", "דואר אלקטרוני"]),
+    ("notes", ["Notes", "Notas", "Notizen", "Notes", "Notas", "Note", "Notities", "Notatki", "Заметки", "笔记", "メモ", "الملاحظات", "הערות"]),
+    ("calculator", ["Calculator", "Calculadora", "Rechner", "Calculatrice", "Calculadora", "Calcolatrice", "Rekenmachine", "Kalkulator", "Калькулятор", "计算器", "電卓", "الآلة الحاسبة", "מחשבון"]),
+    ("browser", ["Browser", "Navegador", "Browser", "Navigateur", "Navegador", "Browser", "Browser", "Przeglądarka", "Браузер", "浏览器", "ブラウザ", "المتصفح", "דפדפן"]),
+    ("desktop", ["Desktop", "Escritorio", "Desktop", "Bureau", "Ambiente de trabalho", "Desktop", "Bureaublad", "Pulpit", "Рабочий стол", "桌面", "デスクトップ", "سطح المكتب", "שולחן עבודה"]),
+    ("apps", ["Apps", "Aplicaciones", "Apps", "Applications", "Aplicações", "App", "Apps", "Aplikacje", "Приложения", "应用", "アプリ", "التطبيقات", "יישומים"]),
+    ("games", ["Games", "Juegos", "Spiele", "Jeux", "Jogos", "Giochi", "Games", "Gry", "Игры", "游戏", "ゲーム", "الألعاب", "משחקים"]),
+    ("score", ["Score", "Puntuación", "Punktestand", "Score", "Pontuação", "Punteggio", "Score", "Wynik", "Счёт", "分数", "スコア", "النقاط", "ניקוד"]),
+    ("new_game", ["New game", "Nueva partida", "Neues Spiel", "Nouvelle partie", "Novo jogo", "Nuova partita", "Nieuw spel", "Nowa gra", "Новая игра", "新游戏", "新しいゲーム", "لعبة جديدة", "משחק חדש"]),
+    ("pause", ["Pause", "Pausa", "Pause", "Pause", "Pausa", "Pausa", "Pauze", "Pauza", "Пауза", "暂停", "一時停止", "إيقاف مؤقت", "השהיה"]),
+    ("resume", ["Resume", "Continuar", "Fortsetzen", "Reprendre", "Continuar", "Riprendi", "Hervatten", "Wznów", "Продолжить", "继续", "再開", "استئناف", "המשך"]),
+    ("level", ["Level", "Nivel", "Level", "Niveau", "Nível", "Livello", "Niveau", "Poziom", "Уровень", "等级", "レベル", "المستوى", "רמה"]),
+    ("lives", ["Lives", "Vidas", "Leben", "Vies", "Vidas", "Vite", "Levens", "Życia", "Жизни", "生命", "ライフ", "الحيوات", "חיים"]),
+    ("time", ["Time", "Hora", "Zeit", "Heure", "Hora", "Ora", "Tijd", "Czas", "Время", "时间", "時間", "الوقت", "זמן"]),
+    ("date", ["Date", "Fecha", "Datum", "Date", "Data", "Data", "Datum", "Data", "Дата", "日期", "日付", "التاريخ", "תאריך"]),
+    ("today", ["Today", "Hoy", "Heute", "Aujourd'hui", "Hoje", "Oggi", "Vandaag", "Dzisiaj", "Сегодня", "今天", "今日", "اليوم", "היום"]),
+    ("tomorrow", ["Tomorrow", "Mañana", "Morgen", "Demain", "Amanhã", "Domani", "Morgen", "Jutro", "Завтра", "明天", "明日", "غداً", "מחר"]),
+    ("yes", ["Yes", "Sí", "Ja", "Oui", "Sim", "Sì", "Ja", "Tak", "Да", "是", "はい", "نعم", "כן"]),
+    ("no", ["No", "No", "Nein", "Non", "Não", "No", "Nee", "Nie", "Нет", "否", "いいえ", "لا", "לא"]),
+    ("on", ["On", "Activado", "Ein", "Activé", "Ligado", "Attivo", "Aan", "Włączone", "Вкл", "开", "オン", "تشغيل", "מופעל"]),
+    ("off", ["Off", "Desactivado", "Aus", "Désactivé", "Desligado", "Disattivo", "Uit", "Wyłączone", "Выкл", "关", "オフ", "إيقاف", "כבוי"]),
+    ("volume", ["Volume", "Volumen", "Lautstärke", "Volume", "Volume", "Volume", "Volume", "Głośność", "Громкость", "音量", "音量", "مستوى الصوت", "עוצמת קול"]),
+    ("brightness", ["Brightness", "Brillo", "Helligkeit", "Luminosité", "Brilho", "Luminosità", "Helderheid", "Jasność", "Яркость", "亮度", "明るさ", "السطوع", "בהירות"]),
+    ("network", ["Network", "Red", "Netzwerk", "Réseau", "Rede", "Rete", "Netwerk", "Sieć", "Сеть", "网络", "ネットワーク", "الشبكة", "רשת"]),
+    ("battery", ["Battery", "Batería", "Akku", "Batterie", "Bateria", "Batteria", "Batterij", "Bateria", "Батарея", "电池", "バッテリー", "البطارية", "סוללה"]),
+    ("user", ["User", "Usuario", "Benutzer", "Utilisateur", "Utilizador", "Utente", "Gebruiker", "Użytkownik", "Пользователь", "用户", "ユーザー", "المستخدم", "משתמש"]),
+    ("password", ["Password", "Contraseña", "Passwort", "Mot de passe", "Palavra-passe", "Password", "Wachtwoord", "Hasło", "Пароль", "密码", "パスワード", "كلمة المرور", "סיסמה"]),
+    ("login", ["Log in", "Iniciar sesión", "Anmelden", "Se connecter", "Iniciar sessão", "Accedi", "Inloggen", "Zaloguj się", "Войти", "登录", "ログイン", "تسجيل الدخول", "כניסה"]),
+    ("logout", ["Log out", "Cerrar sesión", "Abmelden", "Se déconnecter", "Terminar sessão", "Esci", "Uitloggen", "Wyloguj się", "Выйти", "退出", "ログアウト", "تسجيل الخروج", "יציאה"]),
+    ("lock", ["Lock", "Bloquear", "Sperren", "Verrouiller", "Bloquear", "Blocca", "Vergrendelen", "Zablokuj", "Заблокировать", "锁定", "ロック", "قفل", "נעילה"]),
+    ("error", ["Error", "Error", "Fehler", "Erreur", "Erro", "Errore", "Fout", "Błąd", "Ошибка", "错误", "エラー", "خطأ", "שגיאה"]),
+    ("loading", ["Loading", "Cargando", "Lädt", "Chargement", "A carregar", "Caricamento", "Laden", "Ładowanie", "Загрузка", "加载中", "読み込み中", "جارٍ التحميل", "טוען"]),
+    ("ready", ["Ready", "Listo", "Bereit", "Prêt", "Pronto", "Pronto", "Gereed", "Gotowe", "Готово", "就绪", "準備完了", "جاهز", "מוכן"]),
+    ("done", ["Done", "Hecho", "Fertig", "Terminé", "Concluído", "Fatto", "Klaar", "Gotowe", "Готово", "完成", "完了", "تم", "בוצע"]),
+    ("add", ["Add", "Añadir", "Hinzufügen", "Ajouter", "Adicionar", "Aggiungi", "Toevoegen", "Dodaj", "Добавить", "添加", "追加", "إضافة", "הוספה"]),
+    ("remove", ["Remove", "Quitar", "Entfernen", "Retirer", "Remover", "Rimuovi", "Verwijderen", "Usuń", "Удалить", "移除", "削除", "إزالة", "הסרה"]),
+    ("temperature", ["Temperature", "Temperatura", "Temperatur", "Température", "Temperatura", "Temperatura", "Temperatuur", "Temperatura", "Температура", "温度", "気温", "درجة الحرارة", "טמפרטורה"]),
+    ("change", ["Change", "Cambiar", "Ändern", "Changer", "Alterar", "Modifica", "Wijzigen", "Zmień", "Изменить", "更改", "変更", "تغيير", "שינוי"]),
+    ("game_over", ["Game over", "Fin del juego", "Spiel vorbei", "Partie terminée", "Fim do jogo", "Fine della partita", "Game over", "Koniec gry", "Игра окончена", "游戏结束", "ゲームオーバー", "انتهت اللعبة", "המשחק נגמר"]),
+    ("you_win", ["You win", "Has ganado", "Du gewinnst", "Vous gagnez", "Você venceu", "Hai vinto", "Je wint", "Wygrana", "Вы выиграли", "你赢了", "勝ちました", "فزت", "ניצחת"]),
+    ("you_lose", ["You lose", "Has perdido", "Du verlierst", "Vous perdez", "Você perdeu", "Hai perso", "Je verliest", "Przegrana", "Вы проиграли", "你输了", "負けました", "خسرت", "הפסדת"]),
+    ("start", ["Start", "Empezar", "Start", "Commencer", "Começar", "Inizia", "Start", "Start", "Старт", "开始", "スタート", "ابدأ", "התחל"]),
+    ("undo", ["Undo", "Deshacer", "Rückgängig", "Annuler", "Desfazer", "Annulla", "Ongedaan maken", "Cofnij", "Отменить", "撤销", "元に戻す", "تراجع", "בטל פעולה"]),
+    ("hint", ["Hint", "Pista", "Hinweis", "Indice", "Dica", "Suggerimento", "Hint", "Podpowiedź", "Подсказка", "提示", "ヒント", "تلميح", "רמז"]),
+    ("moves", ["Moves", "Movimientos", "Züge", "Coups", "Jogadas", "Mosse", "Zetten", "Ruchy", "Ходы", "步数", "手数", "الحركات", "מהלכים"]),
+    ("best", ["Best", "Mejor", "Bestleistung", "Meilleur", "Melhor", "Migliore", "Beste", "Najlepszy", "Лучший", "最佳", "ベスト", "الأفضل", "הטוב ביותר"]),
+    ("easy", ["Easy", "Fácil", "Leicht", "Facile", "Fácil", "Facile", "Makkelijk", "Łatwy", "Лёгкий", "简单", "簡単", "سهل", "קל"]),
+    ("medium", ["Medium", "Medio", "Mittel", "Moyen", "Médio", "Medio", "Gemiddeld", "Średni", "Средний", "中等", "普通", "متوسط", "בינוני"]),
+    ("hard", ["Hard", "Difícil", "Schwer", "Difficile", "Difícil", "Difficile", "Moeilijk", "Trudny", "Сложный", "困难", "難しい", "صعب", "קשה"]),
+    ("player", ["Player", "Jugador", "Spieler", "Joueur", "Jogador", "Giocatore", "Speler", "Gracz", "Игрок", "玩家", "プレイヤー", "اللاعب", "שחקן"]),
+    ("files", ["Files", "Archivos", "Dateien", "Fichiers", "Ficheiros", "File", "Bestanden", "Pliki", "Файлы", "文件", "ファイル", "الملفات", "קבצים"]),
+    ("file_manager", ["File Manager", "Administrador de archivos", "Dateimanager", "Gestionnaire de fichiers", "Gestor de ficheiros", "Gestione file", "Bestandsbeheer", "Menedżer plików", "Файловый менеджер", "文件管理器", "ファイルマネージャー", "مدير الملفات", "מנהל קבצים"]),
+    ("notepad", ["Notepad", "Bloc de notas", "Editor", "Bloc-notes", "Bloco de notas", "Blocco note", "Kladblok", "Notatnik", "Блокнот", "记事本", "メモ帳", "المفكرة", "פנקס רשימות"]),
+    ("terminal", ["Terminal", "Terminal", "Terminal", "Terminal", "Terminal", "Terminale", "Terminal", "Terminal", "Терминал", "终端", "ターミナル", "الطرفية", "מסוף"]),
+    ("tasks", ["Tasks", "Tareas", "Aufgaben", "Tâches", "Tarefas", "Attività", "Taken", "Zadania", "Задачи", "任务", "タスク", "المهام", "משימות"]),
+    ("task_manager", ["Task Manager", "Administrador de tareas", "Task-Manager", "Gestionnaire des tâches", "Gestor de tarefas", "Gestione attività", "Taakbeheer", "Menedżer zadań", "Диспетчер задач", "任务管理器", "タスクマネージャー", "مدير المهام", "מנהל משימות"]),
+    ("users", ["Users", "Usuarios", "Benutzer", "Utilisateurs", "Utilizadores", "Utenti", "Gebruikers", "Użytkownicy", "Пользователи", "用户", "ユーザー", "المستخدمون", "משתמשים"]),
+    ("user_manager", ["User Manager", "Administrador de usuarios", "Benutzerverwaltung", "Gestion des utilisateurs", "Gestor de utilizadores", "Gestione utenti", "Gebruikersbeheer", "Menedżer użytkowników", "Управление пользователями", "用户管理器", "ユーザー管理", "إدارة المستخدمين", "ניהול משתמשים"]),
+    ("paint", ["Paint", "Pintura", "Malen", "Peinture", "Pintura", "Disegno", "Tekenen", "Malowanie", "Рисование", "绘图", "ペイント", "الرسم", "ציור"]),
+    ("app_store", ["App Store", "Tienda de aplicaciones", "App Store", "Boutique d'applications", "Loja de aplicações", "Negozio app", "Appwinkel", "Sklep z aplikacjami", "Магазин приложений", "应用商店", "アプリストア", "متجر التطبيقات", "חנות יישומים"]),
+    ("documents", ["Documents", "Documentos", "Dokumente", "Documents", "Documentos", "Documenti", "Documenten", "Dokumenty", "Документы", "文档", "ドキュメント", "المستندات", "מסמכים"]),
+    ("downloads", ["Downloads", "Descargas", "Downloads", "Téléchargements", "Transferências", "Download", "Downloads", "Pobrane", "Загрузки", "下载", "ダウンロード", "التنزيلات", "הורדות"]),
+    ("general", ["General", "General", "Allgemein", "Général", "Geral", "Generale", "Algemeen", "Ogólne", "Общие", "通用", "一般", "عام", "כללי"]),
+    ("jobs", ["Jobs", "Trabajos", "Aufträge", "Tâches planifiées", "Trabalhos", "Attività pianificate", "Taken", "Zadania", "Задания", "作业", "ジョブ", "المهام المجدولة", "עבודות"]),
+    ("bluetooth", ["Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "蓝牙", "Bluetooth", "البلوتوث", "Bluetooth"]),
+    ("backup", ["Backup", "Copia de seguridad", "Sicherung", "Sauvegarde", "Cópia de segurança", "Backup", "Back-up", "Kopia zapasowa", "Резервная копия", "备份", "バックアップ", "النسخ الاحتياطي", "גיבוי"]),
+    ("high_contrast", ["High contrast", "Contraste alto", "Hoher Kontrast", "Contraste élevé", "Contraste elevado", "Contrasto elevato", "Hoog contrast", "Wysoki kontrast", "Высокий контраст", "高对比度", "ハイコントラスト", "التباين العالي", "ניגודיות גבוהה"]),
+    ("text_scale", ["Text scale", "Tamaño del texto", "Textgröße", "Taille du texte", "Tamanho do texto", "Dimensione testo", "Tekstgrootte", "Rozmiar tekstu", "Размер текста", "文字大小", "文字サイズ", "حجم النص", "גודל טקסט"]),
+    ("screen_reader", ["Screen reader", "Lector de pantalla", "Bildschirmleser", "Lecteur d'écran", "Leitor de ecrã", "Lettore schermo", "Schermlezer", "Czytnik ekranu", "Экранный диктор", "屏幕阅读器", "スクリーンリーダー", "قارئ الشاشة", "קורא מסך"]),
+    ("reader_voice", ["Reader voice", "Voz del lector", "Leserstimme", "Voix du lecteur", "Voz do leitor", "Voce lettore", "Lezersstem", "Głos czytnika", "Голос диктора", "朗读语音", "読み上げ音声", "صوت القارئ", "קול הקורא"]),
+    ("locale", ["Locale", "Configuración regional", "Gebietsschema", "Paramètres régionaux", "Definições regionais", "Impostazioni locali", "Landinstelling", "Ustawienia regionalne", "Локаль", "区域设置", "ロケール", "الإعدادات الإقليمية", "הגדרות אזוריות"]),
+    ("keyboard_layout", ["Keyboard layout", "Distribución del teclado", "Tastaturbelegung", "Disposition du clavier", "Esquema do teclado", "Layout tastiera", "Toetsenbordindeling", "Układ klawiatury", "Раскладка клавиатуры", "键盘布局", "キーボードレイアウト", "تخطيط لوحة المفاتيح", "פריסת מקלדת"]),
+    ("wallpaper", ["Wallpaper", "Fondo de pantalla", "Hintergrundbild", "Fond d'écran", "Papel de parede", "Sfondo", "Bureaubladachtergrond", "Tapeta", "Обои", "壁纸", "壁紙", "خلفية الشاشة", "רקע"]),
+    ("dock_icons", ["Dock icons", "Iconos del dock", "Dock-Symbole", "Icônes du dock", "Ícones da dock", "Icone dock", "Dockpictogrammen", "Ikony doka", "Значки дока", "程序坞图标", "ドックアイコン", "أيقونات الشريط", "סמלי מעגן"]),
+    ("drive_mirror", ["Drive mirror", "Espejo de Drive", "Drive-Spiegelung", "Miroir Drive", "Espelho do Drive", "Mirror Drive", "Drive-spiegel", "Kopia Drive", "Зеркало Drive", "Drive 镜像", "Driveミラー", "مرآة Drive", "שיקוף Drive"]),
+    ("on_screen_keyboard", ["On-screen keyboard", "Teclado en pantalla", "Bildschirmtastatur", "Clavier à l'écran", "Teclado no ecrã", "Tastiera su schermo", "Schermtoetsenbord", "Klawiatura ekranowa", "Экранная клавиатура", "屏幕键盘", "スクリーンキーボード", "لوحة مفاتيح على الشاشة", "מקלדת על המסך"]),
+    ("microphone", ["Microphone", "Micrófono", "Mikrofon", "Microphone", "Microfone", "Microfono", "Microfoon", "Mikrofon", "Микрофон", "麦克风", "マイク", "الميكروفون", "מיקרופון"]),
+    ("wake_word", ["Wake word", "Palabra de activación", "Aktivierungswort", "Mot d'activation", "Palavra de ativação", "Parola di attivazione", "Activeringswoord", "Słowo aktywacji", "Слово активации", "唤醒词", "ウェイクワード", "كلمة التنبيه", "מילת הפעלה"]),
+    ("choose_language", ["Choose your language", "Elige tu idioma", "Wähle deine Sprache", "Choisissez votre langue", "Escolha o seu idioma", "Scegli la tua lingua", "Kies je taal", "Wybierz język", "Выберите язык", "选择您的语言", "言語を選択", "اختر لغتك", "בחר את השפה שלך"]),
+    ("choose_location", ["Choose your location", "Elige tu ubicación", "Wähle deinen Standort", "Choisissez votre emplacement", "Escolha a sua localização", "Scegli la tua posizione", "Kies je locatie", "Wybierz lokalizację", "Выберите местоположение", "选择您的位置", "場所を選択", "اختر موقعك", "בחר את המיקום שלך"]),
+    ("location", ["Location", "Ubicación", "Standort", "Emplacement", "Localização", "Posizione", "Locatie", "Lokalizacja", "Местоположение", "位置", "場所", "الموقع", "מיקום"]),
+    ("continue", ["Continue", "Continuar", "Weiter", "Continuer", "Continuar", "Continua", "Doorgaan", "Kontynuuj", "Продолжить", "继续", "続ける", "متابعة", "המשך"]),
+    ("hostname", ["Hostname", "Nombre del equipo", "Hostname", "Nom d'hôte", "Nome do anfitrião", "Nome host", "Hostnaam", "Nazwa hosta", "Имя компьютера", "主机名", "ホスト名", "اسم المضيف", "שם מארח"]),
+    ("timezone", ["Timezone", "Zona horaria", "Zeitzone", "Fuseau horaire", "Fuso horário", "Fuso orario", "Tijdzone", "Strefa czasowa", "Часовой пояс", "时区", "タイムゾーン", "المنطقة الزمنية", "אזור זמן"]),
+    ("admin_username", ["Admin username", "Usuario administrador", "Admin-Benutzername", "Nom d'utilisateur admin", "Utilizador administrador", "Nome utente admin", "Beheerdersnaam", "Nazwa administratora", "Имя администратора", "管理员用户名", "管理者ユーザー名", "اسم مستخدم المسؤول", "שם משתמש מנהל"]),
+    ("admin_password", ["Admin password", "Contraseña de administrador", "Admin-Passwort", "Mot de passe admin", "Palavra-passe de administrador", "Password admin", "Beheerderswachtwoord", "Hasło administratora", "Пароль администратора", "管理员密码", "管理者パスワード", "كلمة مرور المسؤول", "סיסמת מנהל"]),
+    ("confirm_password", ["Confirm password", "Confirmar contraseña", "Passwort bestätigen", "Confirmer le mot de passe", "Confirmar palavra-passe", "Conferma password", "Wachtwoord bevestigen", "Potwierdź hasło", "Подтвердите пароль", "确认密码", "パスワード確認", "تأكيد كلمة المرور", "אישור סיסמה"]),
+    ("first_boot_setup", ["LenaOS first-boot setup", "Configuración inicial de LenaOS", "LenaOS Ersteinrichtung", "Configuration initiale de LenaOS", "Configuração inicial do LenaOS", "Configurazione iniziale di LenaOS", "LenaOS eerste installatie", "Pierwsza konfiguracja LenaOS", "Первоначальная настройка LenaOS", "LenaOS 首次设置", "LenaOS 初回セットアップ", "إعداد LenaOS الأول", "הגדרה ראשונית של LenaOS"]),
+    ("setup_subtitle", ["Creates the admin account; default accounts are removed.", "Crea la cuenta de administrador; las cuentas predeterminadas se eliminan.", "Erstellt das Admin-Konto; Standardkonten werden entfernt.", "Crée le compte admin ; les comptes par défaut sont supprimés.", "Cria a conta de administrador; as contas predefinidas são removidas.", "Crea l'account admin; gli account predefiniti vengono rimossi.", "Maakt het beheerdersaccount aan; standaardaccounts worden verwijderd.", "Tworzy konto administratora; konta domyślne są usuwane.", "Создаёт учётную запись администратора; стандартные учётные записи удаляются.", "创建管理员帐户；默认帐户将被删除。", "管理者アカウントを作成します。既定のアカウントは削除されます。", "ينشئ حساب المسؤول؛ تتم إزالة الحسابات الافتراضية.", "יוצר את חשבון המנהל; חשבונות ברירת המחדל מוסרים."]),
+    ("save_as", ["Save As", "Guardar como", "Speichern unter", "Enregistrer sous", "Guardar como", "Salva con nome", "Opslaan als", "Zapisz jako", "Сохранить как", "另存为", "名前を付けて保存", "حفظ باسم", "שמירה בשם"]),
+    ("find", ["Find", "Buscar", "Finden", "Rechercher", "Localizar", "Trova", "Zoeken", "Znajdź", "Найти", "查找", "検索", "بحث", "חיפוש"]),
+    ("replace", ["Replace", "Reemplazar", "Ersetzen", "Remplacer", "Substituir", "Sostituisci", "Vervangen", "Zamień", "Заменить", "替换", "置換", "استبدال", "החלפה"]),
+    ("discard", ["Discard", "Descartar", "Verwerfen", "Ignorer", "Descartar", "Scarta", "Verwerpen", "Odrzuć", "Отбросить", "放弃", "破棄", "تجاهل", "ביטול שינויים"]),
+    ("unsaved_changes", ["Unsaved changes", "Cambios sin guardar", "Ungespeicherte Änderungen", "Modifications non enregistrées", "Alterações não guardadas", "Modifiche non salvate", "Niet-opgeslagen wijzigingen", "Niezapisane zmiany", "Несохранённые изменения", "未保存的更改", "未保存の変更", "تغييرات غير محفوظة", "שינויים שלא נשמרו"]),
+    ("save_before_closing", ["Save before closing?", "¿Guardar antes de cerrar?", "Vor dem Schließen speichern?", "Enregistrer avant de fermer ?", "Guardar antes de fechar?", "Salvare prima di chiudere?", "Opslaan voor het sluiten?", "Zapisać przed zamknięciem?", "Сохранить перед закрытием?", "关闭前保存吗？", "閉じる前に保存しますか？", "الحفظ قبل الإغلاق؟", "לשמור לפני הסגירה؟"]),
+    ("clear", ["Clear", "Borrar", "Löschen", "Effacer", "Limpar", "Cancella", "Wissen", "Wyczyść", "Очистить", "清除", "クリア", "مسح", "ניקוי"]),
+    ("end_task", ["End Task", "Finalizar tarea", "Aufgabe beenden", "Terminer la tâche", "Terminar tarefa", "Termina attività", "Taak beëindigen", "Zakończ zadanie", "Завершить задачу", "结束任务", "タスクの終了", "إنهاء المهمة", "סיום משימה"]),
+    ("sort", ["Sort", "Ordenar", "Sortieren", "Trier", "Ordenar", "Ordina", "Sorteren", "Sortuj", "Сортировка", "排序", "並べ替え", "فرز", "מיון"]),
+    ("add_user", ["Add User", "Añadir usuario", "Benutzer hinzufügen", "Ajouter un utilisateur", "Adicionar utilizador", "Aggiungi utente", "Gebruiker toevoegen", "Dodaj użytkownika", "Добавить пользователя", "添加用户", "ユーザーを追加", "إضافة مستخدم", "הוספת משתמש"]),
+    ("activate", ["Activate", "Activar", "Aktivieren", "Activer", "Ativar", "Attiva", "Activeren", "Aktywuj", "Активировать", "激活", "有効化", "تفعيل", "הפעלה"]),
+    ("admin", ["Admin", "Administrador", "Admin", "Admin", "Administrador", "Admin", "Beheerder", "Administrator", "Администратор", "管理员", "管理者", "المسؤول", "מנהל"]),
+    ("canvas", ["Canvas", "Lienzo", "Leinwand", "Toile", "Tela", "Tela", "Canvas", "Płótno", "Холст", "画布", "キャンバス", "لوحة", "קנבס"]),
+    ("size", ["Size", "Tamaño", "Größe", "Taille", "Tamanho", "Dimensione", "Grootte", "Rozmiar", "Размер", "大小", "サイズ", "الحجم", "גודל"]),
+    ("brush", ["Brush", "Pincel", "Pinsel", "Pinceau", "Pincel", "Pennello", "Kwast", "Pędzel", "Кисть", "画笔", "ブラシ", "فرشاة", "מברשת"]),
+    ("eraser", ["Eraser", "Borrador", "Radierer", "Gomme", "Borracha", "Gomma", "Gum", "Gumka", "Ластик", "橡皮擦", "消しゴム", "ممحاة", "מחק"]),
+    ("fill", ["Fill", "Relleno", "Füllen", "Remplissage", "Preenchimento", "Riempimento", "Vullen", "Wypełnienie", "Заливка", "填充", "塗りつぶし", "تعبئة", "מילוי"]),
+    ("line", ["Line", "Línea", "Linie", "Ligne", "Linha", "Linea", "Lijn", "Linia", "Линия", "线条", "直線", "خط", "קו"]),
+    ("rect", ["Rect", "Rectángulo", "Rechteck", "Rectangle", "Retângulo", "Rettangolo", "Rechthoek", "Prostokąt", "Прямоугольник", "矩形", "四角形", "مستطيل", "מלבן"]),
+    ("ellipse", ["Ellipse", "Elipse", "Ellipse", "Ellipse", "Elipse", "Ellisse", "Ellips", "Elipsa", "Эллипс", "椭圆", "楕円", "قطع ناقص", "אליפסה"]),
+    ("pick", ["Pick", "Seleccionar", "Pipette", "Pipette", "Selecionar", "Campiona", "Kiezen", "Próbkuj", "Пипетка", "取色", "スポイト", "التقاط", "דגימה"]),
+    ("text", ["Text", "Texto", "Text", "Texte", "Texto", "Testo", "Tekst", "Tekst", "Текст", "文本", "テキスト", "نص", "טקסט"]),
+    ("redo", ["Redo", "Rehacer", "Wiederholen", "Rétablir", "Refazer", "Ripeti", "Opnieuw", "Ponów", "Повторить", "重做", "やり直し", "إعادة", "ביצוע מחדש"]),
+    ("entries", ["entries", "elementos", "Einträge", "éléments", "itens", "elementi", "items", "wpisów", "записей", "个条目", "件", "عناصر", "פריטים"]),
+    ("empty_or_not_mounted", ["(empty or not mounted)", "(vacío o no montado)", "(leer oder nicht eingehängt)", "(vide ou non monté)", "(vazio ou não montado)", "(vuoto o non montato)", "(leeg of niet aangekoppeld)", "(puste lub niepodłączone)", "(пусто или не смонтировано)", "（为空或未挂载）", "(空または未マウント)", "(فارغ أو غير مثبت)", "(ריק או לא מחובר)"]),
+    ("lenaos_browser", ["LenaOS Browser", "Navegador LenaOS", "LenaOS Browser", "Navigateur LenaOS", "Navegador LenaOS", "Browser LenaOS", "LenaOS-browser", "Przeglądarka LenaOS", "Браузер LenaOS", "LenaOS 浏览器", "LenaOS ブラウザ", "متصفح LenaOS", "דפדפן LenaOS"]),
+    ("welcome_browser", ["Welcome to LenaOS Browser!", "¡Bienvenido al navegador LenaOS!", "Willkommen im LenaOS Browser!", "Bienvenue dans le navigateur LenaOS !", "Bem-vindo ao navegador LenaOS!", "Benvenuto nel browser LenaOS!", "Welkom bij de LenaOS-browser!", "Witaj w przeglądarce LenaOS!", "Добро пожаловать в браузер LenaOS!", "欢迎使用 LenaOS 浏览器！", "LenaOS ブラウザへようこそ！", "مرحباً بك في متصفح LenaOS!", "ברוכים הבאים לדפדפן LenaOS!"]),
+    ("browser_subtitle", ["A minimal web browser built into the OS", "Un navegador web mínimo integrado en el sistema", "Ein minimaler Webbrowser im Betriebssystem", "Un navigateur web minimal intégré au système", "Um navegador web mínimo integrado no sistema", "Un browser web minimale integrato nel sistema", "Een minimale webbrowser ingebouwd in het systeem", "Minimalna przeglądarka wbudowana w system", "Минимальный браузер, встроенный в систему", "内置于系统的极简网络浏览器", "OS内蔵のミニマルなWebブラウザ", "متصفح ويب بسيط مدمج في النظام", "דפדפן אינטרנט מינימלי המובנה במערכת"]),
+    ("features", ["Features:", "Características:", "Funktionen:", "Fonctionnalités :", "Funcionalidades:", "Funzionalità:", "Functies:", "Funkcje:", "Возможности:", "功能：", "機能：", "الميزات:", "תכונות:"]),
+    ("words", ["words", "palabras", "Wörter", "mots", "palavras", "parole", "woorden", "słów", "слов", "词", "単語", "كلمات", "מילים"]),
+    ("chars", ["chars", "caracteres", "Zeichen", "caractères", "caracteres", "caratteri", "tekens", "znaków", "символов", "字符", "文字", "أحرف", "תווים"]),
+    ("lines", ["lines", "líneas", "Zeilen", "lignes", "linhas", "righe", "regels", "wierszy", "строк", "行", "行", "أسطر", "שורות"]),
+    ("setting_saved", ["Setting changed and saved", "Ajuste cambiado y guardado", "Einstellung geändert und gespeichert", "Réglage modifié et enregistré", "Definição alterada e guardada", "Impostazione modificata e salvata", "Instelling gewijzigd en opgeslagen", "Ustawienie zmienione i zapisane", "Настройка изменена и сохранена", "设置已更改并保存", "設定を変更して保存しました", "تم تغيير الإعداد وحفظه", "ההגדרה שונתה ונשמרה"]),
+    ("general_saved", ["General settings (saved immediately)", "Ajustes generales (se guardan al instante)", "Allgemeine Einstellungen (sofort gespeichert)", "Paramètres généraux (enregistrés immédiatement)", "Definições gerais (guardadas de imediato)", "Impostazioni generali (salvate subito)", "Algemene instellingen (direct opgeslagen)", "Ustawienia ogólne (zapisywane od razu)", "Общие настройки (сохраняются сразу)", "通用设置（立即保存）", "一般設定（すぐに保存）", "الإعدادات العامة (تُحفظ فوراً)", "הגדרות כלליות (נשמרות מיד)"]),
+    ("language_changed", ["Language changed", "Idioma cambiado", "Sprache geändert", "Langue modifiée", "Idioma alterado", "Lingua modificata", "Taal gewijzigd", "Język zmieniony", "Язык изменён", "语言已更改", "言語を変更しました", "تم تغيير اللغة", "השפה שונתה"]),
+    ("username", ["Username", "Nombre de usuario", "Benutzername", "Nom d'utilisateur", "Nome de utilizador", "Nome utente", "Gebruikersnaam", "Nazwa użytkownika", "Имя пользователя", "用户名", "ユーザー名", "اسم المستخدم", "שם משתמש"]),
+    ("incorrect_login", ["Incorrect username or password", "Usuario o contraseña incorrectos", "Benutzername oder Passwort falsch", "Nom d'utilisateur ou mot de passe incorrect", "Utilizador ou palavra-passe incorretos", "Nome utente o password errati", "Onjuiste gebruikersnaam of wachtwoord", "Nieprawidłowa nazwa użytkownika lub hasło", "Неверное имя пользователя или пароль", "用户名或密码不正确", "ユーザー名またはパスワードが正しくありません", "اسم المستخدم أو كلمة المرور غير صحيحة", "שם משתמש או סיסמה שגויים"]),
+];
+
+}
+pub mod i18n {
+//! Language support — Rattle translation, as-is, of LenaOS
+//! `kernel/src/common/platform/i18n.rs` (279 lines, slice2
+//! tree, sha256
+//! df06f61d37333a24994c9743fea89692fab34b294c860884e721a81dbcb030f1).
+//! All OS strings live in ONE place:
+//! `system/i18n/catalogue.txt`, generated into
+//! `i18n_table.rs` by `scripts/gen_i18n.py` (same catalogue
+//! feeds the HTML games language snippet). Translations are
+//! machine-drafted; native review welcome — say so honestly,
+//! never ship silent MT as if native.
+//!
+//! Locales: en-GB, en-US, es-ES, de-DE, fr-FR, pt-PT, it-IT,
+//! nl-NL, pl-PL, ru-RU, zh-CN, ja-JP, ar-EG, he-IL (RTL;
+//! ar/he strings machine-drafted, marked as such). Welsh
+//! (cy) later. Indic shaping is later work; CJK glyphs come
+//! from the embedded vector-font subset (kana + UI hanzi)
+//! plus loadable font packs. Bidi + Arabic
+//! presentation-form shaping lives elsewhere in LenaOS and
+//! is NOT part of this component.
+//!
+//! Body compiled UNPROVED on the 19 Dec 2026 bootstrap VM
+//! (as src/i18n.rt with a lib.rt module root); the proved
+//! build stopped at one error: the contract string literal
+//! "zero" has no meaning against the `&str` model
+//! (`RefValue (List ℕ)`). The plural_category clause now
+//! compares `result.now` against byte lists ("zero" =
+//! [ 122, 101, 114, 111 ], etc.). UNVERIFIED until the next
+//! VM session — see docs/CONTRACT-FIXES.md. `#[total]` /
+//! `ensures { ... }` are obligations, not proved facts.
+//!
+//! Translation deltas from the Rust source (only these):
+//! - `String`/`Vec` ->
+//!   `std::...` (Rattle target is Linux userspace, not
+//!   bare-metal kernel); `format!` -> `format!`.
+//! - `super::i18n_table::CATALOGUE` ->
+//!   `crate::catalogue_table::CATALOGUE`;
+//!   `super::Locale` -> `crate::locale::Locale`
+//!   (assumed crate layout; adjust at compile time).
+//! - Contracts and QUIRK notes added. Logic, tables and
+//!   string data are otherwise unchanged, quirks included.
+
+use std::string::String;
+use std::vec::Vec;
+
+use super::catalogue_table::CATALOGUE;
+use crate::locale::Locale;
+
+/// Catalogue column for a locale (en-GB/en-US share English).
+/// The bound is the load-bearing contract: catalogue rows
+/// have 13 columns, so `cols[column(loc)]` in message_in is
+/// in bounds for every locale.
+#[total]
+pub fn column(loc: Locale) -> usize
+    ensures { result < 13 }
+{
+    match loc {
+        Locale::EnGb | Locale::EnUs => 0,
+        Locale::EsEs => 1,
+        Locale::DeDe => 2,
+        Locale::FrFr => 3,
+        Locale::PtPt => 4,
+        Locale::ItIt => 5,
+        Locale::NlNl => 6,
+        Locale::PlPl => 7,
+        Locale::RuRu => 8,
+        Locale::ZhCn => 9,
+        Locale::JaJp => 10,
+        Locale::ArEg => 11,
+        Locale::HeIl => 12,
+    }
+}
+
+/// Look up `key` in `loc`, falling back to English, then to a
+/// visible marker (never silently blank).
+///
+/// Semantics as-is:
+/// - Linear scan; the FIRST row with a matching key wins
+///   (a duplicate key later in the table is unreachable).
+/// - Empty cell in the locale's column falls back to the
+///   English cell (column 0) of the same row.
+/// - Missing key returns "<missing message>".
+/// - QUIRK: if the English cell is itself empty, the result
+///   IS blank — "never silently blank" holds only under the
+///   catalogue data invariant (every English cell non-empty;
+///   true of the shipped 160-key catalogue, where in fact
+///   every cell is filled). So the honest contract is
+///   conditional: given that invariant (an AnTT spec over
+///   CATALOGUE, to state at compile time), result is
+///   non-empty for every loc/key, and a shipped key resolves
+///   in every locale or falls back to en-GB. That is the
+///   slice-1 contract from docs/PLAN.md; it is NOT claimed
+///   as an unconditional `ensures` here because the function
+///   alone does not guarantee it.
+/// - Key match is exact: case- and whitespace-sensitive.
+#[total]
+pub fn message_in(loc: Locale, key: &str) -> &'static str {
+    for (k, cols) in CATALOGUE {
+        if *k == key {
+            let s = cols[column(loc)];
+            return if s.is_empty() { cols[0] } else { s };
+        }
+    }
+    "<missing message>"
+}
+
+/// Substitute {0}, {1}, … placeholders.
+/// Allocates; no `#[total]`.
+///
+/// Semantics as-is (sequential `replace` per argument):
+/// - Every occurrence of "{i}" is replaced by args[i].
+/// - QUIRK: substitution is sequential, so an argument that
+///   itself contains a LATER placeholder gets substituted
+///   too: format with args ["{1}", "x"] on "{0}" yields "x".
+///   An argument containing its own or an earlier
+///   placeholder is left as-is (already passed).
+/// - Missing arguments leave "{i}" visible in the output;
+///   extra arguments are no-ops (pattern not present).
+/// - "{1}" never matches inside "{10}" (closing brace), so
+///   two-digit indices are safe from single-digit passes.
+/// - A missing key formats the "<missing message>" marker.
+pub fn format_message(loc: Locale, key: &str, args: &[&str]) -> String {
+    let mut out = String::from(message_in(loc, key));
+    for (i, a) in args.iter().enumerate() {
+        let pat = format!("{{{}}}", i);
+        out = out.replace(&pat, a);
+    }
+    out
+}
+
+/// CLDR-ish plural category: "zero"/"one"/"two"/"few"/
+/// "many"/"other". Slavic (pl/ru) get few/many; zh/ja always
+/// other; fr/pt treat 0 as one; Arabic has all six; Hebrew
+/// one/two/many/other.
+///
+/// QUIRKs preserved: pl/ru never return "zero"/"other"
+/// (0 -> "many"); he 0 -> "other", round tens above 10 ->
+/// "many" (20, 30, … but not 10); ar decides few/many on
+/// n % 100, so 103 -> "few" but 102 -> "other".
+#[total]
+pub fn plural_category(loc: Locale, n: u64) -> &'static str
+    ensures {
+        result.now ≡ [ 122, 101, 114, 111 ] ⊎ result.now ≡ [ 111, 110, 101 ] ⊎
+        result.now ≡ [ 116, 119, 111 ] ⊎ result.now ≡ [ 102, 101, 119 ] ⊎
+        result.now ≡ [ 109, 97, 110, 121 ] ⊎ result.now ≡ [ 111, 116, 104, 101, 114 ]
+    }
+{
+    match loc {
+        Locale::ZhCn | Locale::JaJp => "other",
+        Locale::ArEg => match n {
+            0 => "zero",
+            1 => "one",
+            2 => "two",
+            _ if (3..=10).contains(&(n % 100)) => "few",
+            _ if (11..=99).contains(&(n % 100)) => "many",
+            _ => "other",
+        },
+        Locale::HeIl => match n {
+            1 => "one",
+            2 => "two",
+            _ if n > 10 && n % 10 == 0 => "many",
+            _ => "other",
+        },
+        Locale::PlPl | Locale::RuRu => {
+            let (n10, n100) = (n % 10, n % 100);
+            if n10 == 1 && n100 != 11 {
+                "one"
+            } else if (2..=4).contains(&n10) && !(12..=14).contains(&n100) {
+                "few"
+            } else {
+                "many"
+            }
+        }
+        Locale::FrFr | Locale::PtPt => {
+            if n <= 1 { "one" } else { "other" }
+        }
+        _ => {
+            if n == 1 { "one" } else { "other" }
+        }
+    }
+}
+
+/// Month names (January..December) per locale.
+/// QUIRK: out-of-range months clamp — 0 -> January,
+/// 13 and above (up to u32::MAX) -> December. Never panics.
+#[total]
+pub fn month_name(loc: Locale, month: u32) -> &'static str {
+    const EN: [&str; 12] = ["January","February","March","April","May","June",
+        "July","August","September","October","November","December"];
+    const ES: [&str; 12] = ["enero","febrero","marzo","abril","mayo","junio",
+        "julio","agosto","septiembre","octubre","noviembre","diciembre"];
+    const DE: [&str; 12] = ["Januar","Februar","März","April","Mai","Juni",
+        "Juli","August","September","Oktober","November","Dezember"];
+    const FR: [&str; 12] = ["janvier","février","mars","avril","mai","juin",
+        "juillet","août","septembre","octobre","novembre","décembre"];
+    const PT: [&str; 12] = ["janeiro","fevereiro","março","abril","maio","junho",
+        "julho","agosto","setembro","outubro","novembro","dezembro"];
+    const IT: [&str; 12] = ["gennaio","febbraio","marzo","aprile","maggio","giugno",
+        "luglio","agosto","settembre","ottobre","novembre","dicembre"];
+    const NL: [&str; 12] = ["januari","februari","maart","april","mei","juni",
+        "juli","augustus","september","oktober","november","december"];
+    const PL: [&str; 12] = ["styczeń","luty","marzec","kwiecień","maj","czerwiec",
+        "lipiec","sierpień","wrzesień","październik","listopad","grudzień"];
+    const RU: [&str; 12] = ["январь","февраль","март","апрель","май","июнь",
+        "июль","август","сентябрь","октябрь","ноябрь","декабрь"];
+    const ZH: [&str; 12] = ["一月","二月","三月","四月","五月","六月",
+        "七月","八月","九月","十月","十一月","十二月"];
+    const JA: [&str; 12] = ["1月","2月","3月","4月","5月","6月",
+        "7月","8月","9月","10月","11月","12月"];
+    const AR: [&str; 12] = ["يناير","فبراير","مارس","أبريل","مايو","يونيو",
+        "يوليو","أغسطس","سبتمبر","أكتوبر","نوفمبر","ديسمبر"];
+    const HE: [&str; 12] = ["ינואר","פברואר","מרץ","אפריל","מאי","יוני",
+        "יולי","אוגוסט","ספטמבר","אוקטובר","נובמבר","דצמבר"];
+    let table = match loc {
+        Locale::EnGb | Locale::EnUs => &EN,
+        Locale::EsEs => &ES,
+        Locale::DeDe => &DE,
+        Locale::FrFr => &FR,
+        Locale::PtPt => &PT,
+        Locale::ItIt => &IT,
+        Locale::NlNl => &NL,
+        Locale::PlPl => &PL,
+        Locale::RuRu => &RU,
+        Locale::ZhCn => &ZH,
+        Locale::JaJp => &JA,
+        Locale::ArEg => &AR,
+        Locale::HeIl => &HE,
+    };
+    table[((month.max(1).min(12)) - 1) as usize]
+}
+
+/// Weekday names, Monday..Sunday.
+/// QUIRK: wraps modulo 7 (7 -> Monday, 8 -> Tuesday, …)
+/// rather than clamping like month_name. Never panics.
+#[total]
+pub fn weekday_name(loc: Locale, weekday_mon0: u32) -> &'static str {
+    const EN: [&str; 7] = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+    const ES: [&str; 7] = ["lunes","martes","miércoles","jueves","viernes","sábado","domingo"];
+    const DE: [&str; 7] = ["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"];
+    const FR: [&str; 7] = ["lundi","mardi","mercredi","jeudi","vendredi","samedi","dimanche"];
+    const PT: [&str; 7] = ["segunda-feira","terça-feira","quarta-feira","quinta-feira","sexta-feira","sábado","domingo"];
+    const IT: [&str; 7] = ["lunedì","martedì","mercoledì","giovedì","venerdì","sabato","domenica"];
+    const NL: [&str; 7] = ["maandag","dinsdag","woensdag","donderdag","vrijdag","zaterdag","zondag"];
+    const PL: [&str; 7] = ["poniedziałek","wtorek","środa","czwartek","piątek","sobota","niedziela"];
+    const RU: [&str; 7] = ["понедельник","вторник","среда","четверг","пятница","суббота","воскресенье"];
+    const ZH: [&str; 7] = ["星期一","星期二","星期三","星期四","星期五","星期六","星期日"];
+    const JA: [&str; 7] = ["月曜日","火曜日","水曜日","木曜日","金曜日","土曜日","日曜日"];
+    const AR: [&str; 7] = ["الاثنين","الثلاثاء","الأربعاء","الخميس","الجمعة","السبت","الأحد"];
+    const HE: [&str; 7] = ["יום שני","יום שלישי","יום רביעי","יום חמישי","יום שישי","שבת","יום ראשון"];
+    let table = match loc {
+        Locale::EnGb | Locale::EnUs => &EN,
+        Locale::EsEs => &ES,
+        Locale::DeDe => &DE,
+        Locale::FrFr => &FR,
+        Locale::PtPt => &PT,
+        Locale::ItIt => &IT,
+        Locale::NlNl => &NL,
+        Locale::PlPl => &PL,
+        Locale::RuRu => &RU,
+        Locale::ZhCn => &ZH,
+        Locale::JaJp => &JA,
+        Locale::ArEg => &AR,
+        Locale::HeIl => &HE,
+    };
+    table[(weekday_mon0 % 7) as usize]
+}
+
+/// First day of week, Monday=0. US/Israel Sunday-first,
+/// Egypt Saturday-first; rest Monday.
+#[total]
+pub fn first_weekday(loc: Locale) -> u32
+    ensures { result ≡ 0 ⊎ result ≡ 5 ⊎ result ≡ 6 }
+{
+    match loc {
+        Locale::EnUs | Locale::HeIl => 6,
+        Locale::ArEg => 5,
+        _ => 0,
+    }
+}
+
+/// Decimal separator / thousands separator per locale.
+/// (Decimal, thousands) — note fr/pl/ru group with a plain
+/// space, ar uses U+066B/U+066C. Decimal ≠ thousands in
+/// every locale; stated in words because pair projections
+/// in AnTT specs need confirming at compile time.
+#[total]
+pub fn separators(loc: Locale) -> (char, char) {
+    match loc {
+        Locale::EnGb | Locale::EnUs | Locale::ZhCn | Locale::JaJp | Locale::HeIl => ('.', ','),
+        Locale::ArEg => ('\u{66b}', '\u{66c}'),
+        Locale::FrFr | Locale::PlPl | Locale::RuRu => (',', ' '),
+        _ => (',', '.'),
+    }
+}
+
+/// Accent-folded lowercase sort key: diacritics stripped to
+/// base letters (ä->a, ñ->n, ł->l, ß->ss, æ->ae, œ->oe),
+/// Cyrillic/CJK kept as-is (codepoint order). Good enough for
+/// file-manager sorting; full CLDR collation is later work.
+/// Welsh digraph collation (ch/dd/ff/ll…) arrives with cy.
+/// Allocates; no `#[total]`.
+///
+/// QUIRKs: only the listed precomposed chars fold —
+/// combining marks (e.g. e + U+0301) pass through unfolded;
+/// unlisted chars go through Unicode `to_lowercase`, which
+/// can expand (but 'İ' is listed explicitly -> "i", not the
+/// Unicode default "i̇").
+pub fn collation_key(s: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    for ch in s.chars() {
+        let folded: &str = match ch {
+            'à'|'á'|'â'|'ã'|'ä'|'å'|'ā'|'ă'|'ą'|'À'|'Á'|'Â'|'Ã'|'Ä'|'Å'|'Ā'|'Ă'|'Ą' => "a",
+            'ç'|'ć'|'č'|'Ç'|'Ć'|'Č' => "c",
+            'ď'|'đ'|'Ď'|'Đ' => "d",
+            'è'|'é'|'ê'|'ë'|'ē'|'ĕ'|'ė'|'ę'|'ě'|'È'|'É'|'Ê'|'Ë'|'Ē'|'Ĕ'|'Ė'|'Ę'|'Ě' => "e",
+            'ğ'|'Ğ' => "g",
+            'ì'|'í'|'î'|'ï'|'ĩ'|'ī'|'ı'|'Ì'|'Í'|'Î'|'Ï'|'Ĩ'|'Ī'|'İ' => "i",
+            'ł'|'Ł' => "l",
+            'ñ'|'ń'|'ň'|'Ñ'|'Ń'|'Ň' => "n",
+            'ò'|'ó'|'ô'|'õ'|'ö'|'ø'|'ō'|'ő'|'Ò'|'Ó'|'Ô'|'Õ'|'Ö'|'Ø'|'Ō'|'Ő' => "o",
+            'ŕ'|'ř'|'Ŕ'|'Ř' => "r",
+            'ś'|'ş'|'š'|'Ś'|'Ş'|'Š' => "s",
+            'ť'|'ţ'|'Ť'|'Ţ' => "t",
+            'ù'|'ú'|'û'|'ü'|'ũ'|'ū'|'ű'|'ů'|'Ù'|'Ú'|'Û'|'Ü'|'Ũ'|'Ū'|'Ű'|'Ů' => "u",
+            'ý'|'ÿ'|'Ý'|'Ÿ' => "y",
+            'ź'|'ż'|'ž'|'Ź'|'Ż'|'Ž' => "z",
+            'ß' => "ss",
+            'æ'|'Æ' => "ae",
+            'œ'|'Œ' => "oe",
+            'ŵ'|'Ŵ' => "w",
+            'ŷ'|'Ŷ' => "y",
+            _ => {
+                for c in ch.to_lowercase() {
+                    out.push(c);
+                }
+                continue;
+            }
+        };
+        out.extend(folded.chars());
+    }
+    out
+}
+
+/// Locale-aware string compare via collation keys.
+/// QUIRK: `loc` is currently ignored — every locale gets
+/// the same ordering (per-locale tailorings later).
+/// Allocates (two keys); no `#[total]`.
+pub fn compare(loc: Locale, a: &str, b: &str) -> std::cmp::Ordering {
+    let _ = loc; // per-locale tailorings (es ñ, de ä=ae) later
+    collation_key(a).cmp(&collation_key(b))
+}
+
+/// Dead-key composition: accent char + base letter -> composed,
+/// for keyboard layouts with dead keys (es/de/fr). Returns
+/// None if no composition (caller emits accent then letter).
+/// QUIRK: only the listed pairs compose — e.g. ('~','u'),
+/// ('^','c') and (',','s') are None.
+#[total]
+pub fn compose_dead(accent: char, base: char) -> Option<char> {
+    let composed = match (accent, base) {
+        ('\'', 'a') => 'á', ('\'', 'e') => 'é', ('\'', 'i') => 'í',
+        ('\'', 'o') => 'ó', ('\'', 'u') => 'ú', ('\'', 'y') => 'ý',
+        ('\'', 'A') => 'Á', ('\'', 'E') => 'É', ('\'', 'I') => 'Í',
+        ('\'', 'O') => 'Ó', ('\'', 'U') => 'Ú',
+        ('`', 'a') => 'à', ('`', 'e') => 'è', ('`', 'i') => 'ì',
+        ('`', 'o') => 'ò', ('`', 'u') => 'ù',
+        ('`', 'A') => 'À', ('`', 'E') => 'È', ('`', 'I') => 'Ì',
+        ('`', 'O') => 'Ò', ('`', 'U') => 'Ù',
+        ('^', 'a') => 'â', ('^', 'e') => 'ê', ('^', 'i') => 'î',
+        ('^', 'o') => 'ô', ('^', 'u') => 'û', ('^', 'w') => 'ŵ',
+        ('^', 'y') => 'ŷ',
+        ('^', 'A') => 'Â', ('^', 'E') => 'Ê', ('^', 'I') => 'Î',
+        ('^', 'O') => 'Ô', ('^', 'U') => 'Û', ('^', 'W') => 'Ŵ',
+        ('^', 'Y') => 'Ŷ',
+        ('"', 'a') => 'ä', ('"', 'e') => 'ë', ('"', 'i') => 'ï',
+        ('"', 'o') => 'ö', ('"', 'u') => 'ü', ('"', 'y') => 'ÿ',
+        ('"', 'A') => 'Ä', ('"', 'E') => 'Ë', ('"', 'I') => 'Ï',
+        ('"', 'O') => 'Ö', ('"', 'U') => 'Ü',
+        ('~', 'a') => 'ã', ('~', 'n') => 'ñ', ('~', 'o') => 'õ',
+        ('~', 'A') => 'Ã', ('~', 'N') => 'Ñ', ('~', 'O') => 'Õ',
+        (',', 'c') => 'ç', (',', 'C') => 'Ç',
+        _ => return None,
+    };
+    Some(composed)
+}
+
+}
+pub use locale::Locale;

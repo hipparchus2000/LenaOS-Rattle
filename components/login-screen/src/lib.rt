@@ -1,3 +1,5 @@
+use host::drivers::vesa::colors;
+use host::drivers::vesa::VesaDriver;
 // LENAOS-LINK: e3e1de52-6ce5-5916-b194-e2c8faa6841d component=login-screen area=login-screen
 //! Pixel-based login screen (the 400x300 card over
 //! the wallpaper, username/password fields with
@@ -86,7 +88,7 @@
 //!   (1), platform::message (6) and
 //!   platform::clipboard_set/get (2) become
 //!   host::... pointing at the D3 boundary block.
-//!   The palette's `use super::vesa::colors;` is
+//!   The palette's `use super::host::drivers::vesa::colors;` is
 //!   verbatim: it resolves through the boundary
 //!   import at this module's root, as it resolved
 //!   through the source import. The desktop sibling
@@ -163,10 +165,10 @@ use host::desktop;
 
 /// Color palette for login screen
 mod palette {
-    use super::vesa::colors;
+    use super::host::drivers::vesa::colors;
 
     pub const fn rgb(r: u8, g: u8, b: u8) -> u32
-        ensures { result >> 24 == 0xFF }
+        ensures { result >> 24 ≡ 0xFF }
     {
         0xFF000000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
     }
@@ -257,7 +259,7 @@ impl LoginScreen {
 
         println!("[login_screen] Drawing login screen...");
 
-        let mut driver = vesa::driver().lock();
+        let mut driver = host::drivers::vesa::driver().lock();
 
         if !driver.is_initialized() {
             println!("[login_screen] VESA driver not initialized!");
@@ -373,7 +375,7 @@ impl LoginScreen {
             return;
         }
 
-        let mut driver = vesa::driver().lock();
+        let mut driver = host::drivers::vesa::driver().lock();
 
         if !driver.is_initialized() {
             return;

@@ -37,7 +37,7 @@ const CLASS_IN: u16 = 1;
 static DNS_CACHE: host::spin::LazyMutex<Vec<(String, Ipv4Address, u64)>> = host::spin::LazyMutex::new(|| Vec::new());
 
 fn encode_name(name: &str) -> Option<Vec<u8>>
-    ensures { result.is_none() || result.unwrap().len() <= 255 }
+    ensures { result.is_none() + result.unwrap().len() ≤ 255 }
 {
     let name = name.strip_suffix('.').unwrap_or(name);
     if name.is_empty() || name.len() > 253 {
