@@ -142,3 +142,25 @@ Differential app-isolation 151/151, folder-model 68/68,
 preflight clean. Honest limits: tab runtime decisions boot-proved,
 not yet driven by live browser tab focus; VT-d permanent only
 when assignment is complete; Rattle unverified until paid session.
+
+## Slice 10 (DMA enumeration, permanent VT-d, dispatch, backup)
+
+PCI enumeration at boot builds a DmaInventory (bus-master bit or
+known DMA class; bridges/host excluded, duplicates refused,
+overflow counted). Every inventoried bus-0 device is assigned to
+the kernel driver domain (DID 4) sharing a 0-16 GiB identity
+window of 2 MiB second-level leaves; permanent VT-d TE stays on
+only when assignment is complete and no fault appears, otherwise
+rollback. QEMU q35+intel-iommu first run faulted SATA at IOVA
+0x100015500 (just over the original 4 GiB window) — window widened
+to 16 GiB and retested. Desktop dispatch unifies desktop /
+file-manager / taskbar clicks; desktop_tab_focus refuses stale
+generations; RestoreExecutor is verify->snapshot->apply->commit
+with rollback on hash mismatch. Differential app-isolation
+170/170, folder-model 73/73, unit isolation 34/34, folder-model
+9/9, preflight clean, GUID checker index=129 problems=0.
+Honest limits: identity window is not per-driver DMA windows yet;
+desktop dispatch/tab focus boot-proved, not yet driven by live
+mouse clicks; Rattle unverified until paid compile/proof session
+(keep machine up until all verified, Jeff 20 Dec; x86 binaries to
+be published as LenaOS-Rattle release if it compiles).

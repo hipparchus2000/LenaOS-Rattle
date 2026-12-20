@@ -116,5 +116,12 @@ fn main() {
     assert!(context_menu_items(ResourceKind::SystemWebApp)&menu::DELETE==0); checks+=1;
     assert!(context_menu_choose(ResourceKind::Document,menu::RENAME)); checks+=1;
     assert!(!context_menu_choose(ResourceKind::SystemWebApp,menu::DELETE)); checks+=1;
+    let mut nav10=FileManagerNav::new(); let mut ws10=WindowSet::new();
+    assert_eq!(desktop_dispatch(Surface::Desktop,&t,&mut nav10,&mut ws10,1,Click::Primary),DispatchAction::Launch(1)); checks+=1;
+    assert_eq!(desktop_dispatch(Surface::Desktop,&t,&mut nav10,&mut ws10,1,Click::Context),DispatchAction::OpenResources(1)); checks+=1;
+    assert_eq!(desktop_dispatch(Surface::FileManager,&t,&mut nav10,&mut ws10,1,Click::Context),DispatchAction::ShowMenu(1)); checks+=1;
+    let win10=ws10.active().unwrap();
+    assert_eq!(desktop_dispatch(Surface::Taskbar,&t,&mut nav10,&mut ws10,win10,Click::Primary),DispatchAction::Minimise(win10)); checks+=1;
+    assert_eq!(desktop_dispatch(Surface::Taskbar,&t,&mut nav10,&mut ws10,win10,Click::Primary),DispatchAction::Restore(win10)); checks+=1;
     println!("folder-model differential: {checks}/{checks} checks passed");
 }

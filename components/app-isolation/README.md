@@ -125,3 +125,6 @@ CR3 switch+return (heap_ok, tab_proven) and VT-d enable
 proof on q35+intel-iommu (translation on, no fault, TE
 cleared pre-drivers). Not permanent VT-d enable and no
 per-tab runtime switching yet; unverified as Rattle.
+Slice 10: DMA inventory/assignment, 16 GiB identity-window
+permanent VT-d gate, desktop tab focus, backup restore executor;
+differential 170/170. Unverified as Rattle.

@@ -37,3 +37,5 @@ read-only enforcement by actor, bounded folder table
 Terminal rendering done slice 8 (`resources` command + boot proof line, QEMU-verified seed/render); file-manager rendering, real filesystem backing and broker wiring are next. Differential 59/59, LenaOS unit 7/7. Differential tests run against
 contract-stripped Rust; preflight must pass before any
 proved-build attempt.
+Slice 10: unified desktop/file-manager/taskbar click dispatch;
+differential 73/73. Unverified as Rattle.
