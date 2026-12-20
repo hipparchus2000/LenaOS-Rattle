@@ -559,8 +559,8 @@ pub struct Image {
     pub svg_meet: bool,
 }
 
-impl core::fmt::Debug for Image {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Image({}x{})", self.width, self.height)
     }
 }
@@ -1060,14 +1060,15 @@ pub struct Color {
 impl Color {
     #[total]
     pub fn rgb(r: u8, g: u8, b: u8) -> Self
-        ensures { result.r ≡ r ∧ result.g ≡ g ∧ result.b ≡ b ∧ result.a ≡ 255 }
     {
         Self { r, g, b, a: 255 }
     }
     #[total]
     pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self
         ensures { result.r ≡ r ∧ result.g ≡ g ∧ result.b ≡ b ∧ result.a ≡ a }
-    {
+
+        ensures { result.r ≡ r ∧ result.g ≡ g ∧ result.b ≡ b ∧ result.a ≡ 255 }
+{
         Self { r, g, b, a }
     }
 
@@ -5879,11 +5880,12 @@ impl Edge {
     }
     #[total]
     pub fn uniform(value: f32) -> Self
-        ensures { result.top \u2261 value \u2227 result.right \u2261 value \u2227 result.bottom \u2261 value \u2227 result.left \u2261 value }
     {
         Self { top: value, right: value, bottom: value, left: value }
     }
-    pub fn horizontal(&self) -> f32 {
+    pub fn horizontal(&self) -> f32
+        ensures { result.top \u2261 value \u2227 result.right \u2261 value \u2227 result.bottom \u2261 value \u2227 result.left \u2261 value }
+{
         self.left + self.right
     }
     pub fn vertical(&self) -> f32 {
@@ -9784,7 +9786,7 @@ fn bg_layers_mut(styles: &mut LayoutStyles) -> &mut Vec<BgLayer> {
 }
 
 /// Apply a comma-list longhand cyclically across layers.
-fn apply_bg_list<F: Fn(&mut BgLayer, &str)>(
+fn apply_bg_list<F: Fn(&mut BgLayer, &str) + Drop>(
     styles: &mut LayoutStyles,
     value: &str,
     apply: F,
