@@ -1,3 +1,4 @@
+// LENAOS-LINK: 58c23529-6df9-5822-b28b-0acf492c11c6 component=ext4-write area=ext4-write
 //! EXT4 write path, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).

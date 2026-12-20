@@ -1,3 +1,4 @@
+// LENAOS-LINK: 77b724ff-e2e3-58f0-8b5a-ab92f56ba5d3 component=fat-read-path area=fat-read-path
 // src/lib.rt — LenaOS FAT32 read path, translated Rust -> Rattle AS-IS.
 //
 // STATUS: UNVERIFIED. Body compiled UNPROVED on the 19 Dec 2026

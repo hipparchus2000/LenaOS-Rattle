@@ -1,3 +1,4 @@
+// LENAOS-LINK: ba42267a-6422-59ae-9782-b078c9deffd7 component=initrd area=initrd
 //! Initial RAM disk (initrd) in-memory filesystem,
 //! translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/

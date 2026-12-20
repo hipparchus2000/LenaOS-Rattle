@@ -1,3 +1,4 @@
+// LENAOS-LINK: 39326562-b892-5ab2-b507-d3b36fafe1e0 component=opus-celt-alloc area=opus-celt-alloc
 //! CELT TF/spread/dynamic-allocation/trim header decode (RFC 6716 section 4.3), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).

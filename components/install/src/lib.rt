@@ -1,3 +1,4 @@
+// LENAOS-LINK: 33773b78-10ea-59d5-8324-79d11cbc76a4 component=install area=install
 //! GPT/FAT32/exFAT installer, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

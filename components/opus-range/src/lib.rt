@@ -1,3 +1,4 @@
+// LENAOS-LINK: 1d5fd1ce-c7f5-5553-8786-c264b9453b91 component=opus-range area=opus-range
 //! Opus range (entropy) decoder, RFC 6716 section 4.1, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).

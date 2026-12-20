@@ -1,3 +1,4 @@
+// LENAOS-LINK: 717bd0d4-c8ec-51d6-bf01-257c494b8711 component=ext4-read area=ext4-read
 //! EXT4 read path, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).

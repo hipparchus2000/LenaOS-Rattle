@@ -1,3 +1,4 @@
+// LENAOS-LINK: 70822226-3d03-5e72-8756-a5283af45b48 component=imdct-fft area=imdct-fft
 //! Mixed-radix FFT core for the CELT/Vorbis IMDCTs, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).

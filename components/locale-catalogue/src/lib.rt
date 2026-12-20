@@ -1,3 +1,4 @@
+// LENAOS-LINK: e2d3b3ac-0857-5d9b-a6b4-9ca0fe0b2463 component=locale-catalogue area=locale-catalogue
 pub mod catalogue_table;
 pub mod i18n;
 pub mod locale;

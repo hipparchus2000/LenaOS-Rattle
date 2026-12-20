@@ -1,3 +1,4 @@
+// LENAOS-LINK: 12254bbc-4c1e-5fb4-8edd-9ad4762077c4 component=hkdf area=hkdf
 //! HKDF-SHA-256 (RFC 5869) + TLS 1.3 HKDF-Expand-Label /
 //! Derive-Secret (RFC 8446 §7.1), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/

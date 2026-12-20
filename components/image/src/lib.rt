@@ -1,3 +1,4 @@
+// LENAOS-LINK: 939b13de-cdf7-5689-a3de-b9c147025f2f component=image area=image
 //! Image decoding, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (compiles/proves next VM session; offline

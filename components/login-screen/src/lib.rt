@@ -1,3 +1,4 @@
+// LENAOS-LINK: e3e1de52-6ce5-5916-b194-e2c8faa6841d component=login-screen area=login-screen
 //! Pixel-based login screen (the 400x300 card over
 //! the wallpaper, username/password fields with
 //! bullets, Tab/Enter/Ctrl-A/C/X/V/Escape/Backspace
