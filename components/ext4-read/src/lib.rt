@@ -1,0 +1,1254 @@
+//! EXT4 read path, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are single-line `requires`/`ensures` in
+//! the documented shape (as in components/fat-read-path and
+//! docs/CONTRACT-FIXES.md); exact AnTT syntax to be confirmed
+//! against the real toolchain. Clauses claim only bounds
+//! (read lengths, mount block size): "malformed image =>
+//! error, never panic/hang" is NOT claimed, because it is
+//! false of this source (findings below). The differential
+//! tests pin the behaviour instead.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style; see
+//! userspace/docs/USERSPACE.md). Not a kernel component, no
+//! syscalls: the linking LenaOS server owns the device and
+//! hands over an image. Read path only in this tranche:
+//! mount (incl. the write gate, reported via write_enabled/
+//! ro_reason), extents + indirect block mapping, inode/dir
+//! read, lookup/path resolution with symlinks, file read,
+//! paged read, metadata. Writes are a later tranche.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/fs/ext4/mod.rs (2862 lines; read
+//!     subset below)
+//!   kernel/src/common/fs/mod.rs (FsError/FileType/
+//!     Permissions/Metadata/INode subset, as fat-read-path)
+//! Converted: feature/flag constants, rd16/rd32, crc32c
+//! (mount csum seed), Inner/Extent/InodeInfo state,
+//! dev_block_size/read_bytes/read_block/free_blocks,
+//! gdt_block/group_desc/gd_inode_table, read_inode,
+//! extents_of/walk_extent_node/map_block, read_inode_bytes,
+//! dir_entries/parse_dir_block/lookup_in/resolve,
+//! Ext4Fs::new (mount + journal-empty check), label/origin/
+//! write_enabled/ro_reason/total_bytes/free_bytes,
+//! read_file/list_dir/is_dir/is_file/open_paged,
+//! Ext4PagedFile, and the FileSystem trait operations as
+//! fs_* inherent methods — verbatim bodies apart from the
+//! deviations below (extraction was mechanical,
+//! substitutions asserted; see README).
+//! Omitted (write tranche / kernel glue): write_bytes/
+//! write_block/flush, wr16/wr32, dir_hash + half-MD4/TEA
+//! (htree insertion only; lookup is a linear scan),
+//! now_unix/set_time, resolve_parent, gd_block_bitmap/
+//! gd_inode_bitmap, free/reserved counters' setters,
+//! sync, create_stream_writer/Ext4StreamWriter,
+//! write_file/delete_file/create_dir/rename_file/
+//! copy_file and everything from the write-transaction
+//! section on, init(). The trait fs_write/fs_create/
+//! fs_remove/fs_write_metadata stubs are kept verbatim
+//! (NotImplemented in the source).
+//!
+//! Deviations (complete list, fat-read-path D1/D3/D6/D7
+//! pattern):
+//! D1 device becomes a byte image: Box<dyn BlockDevice> ->
+//!   image: Vec<u8> + device_block_size: usize; read_blocks
+//!   is fat-read-path's free function (out-of-image or
+//!   too-small buffer => IoError). Kernel device behaviour
+//!   in those cases is unknown and a differential question.
+//!   Call sites keep the source's unit arithmetic exactly:
+//!   offsets are computed with dbs = device_block_size
+//!   .max(512) but the read itself is issued in
+//!   device_block_size units, as the source issued it in
+//!   device units — so a sub-512 device block size keeps
+//!   the source's mismatch (pinned).
+//! D3 no unsafe in the read path to replace: the source
+//!   already decodes little-endian explicitly (rd16/rd32
+//!   at fixed offsets), translated verbatim. Where it
+//!   indexes past a buffer (e.g. metadata on a 128-byte
+//!   inode, below) the translation panics exactly as the
+//!   source would. Directory names: lookup_in compares
+//!   raw bytes; list_dir/fs_read_dir use from_utf8_lossy,
+//!   as the source did.
+//! D6 println! mount diagnostics dropped; control flow
+//!   unchanged. One nuance: the dropped block-size
+//!   diagnostic evaluated `1024 << log_block_size`, which
+//!   panics on shift overflow with overflow checks on for
+//!   log_block_size >= 22; the translation rejects cleanly
+//!   (pinned).
+//! D7 FileSystem trait impl -> fs_* inherent methods.
+//!   Bodies unchanged.
+//! D8 Mutex<Inner> -> Inner (single-threaded image; the
+//!   lock was only ever held for one call), lock() calls
+//!   become plain references. Arc<Ext4Fs> for the paged
+//!   file is kept (std::sync::Arc here; Rattle equivalent
+//!   to confirm).
+//!
+//! Findings and quirks preserved (honest list; pinned in
+//! tests/differential.rs, NOT fixed — fixing is a LenaOS
+//! source change for Jeff to commission):
+//! * Group descriptors are read in the CORRECT units,
+//!   unlike ext2 (components/ext2 headline finding):
+//!   group_desc computes a byte offset
+//!   (gdt_block*block_size + group*desc_size) and
+//!   read_bytes is byte-granular, so a spec-correct image
+//!   mounts and reads at 1K/2K/4K block sizes. Verified
+//!   offline against real mkfs.ext4 images (README).
+//! * Mount validation is comparatively thorough
+//!   (log_block_size <= 2, unknown incompat / encrypt /
+//!   casefold / bigalloc refused, inode_size a power of
+//!   two in 128..=4096, desc_size 32/64, zero geometry
+//!   refused, groups bounded) — but blocks_count is never
+//!   compared with the device (a truncated image mounts;
+//!   reads then fail IoError), first_data_block past
+//!   blocks_count wraps the group count (rejected by the
+//!   groups bound in release arithmetic), unknown compat
+//!   and ro_compat features are ignored, and no checksum
+//!   (superblock/group/inode/dir) is ever verified on
+//!   read. The write gate blocks RECOVER/not-clean/MMP/
+//!   meta_bg/dirdata/orphan/no-metadata_csum and a
+//!   non-empty journal, but not inline_data/ea_inode/
+//!   largedir/journal_dev filesystems, and an unreadable
+//!   journal inode silently leaves writes enabled.
+//! * fs_read_metadata panics on 128-byte inodes: created
+//!   is rd32(raw, 144) with raw only inode_size long
+//!   (rev < 1 or mkfs -I 128). Timestamps are the 32-bit
+//!   seconds only (extra epoch/ns fields ignored), blocks
+//!   is fabricated as ceil(size/block_size) rather than
+//!   i_blocks, and char/block/fifo/socket inodes report
+//!   FileType::Unknown. uid/gid do include the high
+//!   halves. INode numbers truncate u64 -> u32 in every
+//!   fs_* operation (2^32+2 aliases the root).
+//! * No type check on fs_read (directories, devices,
+//!   fifos, sockets all read as data) and read_file
+//!   refuses only directories; read_file caps at 512 MiB
+//!   (OutOfMemory) but allocates the whole file.
+//! * Extent walk: depth_guard > 5, bad magic and entry
+//!   overflow are InvalidFilesystem and a cyclic tree
+//!   terminates there; but eh_max, entry ordering and
+//!   ei_block are ignored, overlapping extents resolve
+//!   first-match after the logical sort, an initialized
+//!   extent to physical block 0 reads as a hole (the
+//!   uninitialized sentinel), and extents_of is eager —
+//!   one corrupt leaf/indirect block fails every read of
+//!   the file, even of a direct block. Triple-indirect
+//!   files are not walked: reads there return zeroes,
+//!   not an error. Inline-data inodes are NotImplemented;
+//!   per-inode encryption flags are not checked.
+//! * Directory walk is defensive where ext2 was not:
+//!   rec_len = 0 / misaligned / overrunning entries stop
+//!   the scan silently (later entries lost, no hang, no
+//!   error); a checksum-tail-shaped entry (ftype 0xDE,
+//!   name_len 0) anywhere stops it too; name_len past
+//!   rec_len skips one entry. "." and ".." are filtered
+//!   from dir_entries, so fs_lookup(parent, ".") is
+//!   NotFound. A directory whose size is not a block
+//!   multiple loses its last partial block (size <
+//!   block_size lists empty). Indexed (htree) block 0
+//!   contributes only "."/".." by design; entries are
+//!   expected in leaf blocks. Duplicate names: first
+//!   wins. Invalid-UTF-8 names list lossily and cannot
+//!   be looked up by their listed name.
+//! * resolve: symlinks (fast + slow) resolve inside the
+//!   mount, absolute targets mount-relative, ".." cannot
+//!   escape the root, > 8 hops is InvalidArgument;
+//!   targets are truncated at 4096 bytes silently; a
+//!   trailing slash on a file still resolves the file;
+//!   "file/.." is NotDirectory. Fast-symlink detection
+//!   needs extents flag clear, i_blocks == 0 and size
+//!   <= 60, else the target bytes are read as pointers.
+//! * read_inode: size high bits only for regular files
+//!   (a >4 GiB directory/symlink size truncates); group
+//!   is not checked against the group count (an inode in
+//!   a nonexistent group reads descriptor bytes from
+//!   whatever follows the table); the inode-table block
+//!   is read by byte offset without a blocks_count check.
+//!   read_inode_bytes truncates the logical block to u32
+//!   (a read at logical 2^32 wraps to logical 0).
+//! * Device block size: mount always reads 4 device
+//!   blocks for the superblock, so a 4096-byte device
+//!   needs a 16 KiB image to mount at all (and 512 needs
+//!   3 KiB). Any size >= 512 otherwise works — the byte
+//!   arithmetic is exact, power of two or not; below 512
+//!   the unit mismatch in D1 applies.
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsError {
+    Success = 0,
+    PermissionDenied = 1,
+    NotFound = 2,
+    AlreadyExists = 3,
+    NotDirectory = 4,
+    IsDirectory = 5,
+    InvalidArgument = 6,
+    TooManyOpenFiles = 7,
+    OutOfMemory = 8,
+    IoError = 9,
+    NotImplemented = 10,
+    InvalidFilesystem = 11,
+    ReadOnly = 12,
+    NoSpace = 13,
+    Unknown = 255,
+}
+
+pub type FsResult<T> = Result<T, FsError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileType {
+    Regular,
+    Directory,
+    CharDevice,
+    BlockDevice,
+    Fifo,
+    Symlink,
+    Socket,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permissions {
+    pub owner_read: bool,
+    pub owner_write: bool,
+    pub owner_execute: bool,
+    pub group_read: bool,
+    pub group_write: bool,
+    pub group_execute: bool,
+    pub other_read: bool,
+    pub other_write: bool,
+    pub other_execute: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Metadata {
+    pub file_type: FileType,
+    pub size: u64,
+    pub permissions: Permissions,
+    pub created: u64,
+    pub modified: u64,
+    pub accessed: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub nlink: u32,
+    pub block_size: u32,
+    pub blocks: u64,
+}
+
+/// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct INode(u64);
+
+impl INode {
+    pub const fn new(num: u64) -> Self {
+        Self(num)
+    }
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+const EXT4_MAGIC: u16 = 0xEF53;
+const EXTENT_MAGIC: u16 = 0xF30A;
+const ROOT_INO: u32 = 2;
+
+// feature_compat
+const COMPAT_HAS_JOURNAL: u32 = 0x0004;
+const COMPAT_DIR_INDEX: u32 = 0x0020;
+// feature_incompat
+const INCOMPAT_FILETYPE: u32 = 0x0002;
+const INCOMPAT_RECOVER: u32 = 0x0004;
+const INCOMPAT_JOURNAL_DEV: u32 = 0x0008;
+const INCOMPAT_META_BG: u32 = 0x0010;
+const INCOMPAT_EXTENTS: u32 = 0x0040;
+const INCOMPAT_64BIT: u32 = 0x0080;
+const INCOMPAT_MMP: u32 = 0x0100;
+const INCOMPAT_FLEX_BG: u32 = 0x0200;
+const INCOMPAT_EA_INODE: u32 = 0x0400;
+const INCOMPAT_DIRDATA: u32 = 0x1000;
+const INCOMPAT_CSUM_SEED: u32 = 0x2000;
+const INCOMPAT_LARGEDIR: u32 = 0x4000;
+const INCOMPAT_INLINE_DATA: u32 = 0x8000;
+const INCOMPAT_ENCRYPT: u32 = 0x1_0000;
+const INCOMPAT_CASEFOLD: u32 = 0x2_0000;
+const INCOMPAT_KNOWN: u32 = INCOMPAT_FILETYPE | INCOMPAT_RECOVER
+    | INCOMPAT_JOURNAL_DEV | INCOMPAT_META_BG | INCOMPAT_EXTENTS
+    | INCOMPAT_64BIT | INCOMPAT_MMP | INCOMPAT_FLEX_BG | INCOMPAT_EA_INODE
+    | INCOMPAT_DIRDATA | INCOMPAT_CSUM_SEED | INCOMPAT_LARGEDIR
+    | INCOMPAT_INLINE_DATA | INCOMPAT_ENCRYPT | INCOMPAT_CASEFOLD;
+// feature_ro_compat
+const RO_COMPAT_METADATA_CSUM: u32 = 0x0400;
+const RO_COMPAT_ORPHAN_PRESENT: u32 = 0x1_0000;
+
+// inode flags
+const EXT4_INDEX_FL: u32 = 0x0000_1000;
+const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
+const EXT4_ENCRYPT_FL: u32 = 0x0000_0800;
+const EXT4_INLINE_DATA_FL: u32 = 0x1000_0000;
+
+const S_IFMT: u16 = 0xF000;
+const S_IFREG: u16 = 0x8000;
+const S_IFDIR: u16 = 0x4000;
+const S_IFLNK: u16 = 0xA000;
+
+const FT_REG: u8 = 1;
+const FT_DIR: u8 = 2;
+const FT_SYMLINK: u8 = 7;
+const FT_TAIL: u8 = 0xDE;
+
+/// Whole-file write cap (streaming writer buffers in RAM; the
+/// boot-disk FAT/exFAT writers stream, this one honestly does not).
+pub const MAX_WRITE_FILE: u64 = 64 * 1024 * 1024;
+
+// ---- little-endian helpers -------------------------------------------
+fn rd16(b: &[u8], o: usize) -> u16
+    requires { o + 2 ≤ length b.now }
+{
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+fn rd32(b: &[u8], o: usize) -> u32
+    requires { o + 4 ≤ length b.now }
+{
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+// ---- crc32c (Castagnoli, reflected) ----------------------------------
+const CRC32C_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
+            k += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+};
+
+fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
+    for &byte in data {
+        crc = CRC32C_TABLE[((crc ^ byte as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc
+}
+
+
+/// Device-block read over the owned image (D1, as in
+/// fat-read-path/ext2): out-of-image or too-small buffer
+/// is IoError. The original device implementations are
+/// not part of this component; whether they error or panic
+/// on an out-of-range LBA is a differential question.
+fn read_blocks(
+    image: &[u8],
+    block_size: usize,
+    start: u64,
+    count: usize,
+    buf: &mut [u8],
+) -> FsResult<()>
+    ensures { specs.is_err result ⊎ length buf.new ≥ count * block_size }
+{
+    let byte_start = match start.checked_mul(block_size as u64) {
+        Some(v) => v,
+        None => return Err(FsError::IoError),
+    };
+    let byte_len = count * block_size;
+    if buf.len() < byte_len {
+        return Err(FsError::IoError);
+    }
+    let s = byte_start as usize;
+    if s.checked_add(byte_len).map_or(true, |end| end > image.len()) {
+        return Err(FsError::IoError);
+    }
+    buf[..byte_len].copy_from_slice(&image[s..s + byte_len]);
+    Ok(())
+}
+
+// ---- filesystem state -------------------------------------------------
+struct Inner {
+    image: Vec<u8>,
+    device_block_size: usize,
+    /// Raw superblock (1024 bytes at byte offset 1024), patched and
+    /// rewritten on write operations.
+    sb: Vec<u8>,
+    block_size: u32,
+    inode_size: u32,
+    desc_size: u32,
+    blocks_count: u64,
+    inodes_count: u32,
+    blocks_per_group: u32,
+    inodes_per_group: u32,
+    first_data_block: u32,
+    groups: u32,
+    feature_compat: u32,
+    feature_incompat: u32,
+    feature_ro_compat: u32,
+    label: String,
+    uuid: [u8; 16],
+    hash_seed: [u32; 4],
+    hash_version: u8,
+    hash_signed: bool,
+    csum_seed: u32,
+    metadata_csum: bool,
+    /// Write gate + human reason when read-only.
+    write_enabled: bool,
+    ro_reason: &'static str,
+    /// Superblock currently marked dirty on disk (mid-operation).
+    dirty: bool,
+    /// Where it was found, for `drives` reporting.
+    origin: String,
+}
+
+
+struct Extent {
+    logical: u32,
+    physical: u64,
+    len: u32,
+}
+
+#[derive(Clone)]
+struct InodeInfo {
+    num: u32,
+    raw: Vec<u8>,
+    mode: u16,
+    size: u64,
+    links: u16,
+    flags: u32,
+    generation: u32,
+    uid: u32,
+    gid: u32,
+}
+
+impl InodeInfo {
+    fn is_dir(&self) -> bool {
+        self.mode & S_IFMT == S_IFDIR
+    }
+    fn is_reg(&self) -> bool {
+        self.mode & S_IFMT == S_IFREG
+    }
+    fn is_link(&self) -> bool {
+        self.mode & S_IFMT == S_IFLNK
+    }
+    fn file_type(&self) -> FileType {
+        match self.mode & S_IFMT {
+            S_IFREG => FileType::Regular,
+            S_IFDIR => FileType::Directory,
+            S_IFLNK => FileType::Symlink,
+            _ => FileType::Unknown,
+        }
+    }
+}
+
+pub struct Ext4Fs {
+    inner: Inner,
+}
+
+impl Inner {
+    fn dev_block_size(&self) -> usize {
+        self.device_block_size.max(512)
+    }
+
+    /// Read `buf.len()` bytes at byte offset `off` (device-block
+    /// granular read-modify for sub-device-block reads).
+    fn read_bytes(&self, off: u64, buf: &mut [u8]) -> FsResult<()> {
+        let dbs = self.dev_block_size() as u64;
+        let mut done = 0usize;
+        while done < buf.len() {
+            let pos = off + done as u64;
+            let dev_block = pos / dbs;
+            let within = (pos % dbs) as usize;
+            let want = (buf.len() - done).min(dbs as usize - within);
+            if within == 0 && want == dbs as usize {
+                read_blocks(&self.image, self.device_block_size, dev_block, 1, &mut buf[done..done + want])
+                    .map_err(|_| FsError::IoError)?;
+            } else {
+                let mut tmp = vec![0u8; dbs as usize];
+                read_blocks(&self.image, self.device_block_size, dev_block, 1, &mut tmp)
+                    .map_err(|_| FsError::IoError)?;
+                buf[done..done + want].copy_from_slice(&tmp[within..within + want]);
+            }
+            done += want;
+        }
+        Ok(())
+    }
+
+    fn read_block(&self, block: u64) -> FsResult<Vec<u8>> {
+        if block >= self.blocks_count {
+            return Err(FsError::IoError);
+        }
+        let mut buf = vec![0u8; self.block_size as usize];
+        self.read_bytes(block * self.block_size as u64, &mut buf)?;
+        Ok(buf)
+    }
+
+    fn free_blocks(&self) -> u64 {
+        rd32(&self.sb, 0x0C) as u64 | ((rd32(&self.sb, 0x158) as u64) << 32)
+    }
+
+    /// Group descriptor table first block.
+    fn gdt_block(&self) -> u64 {
+        if self.block_size == 1024 {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn group_desc(&self, group: u32) -> FsResult<Vec<u8>> {
+        let byte_off = self.gdt_block() * self.block_size as u64
+            + group as u64 * self.desc_size as u64;
+        let mut buf = vec![0u8; self.desc_size as usize];
+        self.read_bytes(byte_off, &mut buf)?;
+        Ok(buf)
+    }
+
+    fn gd_inode_table(&self, gd: &[u8]) -> u64 {
+        let lo = rd32(gd, 8) as u64;
+        let hi = if self.desc_size >= 64 {
+            rd32(gd, 40) as u64
+        } else {
+            0
+        };
+        lo | (hi << 32)
+    }
+
+    fn read_inode(&self, num: u32) -> FsResult<InodeInfo> {
+        if num == 0 || num > self.inodes_count {
+            return Err(FsError::NotFound);
+        }
+        let group = (num - 1) / self.inodes_per_group;
+        let index = (num - 1) % self.inodes_per_group;
+        let gd = self.group_desc(group)?;
+        let table = self.gd_inode_table(&gd);
+        let off = table * self.block_size as u64
+            + index as u64 * self.inode_size as u64;
+        let mut raw = vec![0u8; self.inode_size as usize];
+        self.read_bytes(off, &mut raw)?;
+        let mode = rd16(&raw, 0);
+        let size_lo = rd32(&raw, 4) as u64;
+        let size = if mode & S_IFMT == S_IFREG {
+            size_lo | ((rd32(&raw, 108) as u64) << 32)
+        } else {
+            size_lo
+        };
+        Ok(InodeInfo {
+            num,
+            mode,
+            size,
+            links: rd16(&raw, 26),
+            flags: rd32(&raw, 32),
+            generation: rd32(&raw, 100),
+            uid: rd16(&raw, 2) as u32 | ((rd16(&raw, 120) as u32) << 16),
+            gid: rd16(&raw, 24) as u32 | ((rd16(&raw, 122) as u32) << 16),
+            raw,
+        })
+    }
+
+    /// All data extents of an inode (extent tree or indirect
+    /// blocks), sorted by logical block. Holes are simply absent.
+    fn extents_of(&self, inode: &InodeInfo) -> FsResult<Vec<Extent>> {
+        if inode.flags & EXT4_INLINE_DATA_FL != 0 {
+            return Err(FsError::NotImplemented);
+        }
+        if inode.flags & EXT4_EXTENTS_FL != 0 {
+            let mut out = Vec::new();
+            self.walk_extent_node(&inode.raw[40..100], inode, 0, &mut out)?;
+            out.sort_by_key(|e| e.logical);
+            return Ok(out);
+        }
+        // Indirect-block mapping (ext2-style), read support.
+        let mut out = Vec::new();
+        let ptrs = self.block_size / 4;
+        let mut push = |logical: u32, physical: u32, out: &mut Vec<Extent>| {
+            if physical != 0 {
+                out.push(Extent {
+                    logical,
+                    physical: physical as u64,
+                    len: 1,
+                });
+            }
+        };
+        for i in 0..12u32 {
+            push(i, rd32(&inode.raw, 40 + i as usize * 4), &mut out);
+        }
+        let single = rd32(&inode.raw, 40 + 48);
+        if single != 0 {
+            let blk = self.read_block(single as u64)?;
+            for i in 0..ptrs {
+                push(12 + i, rd32(&blk, i as usize * 4), &mut out);
+            }
+        }
+        let double = rd32(&inode.raw, 40 + 52);
+        if double != 0 {
+            let blk = self.read_block(double as u64)?;
+            for i in 0..ptrs {
+                let inner = rd32(&blk, i as usize * 4);
+                if inner == 0 {
+                    continue;
+                }
+                let iblk = self.read_block(inner as u64)?;
+                for j in 0..ptrs {
+                    push(
+                        12 + ptrs + i * ptrs + j,
+                        rd32(&iblk, j as usize * 4),
+                        &mut out,
+                    );
+                }
+            }
+        }
+        // Triple indirect: not walked (files that large on a
+        // non-extent fs are vanishingly rare; read returns short).
+        Ok(out)
+    }
+
+    fn walk_extent_node(
+        &self,
+        node: &[u8],
+        inode: &InodeInfo,
+        depth_guard: u32,
+        out: &mut Vec<Extent>,
+    ) -> FsResult<()> {
+        if depth_guard > 5 || node.len() < 12 || rd16(node, 0) != EXTENT_MAGIC {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let entries = rd16(node, 2) as usize;
+        let depth = rd16(node, 6);
+        if 12 + entries * 12 > node.len() {
+            return Err(FsError::InvalidFilesystem);
+        }
+        for i in 0..entries {
+            let e = &node[12 + i * 12..12 + i * 12 + 12];
+            if depth == 0 {
+                let logical = rd32(e, 0);
+                let mut len = rd16(e, 4) as u32;
+                let physical = rd32(e, 8) as u64 | ((rd16(e, 6) as u64) << 32);
+                if len > 32768 {
+                    // Uninitialized extent: reads as zeroes. Mark
+                    // by pushing with physical 0 sentinel handled
+                    // in read paths (len adjusted).
+                    len -= 32768;
+                    out.push(Extent {
+                        logical,
+                        physical: 0,
+                        len,
+                    });
+                } else if len > 0 {
+                    out.push(Extent {
+                        logical,
+                        physical,
+                        len,
+                    });
+                }
+            } else {
+                let leaf = rd32(e, 4) as u64 | ((rd16(e, 8) as u64) << 32);
+                let blk = self.read_block(leaf)?;
+                self.walk_extent_node(&blk, inode, depth_guard + 1, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Physical block for a logical block, or None for a hole.
+    fn map_block(extents: &[Extent], logical: u32) -> Option<u64> {
+        for e in extents {
+            if logical >= e.logical && logical < e.logical + e.len {
+                if e.physical == 0 {
+                    return None; // uninitialized extent
+                }
+                return Some(e.physical + (logical - e.logical) as u64);
+            }
+        }
+        None
+    }
+
+    fn read_inode_bytes(
+        &self,
+        inode: &InodeInfo,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> FsResult<usize>
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+    {
+        if offset >= inode.size {
+            return Ok(0);
+        }
+        let want = ((inode.size - offset) as usize).min(buf.len());
+        // Fast symlink target lives in i_block.
+        if inode.is_link()
+            && inode.flags & EXT4_EXTENTS_FL == 0
+            && rd32(&inode.raw, 28) == 0
+            && inode.size <= 60
+        {
+            let start = offset as usize;
+            buf[..want].copy_from_slice(&inode.raw[40 + start..40 + start + want]);
+            return Ok(want);
+        }
+        let extents = self.extents_of(inode)?;
+        let bs = self.block_size as u64;
+        let mut done = 0usize;
+        while done < want {
+            let pos = offset + done as u64;
+            let logical = (pos / bs) as u32;
+            let within = (pos % bs) as usize;
+            let chunk = (want - done).min(self.block_size as usize - within);
+            match Self::map_block(&extents, logical) {
+                Some(phys) => {
+                    let blk = self.read_block(phys)?;
+                    buf[done..done + chunk]
+                        .copy_from_slice(&blk[within..within + chunk]);
+                }
+                None => {
+                    for b in &mut buf[done..done + chunk] {
+                        *b = 0;
+                    }
+                }
+            }
+            done += chunk;
+        }
+        Ok(want)
+    }
+
+    /// Directory entries (name bytes, inode, file_type), linear
+    /// scan. Skips ".", "..", deleted entries, the metadata_csum
+    /// tail, dx_root index data and dx interior nodes.
+    fn dir_entries(&self, dir: &InodeInfo) -> FsResult<Vec<(Vec<u8>, u32, u8)>> {
+        if !dir.is_dir() {
+            return Err(FsError::NotDirectory);
+        }
+        let extents = self.extents_of(dir)?;
+        let blocks = (dir.size / self.block_size as u64) as u32;
+        let indexed = dir.flags & EXT4_INDEX_FL != 0;
+        let mut out = Vec::new();
+        for logical in 0..blocks {
+            let Some(phys) = Self::map_block(&extents, logical) else {
+                continue;
+            };
+            let blk = self.read_block(phys)?;
+            self.parse_dir_block(&blk, indexed && logical == 0, &mut out);
+        }
+        Ok(out)
+    }
+
+    fn parse_dir_block(
+        &self,
+        blk: &[u8],
+        is_dx_root: bool,
+        out: &mut Vec<(Vec<u8>, u32, u8)>,
+    ) {
+        let bs = blk.len();
+        let mut off = 0usize;
+        while off + 8 <= bs {
+            let inode = rd32(blk, off);
+            let rec_len = rd16(blk, off + 4) as usize;
+            let name_len = blk[off + 6] as usize;
+            let ftype = blk[off + 7];
+            if rec_len < 8 || rec_len % 4 != 0 || off + rec_len > bs {
+                break;
+            }
+            if inode == 0 && rec_len == bs && off == 0 {
+                break; // dx interior node fake entry
+            }
+            if ftype == FT_TAIL && name_len == 0 {
+                break; // checksum tail
+            }
+            if inode != 0 && name_len > 0 && 8 + name_len <= rec_len {
+                let name = &blk[off + 8..off + 8 + name_len];
+                if name != b"." && name != b".." {
+                    out.push((name.to_vec(), inode, ftype));
+                }
+            }
+            off += rec_len;
+            if is_dx_root && off >= 24 {
+                break; // rest of block 0 is the dx index
+            }
+        }
+    }
+
+    fn lookup_in(&self, dir: &InodeInfo, name: &[u8]) -> FsResult<Option<u32>> {
+        for (entry_name, inode, _) in self.dir_entries(dir)? {
+            if entry_name == name {
+                return Ok(Some(inode));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolve a path inside the mount. Returns (inode, parent
+    /// inode, final name). Symlinks in intermediate components
+    /// (and the final one unless `follow_final` is false) are
+    /// resolved inside the mount; absolute targets are taken as
+    /// mount-relative. ".." cannot escape the mount root.
+    fn resolve(
+        &self,
+        path: &str,
+        follow_final: bool,
+    ) -> FsResult<(InodeInfo, u32, String)> {
+        let mut stack: Vec<u32> = vec![ROOT_INO];
+        let mut components: Vec<String> = path
+            .split('/')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .map(String::from)
+            .collect();
+        let mut hops = 0;
+        let mut i = 0;
+        while i < components.len() {
+            let comp = components[i].clone();
+            if comp == ".." {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+                i += 1;
+                continue;
+            }
+            let parent_num = *stack.last().unwrap();
+            let parent = self.read_inode(parent_num)?;
+            if !parent.is_dir() {
+                return Err(FsError::NotDirectory);
+            }
+            let child_num = self
+                .lookup_in(&parent, comp.as_bytes())?
+                .ok_or(FsError::NotFound)?;
+            let child = self.read_inode(child_num)?;
+            let is_final = i == components.len() - 1;
+            if child.is_link() && (!is_final || follow_final) {
+                hops += 1;
+                if hops > 8 {
+                    return Err(FsError::InvalidArgument);
+                }
+                let mut target = vec![0u8; child.size.min(4096) as usize];
+                let n = self.read_inode_bytes(&child, 0, &mut target)?;
+                target.truncate(n);
+                let target = String::from_utf8_lossy(&target).into_owned();
+                if target.starts_with('/') {
+                    stack = vec![ROOT_INO];
+                }
+                let mut rest: Vec<String> = target
+                    .split('/')
+                    .filter(|c| !c.is_empty() && *c != ".")
+                    .map(String::from)
+                    .collect();
+                rest.extend(components[i + 1..].iter().cloned());
+                components = rest;
+                i = 0;
+                continue;
+            }
+            if is_final {
+                return Ok((child, parent_num, comp));
+            }
+            if !child.is_dir() {
+                return Err(FsError::NotDirectory);
+            }
+            stack.push(child_num);
+            i += 1;
+        }
+        // Path was "/" or empty or ended in "..".
+        let num = *stack.last().unwrap();
+        let inode = self.read_inode(num)?;
+        let parent = if stack.len() > 1 {
+            stack[stack.len() - 2]
+        } else {
+            ROOT_INO
+        };
+        Ok((inode, parent, String::new()))
+    }
+
+}
+
+impl Ext4Fs {
+    /// Probe and mount. `origin` describes where the partition was
+    /// found (device/partition) for reporting.
+    pub fn new(image: Vec<u8>, device_block_size: usize, origin: String) -> FsResult<Self>
+        ensures { (fs : types.Ext4Fs) → result ≡ Ok fs → fs.inner.block_size ≡ 1024 ∨ fs.inner.block_size ≡ 2048 ∨ fs.inner.block_size ≡ 4096 }
+    {
+        let mut sb = vec![0u8; 1024];
+        // Superblock at byte 1024; device blocks are >=512.
+        let dbs = device_block_size.max(512);
+        let mut raw = vec![0u8; dbs * 4];
+        read_blocks(&image, device_block_size, 1024 / dbs as u64, 4, &mut raw)
+            .map_err(|_| FsError::IoError)?;
+        sb.copy_from_slice(&raw[1024 % dbs..1024 % dbs + 1024]);
+        if rd16(&sb, 0x38) != EXT4_MAGIC {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let log_block_size = rd32(&sb, 0x18);
+        if log_block_size > 2 {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let block_size = 1024u32 << log_block_size;
+        let log_cluster = rd32(&sb, 0x1C);
+        let feature_compat = rd32(&sb, 0x5C);
+        let feature_incompat = rd32(&sb, 0x60);
+        let feature_ro_compat = rd32(&sb, 0x64);
+        if feature_incompat & !INCOMPAT_KNOWN != 0 {
+            return Err(FsError::InvalidFilesystem);
+        }
+        if feature_incompat & (INCOMPAT_ENCRYPT | INCOMPAT_CASEFOLD) != 0 {
+            return Err(FsError::InvalidFilesystem);
+        }
+        if log_cluster != log_block_size {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let rev = rd32(&sb, 0x4C);
+        let inode_size = if rev >= 1 { rd16(&sb, 0x58) as u32 } else { 128 };
+        if !(128..=4096).contains(&inode_size) || !inode_size.is_power_of_two() {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let desc_size = if feature_incompat & INCOMPAT_64BIT != 0 {
+            let d = rd16(&sb, 0xFE) as u32;
+            if d == 0 { 32 } else { d }
+        } else {
+            32
+        };
+        if desc_size != 32 && desc_size != 64 {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let blocks_count = rd32(&sb, 0x04) as u64
+            | ((rd32(&sb, 0x150) as u64) << 32);
+        let inodes_count = rd32(&sb, 0x00);
+        let blocks_per_group = rd32(&sb, 0x20);
+        let inodes_per_group = rd32(&sb, 0x28);
+        let first_data_block = rd32(&sb, 0x14);
+        if blocks_count == 0
+            || inodes_count == 0
+            || blocks_per_group == 0
+            || inodes_per_group == 0
+        {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let groups = ((blocks_count - first_data_block as u64)
+            + blocks_per_group as u64
+            - 1)
+            / blocks_per_group as u64;
+        if groups == 0 || groups > 1_000_000 {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let label_bytes = &sb[0x78..0x88];
+        let label_end = label_bytes
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(label_bytes.len());
+        let label = String::from_utf8_lossy(&label_bytes[..label_end]).into_owned();
+        let mut uuid = [0u8; 16];
+        uuid.copy_from_slice(&sb[0x68..0x78]);
+        let hash_seed = [
+            rd32(&sb, 0xEC),
+            rd32(&sb, 0xF0),
+            rd32(&sb, 0xF4),
+            rd32(&sb, 0xF8),
+        ];
+        let hash_version = sb[0xFC];
+        let flags = rd32(&sb, 0x160);
+        let hash_signed = flags & 0x1 != 0;
+        let metadata_csum = feature_ro_compat & RO_COMPAT_METADATA_CSUM != 0;
+        let csum_seed = if feature_incompat & INCOMPAT_CSUM_SEED != 0 {
+            rd32(&sb, 0x270)
+        } else {
+            crc32c(0xFFFF_FFFF, &uuid)
+        };
+
+        // Write gate: journal honesty (see module docs).
+        let state = rd16(&sb, 0x3A);
+        let mut write_enabled = true;
+        let mut ro_reason: &'static str = "";
+        if feature_incompat & INCOMPAT_RECOVER != 0 {
+            write_enabled = false;
+            ro_reason = "journal recovery needed — boot Linux first";
+        } else if state != 1 {
+            write_enabled = false;
+            ro_reason = "filesystem not marked clean — fsck in Linux first";
+        } else if feature_incompat & INCOMPAT_MMP != 0 {
+            write_enabled = false;
+            ro_reason = "MMP (multi-mount protection) filesystem";
+        } else if feature_incompat & (INCOMPAT_META_BG | INCOMPAT_DIRDATA) != 0 {
+            write_enabled = false;
+            ro_reason = "meta_bg/dirdata layout not written by LenaOS";
+        } else if feature_ro_compat & RO_COMPAT_ORPHAN_PRESENT != 0 {
+            write_enabled = false;
+            ro_reason = "orphan file present — boot Linux first";
+        } else if !metadata_csum {
+            write_enabled = false;
+            ro_reason = "no metadata_csum (pre-2012 mkfs) — read-only in LenaOS";
+        }
+
+        let mut inner = Inner {
+            image,
+            device_block_size,
+            sb,
+            block_size,
+            inode_size,
+            desc_size,
+            blocks_count,
+            inodes_count,
+            blocks_per_group,
+            inodes_per_group,
+            first_data_block,
+            groups: groups as u32,
+            feature_compat,
+            feature_incompat,
+            feature_ro_compat,
+            label,
+            uuid,
+            hash_seed,
+            hash_version,
+            hash_signed,
+            csum_seed,
+            metadata_csum,
+            write_enabled,
+            ro_reason,
+            dirty: false,
+            origin,
+        };
+
+        // Journal non-empty check: journal superblock s_start != 0
+        // means recovery is pending even if RECOVER was cleared.
+        if inner.write_enabled && feature_compat & COMPAT_HAS_JOURNAL != 0 {
+            let journal_inum = rd32(&inner.sb, 0xE0);
+            if journal_inum != 0 {
+                if let Ok(jinode) = inner.read_inode(journal_inum) {
+                    if let Ok(extents) = inner.extents_of(&jinode) {
+                        if let Some(phys) = Inner::map_block(&extents, 0) {
+                            if let Ok(blk) = inner.read_block(phys) {
+                                // jbd2 superblock: magic BE at 0,
+                                // s_start BE at offset 28.
+                                let magic = u32::from_be_bytes([
+                                    blk[0], blk[1], blk[2], blk[3],
+                                ]);
+                                let start = u32::from_be_bytes([
+                                    blk[28], blk[29], blk[30], blk[31],
+                                ]);
+                                if magic == 0xC03B_3998 && start != 0 {
+                                    inner.write_enabled = false;
+                                    inner.ro_reason =
+                                        "journal not empty — boot Linux to replay it";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            inner,
+        })
+    }
+
+    pub fn label(&self) -> String {
+        self.inner.label.clone()
+    }
+    pub fn origin(&self) -> String {
+        self.inner.origin.clone()
+    }
+    pub fn write_enabled(&self) -> bool {
+        self.inner.write_enabled
+    }
+    pub fn ro_reason(&self) -> &'static str {
+        self.inner.ro_reason
+    }
+    pub fn total_bytes(&self) -> u64 {
+        let i = &self.inner;
+        i.blocks_count * i.block_size as u64
+    }
+    pub fn free_bytes(&self) -> u64 {
+        let i = &self.inner;
+        i.free_blocks() * i.block_size as u64
+    }
+
+    pub fn read_file(&self, path: &str) -> FsResult<Vec<u8>>
+        ensures { (v : Vec<u8>) → result ≡ Ok v → length v ≤ 536870912 }
+    {
+        let inner = &self.inner;
+        let (inode, _, _) = inner.resolve(path, true)?;
+        if inode.is_dir() {
+            return Err(FsError::IsDirectory);
+        }
+        if inode.size > 512 * 1024 * 1024 {
+            return Err(FsError::OutOfMemory);
+        }
+        let mut buf = vec![0u8; inode.size as usize];
+        let n = inner.read_inode_bytes(&inode, 0, &mut buf)?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+
+    pub fn list_dir(&self, path: &str) -> FsResult<Vec<String>> {
+        let inner = &self.inner;
+        let (inode, _, _) = inner.resolve(path, true)?;
+        let entries = inner.dir_entries(&inode)?;
+        Ok(entries
+            .into_iter()
+            .map(|(name, _, _)| String::from_utf8_lossy(&name).into_owned())
+            .collect())
+    }
+
+    pub fn is_dir(&self, path: &str) -> bool {
+        let inner = &self.inner;
+        inner
+            .resolve(path, true)
+            .map(|(i, _, _)| i.is_dir())
+            .unwrap_or(false)
+    }
+
+    pub fn is_file(&self, path: &str) -> bool {
+        let inner = &self.inner;
+        inner
+            .resolve(path, true)
+            .map(|(i, _, _)| i.is_reg())
+            .unwrap_or(false)
+    }
+
+    pub fn open_paged(self: &Arc<Self>, path: &str) -> FsResult<Ext4PagedFile> {
+        let inner = &self.inner;
+        let (inode, _, _) = inner.resolve(path, true)?;
+        if inode.is_dir() {
+            return Err(FsError::IsDirectory);
+        }
+        let extents = inner.extents_of(&inode)?;
+        Ok(Ext4PagedFile {
+            fs: self.clone(),
+            size: inode.size,
+            pos: 0,
+            extents,
+        })
+    }
+}
+
+pub struct Ext4PagedFile {
+    fs: Arc<Ext4Fs>,
+    size: u64,
+    pos: u64,
+    extents: Vec<Extent>,
+}
+
+impl Ext4PagedFile {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+    pub fn seek(&mut self, offset: u64) {
+        self.pos = offset.min(self.size);
+    }
+    pub fn read(&mut self, buf: &mut [u8]) -> FsResult<usize>
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+    {
+        if self.pos >= self.size {
+            return Ok(0);
+        }
+        let want = ((self.size - self.pos) as usize).min(buf.len());
+        let inner = &self.fs.inner;
+        let bs = inner.block_size as u64;
+        let mut done = 0usize;
+        while done < want {
+            let pos = self.pos + done as u64;
+            let logical = (pos / bs) as u32;
+            let within = (pos % bs) as usize;
+            let chunk = (want - done).min(inner.block_size as usize - within);
+            match Inner::map_block(&self.extents, logical) {
+                Some(phys) => {
+                    let blk = inner.read_block(phys)?;
+                    buf[done..done + chunk]
+                        .copy_from_slice(&blk[within..within + chunk]);
+                }
+                None => {
+                    for b in &mut buf[done..done + chunk] {
+                        *b = 0;
+                    }
+                }
+            }
+            done += chunk;
+        }
+        self.pos += want as u64;
+        Ok(want)
+    }
+    pub fn read_exact(&mut self, buf: &mut [u8]) -> FsResult<()> {
+        let mut done = 0;
+        while done < buf.len() {
+            let n = self.read(&mut buf[done..])?;
+            if n == 0 {
+                return Err(FsError::IoError);
+            }
+            done += n;
+        }
+        Ok(())
+    }
+}
+
+/// Buffered writer: collects the file (cap MAX_WRITE_FILE) and
+
+impl Ext4Fs {
+    pub fn fs_name(&self) -> &str {
+        "ext4"
+    }
+    pub fn fs_root(&self) -> INode {
+        INode::new(ROOT_INO as u64)
+    }
+    pub fn fs_read_metadata(&self, inode: INode) -> FsResult<Metadata> {
+        let inner = &self.inner;
+        let info = inner.read_inode(inode.as_u64() as u32)?;
+        let mode = info.mode;
+        Ok(Metadata {
+            file_type: info.file_type(),
+            size: info.size,
+            permissions: Permissions {
+                owner_read: mode & 0o400 != 0,
+                owner_write: mode & 0o200 != 0,
+                owner_execute: mode & 0o100 != 0,
+                group_read: mode & 0o040 != 0,
+                group_write: mode & 0o020 != 0,
+                group_execute: mode & 0o010 != 0,
+                other_read: mode & 0o004 != 0,
+                other_write: mode & 0o002 != 0,
+                other_execute: mode & 0o001 != 0,
+            },
+            created: rd32(&info.raw, 144) as u64,
+            modified: rd32(&info.raw, 16) as u64,
+            accessed: rd32(&info.raw, 8) as u64,
+            uid: info.uid,
+            gid: info.gid,
+            nlink: info.links as u32,
+            block_size: inner.block_size,
+            blocks: info.size.div_ceil(inner.block_size as u64),
+        })
+    }
+    pub fn fs_write_metadata(&self, _inode: INode, _metadata: &Metadata) -> FsResult<()> {
+        Err(FsError::NotImplemented)
+    }
+    pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+    {
+        let inner = &self.inner;
+        let info = inner.read_inode(inode.as_u64() as u32)?;
+        inner.read_inode_bytes(&info, offset, buf)
+    }
+    pub fn fs_write(&self, _inode: INode, _offset: u64, _buf: &[u8]) -> FsResult<usize> {
+        // Whole-file write_file is the supported path (see docs).
+        Err(FsError::NotImplemented)
+    }
+    pub fn fs_lookup(&self, parent: INode, name: &str) -> FsResult<INode> {
+        let inner = &self.inner;
+        let dir = inner.read_inode(parent.as_u64() as u32)?;
+        inner
+            .lookup_in(&dir, name.as_bytes())?
+            .map(|n| INode::new(n as u64))
+            .ok_or(FsError::NotFound)
+    }
+    pub fn fs_create(&self, _parent: INode, _name: &str, _file_type: FileType) -> FsResult<INode> {
+        Err(FsError::NotImplemented)
+    }
+    pub fn fs_remove(&self, _parent: INode, _name: &str) -> FsResult<()> {
+        Err(FsError::NotImplemented)
+    }
+    pub fn fs_read_dir(&self, inode: INode) -> FsResult<Vec<(String, INode)>> {
+        let inner = &self.inner;
+        let dir = inner.read_inode(inode.as_u64() as u32)?;
+        Ok(inner
+            .dir_entries(&dir)?
+            .into_iter()
+            .map(|(name, num, _)| {
+                (String::from_utf8_lossy(&name).into_owned(), INode::new(num as u64))
+            })
+            .collect())
+    }
+}
