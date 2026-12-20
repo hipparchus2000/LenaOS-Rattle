@@ -2721,7 +2721,7 @@ fn parse_relative_selector_list(s: &str) -> Vec<(Combinator, Selector)> {
 
 /// matchMedia() helper against the fixed 1024x768 viewport.
 pub fn media_matches_str(query: &str) -> bool
-    ensures { length query ≡ 0 → result ≡ true }
+    ensures { length (query.now) ≡ 0 → result ≡ true }
 {
     media_matches_str_vp(query, 1024.0, 768.0)
 }

@@ -389,7 +389,7 @@ impl DesktopManager {
     
     /// Get max z-index
     fn get_max_z_index(&self) -> u32
-        ensures { result >= 0 }
+        ensures { 0 ≤ result }
     {
         self.windows.values().map(|w| w.z_index).max().unwrap_or(0)
     }

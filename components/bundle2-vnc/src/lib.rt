@@ -65,7 +65,7 @@ pub struct PixelFormat {
 /// The framebuffer's native format: u32 0xAARRGGBB in memory
 /// little-endian (B,G,R,X bytes), red at shift 16.
 pub fn server_format() -> PixelFormat
-    ensures { result.bpp == 32 }
+    ensures { result.bpp ≡ 32 }
 {
     PixelFormat {
         bpp: 32,

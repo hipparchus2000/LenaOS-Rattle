@@ -240,7 +240,7 @@ fn rgb(r: u8, g: u8, b: u8) -> u32 {
 /// Preset colour at normalised (x,y) in 0..1. Pure function —
 /// selftest checks corners/midpoints differ and stay in gamut.
 pub fn preset_pixel(name: &str, x: f32, y: f32) -> u32
-    ensures { result / 16777216 == 255 }
+    ensures { result / 16777216 ≡ 255 }
 {
     let (top, mid, bot): ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) = match name {
         // Coastal: Aberystwyth sea — deep slate-blue up top,

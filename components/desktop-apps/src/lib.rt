@@ -584,7 +584,7 @@ impl AppWindow {
     /// window: content_h = APP_H - 76, one line per 14 px, minus
     /// one line for the prompt. (Matches the draw code in ui.rs.)
     pub fn term_max_lines() -> usize
-        ensures { result == 32 }
+        ensures { result ≡ 32 }
     {
         ((APP_H - 76 - 24) / 14) as usize
     }

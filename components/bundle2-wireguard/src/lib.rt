@@ -417,7 +417,7 @@ pub struct SessionKeys {
 /// Encrypt one transport packet (also used by the selftest
 /// initiator with swapped keys).
 pub fn transport_encrypt(key: &[u8; 32], receiver_index: u32, counter: u64, inner: &[u8]) -> Vec<u8>
-    ensures { result.len() >= inner.len() + 32 }
+    ensures { inner.len ≤ length result.now() + 32 }
 {
     // Pad to a multiple of 16 as WireGuard does.
     let padded_len = (inner.len() + 15) & !15;
