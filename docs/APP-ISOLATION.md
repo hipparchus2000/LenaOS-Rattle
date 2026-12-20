@@ -85,3 +85,17 @@ build clean.
 2. Folder-model/Resources + crash-dump folders + system-webapps core done (components/folder-model, GUID 4f1bacd2-7512-51ed-b4a5-00bbadb07275, differential 56/56, preflight clean); wire into shell/file manager next. Buglist/lint audit docs/BUGLIST-LINT-2026-12-20.md; protected-path read fixed both sides.
 3. Rattle compile/proof session (paid 32 GiB) after backup
    restore test on real image.
+
+## Slice 8 (live runtime proof)
+
+Boot wiring in LenaOS `main.rs`: allocate browser-tab domain
+root + PDPT frames, build/certify root (kernel half copied),
+live CR3 switch, touch heap under domain root, return to kernel
+root with readback. VT-d: root/context/second-level frames for
+assigned driver domain (bus0 devfn 0xF8 slot, DID 4), AW from
+CAP.SAGAW, certify with fault-isolate-unassigned, enable
+translation, read FSTS/FRCD fault record, then disable TE
+before drivers start DMA (proof + rollback, not yet permanent
+enable). Fault decode/SAGAW/disable mirrored both sides.
+Folder-model `resources` shell command seeded/rendered.
+Buglist verify-before-fix subset in desktop UI.

@@ -7,8 +7,7 @@ with the LenaOS Rust original
 both-sides rule; GUID mirrored in both files
 (`4f1bacd2-7512-51ed-b4a5-00bbadb07275`, deterministic UUIDv5 via
 `tools/guid-link/guid_link.py`, name
-`lenaos-link:component:folder-model`). Not yet wired into
-`mod.rs` on the LenaOS side — disjoint new files only this slice.
+`lenaos-link:component:folder-model`). Wired into `mod.rs`; shell `resources` command renders seeded table (slice 8).
 
 Design (Jeff): everything is a folder. An installed PWA is a
 folder wearing an app icon — primary click launches, right-click
@@ -35,7 +34,6 @@ back to the crashed app. Clean exits are never dumped.
 This slice is policy only: resource kinds, launch-vs-Resources,
 read-only enforcement by actor, bounded folder table
 (add/rename/remove gates), manifest + bookmark validation.
-Shell/file-manager rendering, real filesystem backing and broker
-wiring are next slices. Differential tests run against
+Terminal rendering done slice 8; file-manager rendering, real filesystem backing and broker wiring are next. Differential tests run against
 contract-stripped Rust; preflight must pass before any
 proved-build attempt.

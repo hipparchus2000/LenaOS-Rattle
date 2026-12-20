@@ -99,5 +99,10 @@ fn main() {
     assert_eq!(validate_bookmark("x", "https://user@example.com/", BookmarkPlacement::Desktop), Err(BookmarkError::BadUrl)); checks += 1;
     assert_eq!(validate_bookmark("x", "https://example.com/", BookmarkPlacement::Folder(0)), Err(BookmarkError::BadPlacement)); checks += 1;
 
+    let mut rt=FolderTable::new(); seed_resources(&mut rt);
+    let mut rlines=[ResourceLine::EMPTY;MAX_RESOURCE_LINES];
+    assert_eq!(render_resources(&rt,&mut rlines),8); checks+=1;
+    assert!(rlines[0].as_str().starts_with("resources: 7 entries guid=4f1bacd2")); checks+=1;
+    assert!(rlines[6].as_str().contains("name=Settings")&&rlines[6].as_str().contains("read-only=true")); checks+=1;
     println!("folder-model differential: {checks}/{checks} checks passed");
 }

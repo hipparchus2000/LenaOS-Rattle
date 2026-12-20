@@ -213,5 +213,13 @@ fn main() {
     assert_eq!(assign.revoke_domain(3),1); checks+=1;
     assert_eq!(vtd_ccmd_domain_invalidate(4)>>61,0b110); checks+=1;
     assert_eq!(VTD_ENABLE_SEQUENCE[6],VtdEnableStep::CheckFaults); checks+=1;
+    let cap8=0xd2008c22260206u64;
+    assert_eq!(vtd_aw_from_cap(cap8),Some(VtdAddressWidth::Aw39)); checks+=1;
+    assert_eq!(vtd_aw_from_cap(0),None); checks+=1;
+    let fr=decode_vtd_fault_record((1u64<<63)|(1u64<<62)|(5u64<<40)|0x18,0xDEAD0000);
+    assert!(fr.present&&fr.write&&fr.reason==5&&fr.source_id==0x18&&fr.iova==0xDEAD0000); checks+=1;
+    assert_eq!(vtd_fault_record_index(0x300),3); checks+=1;
+    assert!(!unsafe{vtd_disable_translation(0xFED90000,10)}); checks+=1;
+    assert!(!unsafe{vtd_read_fault(0xFED90000,cap8)}.present); checks+=1;
     println!("app-isolation differential: {checks}/{checks} passed");
 }
