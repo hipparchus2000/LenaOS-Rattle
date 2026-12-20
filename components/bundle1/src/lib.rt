@@ -1,3 +1,4 @@
+// LENAOS-LINK: 9a6d4b94-2d01-520c-93b7-041eacc6e8e2 component=bundle1 area=bundle1
 //! bundle1 — Bundle 1: privacy switch, WiFi assessment, CalDAV/IMAP sync, maps, LENABAK1 backup, UVC, power policy, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

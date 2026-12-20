@@ -1,3 +1,4 @@
+// LENAOS-LINK: 592705f0-dde3-557a-822e-adca05938ee3 component=aes area=aes
 //! "AES-GCM" as found in LenaOS, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).

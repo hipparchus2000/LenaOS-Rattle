@@ -1,3 +1,4 @@
+// LENAOS-LINK: 4051e8a6-80f6-53dd-a748-d93da67bf57f component=bundle2-vnc area=bundle2-vnc
 //! VNC/RFB remote desktop over VeNCrypt/TLS, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

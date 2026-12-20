@@ -1,3 +1,4 @@
+// LENAOS-LINK: d95d6cd7-f697-5dd7-8c04-3096cb8619d1 component=appstore area=appstore
 //! appstore — app store catalog/install/remove, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

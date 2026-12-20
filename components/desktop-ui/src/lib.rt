@@ -1,3 +1,4 @@
+// LENAOS-LINK: 3a57198c-d885-58c2-a3c5-de94a9c75fbe component=desktop-ui area=desktop-ui
 //! Graphical desktop UI (menu bar, dock, desktop
 //! icons, browser/File Manager/app windows, launcher
 //! panels, snipping, permission prompt, accessibility

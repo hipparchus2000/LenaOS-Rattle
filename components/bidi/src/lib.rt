@@ -1,3 +1,4 @@
+// LENAOS-LINK: d523ce30-78db-5692-ac00-08e68b504219 component=bidi area=bidi
 //! Bidirectional text + Arabic shaping, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (compiles/proves next VM session; offline

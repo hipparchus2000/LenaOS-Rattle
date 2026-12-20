@@ -1,3 +1,4 @@
+// LENAOS-LINK: 1874c015-d874-5bf4-8278-880e0de4443b component=bundle2-selftest area=bundle2-selftest
 //! bundle2 in-guest self-test (bundle2test), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

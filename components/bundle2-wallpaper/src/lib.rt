@@ -1,3 +1,4 @@
+// LENAOS-LINK: d56415dd-ddc2-5d0e-a497-1b61ffc0fd68 component=bundle2-wallpaper area=bundle2-wallpaper
 //! wallpaper presets, custom image and dock icon theme, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

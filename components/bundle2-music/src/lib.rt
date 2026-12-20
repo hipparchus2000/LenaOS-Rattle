@@ -1,3 +1,4 @@
+// LENAOS-LINK: b2093f56-8f31-5404-9335-fba7350383a9 component=bundle2-music area=bundle2-music
 //! voice music library, matching and playback queue, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

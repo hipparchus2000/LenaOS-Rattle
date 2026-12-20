@@ -1,3 +1,4 @@
+// LENAOS-LINK: 965d0186-46f8-5d04-84f6-b64fa1aec2eb component=backup area=backup
 //! backup — OS backup/restore category, manifest, schedule layer, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

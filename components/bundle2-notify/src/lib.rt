@@ -1,3 +1,4 @@
+// LENAOS-LINK: 9b8cf857-bf3c-5192-8bf0-e194ab8cee8d component=bundle2-notify area=bundle2-notify
 //! phone-companion notifications (HMAC, UDP/HTTP), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

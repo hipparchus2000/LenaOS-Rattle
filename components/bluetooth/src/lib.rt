@@ -1,3 +1,4 @@
+// LENAOS-LINK: 8a698c71-75a9-5ed6-b0dd-796ba7f1141b component=bluetooth area=bluetooth
 //! bluetooth — Bluetooth Classic A2DP stack (HCI/L2CAP/SDP/AVDTP/AVRCP), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

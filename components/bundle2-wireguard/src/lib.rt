@@ -1,3 +1,4 @@
+// LENAOS-LINK: 29bfccbc-12bf-51ad-824d-a622a42e5de7 component=bundle2-wireguard area=bundle2-wireguard
 //! WireGuard inbound VPN responder, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

@@ -1,3 +1,4 @@
+// LENAOS-LINK: 91624cbf-1f4f-50d6-af30-e7d8445ca784 component=chacha20-poly1305 area=chacha20-poly1305
 //! ChaCha20-Poly1305 AEAD (RFC 8439), translated Rust ->
 //! Rattle. UNVERIFIED: not compiled or proved with Rattle
 //! (compiles/proves next VM session). Contract clauses are

@@ -1,3 +1,4 @@
+// LENAOS-LINK: c0b1641e-fab4-5d0c-bd2b-fe2199fa6e05 component=bundle2 area=bundle2
 //! bundle2 root helpers, lifecycle and shell dispatch, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause
