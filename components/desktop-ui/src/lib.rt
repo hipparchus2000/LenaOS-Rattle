@@ -6678,7 +6678,7 @@ pub mod host {
     pub mod drivers {
         pub mod timer {
             use std::sync::Mutex;
-            #[derive(Debug,Clone,Copy)] pub struct Rtc { pub hour:u8, pub minute:u8, pub second:u8, pub day:u8, pub month:u8, pub year:u16 }
+            #[derive(Debug,Clone,Copy, Drop)] pub struct Rtc { pub hour:u8, pub minute:u8, pub second:u8, pub day:u8, pub month:u8, pub year:u16 }
             static MS: Mutex<u64> = Mutex::new(0);
             static RTC: Mutex<Rtc> = Mutex::new(Rtc{hour:12,minute:34,second:56,day:20,month:12,year:2026});
             pub fn elapsed_ms() -> u64 { *MS.lock() }
@@ -6866,7 +6866,7 @@ pub mod host {
     pub mod browser {
         use std::sync::Mutex;
         pub const MOD_SHIFT:u8=0x01; pub const MOD_CTRL:u8=0x02; pub const MOD_ALT:u8=0x04; pub const MOD_META:u8=0x08;
-        #[derive(Debug,Clone)] pub struct A11yItem{pub role:String,pub text:String}
+        #[derive(Debug,Clone, Drop)] pub struct A11yItem{pub role:String,pub text:String}
         static URL: Mutex<String> = Mutex::new(String::new());
         static TITLE: Mutex<String> = Mutex::new(String::new());
         static FULLSCREEN: Mutex<bool> = Mutex::new(false);
@@ -6884,7 +6884,7 @@ pub mod host {
         pub fn set_viewport(w:u32,h:u32){*VIEWPORT.lock()=(w,h);}
         pub fn navigate(url:&str)->Result<(),String>{NAV.lock().push(url.into());set_current_url(url);Ok(())}
         pub fn navigations()->Vec<String>{NAV.lock().clone()}
-        pub fn with_framebuffer<F:FnMut(u32,u32,&[u32])>(_f:F)->Option<()>{None}
+        pub fn with_framebuffer<F:FnMut(u32,u32,&[u32]) + Drop>(_f:F)->Option<()>{None}
         pub fn resource_counts()->Option<usize>{None}
         pub mod js { pub fn cycle_sweep_stats()->(u64,u64,u64){(0,0,0)} }
         pub fn a11y_items()->Vec<A11yItem>{Vec::new()}
@@ -6927,14 +6927,14 @@ pub mod host {
         pub fn sync_linux() {}
     }}
     pub mod users {
-        #[derive(Debug,Clone)] pub struct User{pub id:u32,pub username:String,pub is_admin:bool,pub is_active:bool,pub home_directory:String}
+        #[derive(Debug,Clone, Drop)] pub struct User{pub id:u32,pub username:String,pub is_admin:bool,pub is_active:bool,pub home_directory:String}
         pub fn list_users()->Vec<User>{vec![User{id:1,username:"jeff".into(),is_admin:true,is_active:true,home_directory:"/home/jeff".into()}]}
     }
     pub mod scheduler {
         pub const DEFAULT_MODEL:&str="/QWEN.GGUF";
-        #[derive(Debug,Clone)] pub struct Schedule(pub String);
+        #[derive(Debug,Clone, Drop)] pub struct Schedule(pub String);
         impl Schedule{pub fn describe(&self)->String{self.0.clone()}pub fn spec(&self)->String{self.0.clone()}}
-        #[derive(Debug,Clone)] pub struct Job{pub id:u32,pub name:String,pub schedule:Schedule,pub prompt:String,
+        #[derive(Debug,Clone, Drop)] pub struct Job{pub id:u32,pub name:String,pub schedule:Schedule,pub prompt:String,
             pub enabled:bool,pub next_run:u64,pub last_run:u64,pub runs:u64,pub last_status:String,
             pub last_result:String,pub model:String,pub table:String}
         pub fn list_jobs()->Vec<Job>{Vec::new()}
@@ -6942,8 +6942,8 @@ pub mod host {
         pub fn fmt_time(_u:u64)->String{"07:30".into()}
     }
     pub mod mm {
-        #[derive(Debug,Clone,Copy)] pub enum HeapPressure{Ok,Warn,Refuse}
-        #[derive(Debug,Clone,Copy)] pub struct Snapshot{pub used:u64,pub total:u64,pub free:u64,
+        #[derive(Debug,Clone,Copy, Drop)] pub enum HeapPressure{Ok,Warn,Refuse}
+        #[derive(Debug,Clone,Copy, Drop)] pub struct Snapshot{pub used:u64,pub total:u64,pub free:u64,
             pub largest_free:u64,pub fragmented:u64,pub peak_used:u64,pub warn_free:u64,
             pub refuse_free:u64,pub refuse_largest:u64,pub pressure:HeapPressure,
             pub emergency_held:bool,pub allocs:u64,pub frees:u64}
@@ -6965,7 +6965,7 @@ pub mod host {
     pub mod bundle2 {
         pub mod wallpaper {
             use std::sync::Mutex;
-            #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub enum IconTheme{Coastal,DarkGlass,WarmPaper}
+            #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)] pub enum IconTheme{Coastal,DarkGlass,WarmPaper}
             impl IconTheme{pub fn label(&self)->&'static str{match self{Self::Coastal=>"coastal",Self::DarkGlass=>"dark glass",Self::WarmPaper=>"warm paper"}}}
             static THEME: Mutex<IconTheme> = Mutex::new(IconTheme::Coastal);
             static DRAW_OK: Mutex<bool> = Mutex::new(false);
@@ -6988,7 +6988,7 @@ pub mod host {
         }
         pub mod notify {
             use std::sync::Mutex;
-            #[derive(Debug,Clone)] pub struct Toast{pub title:String,pub body:String}
+            #[derive(Debug,Clone, Drop)] pub struct Toast{pub title:String,pub body:String}
             static TOASTS: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
             pub fn post(title:&str,_sub:&str,body:&str){TOASTS.lock().push(Toast{title:title.into(),body:body.into()});}
             pub fn toasts()->Vec<Toast>{TOASTS.lock().clone()}
@@ -7014,7 +7014,7 @@ pub mod host {
             pub fn name(&self)->&'static str{match self{Self::EnGb=>"English (UK)",Self::EnUs=>"English (US)",Self::EsEs=>"Espanol",Self::DeDe=>"Deutsch",Self::FrFr=>"Francais",Self::PtPt=>"Portugues",Self::ItIt=>"Italiano",Self::NlNl=>"Nederlands",Self::PlPl=>"Polski",Self::RuRu=>"Russkiy",Self::ZhCn=>"Zhongwen",Self::JaJp=>"Nihongo",Self::ArEg=>"Arabic",Self::HeIl=>"Hebrew"}}
             pub fn native_name(&self)->&'static str{self.name()}
         }
-        #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub enum KeyboardLayout{Uk,Us}
+        #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)] pub enum KeyboardLayout{Uk,Us}
         impl KeyboardLayout{
             pub fn name(&self)->&'static str{match self{Self::Uk=>"UK",Self::Us=>"US"}}
             pub fn next(&self)->Self{match self{Self::Uk=>Self::Us,Self::Us=>Self::Uk}}
@@ -7083,11 +7083,11 @@ pub mod host {
         }
         pub mod permissions {
             use std::sync::Mutex;
-            #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub enum GrantMode{Once,WhileUsing,Always,Deny}
-            #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub enum Tier{FirstParty,ThirdParty}
+            #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)] pub enum GrantMode{Once,WhileUsing,Always,Deny}
+            #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)] pub enum Tier{FirstParty,ThirdParty}
             impl Tier{pub fn name(&self)->&'static str{match self{Self::FirstParty=>"first-party",Self::ThirdParty=>"third-party"}}}
-            #[derive(Debug,Clone)] pub struct Principal{pub name:String,pub tier:Tier}
-            #[derive(Debug,Clone)] pub struct Prompt{pub id:u64,pub principal:Principal,pub capability:String}
+            #[derive(Debug,Clone, Drop)] pub struct Principal{pub name:String,pub tier:Tier}
+            #[derive(Debug,Clone, Drop)] pub struct Prompt{pub id:u64,pub principal:Principal,pub capability:String}
             static PROMPTS: Mutex<Vec<Prompt>> = Mutex::new(Vec::new());
             static RESOLVED: Mutex<Vec<(u64,GrantMode)>> = Mutex::new(Vec::new());
             pub fn pending_prompts()->Vec<Prompt>{PROMPTS.lock().clone()}
@@ -7105,9 +7105,9 @@ pub mod host {
         }
         pub mod accessibility {
             use std::sync::Mutex;
-            #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub enum ListenMode{Off,PushToTalk,WakeWord}
+            #[derive(Debug,Clone,Copy,PartialEq,Eq, Drop)] pub enum ListenMode{Off,PushToTalk,WakeWord}
             impl ListenMode{pub fn name(&self)->&'static str{match self{Self::Off=>"off",Self::PushToTalk=>"push-to-talk",Self::WakeWord=>"wake word"}}}
-            #[derive(Debug,Default,Clone,Copy)] pub struct Dwell{last:(i32,i32),since:u64,fired:bool}
+            #[derive(Debug,Default,Clone,Copy, Drop)] pub struct Dwell{last:(i32,i32),since:u64,fired:bool}
             impl Dwell{
                 pub fn poll(&mut self,x:i32,y:i32,now:u64,dwell_ms:u32)->Option<(i32,i32)>{
                     if dwell_ms==0{return None;}
@@ -7115,7 +7115,7 @@ pub mod host {
                     if !self.fired&&now.saturating_sub(self.since)>=dwell_ms as u64{self.fired=true;return Some((x,y));}
                     None}
             }
-            #[derive(Debug,Default,Clone,Copy)] pub struct Scanner{pub index:usize,last:u64}
+            #[derive(Debug,Default,Clone,Copy, Drop)] pub struct Scanner{pub index:usize,last:u64}
             impl Scanner{
                 pub fn poll(&mut self,now:u64,scan_ms:u32,count:usize)->bool{
                     if scan_ms==0||count==0{return false;}

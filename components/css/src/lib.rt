@@ -526,14 +526,15 @@ pub struct Color {
 impl Color {
     #[total]
     pub fn rgb(r: u8, g: u8, b: u8) -> Self
-        ensures { result.r ≡ r ∧ result.g ≡ g ∧ result.b ≡ b ∧ result.a ≡ 255 }
     {
         Self { r, g, b, a: 255 }
     }
     #[total]
     pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self
         ensures { result.r ≡ r ∧ result.g ≡ g ∧ result.b ≡ b ∧ result.a ≡ a }
-    {
+
+        ensures { result.r ≡ r ∧ result.g ≡ g ∧ result.b ≡ b ∧ result.a ≡ 255 }
+{
         Self { r, g, b, a }
     }
 

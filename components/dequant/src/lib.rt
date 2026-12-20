@@ -964,17 +964,7 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32
     ensures { length a.now ≡ 0 → result ≡ 0.0 }
 {
     debug_assert_eq!(a.len(), b.len());
-        {
-        dot_sse2(a, b)
-    }
-    #[cfg(test)]
-    {
-        dot_neon(a, b)
-    }
-    #[cfg(test)]
-    {
-        dot_multiacc(a, b)
-    }
+    dot_multiacc(a, b)
 }
 
 /// Sum of a slice, same SIMD treatment as `dot` (the dequant-dot
@@ -982,14 +972,6 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32
 pub fn sum_f32(a: &[f32]) -> f32
     ensures { length a.now ≡ 0 → result ≡ 0.0 }
 {
-        {
-        sum_sse2(a)
-    }
-    #[cfg(test)]
-    {
-        sum_neon(a)
-    }
-    #[cfg(test)]
     {
         let mut s = [0.0f32; 4];
         let mut chunks = a.chunks_exact(4);
@@ -1006,7 +988,6 @@ pub fn sum_f32(a: &[f32]) -> f32
     }
 }
 
-#[cfg(test)]
 fn dot_multiacc(a: &[f32], b: &[f32]) -> f32 {
     let mut s = [0.0f32; 4];
     let mut i = 0;
@@ -1108,7 +1089,6 @@ fn sum_sse2(a: &[f32]) -> f32 {
     total
 }
 
-#[cfg(test)]
 fn dot_neon(a: &[f32], b: &[f32]) -> f32 {
     // Safe lane emulation of the NEON original: acc0/acc1 are
     // the two vector accumulators lane for lane, and the
@@ -1151,7 +1131,6 @@ fn dot_neon(a: &[f32], b: &[f32]) -> f32 {
     total
 }
 
-#[cfg(test)]
 fn sum_neon(a: &[f32]) -> f32 {
     // Safe lane emulation of the NEON original: acc0/acc1 are
     // the two vector accumulators lane for lane, and the
