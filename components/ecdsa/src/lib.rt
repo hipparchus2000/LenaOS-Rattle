@@ -104,8 +104,9 @@ pub enum Curve {
 
 impl Curve {
     #[total]
-    pub fn coord_len(self) -> usize {
+    pub fn coord_len(self) -> usize
     ensures { result ≡ 32 ∨ result ≡ 48 ∨ result ≡ 66 }
+{
         match self {
             Curve::P256 => 32,
             Curve::P384 => 48,
@@ -157,9 +158,11 @@ impl Curve {
 }
 
 #[total]
+fn hex(s: &str) -> Vec<u8>
 requires { length s mod 2 ≡ 0 }
-fn hex(s: &str) -> Vec<u8> {
+
 ensures { length result ≡ length s / 2 }
+{
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len() / 2);
     let mut i = 0;
@@ -384,8 +387,9 @@ pub fn public_from_private_p256(private_key: &[u8; 32]) -> Option<([u8; 32], [u8
 }
 
 /// Generate a fresh P-256 keypair: (private scalar, qx, qy).
-pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32]) {
+pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32])
 ensures { length result.0 ≡ 32 }
+{
     loop {
         let mut private_key = [0u8; 32];
         rng::fill_bytes(&mut private_key);

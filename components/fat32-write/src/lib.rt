@@ -78,7 +78,7 @@
 //!   would panic here where the original spins -- no
 //!   converted body holds a borrow across a call that
 //!   takes the same cell (checked in the tests by running).
-//! D3 unsafe ptr::read/casts over #[repr(C,packed)] /
+//! D3 unsafe ptr::read/casts over #[repr(C)] /
 //!   #[repr(C)] structs -> explicit little-endian decode
 //!   at identical offsets (as fat-read-path), and the
 //!   write-side transmutes (DirEntry -> [u8;32]) ->
@@ -1983,7 +1983,7 @@ impl Fat32Fs {
 /// `Fat32Fs::create_stream_writer`. Feed exactly `size` bytes via
 /// `write_chunk`, then `finish`. `abort` (or drop) frees the new
 /// chain without touching any existing file.
-#[derive(Drop)]
+
 pub struct StreamWriter<'a> {
     fs: &'a Fat32Fs,
     parent_cluster: u32,

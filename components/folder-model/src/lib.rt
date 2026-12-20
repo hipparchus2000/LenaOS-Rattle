@@ -512,7 +512,7 @@ pub fn parse_crash_dump_name(s: &str) -> Option<(u32, u32, u64, u32)> {
     let rest = s.strip_prefix("crash-")?;
     let (app, rest) = take_u64(rest)?;
     let rest = rest.strip_prefix("-g")?;
-    let (gen, rest) = take_u64(rest)?;
+    let (gen_, rest) = take_u64(rest)?;
     let rest = rest.strip_prefix("-t")?;
     let (tick, rest) = take_u64(rest)?;
     let tag = rest.strip_prefix('-')?;
@@ -522,10 +522,10 @@ pub fn parse_crash_dump_name(s: &str) -> Option<(u32, u32, u64, u32)> {
         "hang" => crash_cause::WATCHDOG_HANG,
         _ => return None,
     };
-    if app > u32::MAX as u64 || gen > u32::MAX as u64 {
+    if app > u32::MAX as u64 || gen_ > u32::MAX as u64 {
         return None;
     }
-    Some((app as u32, gen as u32, tick, cause))
+    Some((app as u32, gen_ as u32, tick, cause))
 }
 
 fn take_u64(s: &str) -> Option<(u64, &str)> {
@@ -878,8 +878,8 @@ impl ResourceLine {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
 }
-impl core::fmt::Write for ResourceLine {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+impl std::fmt::Write for ResourceLine {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
         for &b in s.as_bytes() {
             if self.len >= RESOURCE_LINE_LEN { break; }
             self.buf[self.len] = b; self.len += 1;
@@ -888,7 +888,7 @@ impl core::fmt::Write for ResourceLine {
     }
 }
 pub fn render_resources(table: &FolderTable, out: &mut [ResourceLine; MAX_RESOURCE_LINES]) -> usize {
-    use core::fmt::Write as _;
+    use std::fmt::Write as _;
     for l in out.iter_mut() { *l = ResourceLine::EMPTY; }
     let _ = write!(out[0], "resources: {} entries guid=4f1bacd2-7512-51ed-b4a5-00bbadb07275", table.count());
     let mut n = 1usize;

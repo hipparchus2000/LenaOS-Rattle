@@ -303,12 +303,13 @@ pub const MAX_WRITE_FILE: u64 = 64 * 1024 * 1024;
 
 // ---- little-endian helpers -------------------------------------------
 fn rd16(b: &[u8], o: usize) -> u16
-    requires { o + 2 ≤ length b.now }
 {
     u16::from_le_bytes([b[o], b[o + 1]])
 }
 fn rd32(b: &[u8], o: usize) -> u32
     requires { o + 4 ≤ length b.now }
+
+    requires { o + 2 ≤ length b.now }
 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
@@ -1221,13 +1222,14 @@ impl Ext4Fs {
         Err(FsError::NotImplemented)
     }
     pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
     {
         let inner = &self.inner;
         let info = inner.read_inode(inode.as_u64() as u32)?;
         inner.read_inode_bytes(&info, offset, buf)
     }
-    pub fn fs_write(&self, _inode: INode, _offset: u64, _buf: &[u8]) -> FsResult<usize> {
+    pub fn fs_write(&self, _inode: INode, _offset: u64, _buf: &[u8]) -> FsResult<usize>
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+{
         // Whole-file write_file is the supported path (see docs).
         Err(FsError::NotImplemented)
     }

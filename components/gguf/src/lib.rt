@@ -44,7 +44,7 @@
 //!
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: throughout (use lines, format!, vec!)
-//!   and core::fmt -> std::fmt: userspace, not kernel.
+//!   and std::fmt -> std::fmt: userspace, not kernel.
 //! D2 print_summary omitted (above); its crate::println!
 //!   calls are the only kernel-console references in the
 //!   source.

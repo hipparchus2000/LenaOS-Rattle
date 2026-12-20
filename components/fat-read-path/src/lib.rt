@@ -106,7 +106,7 @@ impl INode {
 }
 
 // ---------------------------------------------------------------------------
-// On-disk structures. Original: #[repr(C, packed)] BootSector/LfnEntry and
+// On-disk structures. Original: #[repr(C)] BootSector/LfnEntry and
 // #[repr(C)] DirEntry, read via unsafe ptr::read / pointer casts (D3).
 // Translation: same fields, decoded explicitly little-endian at the same
 // byte offsets. On the little-endian targets LenaOS runs on this is the

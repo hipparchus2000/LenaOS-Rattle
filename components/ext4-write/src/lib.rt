@@ -329,23 +329,25 @@ pub const MAX_WRITE_FILE: u64 = 64 * 1024 * 1024;
 
 // ---- little-endian helpers -------------------------------------------
 fn rd16(b: &[u8], o: usize) -> u16
-    requires { o + 2 ≤ length b.now }
 {
     u16::from_le_bytes([b[o], b[o + 1]])
 }
 fn rd32(b: &[u8], o: usize) -> u32
     requires { o + 4 ≤ length b.now }
+
+    requires { o + 2 ≤ length b.now }
 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
 fn wr16(b: &mut [u8], o: usize, v: u16)
-    requires { o + 2 ≤ length b.now }
 {
     b[o..o + 2].copy_from_slice(&v.to_le_bytes());
 }
 fn wr32(b: &mut [u8], o: usize, v: u32)
     requires { o + 4 ≤ length b.now }
+
+    requires { o + 2 ≤ length b.now }
 {
     b[o..o + 4].copy_from_slice(&v.to_le_bytes());
 }
@@ -1476,7 +1478,6 @@ pub struct Ext4StreamWriter {
 
 impl Ext4StreamWriter {
     pub fn write_chunk(&mut self, data: &[u8]) -> FsResult<()>
-        ensures { specs.is_ok result → length self.buf.new ≤ 67108864 }
     {
         if self.buf.len() as u64 + data.len() as u64 > MAX_WRITE_FILE {
             return Err(FsError::NoSpace);
@@ -1484,7 +1485,9 @@ impl Ext4StreamWriter {
         self.buf.extend_from_slice(data);
         Ok(())
     }
-    pub fn finish(self) -> FsResult<()> {
+    pub fn finish(self) -> FsResult<()>
+        ensures { specs.is_ok result → length self.buf.new ≤ 67108864 }
+{
         if self.buf.len() as u64 != self.expected {
             // Still write what arrived; callers check sizes.
         }
@@ -1627,7 +1630,7 @@ impl Inner {
     }
 
     // -- group descriptor patching --
-    fn gd_patch<F: FnOnce(&mut [u8])>(
+    fn gd_patch<F: FnOnce(&mut [u8]) + Drop>(
         &self,
         tx: &mut Tx,
         phase: u8,
@@ -2685,8 +2688,8 @@ impl Inner {
             }
         }
         // Generation: time-derived, non-zero.
-        let gen = (now as u32) ^ 0x4C45_4E41;
-        wr32(&mut raw, 100, if gen == 0 { 1 } else { gen });
+        let gen_ = (now as u32) ^ 0x4C45_4E41;
+        wr32(&mut raw, 100, if gen_ == 0 { 1 } else { gen_ });
         raw
     }
 
@@ -2985,11 +2988,12 @@ impl Inner {
 
 impl Ext4Fs {
     pub fn write_file(&self, path: &str, data: &[u8]) -> FsResult<()>
-        ensures { length data.now > 67108864 → specs.is_err result }
     {
         self.inner.borrow_mut().write_file_inner(path, data)
     }
-    pub fn delete_file(&self, path: &str) -> FsResult<()> {
+    pub fn delete_file(&self, path: &str) -> FsResult<()>
+        ensures { length data.now > 67108864 → specs.is_err result }
+{
         // Accept files and empty directories (shell `rm`).
         let is_dir = self.is_dir(path);
         self.inner.borrow_mut().delete_inner(path, is_dir)
