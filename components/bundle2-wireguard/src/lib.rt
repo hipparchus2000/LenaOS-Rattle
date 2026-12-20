@@ -1,0 +1,1237 @@
+//! WireGuard inbound VPN responder, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates, locks, host edges.
+//! Slice B (20 Dec 2026), bundle2/wireguard.rs whole;
+//! siblings are boundaries (own components).
+//! Source: kernel/src/common/bundle2/wireguard.rs
+//! (749 lines, md5 1c4dec5556cf7aac19a4af3549c4e442,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! No unsafe in source (grep); none added.
+//! Deviations: D1 alloc:: -> std::; D2 crate/super/
+//! spin edges -> host boundaries; D3 appended host
+//! block (in-memory FS/net, recording drivers,
+//! deterministic crypto stubs; SHA-256/BLAKE2s
+//! boundary copies real); D4 ensures clause.
+//! Findings pinned, NOT fixed: see README.
+
+
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+use host::spin::Mutex;
+
+use host::bundle2::{b64_decode, b64_encode, fmt_ipv4, kv_get, parse_ipv4, read_kv, write_kv};
+use host::crypto::blake2s;
+use host::crypto::chacha20::ChaCha20Poly1305;
+use host::crypto::x25519;
+use host::net::{udp, Ipv4Address, Port};
+// host logging edge: std println!
+
+pub const CONFIG: &str = "/WG.TXT";
+pub const DEFAULT_PORT: u16 = 51820;
+
+const CONSTRUCTION: &[u8] = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
+const IDENTIFIER: &[u8] = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
+const LABEL_MAC1: &[u8] = b"mac1----";
+
+// ---- Noise primitives (BLAKE2s HMAC/HKDF) ----
+
+fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&blake2s::hash(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0u8; 64];
+    let mut opad = [0u8; 64];
+    for i in 0..64 {
+        ipad[i] = k[i] ^ 0x36;
+        opad[i] = k[i] ^ 0x5C;
+    }
+    let mut inner_parts: Vec<&[u8]> = std::vec![&ipad];
+    inner_parts.extend_from_slice(parts);
+    let inner = blake2s::hash_parts(&inner_parts);
+    blake2s::hash_parts(&[&opad, &inner])
+}
+
+/// HKDF with 1, 2 or 3 outputs (WireGuard's KDF1/2/3).
+fn kdf(key: &[u8], input: &[u8], n: usize) -> Vec<[u8; 32]> {
+    let prk = hmac(key, &[input]);
+    let mut out = Vec::new();
+    let mut prev: Vec<u8> = Vec::new();
+    for i in 1..=n {
+        let t = hmac(&prk, &[&prev, &[i as u8]]);
+        out.push(t);
+        prev = t.to_vec();
+    }
+    out
+}
+
+fn hash2(a: &[u8], b: &[u8]) -> [u8; 32] {
+    blake2s::hash_parts(&[a, b])
+}
+
+/// AEAD with WireGuard's nonce form: 4 zero bytes + counter LE.
+fn aead_encrypt(key: &[u8; 32], counter: u64, plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
+    let mut nonce = [0u8; 12];
+    nonce[4..12].copy_from_slice(&counter.to_le_bytes());
+    let mut ct = plaintext.to_vec();
+    let tag = ChaCha20Poly1305::encrypt_in_place(key, &nonce, aad, &mut ct);
+    ct.extend_from_slice(&tag);
+    ct
+}
+
+fn aead_decrypt(key: &[u8; 32], counter: u64, ciphertext: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
+    if ciphertext.len() < 16 {
+        return None;
+    }
+    let (ct, tag) = ciphertext.split_at(ciphertext.len() - 16);
+    let mut nonce = [0u8; 12];
+    nonce[4..12].copy_from_slice(&counter.to_le_bytes());
+    let mut data = ct.to_vec();
+    let mut tag_arr = [0u8; 16];
+    tag_arr.copy_from_slice(tag);
+    if ChaCha20Poly1305::decrypt_in_place(key, &nonce, aad, &mut data, &tag_arr) {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+fn mac1(pubkey: &[u8; 32], msg: &[u8]) -> [u8; 16] {
+    let key = hash2(LABEL_MAC1, pubkey);
+    let full = hmac(&key, &[msg]);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&full[..16]);
+    out
+}
+
+// ---- state ----
+
+struct Session {
+    peer_index: u32,   // index the peer chose (receiver in our sends)
+    local_index: u32,  // index we chose (receiver in peer sends)
+    send_key: [u8; 32],
+    recv_key: [u8; 32],
+    send_counter: u64,
+    replay_max: u64,
+    replay_window: [u64; 32], // 2048 bits
+    endpoint: Option<(Ipv4Address, Port)>,
+    established_ms: u64,
+    last_rx_ms: u64,
+}
+
+struct State {
+    enabled: bool,
+    listening: bool,
+    port: u16,
+    private_key: Option<[u8; 32]>,
+    public_key: Option<[u8; 32]>,
+    peer_public: Option<[u8; 32]>,
+    preshared: [u8; 32],
+    allowed_ip: Ipv4Address,
+    allowed_prefix: u8,
+    tunnel_ip: Ipv4Address,
+    session: Option<Session>,
+    last_timestamp: [u8; 12],
+    handshakes: u64,
+    rx_packets: u64,
+    tx_packets: u64,
+    drops: u64,
+    hs_window_start: u64,
+    hs_count: u32,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    enabled: false,
+    listening: false,
+    port: DEFAULT_PORT,
+    private_key: None,
+    public_key: None,
+    peer_public: None,
+    preshared: [0; 32],
+    allowed_ip: Ipv4Address::from_octets(10, 99, 0, 2),
+    allowed_prefix: 32,
+    tunnel_ip: Ipv4Address::from_octets(10, 99, 0, 1),
+    session: None,
+    last_timestamp: [0; 12],
+    handshakes: 0,
+    rx_packets: 0,
+    tx_packets: 0,
+    drops: 0,
+    hs_window_start: 0,
+    hs_count: 0,
+});
+
+pub fn init() {
+    let kv = read_kv(CONFIG);
+    let mut st = STATE.lock();
+    st.enabled = kv_get(&kv, "enabled") == Some("1");
+    st.port = kv_get(&kv, "port").and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_PORT);
+    if let Some(priv_b64) = kv_get(&kv, "private_key") {
+        if let Some(bytes) = b64_decode(priv_b64) {
+            if bytes.len() == 32 {
+                let mut k = [0u8; 32];
+                k.copy_from_slice(&bytes);
+                st.public_key = Some(x25519::public_key_from_private(&mut k.clone()));
+                st.private_key = Some(k);
+            }
+        }
+    }
+    if let Some(peer) = kv_get(&kv, "peer_public_key").and_then(b64_decode) {
+        if peer.len() == 32 {
+            let mut k = [0u8; 32];
+            k.copy_from_slice(&peer);
+            st.peer_public = Some(k);
+        }
+    }
+    if let Some(psk) = kv_get(&kv, "preshared_key").and_then(b64_decode) {
+        if psk.len() == 32 {
+            st.preshared.copy_from_slice(&psk);
+        }
+    }
+    if let Some(allowed) = kv_get(&kv, "allowed_ips") {
+        if let Some((ip, prefix)) = allowed.split_once('/') {
+            if let Some(ip) = parse_ipv4(ip) {
+                st.allowed_ip = ip;
+                st.allowed_prefix = prefix.parse().unwrap_or(32);
+            }
+        } else if let Some(ip) = parse_ipv4(allowed) {
+            st.allowed_ip = ip;
+            st.allowed_prefix = 32;
+        }
+    }
+    if let Some(tun) = kv_get(&kv, "tunnel_ip").and_then(parse_ipv4) {
+        st.tunnel_ip = tun;
+    }
+    let enabled = st.enabled;
+    drop(st);
+    if enabled {
+        start_listening();
+        println!("[wg] inbound VPN enabled from config, udp/{}", STATE.lock().port);
+    } else {
+        println!("[wg] inbound VPN off (wg genkey, wg setpeer, wg enable)");
+    }
+}
+
+fn persist() {
+    let st = STATE.lock();
+    let mut kv = std::vec![
+        (String::from("enabled"), String::from(if st.enabled { "1" } else { "0" })),
+        (String::from("port"), format!("{}", st.port)),
+        (String::from("tunnel_ip"), fmt_ipv4(st.tunnel_ip)),
+        (
+            String::from("allowed_ips"),
+            format!("{}/{}", fmt_ipv4(st.allowed_ip), st.allowed_prefix),
+        ),
+    ];
+    if let Some(k) = st.private_key {
+        kv.push((String::from("private_key"), b64_encode(&k)));
+    }
+    if let Some(k) = st.peer_public {
+        kv.push((String::from("peer_public_key"), b64_encode(&k)));
+    }
+    if st.preshared != [0u8; 32] {
+        kv.push((String::from("preshared_key"), b64_encode(&st.preshared)));
+    }
+    drop(st);
+    if !write_kv(CONFIG, &kv) {
+        println!("[wg] WARNING: could not write {}", CONFIG);
+    }
+}
+
+fn start_listening() {
+    let port = STATE.lock().port;
+    let st = STATE.lock();
+    if st.listening {
+        return;
+    }
+    drop(st);
+    let _ = udp::bind(Port::new(port));
+    STATE.lock().listening = true;
+}
+
+fn stop_listening() {
+    let port = STATE.lock().port;
+    let mut st = STATE.lock();
+    if !st.listening {
+        return;
+    }
+    udp::close(Port::new(port));
+    st.session = None;
+    st.listening = false;
+}
+
+pub fn enabled() -> bool {
+    STATE.lock().enabled
+}
+
+/// Is `dst` routed into the tunnel? (net::ip egress hook)
+pub fn routes_to_tunnel(dst: Ipv4Address) -> bool {
+    let st = STATE.lock();
+    if !st.enabled || st.session.is_none() {
+        return false;
+    }
+    // Never tunnel the outer packet to the peer endpoint itself.
+    if let Some(session) = &st.session {
+        if let Some((endpoint, _)) = session.endpoint {
+            if endpoint == dst {
+                return false;
+            }
+        }
+    }
+    ip_in_prefix(dst, st.allowed_ip, st.allowed_prefix)
+}
+
+pub fn tunnel_ip() -> Ipv4Address {
+    STATE.lock().tunnel_ip
+}
+
+fn ip_in_prefix(ip: Ipv4Address, network: Ipv4Address, prefix: u8) -> bool {
+    if prefix == 0 {
+        return true;
+    }
+    let mask = u32::MAX << (32 - prefix.min(32));
+    (ip.as_u32() & mask) == (network.as_u32() & mask)
+}
+
+// ---- handshake (responder) ----
+
+/// Process a handshake initiation; returns the response packet.
+/// Pure given keys/state inputs, for the selftest's independent
+/// initiator. `now_ms` stamps the session.
+#[allow(clippy::too_many_arguments)]
+pub fn handshake_respond(
+    private_key: &[u8; 32],
+    public_key: &[u8; 32],
+    peer_public: &[u8; 32],
+    preshared: &[u8; 32],
+    last_timestamp: &mut [u8; 12],
+    msg: &[u8],
+) -> Option<(Vec<u8>, SessionKeys)> {
+    if msg.len() != 148 || msg[0] != 1 {
+        return None;
+    }
+    // mac1 over everything before it, keyed by our public key.
+    let expect_mac1 = mac1(public_key, &msg[..116]);
+    if !host::crypto::constant_time_eq(&expect_mac1, &msg[116..132]) {
+        return None;
+    }
+    let peer_index = u32::from_le_bytes(msg[4..8].try_into().unwrap());
+    let mut peer_ephemeral = [0u8; 32];
+    peer_ephemeral.copy_from_slice(&msg[8..40]);
+
+    let mut chaining = blake2s::hash(CONSTRUCTION);
+    let mut hash = hash2(&chaining, IDENTIFIER);
+    hash = hash2(&hash, public_key);
+    // e
+    chaining = kdf(&chaining, &peer_ephemeral, 1)[0];
+    hash = hash2(&hash, &peer_ephemeral);
+    // es
+    let shared_es = x25519::shared_secret(private_key, &peer_ephemeral);
+    if shared_es == [0u8; 32] {
+        return None;
+    }
+    let keys = kdf(&chaining, &shared_es, 2);
+    chaining = keys[0];
+    let key = keys[1];
+    // encrypted static
+    let static_plain = aead_decrypt(&key, 0, &msg[40..88], &hash)?;
+    if static_plain.len() != 32 || static_plain.as_slice() != peer_public.as_slice() {
+        return None; // unknown peer: silent drop, as WireGuard does
+    }
+    hash = hash2(&hash, &msg[40..88]);
+    // ss
+    let shared_ss = x25519::shared_secret(private_key, peer_public);
+    if shared_ss == [0u8; 32] {
+        return None;
+    }
+    let keys = kdf(&chaining, &shared_ss, 2);
+    chaining = keys[0];
+    let key = keys[1];
+    // encrypted timestamp (TAI64N, must increase)
+    let timestamp = aead_decrypt(&key, 0, &msg[88..116], &hash)?;
+    if timestamp.len() != 12 || timestamp.as_slice() <= last_timestamp.as_slice() {
+        return None;
+    }
+    last_timestamp.copy_from_slice(&timestamp);
+    hash = hash2(&hash, &msg[88..116]);
+
+    // Response: ephemeral, ee, se, psk, encrypted empty.
+    let (mut eph_private, eph_public) = x25519::generate_keypair();
+    let _ = &mut eph_private;
+    chaining = kdf(&chaining, &eph_public, 1)[0];
+    hash = hash2(&hash, &eph_public);
+    let shared_ee = x25519::shared_secret(&eph_private, &peer_ephemeral);
+    chaining = kdf(&chaining, &shared_ee, 1)[0];
+    let shared_se = x25519::shared_secret(&eph_private, peer_public);
+    chaining = kdf(&chaining, &shared_se, 1)[0];
+    let keys = kdf(&chaining, preshared, 3);
+    chaining = keys[0];
+    let tau = keys[1];
+    let key = keys[2];
+    hash = hash2(&hash, &tau);
+    let encrypted_empty = aead_encrypt(&key, 0, &[], &hash);
+    let _hash = hash2(&hash, &encrypted_empty); // transcript complete
+
+    let local_index = (host::crypto::rng::random_u64() & 0xFFFF_FFFF) as u32;
+    let mut resp = Vec::with_capacity(92);
+    resp.push(2);
+    resp.extend_from_slice(&[0, 0, 0]);
+    resp.extend_from_slice(&local_index.to_le_bytes());
+    resp.extend_from_slice(&peer_index.to_le_bytes());
+    resp.extend_from_slice(&eph_public);
+    resp.extend_from_slice(&encrypted_empty);
+    let m1 = mac1(peer_public, &resp);
+    resp.extend_from_slice(&m1);
+    resp.extend_from_slice(&[0u8; 16]); // mac2: no cookie issued
+    debug_assert_eq!(resp.len(), 92);
+
+    // Transport keys: responder sends with the second key.
+    let transport = kdf(&chaining, &[], 2);
+    Some((
+        resp,
+        SessionKeys {
+            peer_index,
+            local_index,
+            recv_key: transport[0],
+            send_key: transport[1],
+        },
+    ))
+}
+
+pub struct SessionKeys {
+    pub peer_index: u32,
+    pub local_index: u32,
+    pub recv_key: [u8; 32],
+    pub send_key: [u8; 32],
+}
+
+/// Encrypt one transport packet (also used by the selftest
+/// initiator with swapped keys).
+pub fn transport_encrypt(key: &[u8; 32], receiver_index: u32, counter: u64, inner: &[u8]) -> Vec<u8>
+    ensures { result.len() >= inner.len() + 32 }
+{
+    // Pad to a multiple of 16 as WireGuard does.
+    let padded_len = (inner.len() + 15) & !15;
+    let mut plain = inner.to_vec();
+    plain.resize(padded_len, 0);
+    let mut out = Vec::with_capacity(16 + padded_len + 16);
+    out.push(4);
+    out.extend_from_slice(&[0, 0, 0]);
+    out.extend_from_slice(&receiver_index.to_le_bytes());
+    out.extend_from_slice(&counter.to_le_bytes());
+    out.extend_from_slice(&aead_encrypt(key, counter, &plain, &[]));
+    out
+}
+
+pub fn transport_decrypt(key: &[u8; 32], msg: &[u8]) -> Option<(u32, u64, Vec<u8>)> {
+    if msg.len() < 32 || msg[0] != 4 {
+        return None;
+    }
+    let receiver = u32::from_le_bytes(msg[4..8].try_into().unwrap());
+    let counter = u64::from_le_bytes(msg[8..16].try_into().unwrap());
+    let plain = aead_decrypt(key, counter, &msg[16..], &[])?;
+    Some((receiver, counter, plain))
+}
+
+/// Replay window check-and-mark. Pure, selftest-covered.
+pub fn replay_check(max: &mut u64, window: &mut [u64; 32], counter: u64, started: bool) -> bool {
+    if !started {
+        *max = counter;
+        *window = [0; 32];
+        window[0] = 1;
+        return true;
+    }
+    if counter > *max {
+        let shift = counter - *max;
+        if shift >= 2048 {
+            *window = [0; 32];
+        } else {
+            // Shift the bitmap left by `shift` bits.
+            let word_shift = (shift / 64) as usize;
+            let bit_shift = (shift % 64) as u32;
+            let mut new = [0u64; 32];
+            for i in (0..32).rev() {
+                let mut v = 0u64;
+                if i >= word_shift {
+                    v = window[i - word_shift] << bit_shift;
+                    if bit_shift > 0 && i > word_shift {
+                        v |= window[i - word_shift - 1] >> (64 - bit_shift);
+                    }
+                }
+                new[i] = v;
+            }
+            *window = new;
+        }
+        *max = counter;
+        window[0] |= 1;
+        return true;
+    }
+    let diff = *max - counter;
+    if diff >= 2048 {
+        return false;
+    }
+    let word = (diff / 64) as usize;
+    let bit = 1u64 << (diff % 64);
+    if window[word] & bit != 0 {
+        return false;
+    }
+    window[word] |= bit;
+    true
+}
+
+// ---- network pump ----
+
+pub fn poll() {
+    if !enabled() {
+        return;
+    }
+    let port = STATE.lock().port;
+    let mut buf = [0u8; 2048];
+    for _ in 0..16 {
+        let Some((src, src_port, n)) = udp::receive_from(Port::new(port), &mut buf) else {
+            break;
+        };
+        handle_packet(&buf[..n], src, src_port);
+    }
+}
+
+fn handle_packet(msg: &[u8], src: Ipv4Address, src_port: Port) {
+    if msg.is_empty() {
+        return;
+    }
+    match msg[0] {
+        1 => {
+            // Handshake initiation, rate-limited (no cookies).
+            let now = host::drivers::timer::elapsed_ms();
+            let (priv_key, pub_key, peer_pub, psk) = {
+                let mut st = STATE.lock();
+                if now.saturating_sub(st.hs_window_start) >= 1000 {
+                    st.hs_window_start = now;
+                    st.hs_count = 0;
+                }
+                st.hs_count += 1;
+                if st.hs_count > 20 {
+                    st.drops += 1;
+                    return;
+                }
+                (st.private_key, st.public_key, st.peer_public, st.preshared)
+            };
+            let (Some(priv_key), Some(pub_key), Some(peer_pub)) = (priv_key, pub_key, peer_pub) else {
+                STATE.lock().drops += 1;
+                return;
+            };
+            let mut last_ts = STATE.lock().last_timestamp;
+            match handshake_respond(&priv_key, &pub_key, &peer_pub, &psk, &mut last_ts, msg) {
+                Some((resp, keys)) => {
+                    let port = STATE.lock().port;
+                    let _ = udp::send_to(Port::new(port), src, src_port, &resp);
+                    let mut st = STATE.lock();
+                    st.last_timestamp = last_ts;
+                    st.handshakes += 1;
+                    st.session = Some(Session {
+                        peer_index: keys.peer_index,
+                        local_index: keys.local_index,
+                        send_key: keys.send_key,
+                        recv_key: keys.recv_key,
+                        send_counter: 0,
+                        replay_max: 0,
+                        replay_window: [0; 32],
+                        endpoint: Some((src, src_port)),
+                        established_ms: now,
+                        last_rx_ms: now,
+                    });
+                    println!(
+                        "[wg] handshake from {}:{} established (peer index {:#x})",
+                        fmt_ipv4(src), src_port.as_u16(), keys.peer_index
+                    );
+                }
+                None => {
+                    STATE.lock().drops += 1;
+                }
+            }
+        }
+        4 => {
+            // Transport data.
+            let now = host::drivers::timer::elapsed_ms();
+            let inner = {
+                let mut st = STATE.lock();
+                let started = st.rx_packets > 0;
+                let Some(session) = st.session.as_mut() else {
+                    st.drops += 1;
+                    return;
+                };
+                let Some((receiver, counter, plain)) = transport_decrypt(&session.recv_key, msg) else {
+                    st.drops += 1;
+                    return;
+                };
+                if receiver != session.local_index {
+                    st.drops += 1;
+                    return;
+                }
+                if !replay_check(&mut session.replay_max, &mut session.replay_window, counter, started) {
+                    st.drops += 1;
+                    return;
+                }
+                session.endpoint = Some((src, src_port)); // roaming
+                session.last_rx_ms = now;
+                st.rx_packets += 1;
+                plain
+            };
+            if inner.is_empty() {
+                return; // keepalive
+            }
+            // Inner IPv4: trim padding by total length, check the
+            // source is inside AllowedIPs (cryptokey routing).
+            if inner.len() < 20 || inner[0] >> 4 != 4 {
+                STATE.lock().drops += 1;
+                return;
+            }
+            let total = u16::from_be_bytes([inner[2], inner[3]]) as usize;
+            if total < 20 || total > inner.len() {
+                STATE.lock().drops += 1;
+                return;
+            }
+            let inner_src = Ipv4Address::new([inner[12], inner[13], inner[14], inner[15]]);
+            let (allowed, prefix) = {
+                let st = STATE.lock();
+                (st.allowed_ip, st.allowed_prefix)
+            };
+            if !ip_in_prefix(inner_src, allowed, prefix) {
+                STATE.lock().drops += 1;
+                println!("[wg] dropped inner packet from {} outside AllowedIPs", fmt_ipv4(inner_src));
+                return;
+            }
+            host::net::ip::process_ipv4_packet(&inner[..total]);
+        }
+        _ => {
+            STATE.lock().drops += 1;
+        }
+    }
+}
+
+/// Encapsulate an inner IPv4 packet to the peer (net::ip hook).
+pub fn send_inner(packet: &[u8]) -> bool {
+    let (key, peer_index, counter, endpoint, port) = {
+        let mut st = STATE.lock();
+        let port = st.port;
+        let Some(session) = st.session.as_mut() else {
+            return false;
+        };
+        let counter = session.send_counter;
+        session.send_counter += 1;
+        let out = (session.send_key, session.peer_index, counter, session.endpoint, port);
+        st.tx_packets += 1;
+        out
+    };
+    let Some((dst, dst_port)) = endpoint else {
+        return false;
+    };
+    let msg = transport_encrypt(&key, peer_index, counter, packet);
+    udp::send_to(Port::new(port), dst, dst_port, &msg).is_ok()
+}
+
+pub fn status_line() -> String {
+    let st = STATE.lock();
+    format!(
+        "wg {} udp/{} tunnel={} allowed={}/{} peer={} session={} handshakes={} rx={} tx={} drops={}",
+        if st.enabled { "on" } else { "off" },
+        st.port,
+        fmt_ipv4(st.tunnel_ip),
+        fmt_ipv4(st.allowed_ip),
+        st.allowed_prefix,
+        if st.peer_public.is_some() { "set" } else { "unset" },
+        if st.session.is_some() { "established" } else { "none" },
+        st.handshakes, st.rx_packets, st.tx_packets, st.drops
+    )
+}
+
+pub fn handle_command(rest: &str) {
+    let args: Vec<&str> = rest.split_whitespace().collect();
+    match args.first().copied() {
+        None | Some("status") => {
+            println!("[wg] {}", status_line());
+            if let Some(pub_key) = STATE.lock().public_key {
+                println!("[wg] public key: {}", b64_encode(&pub_key));
+            }
+        }
+        Some("genkey") => {
+            let (private, public) = x25519::generate_keypair();
+            {
+                let mut st = STATE.lock();
+                st.private_key = Some(private);
+                st.public_key = Some(public);
+                st.session = None;
+            }
+            persist();
+            println!("[wg] new keypair; public key: {}", b64_encode(&public));
+            println!("[wg] put that in the client's [Peer] PublicKey, endpoint <lenaos>:{}", STATE.lock().port);
+        }
+        Some("setpeer") => {
+            // wg setpeer <base64-public> [allowed-ip[/prefix]] [preshared-base64]
+            let Some(peer) = args.get(1).and_then(|s| b64_decode(s)) else {
+                println!("Usage: wg setpeer <peer-public-key-base64> [allowed-ips] [preshared-key-base64]");
+                return;
+            };
+            if peer.len() != 32 {
+                println!("[wg] peer key must decode to 32 bytes");
+                return;
+            }
+            {
+                let mut st = STATE.lock();
+                let mut k = [0u8; 32];
+                k.copy_from_slice(&peer);
+                st.peer_public = Some(k);
+                st.session = None;
+                if let Some(allowed) = args.get(2) {
+                    if let Some((ip, prefix)) = allowed.split_once('/') {
+                        if let Some(ip) = parse_ipv4(ip) {
+                            st.allowed_ip = ip;
+                            st.allowed_prefix = prefix.parse().unwrap_or(32);
+                        }
+                    } else if let Some(ip) = parse_ipv4(allowed) {
+                        st.allowed_ip = ip;
+                        st.allowed_prefix = 32;
+                    }
+                }
+                if let Some(psk) = args.get(3).and_then(|s| b64_decode(s)) {
+                    if psk.len() == 32 {
+                        st.preshared.copy_from_slice(&psk);
+                    }
+                }
+            }
+            persist();
+            println!("[wg] peer set; {}", status_line());
+        }
+        Some("enable") => {
+            let ready = {
+                let st = STATE.lock();
+                st.private_key.is_some() && st.peer_public.is_some()
+            };
+            if !ready {
+                println!("[wg] not ready: wg genkey and wg setpeer first");
+                return;
+            }
+            STATE.lock().enabled = true;
+            persist();
+            host::bundle2::ensure_network();
+            start_listening();
+            println!("[wg] inbound VPN on: {}", status_line());
+            let (allowed, public, port, tunnel) = {
+                let st = STATE.lock();
+                (
+                    fmt_ipv4(st.allowed_ip),
+                    st.public_key.map(|k| b64_encode(&k)).unwrap_or_default(),
+                    st.port,
+                    fmt_ipv4(st.tunnel_ip),
+                )
+            };
+            println!(
+                "[wg] client config: [Interface] Address={}/32 PrivateKey=<client> [Peer] PublicKey={} Endpoint=<lenaos>:{} AllowedIPs={}/32",
+                allowed, public, port, tunnel
+            );
+        }
+        Some("disable") => {
+            STATE.lock().enabled = false;
+            persist();
+            stop_listening();
+            println!("[wg] inbound VPN off");
+        }
+        _ => println!("Usage: wg [status|genkey|setpeer <pubkey> [allowed-ips] [psk]|enable|disable]"),
+    }
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). In-memory /
+// recording / deterministic stubs: FS, net, drivers, crypto
+// edges are boundaries, not I/O or cryptography performed
+// here (SHA-256/BLAKE2s boundary copies are real so vectors
+// check; AEAD/DH/ECDSA/TLS stubs are consistent fakes).
+// ------------------------------------------------------------------
+#[allow(dead_code)]
+pub mod host {
+
+    pub mod spin {
+        pub struct Mutex<T>(std::sync::Mutex<T>);
+        impl<T> Mutex<T> {
+            pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+        }
+    }
+
+    pub mod fs {
+        pub mod boot_disk {
+            use std::collections::{BTreeMap, BTreeSet};
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum WriteCaller { System, User, App }
+            pub struct CallerGuard;
+            static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
+            static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+            static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
+            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock().unwrap() }
+            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock().unwrap() }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock().unwrap() = WriteCaller::System; }
+            pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
+            pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
+            pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
+            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock().unwrap() = c; CallerGuard }
+            pub fn is_system_path(path: &str) -> bool {
+                let p = path.replace('\\', "/");
+                // Resolve .. lexically for the policy stub.
+                let mut parts: Vec<&str> = Vec::new();
+                for seg in p.split('/') {
+                    match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
+                }
+                let norm = format!("/{}", parts.join("/"));
+                let lower = norm.to_ascii_lowercase();
+                norm == "/users.txt" || norm == "/settings.cfg" || norm == "/BUNDLE2.TXT"
+                    || lower.starts_with("/efi/") || lower.starts_with("/system/")
+                    || lower.starts_with("/apps/added/") || lower.starts_with("/store/")
+                    || lower.starts_with("/linux/etc/") || lower.ends_with(".gguf") && !lower.contains("/home/")
+            }
+            pub fn write_allowed_for(caller: WriteCaller, path: &str) -> bool {
+                match caller {
+                    WriteCaller::System => true,
+                    WriteCaller::User => !is_system_path(path),
+                    WriteCaller::App => path == "/WEBSTOR.TXT",
+                }
+            }
+            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock().unwrap(), path) }
+            pub fn read_file(path: &str) -> Option<Vec<u8>> { snapshot(path) }
+            pub fn write_file(path: &str, data: &[u8]) -> bool {
+                if !allowed(path) { return false; }
+                seed(path, data); true
+            }
+            pub fn delete_file(path: &str) -> bool {
+                if !allowed(path) { return false; }
+                files().get_or_insert_with(BTreeMap::new).remove(path).is_some()
+            }
+            pub fn is_file(path: &str) -> bool { snapshot(path).is_some() }
+            pub fn is_dir(path: &str) -> bool {
+                if dirs().as_ref().map(|d| d.contains(path)).unwrap_or(false) { return true; }
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                files().as_ref().map(|m| m.keys().any(|k| k.starts_with(&prefix))).unwrap_or(false)
+            }
+            pub fn list_dir(path: &str) -> Option<Vec<String>> {
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                let mut out: Vec<String> = Vec::new();
+                if let Some(m) = files().as_ref() {
+                    for k in m.keys() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if let Some(d) = dirs().as_ref() {
+                    for k in d.iter() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !name.is_empty() && !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if out.is_empty() && !is_dir(path) { None } else { Some(out) }
+            }
+            pub fn create_dir(path: &str) -> Result<(), String> { seed_dir(path); Ok(()) }
+            pub fn rename_file(old: &str, new: &str) -> Result<(), String> {
+                let data = snapshot(old).ok_or_else(|| "missing".to_string())?;
+                if !write_file(new, &data) { return Err("denied".to_string()); }
+                files().get_or_insert_with(BTreeMap::new).remove(old);
+                Ok(())
+            }
+        }
+    }
+
+    pub mod net {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Ipv4Address([u8; 4]);
+        impl Ipv4Address {
+            pub const fn new(b: [u8; 4]) -> Self { Self(b) }
+            pub fn as_bytes(&self) -> [u8; 4] { self.0 }
+            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a,b,c,d]) }
+            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Port(u16);
+        impl Port { pub fn new(p: u16) -> Self { Self(p) } pub fn as_u16(&self) -> u16 { self.0 } }
+        #[derive(Debug, Clone, Copy)]
+        pub struct Config { pub ip: Ipv4Address }
+        impl Config { pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] } }
+        static IP: Mutex<[u8; 4]> = Mutex::new([0, 0, 0, 0]);
+        pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock().unwrap()) } }
+        pub fn set_ip(b: [u8; 4]) { *IP.lock().unwrap() = b; }
+        pub mod dhcp {
+            use std::sync::Mutex;
+            static RESULT: Mutex<bool> = Mutex::new(true);
+            static CALLS: Mutex<u32> = Mutex::new(0);
+            pub fn start_dhcp() -> bool { *CALLS.lock().unwrap() += 1; *RESULT.lock().unwrap() }
+            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
+            pub fn calls() -> u32 { *CALLS.lock().unwrap() }
+            pub fn reset() { set_result(true); *CALLS.lock().unwrap() = 0; }
+        }
+        pub mod tcp {
+            use super::Port;
+            use std::collections::BTreeMap;
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
+            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum TcpState { Established, Closed, LastAck }
+            static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());
+            static INBOX: Mutex<Option<BTreeMap<ConnectionId, Vec<u8>>>> = Mutex::new(None);
+            static SENT: Mutex<Vec<(ConnectionId, Vec<u8>)>> = Mutex::new(Vec::new());
+            static STATES: Mutex<Option<BTreeMap<ConnectionId, TcpState>>> = Mutex::new(None);
+            static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            pub fn reset() { ESTABLISHED.lock().unwrap().clear(); *INBOX.lock().unwrap() = Some(BTreeMap::new()); SENT.lock().unwrap().clear(); *STATES.lock().unwrap() = Some(BTreeMap::new()); LISTENING.lock().unwrap().clear(); }
+            pub fn inject(port: u16, seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
+                ESTABLISHED.lock().unwrap().push((port, id));
+                INBOX.lock().unwrap().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
+                STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
+            }
+            pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn listening() -> Vec<u16> { LISTENING.lock().unwrap().clone() }
+            pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().unwrap().push(port.as_u16()); Ok(()) }
+            pub fn unlisten(port: Port) { LISTENING.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
+            pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().unwrap().push((id, data.to_vec())); Ok(data.len()) }
+            pub fn receive(id: ConnectionId, buf: &mut [u8]) -> Result<usize, String> {
+                let mut inbox = INBOX.lock().unwrap();
+                let q = inbox.get_or_insert_with(BTreeMap::new).entry(id).or_default();
+                let n = q.len().min(buf.len());
+                buf[..n].copy_from_slice(&q[..n]);
+                q.drain(..n);
+                Ok(n)
+            }
+            pub fn established_on(port: Port) -> Vec<ConnectionId> {
+                ESTABLISHED.lock().unwrap().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
+            }
+            pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied()) }
+        }
+        pub mod udp {
+            use super::{Ipv4Address, Port};
+            use std::sync::Mutex;
+            static INBOX: Mutex<Vec<(u16, Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
+            static SENT: Mutex<Vec<(u16, Ipv4Address, u16, Vec<u8>)>> = Mutex::new(Vec::new());
+            static BOUND: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            pub fn reset() { INBOX.lock().unwrap().clear(); SENT.lock().unwrap().clear(); BOUND.lock().unwrap().clear(); }
+            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().unwrap().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
+            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn bound() -> Vec<u16> { BOUND.lock().unwrap().clone() }
+            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().unwrap().push(port.as_u16()); Ok(()) }
+            pub fn close(port: Port) { BOUND.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn receive_from(port: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
+                let mut inbox = INBOX.lock().unwrap();
+                let idx = inbox.iter().position(|(p, _, _, _)| *p == port.as_u16())?;
+                let (_, src, src_port, data) = inbox.remove(idx);
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                Some((src, src_port, n))
+            }
+            pub fn send_to(port: Port, dst: Ipv4Address, dst_port: Port, data: &[u8]) -> Result<usize, String> {
+                SENT.lock().unwrap().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
+                Ok(data.len())
+            }
+        }
+        pub mod ip {
+            use std::sync::Mutex;
+            static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().unwrap().push(p.to_vec()); }
+            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().unwrap().clone() }
+            pub fn reset() { PACKETS.lock().unwrap().clear(); }
+        }
+        pub fn reset_all() { set_ip([0, 0, 0, 0]); dhcp::reset(); tcp::reset(); udp::reset(); ip::reset(); }
+    }
+
+    pub mod bundle2 {
+        // Faithful copies of bundle2/mod.rs helpers (the sibling
+        // component bundle2 tests them as source; here they are
+        // the host boundary). Sibling services are recording stubs.
+        pub fn hex_encode(bytes: &[u8]) -> String {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut out = String::with_capacity(bytes.len() * 2);
+            for &b in bytes { out.push(HEX[(b >> 4) as usize] as char); out.push(HEX[(b & 0x0f) as usize] as char); }
+            out
+        }
+        pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
+            let b = s.trim().as_bytes();
+            if b.len() % 2 != 0 { return None; }
+            let nib = |c: u8| -> Option<u8> { match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None } };
+            let mut out = Vec::with_capacity(b.len() / 2);
+            for i in (0..b.len()).step_by(2) { out.push((nib(b[i])? << 4) | nib(b[i + 1])?); }
+            Some(out)
+        }
+        const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        pub fn b64_encode(data: &[u8]) -> String {
+            let mut out = String::new();
+            for chunk in data.chunks(3) {
+                let n = chunk.len();
+                let v = ((chunk[0] as u32) << 16) | if n > 1 { (chunk[1] as u32) << 8 } else { 0 } | if n > 2 { chunk[2] as u32 } else { 0 };
+                out.push(B64[(v >> 18) as usize & 63] as char);
+                out.push(B64[(v >> 12) as usize & 63] as char);
+                out.push(if n > 1 { B64[(v >> 6) as usize & 63] as char } else { '=' });
+                out.push(if n > 2 { B64[v as usize & 63] as char } else { '=' });
+            }
+            out
+        }
+        pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+            let mut vals: Vec<u8> = Vec::new();
+            for c in s.trim().bytes() {
+                if c == b'=' { break; }
+                vals.push(B64.iter().position(|&x| x == c)? as u8);
+            }
+            let mut out = Vec::new();
+            for chunk in vals.chunks(4) {
+                if chunk.len() < 2 { return None; }
+                let v = ((chunk[0] as u32) << 18) | ((chunk[1] as u32) << 12) | if chunk.len() > 2 { (chunk[2] as u32) << 6 } else { 0 } | if chunk.len() > 3 { chunk[3] as u32 } else { 0 };
+                out.push((v >> 16) as u8);
+                if chunk.len() > 2 { out.push((v >> 8) as u8); }
+                if chunk.len() > 3 { out.push(v as u8); }
+            }
+            Some(out)
+        }
+        pub fn read_kv(path: &str) -> Vec<(String, String)> {
+            let mut out = Vec::new();
+            if let Some(data) = super::fs::boot_disk::read_file(path) {
+                let text = String::from_utf8_lossy(&data);
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') { continue; }
+                    if let Some((k, v)) = line.split_once('=') { out.push((String::from(k.trim()), String::from(v.trim()))); }
+                }
+            }
+            out
+        }
+        pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> { kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()) }
+        pub fn write_kv(path: &str, kv: &[(String, String)]) -> bool {
+            let mut text = String::new();
+            for (k, v) in kv { text.push_str(&format!("{}={}\n", k, v)); }
+            let _sys = super::fs::boot_disk::as_caller(super::fs::boot_disk::WriteCaller::System);
+            super::fs::boot_disk::write_file(path, text.as_bytes())
+        }
+        pub fn kv_set(path: &str, key: &str, value: &str) -> bool {
+            let mut kv = read_kv(path);
+            if let Some(slot) = kv.iter_mut().find(|(k, _)| k == key) { slot.1 = String::from(value); } else { kv.push((String::from(key), String::from(value))); }
+            write_kv(path, &kv)
+        }
+        pub fn parse_ipv4(s: &str) -> Option<super::net::Ipv4Address> {
+            let mut parts = [0u8; 4];
+            let mut it = s.trim().split('.');
+            for p in parts.iter_mut() { *p = it.next()?.parse().ok()?; }
+            if it.next().is_some() { return None; }
+            Some(super::net::Ipv4Address::new(parts))
+        }
+        pub fn fmt_ipv4(ip: super::net::Ipv4Address) -> String { let b = ip.as_bytes(); format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]) }
+        pub fn tcp_send_all(id: super::net::tcp::ConnectionId, data: &[u8]) -> bool {
+            for chunk in data.chunks(1200) { if super::net::tcp::send(id, chunk).is_err() { return false; } }
+            true
+        }
+        pub fn tcp_recv_available(id: super::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize {
+            let mut buf = [0u8; 4096];
+            let mut total = 0;
+            loop {
+                match super::net::tcp::receive(id, &mut buf) {
+                    Ok(n) if n > 0 => { into.extend_from_slice(&buf[..n]); total += n; if n < buf.len() { break; } }
+                    _ => break,
+                }
+            }
+            total
+        }
+        static NET_OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
+        static NET_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+        pub fn ensure_network() -> bool { *NET_CALLS.lock().unwrap() += 1; *NET_OK.lock().unwrap() }
+        pub fn set_network_ok(v: bool) { *NET_OK.lock().unwrap() = v; }
+        pub fn network_calls() -> u32 { *NET_CALLS.lock().unwrap() }
+        pub mod notify {
+            use std::sync::Mutex;
+            static POSTS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+            pub fn post(app: &str, title: &str, body: &str) { POSTS.lock().unwrap().push((app.to_string(), title.to_string(), body.to_string())); }
+            pub fn posts() -> Vec<(String, String, String)> { POSTS.lock().unwrap().clone() }
+            pub fn reset() { POSTS.lock().unwrap().clear(); }
+        }
+        pub mod music {
+            use std::sync::Mutex;
+            static PLAYS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+            static RESULT: Mutex<bool> = Mutex::new(true);
+            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool { PLAYS.lock().unwrap().push((path.to_string(), offset_ms)); *RESULT.lock().unwrap() }
+            pub fn plays() -> Vec<(String, u32)> { PLAYS.lock().unwrap().clone() }
+            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
+            pub fn reset() { PLAYS.lock().unwrap().clear(); set_result(true); }
+        }
+    }
+    pub mod crypto {
+
+        pub mod blake2s {
+            // Real BLAKE2s-256 (boundary copy; RFC vectors checked).
+            const IV: [u32; 8] = [0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19];
+            const SIGMA: [[usize; 16]; 10] = [
+                [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],
+                [14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3],
+                [11,8,12,0,5,2,15,13,10,14,3,6,7,1,9,4],
+                [7,9,3,1,13,12,11,14,2,6,5,10,4,0,15,8],
+                [9,0,5,7,2,4,10,15,14,1,11,12,6,8,3,13],
+                [2,12,6,10,0,11,8,3,4,13,7,5,15,14,1,9],
+                [12,5,1,15,14,13,4,10,0,7,6,3,9,2,8,11],
+                [13,11,7,14,12,1,3,9,5,0,15,4,8,6,2,10],
+                [6,15,14,9,11,3,0,8,12,2,13,7,1,4,10,5],
+                [10,2,8,4,7,6,1,5,15,11,9,14,3,12,13,0]];
+            fn g(v: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32) {
+                v[a] = v[a].wrapping_add(v[b]).wrapping_add(x); v[d] = (v[d] ^ v[a]).rotate_right(16);
+                v[c] = v[c].wrapping_add(v[d]); v[b] = (v[b] ^ v[c]).rotate_right(12);
+                v[a] = v[a].wrapping_add(v[b]).wrapping_add(y); v[d] = (v[d] ^ v[a]).rotate_right(8);
+                v[c] = v[c].wrapping_add(v[d]); v[b] = (v[b] ^ v[c]).rotate_right(7);
+            }
+            fn compress(h: &mut [u32; 8], block: &[u8; 64], count: u64, last: bool) {
+                let mut m = [0u32; 16];
+                for i in 0..16 { m[i] = u32::from_le_bytes([block[i*4],block[i*4+1],block[i*4+2],block[i*4+3]]); }
+                let mut v = [0u32; 16];
+                v[..8].copy_from_slice(h); v[8..].copy_from_slice(&IV);
+                v[12] ^= count as u32; v[13] ^= (count >> 32) as u32;
+                if last { v[14] = !v[14]; }
+                for round in 0..10 {
+                    let s = &SIGMA[round];
+                    g(&mut v,0,4,8,12,m[s[0]],m[s[1]]); g(&mut v,1,5,9,13,m[s[2]],m[s[3]]);
+                    g(&mut v,2,6,10,14,m[s[4]],m[s[5]]); g(&mut v,3,7,11,15,m[s[6]],m[s[7]]);
+                    g(&mut v,0,5,10,15,m[s[8]],m[s[9]]); g(&mut v,1,6,11,12,m[s[10]],m[s[11]]);
+                    g(&mut v,2,7,8,13,m[s[12]],m[s[13]]); g(&mut v,3,4,9,14,m[s[14]],m[s[15]]);
+                }
+                for i in 0..8 { h[i] ^= v[i] ^ v[i+8]; }
+            }
+            pub fn hash(data: &[u8]) -> [u8; 32] {
+                let mut h = IV; h[0] ^= 0x0101_0000 ^ 32;
+                if data.is_empty() {
+                    compress(&mut h, &[0u8; 64], 0, true);
+                } else {
+                    let mut offset = 0;
+                    while offset < data.len() {
+                        let remaining = data.len() - offset;
+                        if remaining > 64 {
+                            let mut block = [0u8; 64]; block.copy_from_slice(&data[offset..offset+64]);
+                            compress(&mut h, &block, (offset + 64) as u64, false);
+                            offset += 64;
+                        } else {
+                            let mut block = [0u8; 64]; block[..remaining].copy_from_slice(&data[offset..]);
+                            compress(&mut h, &block, data.len() as u64, true);
+                            offset = data.len();
+                        }
+                    }
+                }
+                let mut out = [0u8; 32];
+                for i in 0..8 { out[i*4..i*4+4].copy_from_slice(&h[i].to_le_bytes()); }
+                out
+            }
+            pub fn hash_parts(parts: &[&[u8]]) -> [u8; 32] {
+                let mut all = Vec::new();
+                for p in parts { all.extend_from_slice(p); }
+                hash(&all)
+            }
+        }
+
+        pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+            if a.len() != b.len() { return false; }
+            let mut diff = 0u8;
+            for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+            diff == 0
+        }
+        pub mod rng {
+            use std::sync::Mutex;
+            static STATE: Mutex<u64> = Mutex::new(0x9E37_79B9_7F4A_7C15);
+            pub fn reset() { *STATE.lock().unwrap() = 0x9E37_79B9_7F4A_7C15; }
+            pub fn random_u64() -> u64 {
+                let mut s = STATE.lock().unwrap();
+                *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
+                *s
+            }
+            pub fn fill_bytes(out: &mut [u8]) {
+                for chunk in out.chunks_mut(8) {
+                    let v = random_u64().to_le_bytes();
+                    chunk.copy_from_slice(&v[..chunk.len()]);
+                }
+            }
+        }
+        // Deterministic fake AEAD/DH/ECDSA boundary: consistent
+        // round-trips and tamper rejection, NOT cryptography.
+        pub(crate) fn fake_hash(parts: &[&[u8]]) -> [u8; 32] {
+            let mut h = [0u8; 32];
+            for (pi, part) in parts.iter().enumerate() {
+                for (i, &b) in part.iter().enumerate() {
+                    let j = (i + pi * 7) % 32;
+                    h[j] = h[j].wrapping_add(b).rotate_left(3) ^ (i as u8);
+                    h[(j + 13) % 32] ^= h[j].wrapping_mul(31);
+                }
+            }
+            for i in 0..32 { h[i] ^= (i as u8).wrapping_mul(17); }
+            h
+        }
+        pub(crate) fn fake_xor(key: &[u8], nonce: &[u8], data: &mut [u8]) {
+            let mut stream = fake_hash(&[key, nonce]);
+            for (i, b) in data.iter_mut().enumerate() {
+                if i > 0 && i % 32 == 0 { stream = fake_hash(&[&stream, &(i as u64).to_le_bytes()]); }
+                *b ^= stream[i % 32];
+            }
+        }
+        pub mod x25519 {
+            pub fn generate_keypair() -> ([u8; 32], [u8; 32]) {
+                let mut priv_key = [0u8; 32];
+                super::rng::fill_bytes(&mut priv_key);
+                let pub_key = public_key_from_private(&mut priv_key.clone());
+                (priv_key, pub_key)
+            }
+            pub fn public_key_from_private(priv_key: &mut [u8; 32]) -> [u8; 32] { *priv_key }
+            pub fn shared_secret(priv_key: &[u8; 32], peer_pub: &[u8; 32]) -> [u8; 32] {
+                if priv_key <= peer_pub { super::fake_hash(&[priv_key, peer_pub]) } else { super::fake_hash(&[peer_pub, priv_key]) }
+            }
+        }
+        pub mod chacha20 {
+            pub struct ChaCha20Poly1305;
+            impl ChaCha20Poly1305 {
+                pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+                    super::fake_xor(key, nonce, data);
+                    let h = super::fake_hash(&[key, nonce, aad, data]);
+                    let mut tag = [0u8; 16]; tag.copy_from_slice(&h[..16]); tag
+                }
+                pub fn decrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
+                    let h = super::fake_hash(&[key, nonce, aad, data]);
+                    if h[..16] != *tag { return false; }
+                    super::fake_xor(key, nonce, data);
+                    true
+                }
+            }
+        }
+        pub mod ecdsa {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Curve { P256 }
+            pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32]) {
+                let mut priv_key = [0u8; 32];
+                super::rng::fill_bytes(&mut priv_key);
+                (priv_key, priv_key, super::fake_hash(&[&priv_key]))
+            }
+            pub fn sign_p256(priv_key: &[u8; 32], digest: &[u8; 32]) -> Option<([u8; 32], [u8; 32])> {
+                Some((super::fake_hash(&[priv_key, digest]), super::fake_hash(&[digest, priv_key])))
+            }
+            pub fn verify(_curve: Curve, qx: &[u8; 32], _qy: &[u8; 32], digest: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> bool {
+                *r == super::fake_hash(&[qx, digest]) && *s == super::fake_hash(&[digest, qx])
+            }
+        }
+    }
+    pub mod drivers {
+        pub mod timer {
+            use std::sync::Mutex;
+            static NOW: Mutex<u64> = Mutex::new(0);
+            static WALL: Mutex<Option<u64>> = Mutex::new(None);
+            pub fn elapsed_ms() -> u64 { *NOW.lock().unwrap() }
+            pub fn set_ms(v: u64) { *NOW.lock().unwrap() = v; }
+            pub fn advance_ms(v: u64) { *NOW.lock().unwrap() += v; }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
+            pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn reset() { set_ms(0); set_wall(None); }
+        }
+    }
+}

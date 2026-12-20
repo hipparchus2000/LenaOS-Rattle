@@ -1,0 +1,831 @@
+//! wallpaper presets, custom image and dock icon theme, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates, locks, host edges.
+//! Slice B (20 Dec 2026), bundle2/wallpaper.rs whole;
+//! siblings are boundaries (own components).
+//! Source: kernel/src/common/bundle2/wallpaper.rs
+//! (454 lines, md5 f1ce51cdadaa93cf0f17fd3c5acecc53,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! No unsafe in source (grep); none added.
+//! Deviations: D1 alloc:: -> std::; D2 crate/super/
+//! spin edges -> host boundaries; D3 appended host
+//! block (in-memory FS/net, recording drivers,
+//! deterministic crypto stubs; SHA-256/BLAKE2s
+//! boundary copies real); D4 ensures clause.
+//! Findings pinned, NOT fixed: see README.
+
+
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+use host::spin::Mutex;
+
+use host::bundle2::{kv_get, kv_set, read_kv};
+use host::drivers::vesa::VesaDriver;
+// host logging edge: std println!
+
+pub const CONFIG: &str = "/BUNDLE2.TXT";
+pub const PRESETS: [&str; 8] = [
+    "coastal", "glass", "dusk", "ocean", "forest", "sunset", "slate", "rose",
+];
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Wallpaper {
+    Off,
+    Preset(String),
+    File(String),
+}
+
+/// Dock icon themes (drawn options, 16 Dec 2026). Coastal
+/// gradient is the default; the user picks in Settings → General
+/// (or serial `wallpaper icons <theme>`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconTheme {
+    Coastal,
+    DarkGlass,
+    WarmPaper,
+}
+
+impl IconTheme {
+    pub fn name(self) -> &'static str {
+        match self {
+            IconTheme::Coastal => "coastal",
+            IconTheme::DarkGlass => "darkglass",
+            IconTheme::WarmPaper => "warmpaper",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            IconTheme::Coastal => "Coastal gradient",
+            IconTheme::DarkGlass => "Dark glass",
+            IconTheme::WarmPaper => "Warm paper",
+        }
+    }
+    pub fn next(self) -> IconTheme {
+        match self {
+            IconTheme::Coastal => IconTheme::DarkGlass,
+            IconTheme::DarkGlass => IconTheme::WarmPaper,
+            IconTheme::WarmPaper => IconTheme::Coastal,
+        }
+    }
+    pub fn from_name(name: &str) -> Option<IconTheme> {
+        match name {
+            "coastal" => Some(IconTheme::Coastal),
+            "darkglass" | "dark-glass" | "glass" => Some(IconTheme::DarkGlass),
+            "warmpaper" | "warm-paper" | "paper" => Some(IconTheme::WarmPaper),
+            _ => None,
+        }
+    }
+}
+
+struct State {
+    choice: Wallpaper,
+    icon_theme: IconTheme,
+    /// Custom image scaled to (w,h); invalidated on resize/choice.
+    cache: Option<(u32, u32, Vec<u32>)>,
+    loaded: bool,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    choice: Wallpaper::Preset(String::new()),
+    icon_theme: IconTheme::Coastal,
+    cache: None,
+    loaded: false,
+});
+
+pub fn init() {
+    let kv = read_kv(CONFIG);
+    let choice = match kv_get(&kv, "wallpaper") {
+        Some("off") => Wallpaper::Off,
+        Some(v) if v.starts_with("file:") => Wallpaper::File(String::from(&v[5..])),
+        Some(v) if v.starts_with("preset:") && PRESETS.contains(&&v[7..]) => {
+            Wallpaper::Preset(String::from(&v[7..]))
+        }
+        // Default: coastal (sea gradient matching the default
+        // coastal dock icons).
+        _ => Wallpaper::Preset(String::from("coastal")),
+    };
+    let icon_theme = kv_get(&kv, "icon_theme")
+        .and_then(IconTheme::from_name)
+        .unwrap_or(IconTheme::Coastal);
+    let mut st = STATE.lock();
+    st.choice = choice;
+    st.icon_theme = icon_theme;
+    st.cache = None;
+    st.loaded = true;
+    println!("[wallpaper] {:?} icons {}", st.choice, st.icon_theme.name());
+}
+
+pub fn choice() -> Wallpaper {
+    STATE.lock().choice.clone()
+}
+
+pub fn describe() -> String {
+    match choice() {
+        Wallpaper::Off => String::from("off"),
+        Wallpaper::Preset(n) => n,
+        Wallpaper::File(p) => format!("file {}", p),
+    }
+}
+
+pub fn icon_theme() -> IconTheme {
+    STATE.lock().icon_theme
+}
+
+pub fn set_icon_theme(theme: IconTheme) {
+    STATE.lock().icon_theme = theme;
+    if !kv_set(CONFIG, "icon_theme", theme.name()) {
+        println!("[wallpaper] WARNING: could not persist icon theme to {}", CONFIG);
+    }
+    println!("[wallpaper] dock icons {}", theme.name());
+}
+
+/// Settings "Change" button for the dock icon theme row.
+pub fn cycle_icon_theme() {
+    set_icon_theme(icon_theme().next());
+}
+
+fn persist(choice: &Wallpaper) {
+    let v = match choice {
+        Wallpaper::Off => String::from("off"),
+        Wallpaper::Preset(n) => format!("preset:{}", n),
+        Wallpaper::File(p) => format!("file:{}", p),
+    };
+    if !kv_set(CONFIG, "wallpaper", &v) {
+        println!("[wallpaper] WARNING: could not persist choice to {}", CONFIG);
+    }
+}
+
+pub fn set_preset(name: &str) -> bool {
+    if !PRESETS.contains(&name) {
+        return false;
+    }
+    let c = Wallpaper::Preset(String::from(name));
+    {
+        let mut st = STATE.lock();
+        st.choice = c.clone();
+        st.cache = None;
+    }
+    persist(&c);
+    println!("[wallpaper] preset {}", name);
+    true
+}
+
+pub fn set_off() {
+    let c = Wallpaper::Off;
+    {
+        let mut st = STATE.lock();
+        st.choice = c.clone();
+        st.cache = None;
+    }
+    persist(&c);
+    println!("[wallpaper] off (flat desktop colour)");
+}
+
+/// Validate + set a custom image. The file must decode now; a
+/// wallpaper that cannot decode is rejected, not stored to fail
+/// silently at every boot.
+pub fn set_file(path: &str) -> Result<(u32, u32), String> {
+    let data = host::fs::boot_disk::read_file(path)
+        .ok_or_else(|| format!("cannot read {}", path))?;
+    let img = host::browser::image::decode(&data)
+        .map_err(|e| format!("{} does not decode: {}", path, e))?;
+    let dims = (img.width, img.height);
+    let c = Wallpaper::File(String::from(path));
+    {
+        let mut st = STATE.lock();
+        st.choice = c.clone();
+        st.cache = None;
+    }
+    persist(&c);
+    println!("[wallpaper] file {} ({}x{})", path, dims.0, dims.1);
+    Ok(dims)
+}
+
+/// Settings "Change" button: cycle presets, then off, then back.
+pub fn cycle() {
+    let next = match choice() {
+        Wallpaper::Preset(n) => {
+            let i = PRESETS.iter().position(|p| *p == n).unwrap_or(0);
+            if i + 1 < PRESETS.len() {
+                Wallpaper::Preset(String::from(PRESETS[i + 1]))
+            } else {
+                Wallpaper::Off
+            }
+        }
+        _ => Wallpaper::Preset(String::from(PRESETS[0])),
+    };
+    match next {
+        Wallpaper::Preset(n) => {
+            set_preset(&n);
+        }
+        _ => set_off(),
+    }
+}
+
+// ---- rendering ----
+
+fn lerp(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)) as u8
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+}
+
+/// Preset colour at normalised (x,y) in 0..1. Pure function —
+/// selftest checks corners/midpoints differ and stay in gamut.
+pub fn preset_pixel(name: &str, x: f32, y: f32) -> u32
+    ensures { result / 16777216 == 255 }
+{
+    let (top, mid, bot): ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) = match name {
+        // Coastal: Aberystwyth sea — deep slate-blue up top,
+        // sea-teal mid, dark water below; pairs with the default
+        // coastal dock icons.
+        "coastal" => ((18, 42, 68), (22, 96, 124), (10, 34, 56)),
+        // Glass: near-black blue-grey, pairs with dark-glass icons.
+        "glass" => ((22, 30, 42), (16, 24, 36), (8, 12, 20)),
+        "ocean" => ((16, 60, 110), (20, 110, 150), (10, 40, 80)),
+        "forest" => ((24, 70, 44), (44, 110, 64), (14, 44, 30)),
+        "sunset" => ((70, 40, 110), (200, 100, 80), (240, 170, 90)),
+        "slate" => ((52, 58, 68), (74, 82, 94), (36, 40, 48)),
+        "rose" => ((90, 44, 74), (150, 80, 110), (60, 30, 54)),
+        _ => ((38, 44, 84), (72, 84, 140), (30, 34, 66)), // dusk
+    };
+    let (r, g, b) = if y < 0.5 {
+        let t = y * 2.0;
+        (lerp(top.0, mid.0, t), lerp(top.1, mid.1, t), lerp(top.2, mid.2, t))
+    } else {
+        let t = (y - 0.5) * 2.0;
+        (lerp(mid.0, bot.0, t), lerp(mid.1, bot.1, t), lerp(mid.2, bot.2, t))
+    };
+    // Soft diagonal light + two blurred "hills" (sine ridges) so it
+    // reads as a scene, not a test gradient. Deterministic, cheap.
+    let light = 1.0 + 0.10 * (1.0 - x) * (1.0 - y);
+    let ridge1 = 0.72 + 0.05 * libm_sin(x * 6.28 + 1.3);
+    let ridge2 = 0.84 + 0.04 * libm_sin(x * 9.4 + 4.0);
+    let shade = if y > ridge2 {
+        0.62
+    } else if y > ridge1 {
+        0.78
+    } else {
+        1.0
+    };
+    let f = light * shade;
+    rgb(
+        ((r as f32 * f).min(255.0)) as u8,
+        ((g as f32 * f).min(255.0)) as u8,
+        ((b as f32 * f).min(255.0)) as u8,
+    )
+}
+
+/// Tiny sin for the ridge line (no libm in the kernel; accuracy
+/// only needs to look smooth).
+fn libm_sin(x: f32) -> f32 {
+    let mut v = x % 6.283_185_5;
+    if v > 3.141_592_7 {
+        v -= 6.283_185_5;
+    }
+    // Taylor to x^7, fine on [-pi, pi] for a wallpaper ridge.
+    let x2 = v * v;
+    v * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0)))
+}
+
+/// Cover-crop + bilinear scale `src` (0xAARRGGBB) to (dw,dh).
+/// Pure; selftest checks a known 2x2 -> 4x4 mapping.
+pub fn scale_cover(src: &[u32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u32> {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < (sw * sh) as usize {
+        return Vec::new();
+    }
+    // Cover: scale so both dims fill, crop the overflow centred.
+    let scale = (dw as f32 / sw as f32).max(dh as f32 / sh as f32);
+    let crop_w = dw as f32 / scale;
+    let crop_h = dh as f32 / scale;
+    let ox = (sw as f32 - crop_w) / 2.0;
+    let oy = (sh as f32 - crop_h) / 2.0;
+    let mut out = std::vec![0u32; (dw * dh) as usize];
+    for y in 0..dh {
+        let sy = oy + (y as f32 + 0.5) / scale - 0.5;
+        let y0 = sy.max(0.0) as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+        for x in 0..dw {
+            let sx = ox + (x as f32 + 0.5) / scale - 0.5;
+            let x0 = sx.max(0.0) as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
+            let p = |xx: u32, yy: u32| src[(yy * sw + xx) as usize];
+            let mix = |a: u32, b: u32, t: f32| -> u32 {
+                let ch = |sh: u32| {
+                    let av = ((a >> sh) & 0xFF) as f32;
+                    let bv = ((b >> sh) & 0xFF) as f32;
+                    (av + (bv - av) * t) as u32
+                };
+                (ch(16) << 16) | (ch(8) << 8) | ch(0)
+            };
+            let top = mix(p(x0, y0), p(x1, y0), fx);
+            let bot = mix(p(x0, y1), p(x1, y1), fx);
+            out[(y * dw + x) as usize] = 0xFF00_0000 | mix(top, bot, fy);
+        }
+    }
+    out
+}
+
+/// Draw the wallpaper over the whole framebuffer. Returns false
+/// for Off (caller clears with the flat desktop colour) or when a
+/// custom image cannot be loaded (logged once per draw attempt is
+/// too noisy — the failure is logged when the cache build fails,
+/// then the preset gradient is used as a visible fallback).
+pub fn draw(driver: &mut VesaDriver) -> bool {
+    let info = driver.info();
+    let (w, h) = (info.width, info.height);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let choice = {
+        let st = STATE.lock();
+        if !st.loaded {
+            Wallpaper::Preset(String::from("coastal"))
+        } else {
+            st.choice.clone()
+        }
+    };
+    match choice {
+        Wallpaper::Off => false,
+        Wallpaper::Preset(name) => {
+            // Render once into the screen-size cache (8px columns),
+            // then blit. Per-frame procedural fill_rect spans made
+            // every desktop redraw crawl at 1920x1080 under TCG.
+            let ready = {
+                let st = STATE.lock();
+                matches!(&st.cache, Some((cw, ch, _)) if *cw == w && *ch == h)
+            };
+            if !ready {
+                let step = 8u32;
+                let mut pixels = std::vec![0u32; (w * h) as usize];
+                for y in 0..h {
+                    let ny = y as f32 / h as f32;
+                    let mut x = 0;
+                    while x < w {
+                        let colour = preset_pixel(&name, x as f32 / w as f32, ny);
+                        let end = (x + step).min(w);
+                        for px in x..end {
+                            pixels[(y * w + px) as usize] = colour;
+                        }
+                        x += step;
+                    }
+                }
+                STATE.lock().cache = Some((w, h, pixels));
+            }
+            let st = STATE.lock();
+            if let Some((_, _, pixels)) = &st.cache {
+                driver.blit(pixels, 0, 0, w, h);
+            }
+            true
+        }
+        Wallpaper::File(path) => {
+            let ready = {
+                let st = STATE.lock();
+                matches!(&st.cache, Some((cw, ch, _)) if *cw == w && *ch == h)
+            };
+            if !ready {
+                let built = host::fs::boot_disk::read_file(&path)
+                    .and_then(|d| host::browser::image::decode(&d).ok())
+                    .map(|img| scale_cover(&img.pixels, img.width, img.height, w, h));
+                match built {
+                    Some(px) if !px.is_empty() => {
+                        STATE.lock().cache = Some((w, h, px));
+                    }
+                    _ => {
+                        println!("[wallpaper] {} unreadable now; coastal fallback", path);
+                        return draw_preset_fallback(driver, w, h);
+                    }
+                }
+            }
+            let st = STATE.lock();
+            if let Some((_, _, pixels)) = &st.cache {
+                driver.blit(pixels, 0, 0, w, h);
+            }
+            true
+        }
+    }
+}
+fn draw_preset_fallback(driver: &mut VesaDriver, w: u32, h: u32) -> bool {
+    for y in 0..h {
+        let ny = y as f32 / h as f32;
+        let mut x = 0;
+        while x < w {
+            driver.fill_rect(x as i32, y as i32, 8.min(w - x), 1, preset_pixel("coastal", x as f32 / w as f32, ny));
+            x += 8;
+        }
+    }
+    true
+}
+
+pub fn handle_command(rest: &str) {
+    let mut parts = rest.split_whitespace();
+    match parts.next() {
+        None | Some("status") => println!("[wallpaper] current: {}", describe()),
+        Some("list") => {
+            println!("[wallpaper] presets: {}", PRESETS.join(" "));
+            println!("[wallpaper] current: {}", describe());
+        }
+        Some("set") => match parts.next() {
+            Some(name) if set_preset(name) => {}
+            _ => println!("Usage: wallpaper set <{}>", PRESETS.join("|")),
+        },
+        Some("file") => match parts.next() {
+            Some(path) => match set_file(path) {
+                Ok(_) => println!("[wallpaper] set (redraws on next desktop frame)"),
+                Err(e) => println!("[wallpaper] FAILED: {}", e),
+            },
+            None => println!("Usage: wallpaper file <path.png|jpg|gif|webp>"),
+        },
+        Some("icons") => match parts.next() {
+            Some(name) => match IconTheme::from_name(name) {
+                Some(t) => set_icon_theme(t),
+                None => println!("Usage: wallpaper icons <coastal|darkglass|warmpaper>"),
+            },
+            None => println!("[wallpaper] dock icons {}", icon_theme().name()),
+        },
+        Some("off") => set_off(),
+        Some("cycle") => {
+            cycle();
+            println!("[wallpaper] current: {}", describe());
+        }
+        _ => println!("Usage: wallpaper [list|set <preset>|file <path>|off|cycle|icons <coastal|darkglass|warmpaper>]"),
+    }
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). In-memory /
+// recording / deterministic stubs: FS, net, drivers, crypto
+// edges are boundaries, not I/O or cryptography performed
+// here (SHA-256/BLAKE2s boundary copies are real so vectors
+// check; AEAD/DH/ECDSA/TLS stubs are consistent fakes).
+// ------------------------------------------------------------------
+#[allow(dead_code)]
+pub mod host {
+
+    pub mod spin {
+        pub struct Mutex<T>(std::sync::Mutex<T>);
+        impl<T> Mutex<T> {
+            pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+        }
+    }
+
+    pub mod fs {
+        pub mod boot_disk {
+            use std::collections::{BTreeMap, BTreeSet};
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum WriteCaller { System, User, App }
+            pub struct CallerGuard;
+            static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
+            static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+            static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
+            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock().unwrap() }
+            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock().unwrap() }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock().unwrap() = WriteCaller::System; }
+            pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
+            pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
+            pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
+            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock().unwrap() = c; CallerGuard }
+            pub fn is_system_path(path: &str) -> bool {
+                let p = path.replace('\\', "/");
+                // Resolve .. lexically for the policy stub.
+                let mut parts: Vec<&str> = Vec::new();
+                for seg in p.split('/') {
+                    match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
+                }
+                let norm = format!("/{}", parts.join("/"));
+                let lower = norm.to_ascii_lowercase();
+                norm == "/users.txt" || norm == "/settings.cfg" || norm == "/BUNDLE2.TXT"
+                    || lower.starts_with("/efi/") || lower.starts_with("/system/")
+                    || lower.starts_with("/apps/added/") || lower.starts_with("/store/")
+                    || lower.starts_with("/linux/etc/") || lower.ends_with(".gguf") && !lower.contains("/home/")
+            }
+            pub fn write_allowed_for(caller: WriteCaller, path: &str) -> bool {
+                match caller {
+                    WriteCaller::System => true,
+                    WriteCaller::User => !is_system_path(path),
+                    WriteCaller::App => path == "/WEBSTOR.TXT",
+                }
+            }
+            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock().unwrap(), path) }
+            pub fn read_file(path: &str) -> Option<Vec<u8>> { snapshot(path) }
+            pub fn write_file(path: &str, data: &[u8]) -> bool {
+                if !allowed(path) { return false; }
+                seed(path, data); true
+            }
+            pub fn delete_file(path: &str) -> bool {
+                if !allowed(path) { return false; }
+                files().get_or_insert_with(BTreeMap::new).remove(path).is_some()
+            }
+            pub fn is_file(path: &str) -> bool { snapshot(path).is_some() }
+            pub fn is_dir(path: &str) -> bool {
+                if dirs().as_ref().map(|d| d.contains(path)).unwrap_or(false) { return true; }
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                files().as_ref().map(|m| m.keys().any(|k| k.starts_with(&prefix))).unwrap_or(false)
+            }
+            pub fn list_dir(path: &str) -> Option<Vec<String>> {
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                let mut out: Vec<String> = Vec::new();
+                if let Some(m) = files().as_ref() {
+                    for k in m.keys() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if let Some(d) = dirs().as_ref() {
+                    for k in d.iter() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !name.is_empty() && !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if out.is_empty() && !is_dir(path) { None } else { Some(out) }
+            }
+            pub fn create_dir(path: &str) -> Result<(), String> { seed_dir(path); Ok(()) }
+            pub fn rename_file(old: &str, new: &str) -> Result<(), String> {
+                let data = snapshot(old).ok_or_else(|| "missing".to_string())?;
+                if !write_file(new, &data) { return Err("denied".to_string()); }
+                files().get_or_insert_with(BTreeMap::new).remove(old);
+                Ok(())
+            }
+        }
+    }
+
+    pub mod net {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Ipv4Address([u8; 4]);
+        impl Ipv4Address {
+            pub const fn new(b: [u8; 4]) -> Self { Self(b) }
+            pub fn as_bytes(&self) -> [u8; 4] { self.0 }
+            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a,b,c,d]) }
+            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Port(u16);
+        impl Port { pub fn new(p: u16) -> Self { Self(p) } pub fn as_u16(&self) -> u16 { self.0 } }
+        #[derive(Debug, Clone, Copy)]
+        pub struct Config { pub ip: Ipv4Address }
+        impl Config { pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] } }
+        static IP: Mutex<[u8; 4]> = Mutex::new([0, 0, 0, 0]);
+        pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock().unwrap()) } }
+        pub fn set_ip(b: [u8; 4]) { *IP.lock().unwrap() = b; }
+        pub mod dhcp {
+            use std::sync::Mutex;
+            static RESULT: Mutex<bool> = Mutex::new(true);
+            static CALLS: Mutex<u32> = Mutex::new(0);
+            pub fn start_dhcp() -> bool { *CALLS.lock().unwrap() += 1; *RESULT.lock().unwrap() }
+            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
+            pub fn calls() -> u32 { *CALLS.lock().unwrap() }
+            pub fn reset() { set_result(true); *CALLS.lock().unwrap() = 0; }
+        }
+        pub mod tcp {
+            use super::Port;
+            use std::collections::BTreeMap;
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
+            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum TcpState { Established, Closed, LastAck }
+            static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());
+            static INBOX: Mutex<Option<BTreeMap<ConnectionId, Vec<u8>>>> = Mutex::new(None);
+            static SENT: Mutex<Vec<(ConnectionId, Vec<u8>)>> = Mutex::new(Vec::new());
+            static STATES: Mutex<Option<BTreeMap<ConnectionId, TcpState>>> = Mutex::new(None);
+            static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            pub fn reset() { ESTABLISHED.lock().unwrap().clear(); *INBOX.lock().unwrap() = Some(BTreeMap::new()); SENT.lock().unwrap().clear(); *STATES.lock().unwrap() = Some(BTreeMap::new()); LISTENING.lock().unwrap().clear(); }
+            pub fn inject(port: u16, seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
+                ESTABLISHED.lock().unwrap().push((port, id));
+                INBOX.lock().unwrap().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
+                STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
+            }
+            pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn listening() -> Vec<u16> { LISTENING.lock().unwrap().clone() }
+            pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().unwrap().push(port.as_u16()); Ok(()) }
+            pub fn unlisten(port: Port) { LISTENING.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
+            pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().unwrap().push((id, data.to_vec())); Ok(data.len()) }
+            pub fn receive(id: ConnectionId, buf: &mut [u8]) -> Result<usize, String> {
+                let mut inbox = INBOX.lock().unwrap();
+                let q = inbox.get_or_insert_with(BTreeMap::new).entry(id).or_default();
+                let n = q.len().min(buf.len());
+                buf[..n].copy_from_slice(&q[..n]);
+                q.drain(..n);
+                Ok(n)
+            }
+            pub fn established_on(port: Port) -> Vec<ConnectionId> {
+                ESTABLISHED.lock().unwrap().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
+            }
+            pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied()) }
+        }
+        pub mod udp {
+            use super::{Ipv4Address, Port};
+            use std::sync::Mutex;
+            static INBOX: Mutex<Vec<(u16, Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
+            static SENT: Mutex<Vec<(u16, Ipv4Address, u16, Vec<u8>)>> = Mutex::new(Vec::new());
+            static BOUND: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            pub fn reset() { INBOX.lock().unwrap().clear(); SENT.lock().unwrap().clear(); BOUND.lock().unwrap().clear(); }
+            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().unwrap().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
+            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn bound() -> Vec<u16> { BOUND.lock().unwrap().clone() }
+            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().unwrap().push(port.as_u16()); Ok(()) }
+            pub fn close(port: Port) { BOUND.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn receive_from(port: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
+                let mut inbox = INBOX.lock().unwrap();
+                let idx = inbox.iter().position(|(p, _, _, _)| *p == port.as_u16())?;
+                let (_, src, src_port, data) = inbox.remove(idx);
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                Some((src, src_port, n))
+            }
+            pub fn send_to(port: Port, dst: Ipv4Address, dst_port: Port, data: &[u8]) -> Result<usize, String> {
+                SENT.lock().unwrap().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
+                Ok(data.len())
+            }
+        }
+        pub mod ip {
+            use std::sync::Mutex;
+            static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().unwrap().push(p.to_vec()); }
+            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().unwrap().clone() }
+            pub fn reset() { PACKETS.lock().unwrap().clear(); }
+        }
+        pub fn reset_all() { set_ip([0, 0, 0, 0]); dhcp::reset(); tcp::reset(); udp::reset(); ip::reset(); }
+    }
+
+    pub mod bundle2 {
+        // Faithful copies of bundle2/mod.rs helpers (the sibling
+        // component bundle2 tests them as source; here they are
+        // the host boundary). Sibling services are recording stubs.
+        pub fn hex_encode(bytes: &[u8]) -> String {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut out = String::with_capacity(bytes.len() * 2);
+            for &b in bytes { out.push(HEX[(b >> 4) as usize] as char); out.push(HEX[(b & 0x0f) as usize] as char); }
+            out
+        }
+        pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
+            let b = s.trim().as_bytes();
+            if b.len() % 2 != 0 { return None; }
+            let nib = |c: u8| -> Option<u8> { match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None } };
+            let mut out = Vec::with_capacity(b.len() / 2);
+            for i in (0..b.len()).step_by(2) { out.push((nib(b[i])? << 4) | nib(b[i + 1])?); }
+            Some(out)
+        }
+        const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        pub fn b64_encode(data: &[u8]) -> String {
+            let mut out = String::new();
+            for chunk in data.chunks(3) {
+                let n = chunk.len();
+                let v = ((chunk[0] as u32) << 16) | if n > 1 { (chunk[1] as u32) << 8 } else { 0 } | if n > 2 { chunk[2] as u32 } else { 0 };
+                out.push(B64[(v >> 18) as usize & 63] as char);
+                out.push(B64[(v >> 12) as usize & 63] as char);
+                out.push(if n > 1 { B64[(v >> 6) as usize & 63] as char } else { '=' });
+                out.push(if n > 2 { B64[v as usize & 63] as char } else { '=' });
+            }
+            out
+        }
+        pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+            let mut vals: Vec<u8> = Vec::new();
+            for c in s.trim().bytes() {
+                if c == b'=' { break; }
+                vals.push(B64.iter().position(|&x| x == c)? as u8);
+            }
+            let mut out = Vec::new();
+            for chunk in vals.chunks(4) {
+                if chunk.len() < 2 { return None; }
+                let v = ((chunk[0] as u32) << 18) | ((chunk[1] as u32) << 12) | if chunk.len() > 2 { (chunk[2] as u32) << 6 } else { 0 } | if chunk.len() > 3 { chunk[3] as u32 } else { 0 };
+                out.push((v >> 16) as u8);
+                if chunk.len() > 2 { out.push((v >> 8) as u8); }
+                if chunk.len() > 3 { out.push(v as u8); }
+            }
+            Some(out)
+        }
+        pub fn read_kv(path: &str) -> Vec<(String, String)> {
+            let mut out = Vec::new();
+            if let Some(data) = super::fs::boot_disk::read_file(path) {
+                let text = String::from_utf8_lossy(&data);
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') { continue; }
+                    if let Some((k, v)) = line.split_once('=') { out.push((String::from(k.trim()), String::from(v.trim()))); }
+                }
+            }
+            out
+        }
+        pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> { kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()) }
+        pub fn write_kv(path: &str, kv: &[(String, String)]) -> bool {
+            let mut text = String::new();
+            for (k, v) in kv { text.push_str(&format!("{}={}\n", k, v)); }
+            let _sys = super::fs::boot_disk::as_caller(super::fs::boot_disk::WriteCaller::System);
+            super::fs::boot_disk::write_file(path, text.as_bytes())
+        }
+        pub fn kv_set(path: &str, key: &str, value: &str) -> bool {
+            let mut kv = read_kv(path);
+            if let Some(slot) = kv.iter_mut().find(|(k, _)| k == key) { slot.1 = String::from(value); } else { kv.push((String::from(key), String::from(value))); }
+            write_kv(path, &kv)
+        }
+        pub fn parse_ipv4(s: &str) -> Option<super::net::Ipv4Address> {
+            let mut parts = [0u8; 4];
+            let mut it = s.trim().split('.');
+            for p in parts.iter_mut() { *p = it.next()?.parse().ok()?; }
+            if it.next().is_some() { return None; }
+            Some(super::net::Ipv4Address::new(parts))
+        }
+        pub fn fmt_ipv4(ip: super::net::Ipv4Address) -> String { let b = ip.as_bytes(); format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]) }
+        pub fn tcp_send_all(id: super::net::tcp::ConnectionId, data: &[u8]) -> bool {
+            for chunk in data.chunks(1200) { if super::net::tcp::send(id, chunk).is_err() { return false; } }
+            true
+        }
+        pub fn tcp_recv_available(id: super::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize {
+            let mut buf = [0u8; 4096];
+            let mut total = 0;
+            loop {
+                match super::net::tcp::receive(id, &mut buf) {
+                    Ok(n) if n > 0 => { into.extend_from_slice(&buf[..n]); total += n; if n < buf.len() { break; } }
+                    _ => break,
+                }
+            }
+            total
+        }
+        static NET_OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
+        static NET_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+        pub fn ensure_network() -> bool { *NET_CALLS.lock().unwrap() += 1; *NET_OK.lock().unwrap() }
+        pub fn set_network_ok(v: bool) { *NET_OK.lock().unwrap() = v; }
+        pub fn network_calls() -> u32 { *NET_CALLS.lock().unwrap() }
+        pub mod notify {
+            use std::sync::Mutex;
+            static POSTS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+            pub fn post(app: &str, title: &str, body: &str) { POSTS.lock().unwrap().push((app.to_string(), title.to_string(), body.to_string())); }
+            pub fn posts() -> Vec<(String, String, String)> { POSTS.lock().unwrap().clone() }
+            pub fn reset() { POSTS.lock().unwrap().clear(); }
+        }
+        pub mod music {
+            use std::sync::Mutex;
+            static PLAYS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+            static RESULT: Mutex<bool> = Mutex::new(true);
+            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool { PLAYS.lock().unwrap().push((path.to_string(), offset_ms)); *RESULT.lock().unwrap() }
+            pub fn plays() -> Vec<(String, u32)> { PLAYS.lock().unwrap().clone() }
+            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
+            pub fn reset() { PLAYS.lock().unwrap().clear(); set_result(true); }
+        }
+    }
+    pub mod drivers {
+        pub mod vesa {
+            #[derive(Debug, Clone, Copy)]
+            pub struct Info { pub width: u32, pub height: u32 }
+            #[derive(Debug, Clone)]
+            pub struct VesaDriver {
+                pub width: u32,
+                pub height: u32,
+                pub initialized: bool,
+                pub blits: Vec<(u32, u32, usize)>,
+                pub rects: Vec<(i32, i32, u32, u32, u32)>,
+                pub texts: Vec<String>,
+                info: Info,
+            }
+            impl VesaDriver {
+                pub fn new(width: u32, height: u32) -> Self { Self { width, height, initialized: width > 0, blits: Vec::new(), rects: Vec::new(), texts: Vec::new(), info: Info { width, height } } }
+                pub fn set_size(&mut self, width: u32, height: u32) { self.width = width; self.height = height; self.initialized = width > 0; self.info = Info { width, height }; }
+                pub fn is_initialized(&self) -> bool { self.initialized }
+                pub fn info(&self) -> &Info { &self.info }
+                pub fn blit(&mut self, pixels: &[u32], _x: i32, _y: i32, w: u32, h: u32) { self.blits.push((w, h, pixels.len())); }
+                pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, colour: u32) { self.rects.push((x, y, w, h, colour)); }
+                pub fn fill_rounded_rect_border(&mut self, x: i32, y: i32, w: u32, h: u32, _r: u32, _border: u32, fill: u32) { self.rects.push((x, y, w, h, fill)); }
+                pub fn draw_text_prop(&mut self, text: &str, _x: i32, _y: i32, _colour: u32, _scale: u32) { self.texts.push(text.to_string()); }
+                pub fn copy_pixels(&self, _x: u32, _y: u32, _w: u32, _h: u32, out: &mut [u32]) -> bool {
+                    if !self.initialized { return false; }
+                    for (i, p) in out.iter_mut().enumerate() { *p = 0xFF00_0000 | (i as u32 & 0xFF_FFFF); }
+                    true
+                }
+            }
+            pub fn driver() -> &'static super::super::spin::Mutex<VesaDriver> {
+                static DRIVER: super::super::spin::Mutex<VesaDriver> = super::super::spin::Mutex::new(VesaDriver { width: 0, height: 0, initialized: false, blits: Vec::new(), rects: Vec::new(), texts: Vec::new(), info: Info { width: 0, height: 0 } });
+                &DRIVER
+            }
+        }
+    }
+    pub mod browser {
+        pub mod image {
+            use std::sync::Mutex;
+            #[derive(Debug, Clone)]
+            pub struct Image { pub width: u32, pub height: u32, pub pixels: Vec<u32> }
+            static NEXT: Mutex<Option<Result<Image, String>>> = Mutex::new(None);
+            pub fn set_next(v: Result<Image, String>) { *NEXT.lock().unwrap() = Some(v); }
+            pub fn decode(_data: &[u8]) -> Result<Image, String> {
+                NEXT.lock().unwrap().clone().unwrap_or_else(|| Err("stub decode".to_string()))
+            }
+            pub fn reset() { *NEXT.lock().unwrap() = None; }
+        }
+    }
+}
