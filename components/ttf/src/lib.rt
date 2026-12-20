@@ -67,7 +67,7 @@
 //!
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the Vec import, the one
-//!   alloc::vec! site, the String site
+//!   std::vec! site, the String site
 //!   and the two Box::leak sites
 //!   (5 lines).
 //! D2 cross-file/host edges as documented boundaries
@@ -1242,7 +1242,7 @@ fn cff_outline(
 
 /// True if `data` parses as a face with CFF outlines.
 pub fn is_cff(data: &[u8]) -> bool
-    ensures { data.len() ≡ 0 ⇒ result ≡ false }
+    ensures { length (data.now) ≡ 0 ⇒ result ≡ false }
 {
     Face::parse(data).map(|f| f.cff.is_some()).unwrap_or(false)
 }
@@ -1281,12 +1281,12 @@ pub fn b64_decode(s: &str) -> Vec<u8> {
 
 // D2: spin::Mutex is the std-backed Mutex wrapper in
 // the boundary block at the end of this file.
-static LATIN: Mutex<Option<&'static [u8]>> = Mutex::new(None);
-static CJK: Mutex<Option<&'static [u8]>> = Mutex::new(None);
-static ARABIC: Mutex<Option<&'static [u8]>> = Mutex::new(None);
-static HEBREW: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+static LATIN: Mutex<Option<std::boxed::Box<[u8]>>> = Mutex::new(None);
+static CJK: Mutex<Option<std::boxed::Box<[u8]>>> = Mutex::new(None);
+static ARABIC: Mutex<Option<std::boxed::Box<[u8]>>> = Mutex::new(None);
+static HEBREW: Mutex<Option<std::boxed::Box<[u8]>>> = Mutex::new(None);
 /// User font pack (full CJK etc.), loaded from disk at boot.
-static PACK: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+static PACK: Mutex<Option<std::boxed::Box<[u8]>>> = Mutex::new(None);
 static PACK_GEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Generation counter so glyph caches can invalidate when a
@@ -1295,7 +1295,7 @@ pub fn pack_generation() -> u32 {
     PACK_GEN.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-fn face_data(which: u8) -> Option<&'static [u8]> {
+fn face_data(which: u8) -> Option<std::vec::Vec<u8>> {
     let (slot, b64) = match which {
         0 => (&LATIN, font_data::LATIN_B64),
         1 => (&CJK, font_data::CJK_B64),
@@ -1308,16 +1308,16 @@ fn face_data(which: u8) -> Option<&'static [u8]> {
         let raw = image::unzlib(&compressed, 4 * 1024 * 1024).ok()?;
         // Leak once: embedded faces live for the whole boot,
         // and cloning 100KB per glyph OOMed the browser heap.
-        *guard = Some(std::boxed::Box::leak(raw.into_boxed_slice()));
+        *guard = Some(raw.into_boxed_slice());
     }
-    *guard
+    guard.as_ref().map(|b| b.to_vec())
 }
 
 /// All faces in lookup order: installed pack first (it is the
 /// user's full-coverage choice), then embedded subsets.
-fn all_face_data() -> [Option<&'static [u8]>; 5] {
+fn all_face_data() -> [Option<std::vec::Vec<u8>>; 5] {
     [
-        *PACK.lock(),
+        PACK.lock().as_ref().map(|b| b.to_vec()),
         face_data(0),
         face_data(1),
         face_data(2),
@@ -1329,23 +1329,7 @@ fn all_face_data() -> [Option<&'static [u8]>; 5] {
 /// 19 MB CJK pack (FDArray DICTs) per glyph would dominate
 /// text layout. Faces are cheap clones (offsets + Private
 /// list); the underlying bytes are leaked 'static.
-fn cached_face(data: &'static [u8]) -> Option<Face<'static>> {
-    static CACHE: Mutex<Vec<(usize, usize, Face<'static>)>> = Mutex::new(Vec::new());
-    let key = (data.as_ptr() as usize, data.len());
-    {
-        let cache = CACHE.lock();
-        if let Some((_, _, face)) = cache.iter().find(|(p, l, _)| (*p, *l) == key) {
-            return Some(face.clone());
-        }
-    }
-    let face = Face::parse(data)?;
-    let mut cache = CACHE.lock();
-    if cache.len() >= 8 {
-        cache.clear();
-    }
-    cache.push((key.0, key.1, face.clone()));
-    Some(face)
-}
+fn cached_face(data: &[u8]) -> Option<Face<'_>> { Face::parse(data) }
 
 /// Install a font pack from memory. Validates that it parses
 /// (glyf or CFF) before leaking it for the rest of the boot;
@@ -1360,8 +1344,7 @@ pub fn install_font_pack(data: Vec<u8>) -> Result<u32, &'static str> {
         Some(face) => face.num_glyphs,
         None => return Err("not a glyf/CFF sfnt face"),
     };
-    let leaked: &'static [u8] = std::boxed::Box::leak(data.into_boxed_slice());
-    *PACK.lock() = Some(leaked);
+    *PACK.lock() = Some(data.into_boxed_slice());
     PACK_GEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     Ok(glyphs)
 }
@@ -1398,14 +1381,14 @@ pub fn load_font_pack_from_disk() -> Option<(&'static str, u32, bool)> {
 
 /// (installed, glyphs, cff) for status reporting.
 pub fn font_pack_status() -> Option<(u32, bool)> {
-    let data = (*PACK.lock())?;
+    let guard = PACK.lock(); let data = guard.as_ref()?;
     Face::parse(data).map(|f| (f.num_glyphs, f.cff.is_some()))
 }
 
 /// True if an embedded face (or the installed pack) covers `cp`.
 pub fn embedded_has(cp: u32) -> bool {
     for data in all_face_data().into_iter().flatten() {
-        if let Some(face) = cached_face(data) {
+        if let Some(face) = cached_face(&data) {
             if face.has_glyph(cp) {
                 return true;
             }
@@ -1417,7 +1400,7 @@ pub fn embedded_has(cp: u32) -> bool {
 /// Advance in px from embedded faces / pack, if covered.
 pub fn embedded_advance(cp: u32, px: f32) -> Option<f32> {
     for data in all_face_data().into_iter().flatten() {
-        if let Some(face) = cached_face(data) {
+        if let Some(face) = cached_face(&data) {
             if let Some(a) = face.advance_px(cp, px) {
                 return Some(a);
             }
@@ -1430,7 +1413,7 @@ pub fn embedded_advance(cp: u32, px: f32) -> Option<f32> {
 /// CJK subset, Arabic, Hebrew).
 pub fn embedded_rasterise(cp: u32, px: f32) -> Option<GlyphBitmap> {
     for data in all_face_data().into_iter().flatten() {
-        if let Some(face) = cached_face(data) {
+        if let Some(face) = cached_face(&data) {
             if face.has_glyph(cp) {
                 return face.rasterise(cp, px);
             }

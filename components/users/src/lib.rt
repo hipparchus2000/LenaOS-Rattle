@@ -1,3 +1,4 @@
+use sha256;
 // LENAOS-LINK: f52b05e8-e118-521c-9986-6d70fb0ecf70 component=users area=users
 //! User management system (multi-user accounts,
 //! authentication, sessions), translated Rust ->
@@ -172,7 +173,7 @@ pub fn session_can_administer() -> bool {
 }
 
 fn hex_encode(bytes: &[u8]) -> String
-    ensures { result.len() ≡ bytes.len() * 2 }
+    ensures { length result.now ≡ length (bytes.now) * 2 }
 {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);

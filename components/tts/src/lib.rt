@@ -50,7 +50,7 @@
 //!
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the String/ToString and Vec
-//!   imports and the one alloc::vec! site (3 lines).
+//!   imports and the one std::vec! site (3 lines).
 //! D2 boundary: `crate::ai::math::` -> `ai_math::`
 //!   for exp_f32/sin_cos_f32 (the real sibling
 //!   component, not a stub; the test recipe builds it

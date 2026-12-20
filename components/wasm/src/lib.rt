@@ -242,7 +242,7 @@ pub enum ExportKind {
 impl ExportKind {
     #[total]
     pub fn as_str(&self) -> &'static str
-        ensures { length result ≤ 8 }
+        ensures { length result.now ≤ 8 }
     {
         match self {
             ExportKind::Func => "function",
@@ -425,7 +425,7 @@ impl Module {
         self.imports.iter().filter(|i| i.kind == kind).count()
     }
     pub fn func_type_of(&self, func_idx: u32) -> Option<&FuncType>
-        ensures { result ≤ length self.imports }
+        ensures { result ≤ length self.now.imports }
 {
         let imported: Vec<&Import> = self.imports.iter()
             .filter(|i| i.kind == ExportKind::Func).collect();

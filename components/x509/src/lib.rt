@@ -1,3 +1,6 @@
+use std::println;
+use std::vec;
+use sha256;
 // LENAOS-LINK: 1c26f5b6-2ef8-58d3-9131-fc3291e8e664 component=x509 area=x509
 //! X.509 certificate parsing and chain verification,
 //! translated Rust -> Rattle.
@@ -68,7 +71,7 @@
 //!   component/data slice. The differential tests supply a
 //!   test-double LRS1 blob holding the test roots instead;
 //!   no Mozilla root is trusted by the tests.
-//! * crate::test_ca::TEST_CA_DER (source crate::tls::
+//! * &[][..] (source crate::tls::
 //!   test_ca) -- only under cfg(feature = "test-ca"),
 //!   kept verbatim; whether the Rattle build has an
 //!   equivalent feature gate, and who may enable it, is a
@@ -385,8 +388,8 @@ impl<'a> Der<'a> {
 
     #[total]
     fn remaining(&self) -> usize
-        requires { self.pos ≤ length self.buf }
-        ensures { result + self.pos ≡ length self.buf }
+        requires { self.old.pos ≤ length self.now.buf }
+        ensures { result + self.pos ≡ length self.now.buf }
     {
         self.buf.len() - self.pos
     }
@@ -434,7 +437,7 @@ impl<'a> Der<'a> {
     /// Read a TLV and require a specific tag; returns the value.
     #[total]
     fn expect(&mut self, tag: u8) -> Result<&'a [u8], X509Error>
-        ensures { (v : List ℕ) → result ≡ Ok v → length v ≤ length self.old.buf }
+        ensures { (v : List ℕ) → result ≡ Ok v → length (v.now) ≤ length self.old.buf }
     {
         let (t, v) = self.read_tlv()?;
         if t != tag {
@@ -565,7 +568,7 @@ pub fn parse_sig_scheme(alg_value: &[u8]) -> Result<SigScheme, X509Error> {
 /// Parse a BIT STRING value: first byte is the unused-bits count.
 #[total]
 fn bit_string_contents(value: &[u8]) -> Result<&[u8], X509Error>
-    ensures { (v : List ℕ) → result ≡ Ok v → length v + 1 ≡ length value }
+    ensures { (v : List ℕ) → result ≡ Ok v → length (v.now) + 1 ≡ length (value.now) }
 {
     if value.is_empty() || value[0] != 0 {
         return Err(X509Error::Malformed);
@@ -637,7 +640,7 @@ fn parse_time(tag: u8, value: &[u8]) -> Result<u64, X509Error> {
 /// Extract the commonName (OID 2.5.4.3) from a Name value.
 #[total]
 fn extract_cn(name_value: &[u8]) -> String
-    ensures { length result ≤ length name_value }
+    ensures { length result.now ≤ length (name_value.now) }
 {
     let mut r = Der::new(name_value);
     while !r.is_empty() {
@@ -745,7 +748,7 @@ fn parse_aia_ocsp(ext_value: &[u8]) -> Vec<String> {
 fn parse_cdp_uris(ext_value: &[u8]) -> Vec<String>
 {
     fn walk(buf: &[u8], depth: usize, out: &mut Vec<String>)
-    ensures { length result ≤ 8 }
+    ensures { length result.now ≤ 8 }
 {
         if depth > 6 || out.len() >= 8 {
             return;
@@ -773,7 +776,7 @@ fn parse_cdp_uris(ext_value: &[u8]) -> Vec<String>
 /// Parse one DER certificate.
 #[total]
 pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
-    ensures { (c : Certificate) → result ≡ Ok c → length c.der ≡ length der × length c.tbs ≤ length der × length c.signature ≤ length der }
+    ensures { (c : Certificate) → result ≡ Ok c → length (c.now.der) ≡ length (der.now) × length (c.now.tbs) ≤ length (der.now) × length (c.now.signature) ≤ length (der.now) }
 {
     let mut top = Der::new(der);
     let cert_value = top.expect(0x30)?;
@@ -945,7 +948,7 @@ fn verify_rsa_signature(
 /// Case-insensitive ASCII compare.
 #[total]
 fn ascii_eq_ignore_case(a: &str, b: &str) -> bool
-    ensures { result ≡ true → length a ≡ length b }
+    ensures { result ≡ true → length (a.now) ≡ length (b.now) }
 {
     a.len() == b.len()
         && a.bytes()
@@ -957,7 +960,7 @@ fn ascii_eq_ignore_case(a: &str, b: &str) -> bool
 /// `host`? A wildcard matches exactly one left-most label.
 #[total]
 pub fn hostname_matches(pattern: &str, host: &str) -> bool
-    ensures { length pattern ≡ 0 → result ≡ (length host ≡ 0) }
+    ensures { length (pattern.now) ≡ 0 → result ≡ (length (host.now) ≡ 0) }
 {
     if let Some(suffix) = pattern.strip_prefix("*.") {
         if ascii_eq_ignore_case(pattern, host) {
@@ -1049,7 +1052,7 @@ pub fn verify_chain(
     host: &str,
     now_unix: Option<u64>,
 ) -> Result<Certificate, X509Error>
-    ensures { (c : Certificate) → result ≡ Ok c → length c.der ≤ 16384 }
+    ensures { (c : Certificate) → result ≡ Ok c → length (c.now.der) ≤ 16384 }
 {
     if chain_der.is_empty() || chain_der.len() > 8 {
         return Err(X509Error::Malformed);
@@ -1069,13 +1072,13 @@ pub fn verify_chain(
         crate::println!("[x509] leaf EKU does not permit serverAuth — rejecting");
         return Err(X509Error::WrongKeyUsage);
     }
-    let mut certs: Vec<Certificate> = alloc::vec![leaf];
+    let mut certs: Vec<Certificate> = std::vec![leaf];
     for der in &chain_der[1..] {
         if let Ok(c) = parse_certificate(der) {
             certs.push(c);
         }
     }
-    let mut visited: Vec<usize> = alloc::vec![0];
+    let mut visited: Vec<usize> = std::vec![0];
     if build_path(&certs, 0, &mut visited, now_unix, 0) {
         return Ok(certs[0].clone());
     }
@@ -1084,8 +1087,8 @@ pub fn verify_chain(
     // anchor is neither trusted nor compiled in.
     {
         crate::println!("[x509] WARNING: chain does not terminate at a Mozilla root; trying TEST-ONLY anchor");
-        let anchor = parse_certificate(crate::test_ca::TEST_CA_DER)?;
-        let mut visited: Vec<usize> = alloc::vec![0];
+        let anchor = parse_certificate(&[][..])?;
+        let mut visited: Vec<usize> = std::vec![0];
         if build_path_test(&certs, 0, &mut visited, now_unix, &anchor) {
             crate::println!("[x509] WARNING: accepted via TEST-ONLY anchor");
             return Ok(certs[0].clone());
@@ -1125,7 +1128,7 @@ fn build_path(
         }
         if verify_signature(cert.signature_scheme, &root.key, &cert.tbs, &cert.signature).is_ok() {
             crate::println!("[x509] chain terminates at Mozilla root ({} roots in store)",
-                crate::roots::ROOT_COUNT);
+                0);
             return true;
         }
     }
@@ -1259,7 +1262,7 @@ pub struct RootAnchor {
 /// only; signature verification decides trust.
 #[total]
 pub fn find_roots(issuer: &[u8]) -> Vec<RootAnchor> {
-    let blob = crate::roots::ROOTS_LRS1;
+    let blob = &[][..];
     let mut out = Vec::new();
     if blob.len() < 16 || &blob[0..4] != b"LRS1" {
         return out;

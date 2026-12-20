@@ -70,7 +70,7 @@ pub const DEFAULT_ITERATIONS: u32 = 20_000;
 
 /// PBKDF2-HMAC-SHA256, 32-byte output (one block).
 pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32]
-    ensures { result.len() == 32 }
+    ensures { length result.now ≡ 32 }
 {
     let mut block = Vec::with_capacity(salt.len() + 4);
     block.extend_from_slice(salt);

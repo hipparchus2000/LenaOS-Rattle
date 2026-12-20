@@ -159,7 +159,7 @@ impl Webm {
     /// Index of the last keyframe at or before `ms`
     /// (0 when none precedes it).
     pub fn keyframe_at_or_before(&self, ms: i64) -> usize
-        requires { f.start + f.len ≤ data.len() }
+        requires { f.start + f.len ≤ length (data.now) }
 {
         let mut best = 0usize;
         for (i, f) in self.frames.iter().enumerate() {
