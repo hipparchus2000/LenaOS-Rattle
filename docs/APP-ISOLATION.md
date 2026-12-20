@@ -33,12 +33,22 @@ GUIDs (app-isolation GUID `542ee481-9099-59c5-a5d3-7f77efb7e9e0`).
   window reset after healthy run; child caps ⊆ parent; watchdog
   hang contained; clean exit/double crash no-ops.
 
+## Slices 2-4 (done)
+
+2. Shell integration: ShellIsolation domain per tab/app window,
+   panic routing, crash page + reload, restart timer, watchdog.
+   Driver recovery order + DMA gate.
+3. Address-space/IPC/broker mechanism core: W^X regions, guard
+   pages, generation reset; bounded generation-tagged IPC rings
+   (backpressure, stale-drop, batch drain); capability broker
+   (dangerous intents need confirmation, never self-widening).
+4. Supervisor crash dumps: bounded ring, route_and_dump, per-object
+   latest/count. Differential 48/48, unit 14/14, preflight clean.
+
 ## Next slices
 
-1. Shell integration: spawn a domain per tab/app window, route
-   panic/fault through `on_crash`, crash page UI, restart timer.
-2. Address-space mechanism + IPC rings; browser tab first.
-3. Capability broker intents; permissions prompt on widening
-   (never self-widening).
-4. Driver domains, restartable, IOMMU/DMA containment.
-5. Crash dumps/telemetry, fuzz untrusted parsers inside domains.
+1. Arch wiring: real page tables per domain (browser tab first),
+   shared-memory ring transport, broker intents from shell/apps.
+2. Driver domains in mechanism, IOMMU/DMA containment.
+3. Crash-dump UI/folders, telemetry, fuzz untrusted parsers
+   inside domains.

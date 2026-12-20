@@ -38,5 +38,39 @@ fn main() {
     assert_eq!(plan_driver_recovery(CrashCause::Fault, 3).steps, driver_step::ALL); checks += 1;
     assert!(!driver_may_restart(driver_step::MASK_INTERRUPTS)); checks += 1;
     assert!(driver_may_restart(driver_step::MASK_INTERRUPTS | driver_step::QUIESCE_DMA | driver_step::RESET_DEVICE)); checks += 1;
+
+    let mut a = AddressSpace::new(1, 1);
+    assert_eq!(a.map(0x1000, 4, perm::READ|perm::EXEC), Ok(())); checks += 1;
+    assert_eq!(a.map(0x9000, 1, perm::WRITE|perm::EXEC), Err(MapError::WriteExec)); checks += 1;
+    assert_eq!(a.map(0x2000, 1, perm::READ), Err(MapError::Overlap)); checks += 1;
+    assert!(a.map_guard(0x9000).is_ok()); checks += 1;
+    assert!(!a.may_access(0x9000, perm::READ)); checks += 1;
+    assert!(a.may_access(0x1000, perm::EXEC)); checks += 1;
+    a.reset_for_generation(2);
+    assert_eq!(a.region_count(), 0); checks += 1;
+    let mut r = IpcRing::new(1);
+    for i in 0..RING_SLOTS as u64 { assert!(r.push(IpcMsg{kind:1,generation:1,words:[i,0,0,0]})); }
+    checks += 1;
+    assert!(!r.push(IpcMsg{kind:1,generation:1,words:[99,0,0,0]})); checks += 1;
+    let mut out=[IpcMsg::EMPTY;4];
+    assert_eq!(r.drain(&mut out,4),4); checks += 1;
+    r.peer_restarted(2);
+    assert!(r.push(IpcMsg{kind:2,generation:2,words:[7,0,0,0]})); checks += 1;
+    assert_eq!(r.pop().unwrap().words[0],7); checks += 1;
+    assert_eq!(r.dropped_stale,12); checks += 1;
+    let mut s2=Supervisor::new();
+    let app2=s2.spawn(DomainKind::App,-1,cap::SETTINGS,0);
+    let mut b=CapabilityBroker::new();
+    assert_eq!(b.decide(&s2,app2,Intent::SettingsGet,false),BrokerDecision::Allow); checks += 1;
+    assert_eq!(b.decide(&s2,app2,Intent::SettingsSet,false),BrokerDecision::DenyNeedsConfirm); checks += 1;
+    assert_eq!(b.decide(&s2,app2,Intent::CameraUse,true),BrokerDecision::DenyNoCap); checks += 1;
+    assert_eq!(b.decide(&s2,app2,Intent::WidenCaps,true),BrokerDecision::DenySelfWiden); checks += 1;
+    let mut dumps=CrashDumpRing::new();
+    assert_eq!(dumps.route_and_dump(&mut sh,11,CrashCause::Panic,50),ShellEvent::CrashPage{object:11}); checks += 1;
+    assert_eq!(dumps.latest_for_object(11).unwrap().cause,CrashCause::Panic); checks += 1;
+    assert_eq!(dumps.record(0,99,DomainKind::App,CrashCause::CleanExit,1,7,0,Action::None),0); checks += 1;
+    for i in 0..40u64 { dumps.record(1,20,DomainKind::App,CrashCause::Panic,1,100+i,0,Action::None); }
+    assert_eq!(dumps.stored(),MAX_DUMPS); checks += 1;
+    assert!(dumps.overwritten>0); checks += 1;
     println!("app-isolation differential: {checks}/{checks} passed");
 }

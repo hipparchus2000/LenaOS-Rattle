@@ -26,3 +26,16 @@ fixed recovery order mask-interrupts → quiesce-DMA/IOMMU-revoke →
 reset-device → restart → regrant-DMA → unmask; driver_may_restart
 gates restart on pre-steps. Differential 26/26, LenaOS unit 10/10.
 Mechanism (address spaces/IPC/broker) still next slices.
+
+Slice 3 (20 Dec 2026): address-space/IPC/capability-broker mechanism
+core — AddressSpace regions with W^X, overlap/align refusal, guard
+pages, generation reset; bounded generation-tagged IpcRing (full =
+backpressure, stale peer messages dropped+counted, batch drain);
+CapabilityBroker intents (cap required, dangerous needs user
+confirmation, self-widen always refused, audit counters).
+Slice 4: supervisor crash dumps — bounded CrashDumpRing (32,
+oldest overwritten+counted, clean exits not dumped),
+route_and_dump so no crash path skips the dump, latest/count per
+shell object. Differential 48/48, LenaOS unit 14/14, kernel build
+clean, preflight clean (2 clauses). Arch page-table/IPC wiring and
+shell UI for dumps still next; unverified as Rattle.
