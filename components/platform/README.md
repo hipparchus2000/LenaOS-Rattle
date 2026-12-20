@@ -1,0 +1,37 @@
+# platform — platform core: clipboard, locale/layout, settings, display, ACPI power, IPP printing, HCI/L2CAP packets, S3
+
+**UNVERIFIED — translated, not compiled or proved with Rattle.**
+Offline conversion, no server. Differential tests against
+contract-stripped Rust: **82/82 passed 20 Dec 2026**.
+Preflight (`tools/preflight/preflight.py platform`): 1 clause,
+0 errors/warnings — contract lint only, not proof.
+
+Source: `kernel/src/common/platform/mod.rs`, 1884 lines, md5
+`7f73f6e6d596d3671cb619328e611605`, read from
+`~/workspace/lenaos-beta101/slice6-docs`. Translated file
+`src/lib.rt` is 2179 lines including header and the appended
+host boundary block. Whole file mostly verbatim; deviations
+D1 alloc::/core:: -> std::, D2 crate::/super::/spin edges ->
+explicit `host` boundary block (real SHA-256/SHA-1/
+ChaCha20-Poly1305/in-memory case-insensitive FS where
+semantics matter, recording stubs elsewhere), D3 one
+single-line ensures clause, D4 findings pinned not fixed.
+Unsafe in source (ACPI/ports/MSR/S3 asm) kept verbatim behind cfg gates; differential tests never call shutdown/suspend/init_acpi(nonzero)/thermal_report on the host. Submodule declarations are boundary placeholder modules; sibling references route to host::.
+
+## Findings pinned, not fixed
+
+- load_settings only ever turns contrast/reader/mic/wake on (matching 'on'); an explicit 'off' in the file does not clear a previously-set true, and reader_voice only sets Piper, never back to formant. Unknown keys go to accessibility::load_setting, including misspelled known keys.
+- save_settings rewrites the whole file from in-memory state plus accessibility lines; any other keys previously in /settings.cfg are dropped. Setters before load_settings() silently do not persist (SETTINGS_LOADED gate).
+- apply_locale_with_defaults saves twice (locale, then layout) so a crash between leaves a mismatched pair; format_date/money do no range validation (month 13, day 0 format happily); JaJp money formats minor units as whole yen via format_int(minor) including sign handling separate from sign prefix (negative yen double-signs: sign + format_int(negative)).
+- layout_char dead-key state is a single global: a dead key pressed, then layout switched or another app focused, still composes into the next character; DE/ES/FR tables are partial (shifted digit rows mostly fall through to the US base char).
+- init_acpi trusts RSDP/XSDT/FADT/DSDT lengths and addresses from firmware without checksum verification; scan_sleep_package matches the first byte pattern anywhere in AML, including inside strings/other packages, and returns None on a WordPrefix/DWordPrefix SLP_TYP instead of continuing the scan.
+- acpi_shutdown does not check pm1a_cnt <= 0xFFFF before truncating to u16 port (acpi_suspend does); thermal_report reads TjMax MSR unconditionally once DTS is present.
+- IPP: print_document marks the job 'sent' on any parseable IPP response including error status codes; response early-stop parses headers+64 bytes and can stop on a truncated-but-parseable prefix; spool evicts the oldest job silently at 8. ipp_attr truncates name/value lengths to u16 without checking.
+- hci_command silently truncates params to 255 bytes; l2cap_frame length fields wrap for payloads over 65531 bytes; clipboard is a single owner-less slot readable by any caller in the address space (documented design).
+
+Fixes are LenaOS source changes for Jeff to commission;
+translation is verbatim.
+
+## Files
+- `src/lib.rt` — translation.
+- `tests/differential.rs` — 82 checks, strip recipe in header.

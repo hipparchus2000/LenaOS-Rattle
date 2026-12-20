@@ -1,0 +1,1183 @@
+//! backup — OS backup/restore category, manifest, schedule layer, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates / host edges.
+//! Source: kernel/src/common/platform/backup.rs
+//! (722 lines, md5 35f1293cf991936db48eef1e26bf3c1b,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! No unsafe in source (grep); none added.
+//! Deviations: D1 alloc::/core:: -> std::; D2 crate::/
+//! super::/spin edges -> explicit host boundary block
+//! appended below (real SHA-256/SHA-1/ChaCha20-Poly1305/
+//! in-memory FS where semantics matter, recording stubs
+//! elsewhere); D3 one ensures clause; D4 findings pinned,
+//! NOT fixed (see README). Whole file otherwise verbatim.
+
+//! OS backup/restore (Jeff, 16 Dec 2026, queued after app
+//! permissions). Category/manifest layer over the existing
+//! LENABAK1 encrypted container in bundle1 (PBKDF2 +
+//! XChaCha20-Poly1305 chunks, per-file SHA-256, verify-first).
+//!
+//! Default backup: settings, schedules, sync indexes, installed
+//! store apps (code + registry), app private data, partitioned
+//! web storage, user collections and semantic permission grants.
+//! Secrets are opt-in only. The device key, trust roots, kernel,
+//! boot files, users/setup raw files and the vault image are
+//! never included; grants are exported semantically and re-signed
+//! with the target device key on restore.
+
+use std::format;
+use std::string::{String, ToString};
+use std::vec::Vec;
+use host::spin::Mutex;
+
+// host logging edge: std println!
+use host::bundle1::{backup_create, backup_open};
+use host::permissions;
+
+const STATUS_FILE: &str = "/BACKUP.TXT";
+const MANIFEST_PATH: &str = "/BACKUP/MANIFEST.TXT";
+const GRANTS_PATH: &str = "/BACKUP/GRANTS.TXT";
+
+const SECRET_FILES: &[&str] = &[
+    "/WG.TXT",
+    "/VNC.TXT",
+    "/NOTIFY.TXT",
+    "/DRIVE.TXT",
+    "/FACEPIN.TXT",
+    "/SMB.TXT",
+    "/COOKIES.TXT",
+];
+
+pub fn category_of(path: &str) -> Option<&'static str> {
+    let p = path.to_ascii_uppercase();
+    if p == MANIFEST_PATH {
+        return Some("manifest");
+    }
+    if p == GRANTS_PATH {
+        return Some("grants");
+    }
+    if SECRET_FILES.iter().any(|f| p == *f) {
+        return Some("secrets");
+    }
+    match p.as_str() {
+        "/SETTINGS.CFG" | "/DISPLAY.CFG" | "/BUNDLE2.TXT" | "/PODCAST.TXT" => {
+            return Some("settings")
+        }
+        "/JOBS.TXT" | "/JOBS.LOG" => return Some("schedules"),
+        "/SYNC/CAL.TXT" | "/SYNC/MAIL.TXT" => return Some("sync"),
+        "/WEBSTOR.TXT" => return Some("appdata"),
+        "/TODO.TXT" | "/NOTE.TXT" => return Some("userfiles"),
+        _ => {}
+    }
+    if p.starts_with("/APPS/ADDED/") {
+        return Some("apps");
+    }
+    if p.starts_with("/APPDATA/") {
+        return Some("appdata");
+    }
+    if p.starts_with("/HOME/") {
+        return Some("userfiles");
+    }
+    None
+}
+
+fn collect_recursive(root: &str, out: &mut Vec<String>, depth: u32) {
+    if depth > 5 || out.len() >= 900 {
+        return;
+    }
+    if let Some(names) = host::fs::boot_disk::list_dir(root) {
+        let mut names = names;
+        names.sort();
+        for name in names {
+            let child = format!("{}/{}", root.trim_end_matches('/'), name);
+            if host::fs::boot_disk::is_dir(&child) {
+                collect_recursive(&child, out, depth + 1);
+            } else if host::fs::boot_disk::is_file(&child) {
+                out.push(child);
+            }
+        }
+    }
+}
+
+fn default_paths(include_secrets: bool) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for p in [
+        "/settings.cfg",
+        "/display.cfg",
+        "/BUNDLE2.TXT",
+        "/PODCAST.TXT",
+        "/JOBS.TXT",
+        "/JOBS.LOG",
+        "/SYNC/CAL.TXT",
+        "/SYNC/MAIL.TXT",
+        "/APPS/ADDED/REG.TXT",
+        "/WEBSTOR.TXT",
+        "/TODO.TXT",
+        "/note.txt",
+    ] {
+        if host::fs::boot_disk::is_file(p) {
+            paths.push(p.to_string());
+        }
+    }
+    // Installed app code, verified against the registry on restore.
+    collect_recursive("/APPS/ADDED", &mut paths, 0);
+    collect_recursive("/APPDATA", &mut paths, 0);
+    collect_recursive("/HOME", &mut paths, 0);
+    if include_secrets {
+        for p in SECRET_FILES {
+            if host::fs::boot_disk::is_file(p) {
+                paths.push(p.to_string());
+            }
+        }
+    }
+    paths.sort_by_key(|p| p.to_ascii_uppercase());
+    paths.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    paths
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::new();
+    for b in bytes {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+fn ensure_parents(path: &str) {
+    let mut cur = String::new();
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        cur.push('/');
+        cur.push_str(part);
+        let _ = permissions::with_system_broker(|| host::fs::boot_disk::create_dir(&cur));
+    }
+}
+
+fn status_lines() -> Vec<String> {
+    host::fs::boot_disk::read_file(STATUS_FILE)
+        .map(|d| {
+            String::from_utf8_lossy(&d)
+                .lines()
+                .map(|l| l.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn status_get(key: &str) -> Option<String> {
+    status_lines().iter().find_map(|l| {
+        l.split_once('=')
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+    })
+}
+
+fn status_set(pairs: &[(&str, String)]) {
+    let mut lines: Vec<String> = status_lines()
+        .into_iter()
+        .filter(|l| {
+            let key = l.split('=').next().unwrap_or("");
+            !pairs.iter().any(|(k, _)| *k == key)
+        })
+        .collect();
+    for (k, v) in pairs {
+        lines.push(format!("{}={}", k, v));
+    }
+    lines.sort();
+    let text = format!("{}\n", lines.join("\n"));
+    let _ = permissions::with_system_broker(|| {
+        host::fs::boot_disk::write_file(STATUS_FILE, text.as_bytes())
+    });
+}
+
+pub fn status_summary() -> Vec<String>
+    ensures { result.len() >= 2 }
+{
+    let mut out = Vec::new();
+    match status_get("last_success") {
+        Some(t) => out.push(format!(
+            "Last backup: {} to {} ({} files, {} bytes)",
+            t,
+            status_get("destination").unwrap_or_default(),
+            status_get("files").unwrap_or_default(),
+            status_get("bytes").unwrap_or_default()
+        )),
+        None => out.push(String::from("No backup yet.")),
+    }
+    if let Some(s) = status_get("schedule") {
+        out.push(format!("Schedule: daily {} (keep {})", s, status_get("keep").unwrap_or_else(|| "3".into())));
+    } else {
+        out.push(String::from("Schedule: off (backup schedule daily HH:MM)"));
+    }
+    out.push(String::from(
+        "Includes settings, jobs, sync, installed apps, app data, files, grants.",
+    ));
+    out.push(String::from(
+        "Secrets opt-in (--secrets). Vault, users and device key never included.",
+    ));
+    out
+}
+
+struct CreateOpts {
+    destination: String,
+    include_secrets: bool,
+    explicit: Vec<String>,
+}
+
+fn create(passphrase: &str, opts: &CreateOpts) -> Result<String, String> {
+    let wanted = if opts.explicit.is_empty() {
+        default_paths(opts.include_secrets)
+    } else {
+        opts.explicit.clone()
+    };
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut manifest = String::from("# LenaOS backup manifest v1\n");
+    if let Some(now) = host::drivers::timer::wall_clock_unix() {
+        manifest.push_str(&format!("created={}\n", host::scheduler::fmt_time(now)));
+    }
+    manifest.push_str(&format!(
+        "secrets={}\n",
+        if opts.include_secrets { "included" } else { "excluded" }
+    ));
+    manifest.push_str("vault=excluded\nusers=excluded (recreate accounts, then restore)\n");
+    let mut total: u64 = 0;
+    for path in &wanted {
+        let Some(cat) = category_of(path) else {
+            return Err(format!(
+                "path not allowed in backup: {} (categories: settings, schedules, sync, apps, appdata, userfiles{})",
+                path,
+                if opts.include_secrets { ", secrets" } else { "; secrets need --secrets" }
+            ));
+        };
+        if cat == "secrets" && !opts.include_secrets {
+            return Err(format!("{} is a secret file — pass --secrets to include it", path));
+        }
+        let data = host::fs::boot_disk::read_file(path)
+            .ok_or_else(|| format!("cannot read {} — aborting, no archive written", path))?;
+        total += data.len() as u64;
+        manifest.push_str(&format!(
+            "{}|{}|{}|{}\n",
+            cat,
+            path,
+            data.len(),
+            hex(&host::crypto::sha256::hash(&data))
+        ));
+        files.push((path.clone(), data));
+    }
+    // Semantic grants + manifest as synthetic entries.
+    let grants = permissions::export_grants();
+    manifest.push_str(&format!(
+        "grants|{}|{}|{}\n",
+        GRANTS_PATH,
+        grants.len(),
+        hex(&host::crypto::sha256::hash(grants.as_bytes()))
+    ));
+    files.push((GRANTS_PATH.to_string(), grants.into_bytes()));
+    files.push((MANIFEST_PATH.to_string(), manifest.into_bytes()));
+
+    if files.len() > host::bundle1::BACKUP_MAX_FILES {
+        return Err(format!(
+            "too many files ({} > {} cap) — back up a subset by path",
+            files.len(),
+            host::bundle1::BACKUP_MAX_FILES
+        ));
+    }
+    if total > host::bundle1::BACKUP_MAX_TOTAL {
+        return Err(format!(
+            "backup too large ({} bytes, cap {}) — back up a subset by path",
+            total,
+            host::bundle1::BACKUP_MAX_TOTAL
+        ));
+    }
+
+    let blob = backup_create(passphrase, &files)?;
+    // Write to temp, read back and verify, then replace. The
+    // previous backup survives until the new one verifies.
+    let tmp = "/BACKUP.TMP";
+    ensure_parents(&opts.destination);
+    if !permissions::with_system_broker(|| host::fs::boot_disk::write_file(tmp, &blob)) {
+        return Err(format!("could not write {}", tmp));
+    }
+    let readback = host::fs::boot_disk::read_file(tmp)
+        .ok_or_else(|| "could not read back temp archive".to_string())?;
+    if let Err(e) = backup_open(passphrase, &readback) {
+        let _ = permissions::with_system_broker(|| host::fs::boot_disk::delete_file(tmp));
+        return Err(format!("read-back verification failed: {}", e));
+    }
+    if host::fs::boot_disk::is_file(&opts.destination) {
+        let _ = permissions::with_system_broker(|| {
+            host::fs::boot_disk::delete_file(&opts.destination)
+        });
+    }
+    // Cross-mount rename is copy+delete in boot_disk.
+    permissions::with_system_broker(|| {
+        host::fs::boot_disk::rename_file(tmp, &opts.destination)
+    })
+    .map_err(|e| format!("could not move archive to {}: {:?}", opts.destination, e))?;
+
+    let when = host::drivers::timer::wall_clock_unix()
+        .map(host::scheduler::fmt_time)
+        .unwrap_or_else(|| "unknown time".to_string());
+    status_set(&[
+        ("last_success", when),
+        ("destination", opts.destination.clone()),
+        ("files", format!("{}", files.len())),
+        ("bytes", format!("{}", blob.len())),
+        ("sha256", hex(&host::crypto::sha256::hash(&blob))),
+    ]);
+    let same_disk = !opts.destination.to_ascii_lowercase().starts_with("/data/");
+    Ok(format!(
+        "wrote {}: {} file(s), {} bytes encrypted, verified by read-back{}",
+        opts.destination,
+        files.len(),
+        blob.len(),
+        if same_disk {
+            " — WARNING: same disk, does not protect against disk loss (use --to /data/BACKUP.BIN)"
+        } else {
+            ""
+        }
+    ))
+}
+
+fn restore(
+    passphrase: &str,
+    archive: &str,
+    category: Option<&str>,
+    dry_run: bool,
+    include_secrets: bool,
+) -> Result<String, String> {
+    let data = host::fs::boot_disk::read_file(archive)
+        .ok_or_else(|| format!("no {} on disk", archive))?;
+    let files = backup_open(passphrase, &data)?;
+    let mut selected: Vec<(String, Vec<u8>)> = Vec::new();
+    for (path, body) in &files {
+        let cat = category_of(path).unwrap_or("legacy");
+        if let Some(want) = category {
+            if cat != want && cat != "manifest" {
+                continue;
+            }
+        }
+        if cat == "secrets" && !include_secrets {
+            println!("[backup] skipping secret {} (pass --secrets to restore it)", path);
+            continue;
+        }
+        selected.push((path.clone(), body.clone()));
+    }
+    if dry_run {
+        let mut out = String::new();
+        for (path, body) in &selected {
+            let state = match host::fs::boot_disk::read_file(path) {
+                Some(old) if old == *body => "unchanged",
+                Some(_) => "overwrite",
+                None => "new",
+            };
+            out.push_str(&format!("{} {} ({} bytes)\n", state, path, body.len()));
+        }
+        out.push_str(&format!("dry-run: {} file(s), nothing written", selected.len()));
+        return Ok(out);
+    }
+
+    // Rollback snapshot of everything we are about to overwrite.
+    let mut rollback: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    for (path, _) in &selected {
+        if path != MANIFEST_PATH && path != GRANTS_PATH {
+            rollback.push((path.clone(), host::fs::boot_disk::read_file(path)));
+        }
+    }
+
+    let mut written = 0usize;
+    let mut grants_msg = String::new();
+    for (path, body) in &selected {
+        if path == MANIFEST_PATH {
+            continue;
+        }
+        if path == GRANTS_PATH {
+            let (imported, skipped) =
+                permissions::import_grants(&String::from_utf8_lossy(body));
+            grants_msg = format!("; grants imported {} ({} skipped)", imported, skipped);
+            continue;
+        }
+        ensure_parents(path);
+        if permissions::with_system_broker(|| host::fs::boot_disk::write_file(path, body)) {
+            written += 1;
+            println!("[backup] restored {} ({} bytes)", path, body.len());
+        } else {
+            // Roll back to the pre-restore state.
+            for (p, old) in &rollback {
+                match old {
+                    Some(old) => {
+                        ensure_parents(p);
+                        let _ = permissions::with_system_broker(|| {
+                            host::fs::boot_disk::write_file(p, old)
+                        });
+                    }
+                    None => {
+                        let _ = permissions::with_system_broker(|| {
+                            host::fs::boot_disk::delete_file(p)
+                        });
+                    }
+                }
+            }
+            return Err(format!(
+                "FAILED writing {} — rolled back to pre-restore state",
+                path
+            ));
+        }
+    }
+    // Read-back hash verification of restored files.
+    for (path, body) in &selected {
+        if path == MANIFEST_PATH || path == GRANTS_PATH {
+            continue;
+        }
+        match host::fs::boot_disk::read_file(path) {
+            Some(now) if now == *body => {}
+            _ => return Err(format!("read-back verification failed for {}", path)),
+        }
+    }
+    // Reload in-memory state so stale RAM cannot clobber the restore.
+    host::load_settings();
+    host::scheduler::reload_after_restore();
+    permissions::invalidate_grant_cache();
+    Ok(format!(
+        "restore complete: {} file(s){}. Settings/jobs/grants reloaded; reboot recommended for sync/services. Sync credentials must be re-entered.",
+        written, grants_msg
+    ))
+}
+
+// ---- scheduled backup ----
+
+fn wrap_passphrase(passphrase: &str) -> Option<String> {
+    let key = permissions::backup_wrap_key()?;
+    let mut nonce = [0u8; 16];
+    host::crypto::rng::fill_bytes(&mut nonce);
+    let mut cipher = Vec::new();
+    for (i, chunk) in passphrase.as_bytes().chunks(32).enumerate() {
+        let mut material = Vec::new();
+        material.extend_from_slice(&key);
+        material.extend_from_slice(&nonce);
+        material.extend_from_slice(&(i as u64).to_le_bytes());
+        let stream = host::crypto::sha256::hash(&material);
+        for (j, b) in chunk.iter().enumerate() {
+            cipher.push(b ^ stream[j]);
+        }
+    }
+    let mac = host::crypto::sha256::hmac(&key, &cipher);
+    Some(format!("{}:{}:{}", hex(&nonce), hex(&cipher), hex(&mac)))
+}
+
+fn unwrap_passphrase(wrapped: &str) -> Option<String> {
+    let key = permissions::backup_wrap_key()?;
+    let parts: Vec<&str> = wrapped.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let decode = |s: &str| -> Option<Vec<u8>> {
+        let b = s.as_bytes();
+        if b.len() % 2 != 0 {
+            return None;
+        }
+        let mut out = Vec::new();
+        for i in (0..b.len()).step_by(2) {
+            out.push(u8::from_str_radix(std::str::from_utf8(&b[i..i + 2]).ok()?, 16).ok()?);
+        }
+        Some(out)
+    };
+    let nonce = decode(parts[0])?;
+    let cipher = decode(parts[1])?;
+    let mac = decode(parts[2])?;
+    if host::crypto::sha256::hmac(&key, &cipher).as_slice() != mac.as_slice() {
+        return None;
+    }
+    let mut plain = Vec::new();
+    for (i, chunk) in cipher.chunks(32).enumerate() {
+        let mut material = Vec::new();
+        material.extend_from_slice(&key);
+        material.extend_from_slice(&nonce);
+        material.extend_from_slice(&(i as u64).to_le_bytes());
+        let stream = host::crypto::sha256::hash(&material);
+        for (j, b) in chunk.iter().enumerate() {
+            plain.push(b ^ stream[j]);
+        }
+    }
+    String::from_utf8(plain).ok()
+}
+
+static LAST_TICK_MINUTE: Mutex<u64> = Mutex::new(0);
+
+/// Called from the serial/desktop loops beside scheduler::tick.
+/// Scheduled archives rotate BACKUP1..BACKUP<keep> in the
+/// destination directory. The passphrase is stored wrapped under
+/// the device key: the archive alone stays encrypted, but anyone
+/// with both the archive and this disk can decrypt it.
+pub fn tick() {
+    // Cheap throttle first: status_get hits the disk, and tick()
+    // runs every main-loop iteration.
+    {
+        let mut last = LAST_TICK_MINUTE.lock();
+        let now_sec = host::drivers::timer::elapsed_sec();
+        if now_sec < *last + 30 && *last != 0 {
+            return;
+        }
+        *last = now_sec;
+    }
+    let Some(schedule) = status_get("schedule") else {
+        return;
+    };
+    let Some(now) = host::drivers::timer::wall_clock_unix() else {
+        return;
+    };
+    let (_, _, _, hh, mm) = host::scheduler::civil(now);
+    if schedule != format!("{:02}:{:02}", hh, mm) {
+        return;
+    }
+    let today = format!("{}", now / 86400);
+    if status_get("schedule_last_day").as_deref() == Some(today.as_str()) {
+        return;
+    }
+    status_set(&[("schedule_last_day", today)]);
+    let Some(passphrase) = status_get("wrapped_passphrase")
+        .and_then(|w| unwrap_passphrase(&w))
+    else {
+        println!("[backup] scheduled backup skipped: no wrapped passphrase");
+        return;
+    };
+    let keep: usize = status_get("keep")
+        .and_then(|k| k.parse().ok())
+        .unwrap_or(3)
+        .clamp(1, 7);
+    let dir = status_get("schedule_dir").unwrap_or_else(|| "/data".to_string());
+    // Rotate oldest out.
+    for i in (1..keep).rev() {
+        let src = format!("{}/BACKUP{}.BIN", dir, i);
+        let dst = format!("{}/BACKUP{}.BIN", dir, i + 1);
+        if host::fs::boot_disk::is_file(&src) {
+            let _ = permissions::with_system_broker(|| host::fs::boot_disk::delete_file(&dst));
+            let _ = permissions::with_system_broker(|| {
+                host::fs::boot_disk::rename_file(&src, &dst)
+            });
+        }
+    }
+    let opts = CreateOpts {
+        destination: format!("{}/BACKUP1.BIN", dir),
+        include_secrets: false,
+        explicit: Vec::new(),
+    };
+    match create(&passphrase, &opts) {
+        Ok(msg) => println!("[backup] scheduled {}", msg),
+        Err(e) => {
+            println!("[backup] scheduled backup failed: {}", e);
+            status_set(&[("last_failure", e)]);
+        }
+    }
+}
+
+pub fn handle_command(rest: &str) {
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    match parts.first().copied() {
+        Some("create") if parts.len() >= 2 => {
+            let mut opts = CreateOpts {
+                destination: String::from("/BACKUP.BIN"),
+                include_secrets: false,
+                explicit: Vec::new(),
+            };
+            let mut i = 2;
+            while i < parts.len() {
+                match parts[i] {
+                    "--to" if i + 1 < parts.len() => {
+                        opts.destination = parts[i + 1].to_string();
+                        i += 2;
+                    }
+                    "--secrets" => {
+                        opts.include_secrets = true;
+                        i += 1;
+                    }
+                    p => {
+                        opts.explicit.push(p.to_string());
+                        i += 1;
+                    }
+                }
+            }
+            match create(parts[1], &opts) {
+                Ok(msg) => println!("[backup] {}", msg),
+                Err(e) => println!("[backup] {}", e),
+            }
+        }
+        Some("list") if parts.len() >= 2 => {
+            let path = parts.get(2).copied().unwrap_or("/BACKUP.BIN");
+            match host::fs::boot_disk::read_file(path) {
+                Some(data) => match backup_open(parts[1], &data) {
+                    Ok(files) => {
+                        for (p, d) in &files {
+                            println!(
+                                "[backup] [{}] {} ({} bytes, sha256 {})",
+                                category_of(p).unwrap_or("legacy"),
+                                p,
+                                d.len(),
+                                hex(&host::crypto::sha256::hash(d)[..8])
+                            );
+                        }
+                        println!("[backup] {} file(s), archive verified", files.len());
+                    }
+                    Err(e) => println!("[backup] {}", e),
+                },
+                None => println!("[backup] no {} on disk", path),
+            }
+        }
+        Some("verify") if parts.len() >= 2 => {
+            let path = parts.get(2).copied().unwrap_or("/BACKUP.BIN");
+            match host::fs::boot_disk::read_file(path) {
+                Some(data) => match backup_open(parts[1], &data) {
+                    Ok(files) => println!(
+                        "[backup] {} verified: {} file(s), all hashes OK",
+                        path,
+                        files.len()
+                    ),
+                    Err(e) => println!("[backup] verify failed: {}", e),
+                },
+                None => println!("[backup] no {} on disk", path),
+            }
+        }
+        Some("restore") if parts.len() >= 2 => {
+            let mut archive = "/BACKUP.BIN";
+            let mut category: Option<&str> = None;
+            let mut dry_run = false;
+            let mut include_secrets = false;
+            let mut i = 2;
+            while i < parts.len() {
+                match parts[i] {
+                    "--category" if i + 1 < parts.len() => {
+                        category = Some(parts[i + 1]);
+                        i += 2;
+                    }
+                    "--dry-run" => {
+                        dry_run = true;
+                        i += 1;
+                    }
+                    "--secrets" => {
+                        include_secrets = true;
+                        i += 1;
+                    }
+                    p => {
+                        archive = p;
+                        i += 1;
+                    }
+                }
+            }
+            match restore(parts[1], archive, category, dry_run, include_secrets) {
+                Ok(msg) => println!("[backup] {}", msg),
+                Err(e) => println!("[backup] restore refused: {}", e),
+            }
+        }
+        Some("status") => {
+            for line in status_summary() {
+                println!("[backup] {}", line);
+            }
+        }
+        Some("schedule") => {
+            // backup schedule daily HH:MM <passphrase> [--to /data] [--keep N]
+            // backup schedule off
+            if parts.get(1).copied() == Some("off") {
+                status_set(&[("schedule", String::new())]);
+                // Empty schedule disables tick via parse mismatch;
+                // remove the line properly:
+                let lines: Vec<String> = status_lines()
+                    .into_iter()
+                    .filter(|l| !l.starts_with("schedule=") && !l.starts_with("wrapped_passphrase="))
+                    .collect();
+                let text = format!("{}\n", lines.join("\n"));
+                let _ = permissions::with_system_broker(|| {
+                    host::fs::boot_disk::write_file(STATUS_FILE, text.as_bytes())
+                });
+                println!("[backup] schedule off");
+                return;
+            }
+            if parts.len() >= 4 && parts[1] == "daily" {
+                let mut dir = String::from("/data");
+                let mut keep = String::from("3");
+                let mut i = 4;
+                while i < parts.len() {
+                    match parts[i] {
+                        "--to" if i + 1 < parts.len() => {
+                            dir = parts[i + 1].to_string();
+                            i += 2;
+                        }
+                        "--keep" if i + 1 < parts.len() => {
+                            keep = parts[i + 1].to_string();
+                            i += 2;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                match wrap_passphrase(parts[3]) {
+                    Some(wrapped) => {
+                        status_set(&[
+                            ("schedule", parts[2].to_string()),
+                            ("schedule_dir", dir.clone()),
+                            ("keep", keep.clone()),
+                            ("wrapped_passphrase", wrapped),
+                        ]);
+                        println!(
+                            "[backup] scheduled daily {} to {}/BACKUP1.BIN (keep {}). Passphrase stored wrapped under the device key.",
+                            parts[2], dir, keep
+                        );
+                    }
+                    None => println!("[backup] no device key — cannot wrap passphrase"),
+                }
+            } else {
+                println!("Usage: backup schedule daily HH:MM <passphrase> [--to /data] [--keep N] | backup schedule off");
+            }
+        }
+        _ => {
+            println!("Usage: backup create <passphrase> [--to /data/BACKUP.BIN] [--secrets] [path...]");
+            println!("       backup list|verify <passphrase> [archive]");
+            println!("       backup restore <passphrase> [archive] [--category settings|schedules|sync|apps|appdata|userfiles|grants|secrets] [--dry-run] [--secrets]");
+            println!("       backup status");
+            println!("       backup schedule daily HH:MM <passphrase> [--to /data] [--keep N] | backup schedule off");
+        }
+    }
+}
+
+// ------------------------------------------------------------------
+// D2 host boundary block (appended; not source).
+// ------------------------------------------------------------------
+pub mod host {
+// ---- shared host-boundary snippets (appended per component) ----
+pub mod spin {
+    pub struct Mutex<T>(std::sync::Mutex<T>);
+    impl<T> Mutex<T> {
+        pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+    }
+}
+pub mod crypto {
+    pub mod sha256 {
+        const K: [u32; 64] = [
+            0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+            0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+            0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+            0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+            0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+            0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+            0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+            0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+        pub struct Sha256 { buf: Vec<u8> }
+        impl Sha256 {
+            pub fn new() -> Self { Self { buf: Vec::new() } }
+            pub fn update(&mut self, data: &[u8]) { self.buf.extend_from_slice(data); }
+            pub fn finalize(self) -> [u8; 32] { hash(&self.buf) }
+        }
+        impl Default for Sha256 { fn default() -> Self { Self::new() } }
+        pub fn hash(data: &[u8]) -> [u8; 32] {
+            let mut h: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+            let bitlen = (data.len() as u64) * 8;
+            let mut msg = data.to_vec();
+            msg.push(0x80);
+            while msg.len() % 64 != 56 { msg.push(0); }
+            msg.extend_from_slice(&bitlen.to_be_bytes());
+            for chunk in msg.chunks_exact(64) {
+                let mut w = [0u32; 64];
+                for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                for i in 16..64 {
+                    let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+                    let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+                    w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+                }
+                let (mut a,mut b,mut c,mut d,mut e,mut f,mut g,mut hh) = (h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7]);
+                for i in 0..64 {
+                    let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                    let ch = (e & f) ^ ((!e) & g);
+                    let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+                    let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                    let maj = (a & b) ^ (a & c) ^ (b & c);
+                    let t2 = s0.wrapping_add(maj);
+                    hh = g; g = f; f = e; e = d.wrapping_add(t1); d = c; c = b; b = a; a = t1.wrapping_add(t2);
+                }
+                for (i, v) in [a,b,c,d,e,f,g,hh].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+            }
+            let mut out = [0u8; 32];
+            for i in 0..8 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
+            out
+        }
+        pub fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
+            let mut k = if key.len() > 64 { hash(key).to_vec() } else { key.to_vec() };
+            k.resize(64, 0);
+            let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+            let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+            let mut inner = ipad; inner.extend_from_slice(data);
+            let ih = hash(&inner);
+            let mut outer = opad; outer.extend_from_slice(&ih);
+            hash(&outer)
+        }
+    }
+    pub mod sha1 {
+        pub fn hash(data: &[u8]) -> [u8; 20] {
+            let mut h: [u32; 5] = [0x67452301,0xEFCDAB89,0x98BADCFE,0x10325476,0xC3D2E1F0];
+            let bitlen = (data.len() as u64) * 8;
+            let mut msg = data.to_vec();
+            msg.push(0x80);
+            while msg.len() % 64 != 56 { msg.push(0); }
+            msg.extend_from_slice(&bitlen.to_be_bytes());
+            for chunk in msg.chunks_exact(64) {
+                let mut w = [0u32; 80];
+                for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                for i in 16..80 { w[i] = (w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]).rotate_left(1); }
+                let (mut a,mut b,mut c,mut d,mut e) = (h[0],h[1],h[2],h[3],h[4]);
+                for i in 0..80 {
+                    let (f, k) = match i {
+                        0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                        20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                        40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                        _ => (b ^ c ^ d, 0xCA62C1D6),
+                    };
+                    let tmp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
+                    e = d; d = c; c = b.rotate_left(30); b = a; a = tmp;
+                }
+                for (i, v) in [a,b,c,d,e].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+            }
+            let mut out = [0u8; 20];
+            for i in 0..5 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
+            out
+        }
+        pub fn selftest() -> bool {
+            hash(b"abc") == [0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d]
+        }
+    }
+    pub mod chacha20 {
+        fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+            s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(16);
+            s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(12);
+            s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(8);
+            s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(7);
+        }
+        fn block(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> [u8; 64] {
+            let mut s = [0u32; 16];
+            s[0] = 0x61707865; s[1] = 0x3320646e; s[2] = 0x79622d32; s[3] = 0x6b206574;
+            for i in 0..8 { s[4+i] = u32::from_le_bytes(key[i*4..i*4+4].try_into().unwrap()); }
+            s[12] = counter;
+            for i in 0..3 { s[13+i] = u32::from_le_bytes(nonce[i*4..i*4+4].try_into().unwrap()); }
+            let orig = s;
+            for _ in 0..10 {
+                quarter(&mut s,0,4,8,12); quarter(&mut s,1,5,9,13);
+                quarter(&mut s,2,6,10,14); quarter(&mut s,3,7,11,15);
+                quarter(&mut s,0,5,10,15); quarter(&mut s,1,6,11,12);
+                quarter(&mut s,2,7,8,13); quarter(&mut s,3,4,9,14);
+            }
+            let mut out = [0u8; 64];
+            for i in 0..16 { out[i*4..i*4+4].copy_from_slice(&s[i].wrapping_add(orig[i]).to_le_bytes()); }
+            out
+        }
+        fn xor_stream(key: &[u8; 32], nonce: &[u8; 12], data: &mut [u8]) {
+            let mut counter = 1u32;
+            for chunk in data.chunks_mut(64) {
+                let ks = block(key, nonce, counter);
+                counter += 1;
+                for (i, b) in chunk.iter_mut().enumerate() { *b ^= ks[i]; }
+            }
+        }
+        // Poly1305 via [u64;6] schoolbook + reduction mod 2^130-5.
+        fn reduce(mut v: [u64; 6]) -> [u64; 3] {
+            loop {
+                // hi = v >> 130 ; lo = v & (2^130-1)
+                let hi = [ (v[2] >> 2) | (v[3] << 62), (v[3] >> 2) | (v[4] << 62), (v[4] >> 2) | (v[5] << 62), v[5] >> 2 ];
+                if hi.iter().all(|&x| x == 0) { break; }
+                let mut nv = [v[0], v[1], v[2] & 0x3, 0, 0, 0];
+                let mut carry: u128 = 0;
+                for i in 0..4 {
+                    let t = nv[i] as u128 + hi[i] as u128 * 5 + carry;
+                    nv[i] = t as u64; carry = t >> 64;
+                }
+                let mut i = 4;
+                while carry > 0 && i < 6 { let t = nv[i] as u128 + carry; nv[i] = t as u64; carry = t >> 64; i += 1; }
+                v = nv;
+            }
+            // conditional subtract p = 2^130 - 5
+            let p = [0xFFFF_FFFF_FFFF_FFFBu64, 0xFFFF_FFFF_FFFF_FFFF, 0x3];
+            let ge = v[2] > p[2] || (v[2] == p[2] && (v[1] > p[1] || (v[1] == p[1] && v[0] >= p[0])));
+            if ge {
+                let mut borrow = 0i128;
+                for i in 0..3 {
+                    let t = v[i] as i128 - p[i] as i128 - borrow;
+                    if t < 0 { v[i] = (t + (1i128 << 64)) as u64; borrow = 1; } else { v[i] = t as u64; borrow = 0; }
+                }
+            }
+            [v[0], v[1], v[2]]
+        }
+        fn poly1305(msg: &[u8], key: &[u8; 32]) -> [u8; 16] {
+            let mut r = [0u8; 16]; r.copy_from_slice(&key[..16]);
+            r[3] &= 15; r[7] &= 15; r[11] &= 15; r[15] &= 15;
+            r[4] &= 252; r[8] &= 252; r[12] &= 252;
+            let rl = [u64::from_le_bytes(r[0..8].try_into().unwrap()), u64::from_le_bytes(r[8..16].try_into().unwrap()), 0];
+            let mut acc = [0u64; 3];
+            for chunk in msg.chunks(16) {
+                let mut block = [0u8; 17];
+                block[..chunk.len()].copy_from_slice(chunk);
+                block[chunk.len()] = 1;
+                // acc += block
+                let bl = [u64::from_le_bytes(block[0..8].try_into().unwrap()),
+                          u64::from_le_bytes(block[8..16].try_into().unwrap()),
+                          block[16] as u64];
+                let mut carry: u128 = 0;
+                for i in 0..3 { let t = acc[i] as u128 + bl[i] as u128 + carry; acc[i] = t as u64; carry = t >> 64; }
+                // acc *= r
+                let mut prod = [0u64; 6];
+                for i in 0..3 {
+                    let mut carry: u128 = 0;
+                    for j in 0..3 {
+                        let t = prod[i+j] as u128 + acc[i] as u128 * rl[j] as u128 + carry;
+                        prod[i+j] = t as u64; carry = t >> 64;
+                    }
+                    let mut k = i + 3;
+                    while carry > 0 && k < 6 { let t = prod[k] as u128 + carry; prod[k] = t as u64; carry = t >> 64; k += 1; }
+                }
+                acc = reduce(prod);
+            }
+            // tag = (acc + s) mod 2^128
+            let s = [u64::from_le_bytes(key[16..24].try_into().unwrap()), u64::from_le_bytes(key[24..32].try_into().unwrap())];
+            let mut out = [0u8; 16];
+            let mut carry: u128 = 0;
+            for i in 0..2 {
+                let t = acc[i] as u128 + s[i] as u128 + carry;
+                out[i*8..i*8+8].copy_from_slice(&(t as u64).to_le_bytes());
+                carry = t >> 64;
+            }
+            out
+        }
+        fn tag_for(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], cipher: &[u8]) -> [u8; 16] {
+            let poly_key_full = block(key, nonce, 0);
+            let mut poly_key = [0u8; 32]; poly_key.copy_from_slice(&poly_key_full[..32]);
+            let mut mac_data = Vec::new();
+            mac_data.extend_from_slice(aad);
+            while mac_data.len() % 16 != 0 { mac_data.push(0); }
+            mac_data.extend_from_slice(cipher);
+            while mac_data.len() % 16 != 0 { mac_data.push(0); }
+            mac_data.extend_from_slice(&(aad.len() as u64).to_le_bytes());
+            mac_data.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
+            poly1305(&mac_data, &poly_key)
+        }
+        pub struct ChaCha20Poly1305;
+        impl ChaCha20Poly1305 {
+            pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+                xor_stream(key, nonce, data);
+                tag_for(key, nonce, aad, data)
+            }
+            pub fn decrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
+                if tag_for(key, nonce, aad, data) != *tag { return false; }
+                xor_stream(key, nonce, data);
+                true
+            }
+        }
+    }
+
+    pub mod ecdsa {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Curve { P256, P384, P521 }
+        static VERDICT: Mutex<bool> = Mutex::new(false);
+        static CALLS: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
+        pub fn verify(_curve: Curve, qx: &[u8], _qy: &[u8], digest: &[u8], _r: &[u8], _s: &[u8]) -> bool {
+            CALLS.lock().unwrap().push((qx.to_vec(), digest.to_vec()));
+            *VERDICT.lock().unwrap()
+        }
+        pub fn set_verdict(v: bool) { *VERDICT.lock().unwrap() = v; }
+        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().unwrap().clone() }
+        pub fn reset() { set_verdict(false); CALLS.lock().unwrap().clear(); }
+    }
+    pub mod rng {
+        use std::sync::Mutex;
+        static STATE: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
+        pub fn fill_bytes(out: &mut [u8]) {
+            let mut s = STATE.lock().unwrap();
+            for b in out.iter_mut() {
+                *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
+                *b = (*s >> 32) as u8;
+            }
+        }
+        pub fn set_seed(seed: u64) { *STATE.lock().unwrap() = if seed == 0 { 1 } else { seed }; }
+    }
+}
+pub mod fs {
+    pub mod boot_disk {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::sync::Mutex;
+        // In-memory FAT-like disk: keys case-insensitive (uppercased).
+        static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+        static DIRS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        static FAIL_WRITE: Mutex<Option<String>> = Mutex::new(None);
+        fn key(p: &str) -> String { p.to_ascii_uppercase() }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum WriteCaller { System, App, User }
+        pub struct CallerGuard;
+        pub fn as_caller(_c: WriteCaller) -> CallerGuard { CallerGuard }
+        pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().unwrap().get(&key(path)).cloned() }
+        pub fn write_file(path: &str, data: &[u8]) -> bool {
+            {
+                let mut f = FAIL_WRITE.lock().unwrap();
+                if let Some(pat) = f.clone() {
+                    if key(path).contains(&pat) { *f = None; return false; }
+                }
+            }
+            FILES.lock().unwrap().insert(key(path), data.to_vec());
+            true
+        }
+        pub fn delete_file(path: &str) -> bool { FILES.lock().unwrap().remove(&key(path)).is_some() }
+        pub fn create_dir(path: &str) -> bool { DIRS.lock().unwrap().insert(key(path)) }
+        pub fn is_file(path: &str) -> bool { FILES.lock().unwrap().contains_key(&key(path)) }
+        pub fn is_dir(path: &str) -> bool {
+            let k = key(path);
+            if DIRS.lock().unwrap().contains(&k) { return true; }
+            let prefix = format!("{}/", k.trim_end_matches('/'));
+            FILES.lock().unwrap().keys().any(|f| f.starts_with(&prefix))
+        }
+        pub fn list_dir(path: &str) -> Option<Vec<String>> {
+            let prefix = format!("{}/", key(path).trim_end_matches('/'));
+            let mut names: Vec<String> = Vec::new();
+            for f in FILES.lock().unwrap().keys() {
+                if let Some(rest) = f.strip_prefix(&prefix) {
+                    let name = rest.split('/').next().unwrap_or("").to_string();
+                    if !name.is_empty() && !names.contains(&name) { names.push(name); }
+                }
+            }
+            for d in DIRS.lock().unwrap().iter() {
+                if let Some(rest) = d.strip_prefix(&prefix) {
+                    let name = rest.split('/').next().unwrap_or("").to_string();
+                    if !name.is_empty() && !names.contains(&name) { names.push(name); }
+                }
+            }
+            if names.is_empty() && !is_dir(path) { None } else { Some(names) }
+        }
+        pub fn rename_file(from: &str, to: &str) -> Result<(), String> {
+            let data = FILES.lock().unwrap().remove(&key(from)).ok_or_else(|| "rename: no source".to_string())?;
+            FILES.lock().unwrap().insert(key(to), data);
+            Ok(())
+        }
+        // test helpers
+        pub fn reset() { FILES.lock().unwrap().clear(); DIRS.lock().unwrap().clear(); *FAIL_WRITE.lock().unwrap() = None; }
+        pub fn put(path: &str, data: &[u8]) { FILES.lock().unwrap().insert(key(path), data.to_vec()); }
+        pub fn fail_next_write_containing(pat: &str) { *FAIL_WRITE.lock().unwrap() = Some(pat.to_ascii_uppercase()); }
+        pub fn paths() -> Vec<String> { FILES.lock().unwrap().keys().cloned().collect() }
+    }
+}
+pub mod bundle1 {
+    // Boundary container (NOT LENABAK1; that is bundle1's own
+    // component): passphrase-keyed XOR + SHA-256 tag so backup.rs
+    // create/restore logic is exercised end to end.
+    pub const BACKUP_MAX_TOTAL: u64 = 64 * 1024 * 1024;
+    pub const BACKUP_MAX_FILES: usize = 1024;
+    fn keystream(pass: &str, n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0u64;
+        while out.len() < n {
+            let mut m = pass.as_bytes().to_vec();
+            m.extend_from_slice(&i.to_le_bytes());
+            out.extend_from_slice(&super::crypto::sha256::hash(&m));
+            i += 1;
+        }
+        out.truncate(n);
+        out
+    }
+    pub fn backup_create(passphrase: &str, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+        if passphrase.len() < 8 { return Err("backup passphrase too short (8+ characters)".to_string()); }
+        if files.is_empty() || files.len() > BACKUP_MAX_FILES { return Err("backup file count out of bounds".to_string()); }
+        let mut plain = Vec::new();
+        plain.extend_from_slice(&(files.len() as u32).to_le_bytes());
+        for (path, data) in files {
+            plain.extend_from_slice(&(path.len() as u16).to_le_bytes());
+            plain.extend_from_slice(path.as_bytes());
+            plain.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            plain.extend_from_slice(data);
+        }
+        let ks = keystream(passphrase, plain.len());
+        let cipher: Vec<u8> = plain.iter().zip(&ks).map(|(a, b)| a ^ b).collect();
+        let mut out = b"HOSTBAK1".to_vec();
+        out.extend_from_slice(&super::crypto::sha256::hmac(passphrase.as_bytes(), &cipher));
+        out.extend_from_slice(&cipher);
+        Ok(out)
+    }
+    pub fn backup_open(passphrase: &str, data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+        if data.len() < 40 || &data[..8] != b"HOSTBAK1" { return Err("not a backup".to_string()); }
+        let cipher = &data[40..];
+        if super::crypto::sha256::hmac(passphrase.as_bytes(), cipher).as_slice() != &data[8..40] {
+            return Err("wrong backup passphrase (verifier mismatch)".to_string());
+        }
+        let ks = keystream(passphrase, cipher.len());
+        let plain: Vec<u8> = cipher.iter().zip(&ks).map(|(a, b)| a ^ b).collect();
+        if plain.len() < 4 { return Err("backup archive empty".to_string()); }
+        let count = u32::from_le_bytes(plain[..4].try_into().unwrap()) as usize;
+        let mut p = 4usize;
+        let mut files = Vec::new();
+        for _ in 0..count {
+            if p + 2 > plain.len() { return Err("truncated".to_string()); }
+            let plen = u16::from_le_bytes(plain[p..p+2].try_into().unwrap()) as usize; p += 2;
+            if p + plen + 8 > plain.len() { return Err("truncated".to_string()); }
+            let path = String::from_utf8_lossy(&plain[p..p+plen]).into_owned(); p += plen;
+            let size = u64::from_le_bytes(plain[p..p+8].try_into().unwrap()) as usize; p += 8;
+            if p + size > plain.len() { return Err("truncated".to_string()); }
+            files.push((path, plain[p..p+size].to_vec())); p += size;
+        }
+        Ok(files)
+    }
+}
+pub mod permissions {
+    use std::sync::Mutex;
+    pub fn with_system_broker<R>(f: impl FnOnce() -> R) -> R { f() }
+    static GRANTS: Mutex<String> = Mutex::new(String::new());
+    static IMPORTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static WRAP_KEY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+    static INVALIDATIONS: Mutex<u32> = Mutex::new(0);
+    pub fn export_grants() -> String { GRANTS.lock().unwrap().clone() }
+    pub fn import_grants(text: &str) -> (usize, usize) {
+        IMPORTED.lock().unwrap().push(text.to_string());
+        let n = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count();
+        (n, 0)
+    }
+    pub fn backup_wrap_key() -> Option<Vec<u8>> { WRAP_KEY.lock().unwrap().clone() }
+    pub fn invalidate_grant_cache() { *INVALIDATIONS.lock().unwrap() += 1; }
+    pub fn set_grants(g: &str) { *GRANTS.lock().unwrap() = g.to_string(); }
+    pub fn set_wrap_key(k: Option<Vec<u8>>) { *WRAP_KEY.lock().unwrap() = k; }
+    pub fn imported() -> Vec<String> { IMPORTED.lock().unwrap().clone() }
+    pub fn invalidations() -> u32 { *INVALIDATIONS.lock().unwrap() }
+    pub fn reset() { GRANTS.lock().unwrap().clear(); IMPORTED.lock().unwrap().clear(); *WRAP_KEY.lock().unwrap() = None; *INVALIDATIONS.lock().unwrap() = 0; }
+}
+pub mod drivers {
+    pub mod timer {
+        use std::sync::Mutex;
+        static WALL: Mutex<Option<u64>> = Mutex::new(None);
+        static ELAPSED: Mutex<u64> = Mutex::new(0);
+        pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
+        pub fn elapsed_sec() -> u64 { *ELAPSED.lock().unwrap() }
+        pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+        pub fn set_elapsed(v: u64) { *ELAPSED.lock().unwrap() = v; }
+    }
+}
+pub mod scheduler {
+    use std::sync::Mutex;
+    static RELOADS: Mutex<u32> = Mutex::new(0);
+    pub fn civil(unix: u64) -> (u32, u32, u32, u32, u32) {
+        let days = (unix / 86400) as i64;
+        let secs = unix % 86400;
+        let z = days + 719468;
+        let era = if z >= 0 { z } else { z - 146096 } / 146097;
+        let doe = z - era * 146097;
+        let yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365*yoe + yoe/4 - yoe/100);
+        let mp = (5*doy + 2)/153;
+        let d = doy - (153*mp+2)/5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        (y as u32, m as u32, d as u32, (secs/3600) as u32, ((secs%3600)/60) as u32)
+    }
+    pub fn fmt_time(unix: u64) -> String {
+        let (y, mo, d, hh, mm) = civil(unix);
+        format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mo, d, hh, mm)
+    }
+    pub fn reload_after_restore() { *RELOADS.lock().unwrap() += 1; }
+    pub fn reloads() -> u32 { *RELOADS.lock().unwrap() }
+    pub fn reset() { *RELOADS.lock().unwrap() = 0; }
+}
+static LOAD_SETTINGS_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+pub fn load_settings() { *LOAD_SETTINGS_CALLS.lock().unwrap() += 1; }
+pub fn load_settings_calls() -> u32 { *LOAD_SETTINGS_CALLS.lock().unwrap() }
+}
