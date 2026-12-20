@@ -274,5 +274,20 @@ fn main() {
     assert!(wt11.revoke(w0.did)); checks+=1;
     assert_eq!(wt11.translate(w0.did,w0.iova_base,false),None); checks+=1;
     assert_eq!(wt11.live_count(),2); checks+=1;
+    let mut mt12=DmaMappingTable::new();
+    let iova12=mt12.map(&wt11,5,0x800000,4,true).unwrap(); checks+=1;
+    assert!(iova12>=0x100000000); checks+=1;
+    assert_eq!(mt12.translate(5,iova12+0x1234,true),Some(0x801234)); checks+=1;
+    assert_eq!(mt12.translate(4,iova12,false),None); checks+=1;
+    assert_eq!(mt12.translate(5,iova12+0x4000,false),None); checks+=1;
+    let i2=mt12.map(&wt11,5,0x900000,1,false).unwrap(); checks+=1;
+    assert!(i2>=iova12+0x4000); checks+=1;
+    assert_eq!(mt12.translate(5,i2,true),None); checks+=1;
+    assert_eq!(mt12.map(&wt11,5,0x123,1,true),None); checks+=1;
+    assert_eq!(mt12.map(&wt11,99,0x800000,1,true),None); checks+=1;
+    assert!(mt12.unmap(5,iova12)); checks+=1;
+    assert_eq!(mt12.translate(5,iova12,false),None); checks+=1;
+    assert_eq!(mt12.revoke_driver(5),1); checks+=1;
+    assert_eq!(mt12.live_count(),0); checks+=1;
     println!("app-isolation differential: {checks}/{checks} passed");
 }

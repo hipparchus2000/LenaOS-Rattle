@@ -187,3 +187,18 @@ second-level tables still identity-map within the window until
 drivers use a DMA-mapping API; mouse dispatch logs the unified
 action, icon hit-testing still in ui.rs; Rattle unverified until
 paid compile/proof session.
+
+## Slice 12 (DMA-mapping API, icon hit-test, backup cycle)
+
+Driver DMA-mapping API: DmaMappingTable maps physical pages
+into a driver's own window (first-fit, no overlap), handing
+hardware a true non-identity IOVA; translate only via a live
+mapping of that driver, write needs writable mapping, unmap/
+revoke_driver kill translation. ui.rs icon_hit_id feeds real
+desktop/dock icon ids into desktop_dispatch (miss = Deny).
+Full backup create->open cycle proof at boot (bundle1 archive,
+2 files, byte-identical). Differential app-isolation 192/192.
+Honest limits: second-level VT-d tables still identity leaves
+until per-mapping leaf programming; backup cycle in-memory,
+not disk archive restore in QEMU; Rattle unverified until
+paid compile/proof session.
