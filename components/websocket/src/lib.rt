@@ -72,8 +72,9 @@ pub struct WsStream {
     done: bool,
 }
 
-fn base64_encode(data: &[u8]) -> String {
+fn base64_encode(data: &[u8]) -> String
     ensures { result.len() % 4 == 0 }
+{
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
@@ -693,9 +694,9 @@ pub mod host {
             use std::sync::Mutex;
             use super::{Ipv4Address, Port};
             use super::super::super::WsConnId as ConnectionId;
-            #[derive(Debug, Clone, Copy)] pub enum SocketDomain { Inet }
-            #[derive(Debug, Clone, Copy)] pub enum SocketType { Stream }
-            #[derive(Debug, Clone, Copy)] pub enum SocketProtocol { Tcp }
+            #[derive(Debug, Clone, Copy, Drop)] pub enum SocketDomain { Inet }
+            #[derive(Debug, Clone, Copy, Drop)] pub enum SocketType { Stream }
+            #[derive(Debug, Clone, Copy, Drop)] pub enum SocketProtocol { Tcp }
             static NEXT_FD: Mutex<usize> = Mutex::new(10);
             static CONNECTED: Mutex<Vec<(usize, Ipv4Address, Port)>> = Mutex::new(Vec::new());
             static CONNECT_FAIL: Mutex<bool> = Mutex::new(false);

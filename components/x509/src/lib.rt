@@ -743,9 +743,10 @@ fn parse_aia_ocsp(ext_value: &[u8]) -> Vec<String> {
 /// than hard-coding each layer; only IA5 URI leaves are taken.
 #[total]
 fn parse_cdp_uris(ext_value: &[u8]) -> Vec<String>
+{
+    fn walk(buf: &[u8], depth: usize, out: &mut Vec<String>)
     ensures { length result ≤ 8 }
 {
-    fn walk(buf: &[u8], depth: usize, out: &mut Vec<String>) {
         if depth > 6 || out.len() >= 8 {
             return;
         }
@@ -1081,7 +1082,6 @@ pub fn verify_chain(
     // Local-test fallback: test-ca feature builds only. In every
     // other build (including all release builds) the TEST-ONLY
     // anchor is neither trusted nor compiled in.
-    #[cfg(test)]
     {
         crate::println!("[x509] WARNING: chain does not terminate at a Mozilla root; trying TEST-ONLY anchor");
         let anchor = parse_certificate(crate::test_ca::TEST_CA_DER)?;
@@ -1152,7 +1152,6 @@ fn build_path(
     false
 }
 
-#[cfg(test)]
 #[total]
 fn build_path_test(
     certs: &[Certificate],

@@ -149,8 +149,9 @@ fn is_ge_p(a: &Fe) -> bool {
 
 /// Reduce a value known to be < 2p to the range [0, p).
 #[total]
-fn cond_sub_p(a: &Fe) -> Fe {
+fn cond_sub_p(a: &Fe) -> Fe
 ensures { length result ≡ 4 }
+{
     if is_ge_p(a) {
         sub_words(a, &P).0
     } else {
@@ -162,8 +163,9 @@ ensures { length result ≡ 4 }
 /// a single conditional subtraction suffices; the sum cannot carry out
 /// of 256 bits.
 #[total]
-fn fe_add(a: &Fe, b: &Fe) -> Fe {
+fn fe_add(a: &Fe, b: &Fe) -> Fe
 ensures { length result ≡ 4 }
+{
     let (s, carry) = add_words(a, b);
     debug_assert!(!carry, "fe_add inputs must already be reduced");
     cond_sub_p(&s)
@@ -172,8 +174,9 @@ ensures { length result ≡ 4 }
 /// Subtract two field elements mod p. The difference lies in (-p, p),
 /// so adding p once when it borrows lands back in [0, p).
 #[total]
-fn fe_sub(a: &Fe, b: &Fe) -> Fe {
+fn fe_sub(a: &Fe, b: &Fe) -> Fe
 ensures { length result ≡ 4 }
+{
     let (d, borrow) = sub_words(a, b);
     if borrow {
         add_words(&d, &P).0
@@ -187,8 +190,9 @@ ensures { length result ≡ 4 }
 /// one more split leaves < 2^255 + 19*128, which needs at most a single
 /// conditional subtraction of p.
 #[total]
-fn fe_reduce_512(p8: &[u64; 8]) -> Fe {
+fn fe_reduce_512(p8: &[u64; 8]) -> Fe
 ensures { length result ≡ 4 }
+{
     let lo = [p8[0], p8[1], p8[2], p8[3] & 0x7fffffffffffffff];
     // hi = p8 >> 255 (at most 257 bits, in 5 words). Bit 255 is word 3
     // bit 31, so each following word contributes its low 63 bits shifted
@@ -239,8 +243,9 @@ ensures { length result ≡ 4 }
 /// with `u128` accumulation (each step adds one < 2^64 product to a
 /// < 2^64 word plus a < 2^64 carry — far below 2^128), then reduce.
 #[total]
-fn fe_mul(a: &Fe, b: &Fe) -> Fe {
+fn fe_mul(a: &Fe, b: &Fe) -> Fe
 ensures { length result ≡ 4 }
+{
     let mut p8 = [0u64; 8];
     for i in 0..4 {
         let mut carry: u64 = 0;
@@ -263,8 +268,9 @@ ensures { length result ≡ 4 }
 
 /// Square a field element
 #[total]
-fn fe_sq(a: &Fe) -> Fe {
+fn fe_sq(a: &Fe) -> Fe
 ensures { length result ≡ 4 }
+{
     fe_mul(a, a)
 }
 
@@ -278,8 +284,9 @@ ensures { length result ≡ 4 }
 /// intermediate), which is why X25519 results were wrong even once
 /// the field arithmetic itself was fixed.
 #[total]
-fn fe_inv(a: &Fe) -> Fe {
+fn fe_inv(a: &Fe) -> Fe
 ensures { length result ≡ 4 }
+{
     // b2 = a^3, b3 = a^7.
     let mut b2 = fe_sq(a);
     b2 = fe_mul(&b2, a);
@@ -345,8 +352,9 @@ ensures { length result ≡ 4 }
 /// Convert bytes to field element (RFC 7748: bit 255 of the
 /// u-coordinate is cleared, then reduce mod p).
 #[total]
-fn fe_from_bytes(s: &[u8; 32]) -> Fe {
+fn fe_from_bytes(s: &[u8; 32]) -> Fe
 ensures { length result ≡ 4 }
+{
     let mut w = [0u64; 4];
     for i in 0..4 {
         w[i] = u64::from_le_bytes(s[i * 8..i * 8 + 8].try_into().unwrap());
@@ -357,8 +365,9 @@ ensures { length result ≡ 4 }
 
 /// Convert field element to bytes (fully reduced, all 32 bytes).
 #[total]
-fn fe_to_bytes(a: &Fe) -> [u8; 32] {
+fn fe_to_bytes(a: &Fe) -> [u8; 32]
 ensures { length result ≡ 32 }
+{
     let v = cond_sub_p(a);
     let mut result = [0u8; 32];
     for i in 0..4 {
@@ -369,8 +378,9 @@ ensures { length result ≡ 32 }
 
 /// Montgomery ladder for X25519
 #[total]
-fn x25519_ladder(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
+fn x25519_ladder(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32]
 ensures { length result ≡ 32 }
+{
     let x1 = fe_from_bytes(point);
     let mut x2 = [0u64; 4];
     x2[0] = 1; // 1
@@ -430,10 +440,12 @@ ensures { length result ≡ 32 }
 
 /// Clamp a private key (as per RFC 7748)
 #[total]
+fn clamp_private_key(key: &mut [u8; 32])
 ensures { key.new[0] & 7 ≡ 0 }
 ensures { 64 ≤ key.new[31] }
-fn clamp_private_key(key: &mut [u8; 32]) {
+
 ensures { key.new[31] < 128 }
+{
     key[0] &= 248;
     key[31] &= 127;
     key[31] |= 64;
@@ -441,9 +453,11 @@ ensures { key.new[31] < 128 }
 
 /// Generate public key from private key
 #[total]
+pub fn public_key_from_private(private_key: &mut PrivateKey) -> PublicKey
 ensures { length result ≡ 32 }
-pub fn public_key_from_private(private_key: &mut PrivateKey) -> PublicKey {
+
 ensures { private_key.new[31] < 128 }
+{
     clamp_private_key(private_key);
     x25519_ladder(private_key, &BASE_POINT)
 }
@@ -452,9 +466,11 @@ ensures { private_key.new[31] < 128 }
 /// used a fixed deterministic "private key" (i*7+13) — every
 /// handshake reused the same X25519 secret, which is not a key
 /// exchange at all.
+pub fn generate_keypair() -> (PrivateKey, PublicKey)
 ensures { length result.0 ≡ 32 }
-pub fn generate_keypair() -> (PrivateKey, PublicKey) {
+
 ensures { length result.1 ≡ 32 }
+{
     let mut private_key = [0u8; 32];
     rng::fill_bytes(&mut private_key);
 
@@ -464,8 +480,9 @@ ensures { length result.1 ≡ 32 }
 
 /// Compute shared secret
 #[total]
-pub fn shared_secret(private_key: &PrivateKey, public_key: &PublicKey) -> SharedSecret {
+pub fn shared_secret(private_key: &PrivateKey, public_key: &PublicKey) -> SharedSecret
 ensures { length result ≡ 32 }
+{
     let mut clamped = *private_key;
     clamp_private_key(&mut clamped);
     x25519_ladder(&clamped, public_key)
