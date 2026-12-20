@@ -1071,7 +1071,7 @@ pub mod host {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
             pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
                 // Poison-recovering: a spinlock has no poison state.
-                self.0.lock().unwrap_or_else(|e| e.into_inner())
+                self.0.lock()
             }
         }
         #[derive(Drop)]

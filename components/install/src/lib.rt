@@ -89,8 +89,9 @@ impl BlockDevice for IndexedDisk {
     fn name(&self) -> &str {
         "indexed"
     }
-    fn block_size(&self) -> usize {
+    fn block_size(&self) -> usize
         ensures { result == 512 }
+    {
         512
     }
     fn block_count(&self) -> u64 {
