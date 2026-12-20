@@ -1,0 +1,345 @@
+//! CELT TF/spread/dynamic-allocation/trim header decode (RFC 6716 section 4.3), translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are single-line `requires`/`ensures` in
+//! the documented shape (as in components/wasm/js); exact
+//! AnTT syntax to be confirmed against the real toolchain.
+//! Clauses claim only plain structural bounds stated below;
+//! codec/spec conformance is NOT claimed -- the differential
+//! tests pin as-is behaviour, findings included. #[total]
+//! only on plainly non-panicking, non-allocating helpers.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style). No
+//! syscalls and no file/network I/O in the component; the
+//! linking browser/media server owns containers, streams
+//! and any audio sink, and hands this component buffers.
+//!
+//! Browser tranche 4c slice 1 (20 Dec 2026): the small
+//! foundational media-codec pieces first (imdct-fft,
+//! opus-range, opus, opus-celt-alloc), whole files, before
+//! the larger 4c decoders. Local-only, unpushed.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/browser/opus_celt_alloc.rs (320
+//!     lines, md5 ce6996fc7b0853b1d2eafbf1bb2b6270, read
+//!     from ~/workspace/lenaos-beta101/slice6-docs;
+//!     inventory figure 320 re-measured exact)
+//! Converted: the WHOLE file -- EBANDS, TF_SELECT_TABLE,
+//! SPREAD/TRIM icdf tables, CACHE_CAPS (168 entries),
+//! band_cap, boost_quanta, CeltAllocHeader and
+//! decode_alloc_header (TF resolution, spreading,
+//! dynalloc boosts, allocation trim, anti-collapse
+//! reservation, bits remaining) -- verbatim
+//! bodies/constants. The module doc (lines 1-70: symbol
+//! order, budget gates, slice history, verification
+//! story) is summarised here and in README, not carried
+//! verbatim. No `unsafe` in the source (verified by
+//! grep); none introduced.
+//!
+//! Deviations (complete list):
+//! D2 cross-file dependencies as documented boundaries:
+//!   super::opus_range::RangeDecoder becomes
+//!   crate::opus_range::RangeDecoder -- the sibling
+//!   components/opus-range landed in this same slice, so
+//!   this is a real component dependency, not a stub;
+//!   sibling linking spelling is the compile-later
+//!   question shared with hkdf/tls-server, and the test
+//!   recipe builds opus-range as `mod opus_range` exactly
+//!   as hkdf builds sha256. super::opus_celt_energy::
+//!   NB_EBANDS was duplicated in a marked BOUNDARY block
+//!   in slice 1; opus-celt-energy landed in 4c slice 2
+//!   (20 Dec 2026), so the block is deleted and the
+//!   import restored as crate::opus_celt_energy::
+//!   NB_EBANDS -- a real sibling dependency now.
+//! D4 contract clauses: band_cap and boost_quanta carry
+//!   requires stating their safe domain (lm <= 3,
+//!   channels 1..=2, band <= 20) -- outside it they panic
+//!   or read the wrong caps row, see findings -- plus
+//!   ensures bounds inside the domain. Two signature
+//!   lines gain clauses and a brace line.
+//! (D1/D3/D5/D6 unused: no alloc, no later-slice stubs,
+//! everything already pub.)
+//!
+//! Findings and quirks preserved (pinned in
+//! tests/differential.rs, NOT fixed):
+//! * No parameter validation: band_cap/boost_quanta/
+//!   decode_alloc_header panic on band >= 21, lm >= 4
+//!   (TF_SELECT_TABLE / CACHE_CAPS index) and channels
+//!   == 0 (channels - 1 underflow); decode_alloc_header
+//!   panics on end > 21. channels == 3 does not panic:
+//!   it silently reads the next LM row of CACHE_CAPS
+//!   (cap[0] = 168 at LM0) and computes caps for a
+//!   3-channel frame the format does not have.
+//! * start > end is not rejected: the TF/dynalloc loops
+//!   run zero times but spread and trim are still decoded
+//!   from the range coder, consuming symbols.
+//! * A starved/silence frame (total_bits 0, empty input)
+//!   yields the documented defaults -- spread normal,
+//!   trim 5, no boosts -- with bits_remaining = -9
+//!   (negative, as the source doc says it can be) and no
+//!   error flag. Budget gates, not errors, shape the
+//!   result throughout: symbols the budget cannot afford
+//!   are defaulted, never flagged.
+//! * On an all-zero frame the TF flags decode false but
+//!   the reserved tf_select bit still decodes (true on
+//!   zero input at LM3 transient), giving tf_res = 3 for
+//!   every band -- the select bit is consumed whenever
+//!   the table entries differ, changed or not.
+
+
+use crate::opus_celt_energy::NB_EBANDS;
+use crate::opus_range::RangeDecoder;
+
+/// MDCT bin edges of the 21 CELT bands at the
+/// shortest frame size (2.5 ms); multiply bin counts
+/// by `1 << LM` for longer frames. These are the
+/// `BAND_EDGES_HZ` of slice 3 in 200 Hz units.
+pub const EBANDS: [i32; NB_EBANDS + 1] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 34, 40, 48, 60, 78, 100,
+];
+
+/// TF resolution change per LM, indexed
+/// `[4 * transient + 2 * tf_select + flag]`
+/// (the reference `tf_select_table`, RFC 6716
+/// Tables 60–63). Public so the host test encodes
+/// against the same table the decoder reads; the
+/// real-fixture checks verify the transcription.
+pub const TF_SELECT_TABLE: [[i32; 8]; 4] = [
+    [0, -1, 0, -1, 0, -1, 0, -1],
+    [0, -1, 0, -2, 1, 0, 1, -1],
+    [0, -2, 0, -3, 2, 0, 1, -1],
+    [0, -2, 0, -3, 3, 0, 1, -1],
+];
+
+/// Spreading decision icdf (ftb 5): none / light /
+/// normal / aggressive with probabilities
+/// [7, 2, 21, 2]/32.
+pub const SPREAD_ICDF: [u8; 4] = [25, 23, 2, 0];
+/// Spreading decision values.
+pub const SPREAD_NONE: usize = 0;
+pub const SPREAD_LIGHT: usize = 1;
+pub const SPREAD_NORMAL: usize = 2;
+pub const SPREAD_AGGRESSIVE: usize = 3;
+
+/// Allocation trim icdf (ftb 7), trim 0..=10.
+pub const TRIM_ICDF: [u8; 11] = [126, 124, 119, 109, 87, 41, 19, 9, 4, 2, 0];
+
+/// Per-band allocation caps, partially computed
+/// form (the normative `cache_caps50` table):
+/// index `(2 * LM + (channels - 1)) * 21 + band`,
+/// cap in 1/8 bits is `(value + 64) * channels * N
+/// / 4` where `N` is the band's MDCT bin count for
+/// one channel at this LM.
+pub const CACHE_CAPS: [u8; 168] = [
+    // LM0 mono, LM0 stereo.
+    224, 224, 224, 224, 224, 224, 224, 224, 160, 160, 160, 160, 185, 185, 185, 178, 178, 168,
+    134, 61, 37, //
+    224, 224, 224, 224, 224, 224, 224, 224, 240, 240, 240, 240, 207, 207, 207, 198, 198, 183,
+    144, 66, 40,
+    // LM1 mono, LM1 stereo.
+    160, 160, 160, 160, 160, 160, 160, 160, 185, 185, 185, 185, 193, 193, 193, 183, 183, 172,
+    138, 64, 38, //
+    240, 240, 240, 240, 240, 240, 240, 240, 207, 207, 207, 207, 204, 204, 204, 193, 193, 180,
+    143, 66, 40,
+    // LM2 mono, LM2 stereo.
+    185, 185, 185, 185, 185, 185, 185, 185, 193, 193, 193, 193, 193, 193, 193, 183, 183, 172,
+    138, 65, 39, //
+    207, 207, 207, 207, 207, 207, 207, 207, 204, 204, 204, 204, 201, 201, 201, 188, 188, 176,
+    141, 66, 40,
+    // LM3 mono, LM3 stereo.
+    193, 193, 193, 193, 193, 193, 193, 193, 193, 193, 193, 193, 194, 194, 194, 184, 184, 173,
+    139, 65, 39, //
+    204, 204, 204, 204, 204, 204, 204, 204, 201, 201, 201, 201, 198, 198, 198, 187, 187, 175,
+    140, 66, 40,
+];
+
+/// Allocation cap for one band, in 1/8-bit units
+/// (`init_caps`).
+pub fn band_cap(lm: usize, channels: usize, band: usize) -> i32
+    requires { lm ≤ 3 ∧ channels ≥ 1 ∧ channels ≤ 2 ∧ band ≤ 20 }
+    ensures { result > 0 }
+{
+    let n = (EBANDS[band + 1] - EBANDS[band]) << lm;
+    let idx = (2 * lm + (channels - 1)) * NB_EBANDS + band;
+    (CACHE_CAPS[idx] as i32 + 64) * channels as i32 * n >> 2
+}
+
+/// Dynalloc boost step for one band, in 1/8-bit
+/// units: 6 bits, but no more than 1 bit/sample
+/// and no less than 1/8 bit/sample over the band's
+/// bins in all channels.
+pub fn boost_quanta(lm: usize, channels: usize, band: usize) -> i32
+    requires { lm ≤ 3 ∧ channels ≥ 1 ∧ channels ≤ 2 ∧ band ≤ 20 }
+    ensures { result ≥ 8 ∧ result ≤ 352 }
+{
+    let width = channels as i32 * (EBANDS[band + 1] - EBANDS[band]) << lm;
+    (width << 3).min((6 << 3).max(width))
+}
+
+/// The allocation-header symbols of one CELT frame:
+/// everything between the coarse energies and the
+/// allocation computation. Per-band arrays are
+/// valid for bands `start..end`; other entries 0.
+#[derive(Debug, Clone)]
+pub struct CeltAllocHeader {
+    /// TF resolution change per band (−3..=+3).
+    pub tf_res: [i32; NB_EBANDS],
+    /// Spreading decision, `SPREAD_*` (0..=3).
+    pub spread: usize,
+    /// Dynamic allocation boost per band, 1/8 bits.
+    pub offsets: [i32; NB_EBANDS],
+    /// Sum of `offsets`, 1/8 bits.
+    pub total_boost: i32,
+    /// Allocation trim, 0..=10 (5 = neutral).
+    pub alloc_trim: usize,
+    /// Per-band caps the boosts were gated by,
+    /// 1/8 bits (the allocation computation reuses
+    /// them).
+    pub cap: [i32; NB_EBANDS],
+    /// Anti-collapse reservation, 1/8 bits (8 when a
+    /// transient LM ≥ 2 frame can afford it, else 0);
+    /// the anti-collapse flag itself is a raw bit
+    /// after the PVQ residual.
+    pub anti_collapse_rsv: i32,
+    /// Bits left for allocation + fine energy + PVQ,
+    /// 1/8-bit units, after the anti-collapse
+    /// reservation — the `bits` input to
+    /// `clt_compute_allocation`. Can be ≤ 0 on
+    /// silence / starved frames, exactly as in the
+    /// reference.
+    pub bits_remaining: i32,
+    /// Range-decoder bit usage after the trim
+    /// symbol; allocation continues from here.
+    pub tell: i32,
+    pub tell_frac: i32,
+    /// Range decoder error flag after the header.
+    pub error: bool,
+}
+
+/// Decode TF / spread / dynalloc / trim from a range
+/// decoder positioned just after the coarse
+/// energies. `total_bits` is the whole frame size
+/// in bits (the reference `len * 8`, also for a
+/// hybrid frame whose CELT section shares the SILK
+/// stream — the gates are against the whole frame).
+#[allow(clippy::too_many_arguments)]
+pub fn decode_alloc_header(
+    dec: &mut RangeDecoder,
+    total_bits: i32,
+    start: usize,
+    end: usize,
+    lm: usize,
+    channels: usize,
+    transient: bool,
+) -> CeltAllocHeader {
+    // TF resolution. The select bit is reserved
+    // before the per-band flags are read, shrinking
+    // their budget by one bit whether or not it ends
+    // up being consumed.
+    let mut tf_res = [0i32; NB_EBANDS];
+    {
+        let mut budget = total_bits;
+        let mut tell = dec.tell();
+        let mut logp = if transient { 2 } else { 4 };
+        let tf_select_rsv = lm > 0 && tell + logp + 1 <= budget;
+        if tf_select_rsv {
+            budget -= 1;
+        }
+        let mut curr = 0i32;
+        let mut tf_changed = 0i32;
+        for i in start..end {
+            if tell + logp <= budget {
+                curr ^= dec.bit_logp(logp as u32) as i32;
+                tell = dec.tell();
+                tf_changed |= curr;
+            }
+            tf_res[i] = curr;
+            logp = if transient { 4 } else { 5 };
+        }
+        let table = &TF_SELECT_TABLE[lm];
+        let base = 4 * transient as usize;
+        let mut tf_select = 0usize;
+        if tf_select_rsv && table[base + tf_changed as usize] != table[base + 2 + tf_changed as usize]
+        {
+            tf_select = dec.bit_logp(1) as usize;
+        }
+        for i in start..end {
+            tf_res[i] = table[base + 2 * tf_select + tf_res[i] as usize];
+        }
+    }
+
+    // Spreading decision.
+    let spread = if dec.tell() + 4 <= total_bits {
+        dec.icdf(&SPREAD_ICDF, 5)
+    } else {
+        SPREAD_NORMAL
+    };
+
+    // Dynamic allocation boosts. All accounting in
+    // 1/8-bit units from here; `budget` is the
+    // reference `total_bits` variable, decremented
+    // by every boost granted, and the trim gate
+    // below reads the decremented value.
+    let mut cap = [0i32; NB_EBANDS];
+    for (i, c) in cap.iter_mut().enumerate() {
+        *c = band_cap(lm, channels, i);
+    }
+    let mut offsets = [0i32; NB_EBANDS];
+    let mut total_boost = 0i32;
+    let mut dynalloc_logp = 6i32;
+    let mut budget = total_bits << 3;
+    let mut tell_frac = dec.tell_frac();
+    for i in start..end {
+        let quanta = boost_quanta(lm, channels, i);
+        let mut loop_logp = dynalloc_logp;
+        let mut boost = 0i32;
+        while tell_frac + (loop_logp << 3) < budget && boost < cap[i] {
+            let flag = dec.bit_logp(loop_logp as u32);
+            tell_frac = dec.tell_frac();
+            if !flag {
+                break;
+            }
+            boost += quanta;
+            budget -= quanta;
+            loop_logp = 1;
+        }
+        offsets[i] = boost;
+        total_boost += boost;
+        if boost > 0 {
+            dynalloc_logp = (dynalloc_logp - 1).max(2);
+        }
+    }
+
+    // Allocation trim, gated on the post-boost
+    // budget.
+    let alloc_trim = if tell_frac + (6 << 3) <= budget {
+        dec.icdf(&TRIM_ICDF, 7)
+    } else {
+        5
+    };
+
+    // Bits for the allocation computation, with the
+    // anti-collapse reservation taken out.
+    let mut bits = (total_bits << 3) - dec.tell_frac() - 1;
+    let anti_collapse_rsv = if transient && lm >= 2 && bits >= ((lm as i32 + 2) << 3) {
+        1 << 3
+    } else {
+        0
+    };
+    bits -= anti_collapse_rsv;
+
+    CeltAllocHeader {
+        tf_res,
+        spread,
+        offsets,
+        total_boost,
+        alloc_trim,
+        cap,
+        anti_collapse_rsv,
+        bits_remaining: bits,
+        tell: dec.tell(),
+        tell_frac: dec.tell_frac(),
+        error: dec.error(),
+    }
+}

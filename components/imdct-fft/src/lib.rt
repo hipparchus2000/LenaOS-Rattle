@@ -1,0 +1,289 @@
+//! Mixed-radix FFT core for the CELT/Vorbis IMDCTs, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are single-line `requires`/`ensures` in
+//! the documented shape (as in components/wasm/js); exact
+//! AnTT syntax to be confirmed against the real toolchain.
+//! Clauses claim only plain structural bounds stated below;
+//! codec/spec conformance is NOT claimed -- the differential
+//! tests pin as-is behaviour, findings included. #[total]
+//! only on plainly non-panicking, non-allocating helpers.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style). No
+//! syscalls and no file/network I/O in the component; the
+//! linking browser/media server owns containers, streams
+//! and any audio sink, and hands this component buffers.
+//!
+//! Browser tranche 4c slice 1 (20 Dec 2026): the small
+//! foundational media-codec pieces first (imdct-fft,
+//! opus-range, opus, opus-celt-alloc), whole files, before
+//! the larger 4c decoders. Local-only, unpushed.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/browser/imdct_fft.rs (253 lines,
+//!     md5 bb5c0e6bfef68709be0b7041e1c177a4, read from
+//!     ~/workspace/lenaos-beta101/slice6-docs; inventory
+//!     figure 253 re-measured exact)
+//! Converted: the WHOLE file -- C32/cmul, sin_cos_f64,
+//! fft_smooth, FftPlan (twiddle table), fft_plus/fft_rec
+//! (mixed-radix 2/3/5, + sign convention, direct-DFT
+//! fallback for prime factors above 5) and dct4_via_fft --
+//! verbatim bodies/constants. The module doc (lines 1-42:
+//! why FFT over direct cosine sums, ~1e-6 f32 rounding,
+//! CELT/Vorbis sizes, plan caching) is summarised here and
+//! in README, not carried verbatim. No `unsafe` in the
+//! source (verified by grep); none introduced. No
+//! dependencies beyond alloc (Vec for the twiddle table).
+//!
+//! Deviations (complete list):
+//! D1 alloc:: -> std:: on the one use line.
+//! D4 contract clauses: fft_smooth (0 is not smooth) and
+//!   FftPlan::size (result is the plan size), #[total] on
+//!   both plus cmul. Two signature lines gain a clause and
+//!   a brace line; no body line changes.
+//! D6 visibility widenings for the tests: cmul,
+//!   sin_cos_f64 (2 lines).
+//! (D2/D3/D5 unused: no host edge, no later-slice stubs.)
+//!
+//! Findings and quirks preserved (pinned in
+//! tests/differential.rs, NOT fixed -- fixing is a LenaOS
+//! source change for Jeff to commission):
+//! * FftPlan::new does not enforce fft_smooth in release
+//!   (debug_assert only): new(0) builds an empty plan whose
+//!   twiddle() then panics (modulo 4*m = 0); new(7) works,
+//!   fft_rec falling back to the direct DFT, so a
+//!   non-smooth size silently computes correctly but
+//!   quadratically instead of being rejected.
+//! * fft_plus/dct4_via_fft size contracts are debug_assert
+//!   only: short data/scratch/x/out buffers panic on slice
+//!   indexing in release rather than returning an error
+//!   (there is no error channel). Oversized data/scratch
+//!   are accepted; entries past the plan size are untouched.
+//! * dct4_via_fft on an odd plan size truncates N = m/2 and
+//!   computes a transform of that truncated size against a
+//!   full-size DFT -- a number, not the DCT-IV of anything
+//!   the caller asked for, with no complaint.
+//! * Twiddle(0) at m=4 is (1, 0) but twiddle(m) has a tiny
+//!   non-zero real part (~4.6e-17 as f32 denormal-scale
+//!   residue from the f64 Taylor sin/cos), so exact-zero
+//!   expectations on twiddles fail; tests use tolerances.
+
+use std::vec::Vec;
+
+/// Complex sample as (re, im).
+pub type C32 = (f32, f32);
+
+#[inline]
+#[total]
+pub fn cmul(a: C32, b: C32) -> C32 {
+    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+}
+
+/// sin/cos in f64 by range reduction + Taylor (same
+/// helper shape as the codec files; angles here are
+/// in [0, 2 pi)).
+pub fn sin_cos_f64(x: f64) -> (f64, f64) {
+    const PI: f64 = core::f64::consts::PI;
+    let mut r = x;
+    let turns = (r / (2.0 * PI)) as i64;
+    r -= turns as f64 * 2.0 * PI;
+    if r > PI {
+        r -= 2.0 * PI;
+    } else if r < -PI {
+        r += 2.0 * PI;
+    }
+    let r2 = r * r;
+    let mut s = r;
+    let mut term = r;
+    for n in 1..12 {
+        term *= -r2 / ((2 * n) * (2 * n + 1)) as f64;
+        s += term;
+    }
+    let mut c = 1.0f64;
+    let mut term = 1.0f64;
+    for n in 1..12 {
+        term *= -r2 / ((2 * n - 1) * (2 * n)) as f64;
+        c += term;
+    }
+    (s, c)
+}
+
+/// True when `m` factors into 2s, 3s and 5s only,
+/// i.e. this FFT can do it.
+#[total]
+pub fn fft_smooth(mut m: usize) -> bool
+    ensures { m ≡ 0 ⇒ result ≡ false }
+{
+    if m == 0 {
+        return false;
+    }
+    for p in [2usize, 3, 5] {
+        while m % p == 0 {
+            m /= p;
+        }
+    }
+    m == 1
+}
+
+/// Cached twiddle table for one DFT size.
+#[derive(Debug, Clone)]
+pub struct FftPlan {
+    m: usize,
+    /// tw[j] = exp(i pi j / (2m)), j in 0..4m.
+    tw: Vec<C32>,
+}
+
+impl FftPlan {
+    pub fn new(m: usize) -> FftPlan {
+        debug_assert!(fft_smooth(m));
+        let mut tw = Vec::with_capacity(4 * m);
+        for j in 0..4 * m {
+            let (s, c) = sin_cos_f64(core::f64::consts::PI * j as f64 / (2.0 * m as f64));
+            tw.push((c as f32, s as f32));
+        }
+        FftPlan { m, tw }
+    }
+
+    #[total]
+    pub fn size(&self) -> usize
+        ensures { result ≡ self.m }
+    {
+        self.m
+    }
+
+    /// exp(i pi idx / (2m)); idx wraps modulo 4m.
+    #[inline]
+    pub fn twiddle(&self, idx: usize) -> C32 {
+        self.tw[idx % (4 * self.m)]
+    }
+}
+
+/// In-place DFT with the + sign convention:
+/// `data[k] <- sum_t data[t] * exp(+2 pi i k t / m)`.
+/// `data.len()` must be the plan size; `scratch`
+/// must hold at least m samples and is overwritten.
+/// `m` must be `fft_smooth`.
+pub fn fft_plus(plan: &FftPlan, data: &mut [C32], scratch: &mut [C32]) {
+    debug_assert_eq!(data.len(), plan.m);
+    debug_assert!(scratch.len() >= plan.m);
+    fft_rec(plan, data, 1, plan.m, scratch);
+}
+
+/// Recursive decimation-in-time step over the strided
+/// view `data[t * stride]`, t in 0..n (n divides the
+/// plan size). Sub-DFTs land back in the same strided
+/// positions; the combine writes through `scratch`
+/// (contiguous, first n entries) because output
+/// positions alias sub-DFT positions other k0 values
+/// still need. Children reuse the same scratch
+/// before the parent combine runs, so one m-sized
+/// scratch serves the whole recursion.
+fn fft_rec(plan: &FftPlan, data: &mut [C32], stride: usize, n: usize, scratch: &mut [C32]) {
+    if n <= 1 {
+        return;
+    }
+    let r = if n % 2 == 0 {
+        2
+    } else if n % 3 == 0 {
+        3
+    } else if n % 5 == 0 {
+        5
+    } else {
+        // Prime factor above 5: callers gate on
+        // fft_smooth, so this is unreachable in
+        // practice; do the direct DFT rather than
+        // returning wrong values if it ever happens.
+        // (4m/n is an integer only when n divides m,
+        // which holds for every recursive call.)
+        let step = 4 * plan.m / n;
+        for k in 0..n {
+            let mut acc: C32 = (0.0, 0.0);
+            for t in 0..n {
+                let w = plan.tw[(k * t * step) % (4 * plan.m)];
+                let p = cmul(data[t * stride], w);
+                acc.0 += p.0;
+                acc.1 += p.1;
+            }
+            scratch[k] = acc;
+        }
+        for k in 0..n {
+            data[k * stride] = scratch[k];
+        }
+        return;
+    };
+    let sub = n / r;
+    for v in 0..r {
+        fft_rec(plan, &mut data[v * stride..], stride * r, sub, scratch);
+    }
+    // Combine: X[q*sub + k0] =
+    //   sum_v exp(2 pi i q v / r) * exp(2 pi i k0 v / n)
+    //         * X_v[k0],
+    // with X_v[k0] stored at position v + r*k0.
+    // exp(2 pi i t / n) is tw[t * 4m / n].
+    let step = 4 * plan.m / n;
+    if r == 2 {
+        for k0 in 0..sub {
+            let a0 = data[2 * k0 * stride];
+            let a1 = cmul(data[(2 * k0 + 1) * stride], plan.tw[k0 * step]);
+            scratch[k0] = (a0.0 + a1.0, a0.1 + a1.1);
+            scratch[k0 + sub] = (a0.0 - a1.0, a0.1 - a1.1);
+        }
+    } else {
+        let root_step = 4 * plan.m / r;
+        for k0 in 0..sub {
+            let mut a = [(0.0f32, 0.0f32); 5];
+            for v in 0..r {
+                a[v] = cmul(data[(v + r * k0) * stride], plan.tw[k0 * v * step]);
+            }
+            for q in 0..r {
+                let mut acc: C32 = (0.0, 0.0);
+                for v in 0..r {
+                    let p = cmul(a[v], plan.tw[(q * v * root_step) % (4 * plan.m)]);
+                    acc.0 += p.0;
+                    acc.1 += p.1;
+                }
+                scratch[q * sub + k0] = acc;
+            }
+        }
+    }
+    for k in 0..n {
+        data[k * stride] = scratch[k];
+    }
+}
+
+/// DCT-IV of size N = plan.size()/2:
+/// `out[m] = sum_k x[k] * cos(pi/N * (m+0.5) * (k+0.5))`
+/// for m in 0..N. Derivation: the cosine angle is
+/// pi*m*k/N + pi*m/(2N) + pi*k/(2N) + pi/(4N), so
+/// with pre-twiddle exp(i pi k/(2N)) on x (zero-padded
+/// to the 2N DFT) and post-twiddle exp(i pi (2m+1)/(4N)),
+/// the real part of the product is the DCT-IV.
+/// `data`/`scratch` are caller-owned work buffers of
+/// at least plan.size() samples, reused across calls.
+pub fn dct4_via_fft(
+    plan: &FftPlan,
+    x: &[f32],
+    data: &mut [C32],
+    scratch: &mut [C32],
+    out: &mut [f32],
+) {
+    let m = plan.m;
+    let n = m / 2;
+    debug_assert_eq!(x.len(), n);
+    debug_assert!(out.len() >= n);
+    for k in 0..n {
+        // exp(i pi k / (2N)) = exp(i pi k / m) = tw[2k].
+        let w = plan.tw[2 * k];
+        data[k] = (x[k] * w.0, x[k] * w.1);
+    }
+    for d in data[n..m].iter_mut() {
+        *d = (0.0, 0.0);
+    }
+    fft_plus(plan, &mut data[..m], scratch);
+    for (mm, o) in out[..n].iter_mut().enumerate() {
+        // exp(i pi (2m+1) / (4N)) = tw[2m+1].
+        let w = plan.tw[2 * mm + 1];
+        *o = data[mm].0 * w.0 - data[mm].1 * w.1;
+    }
+}
