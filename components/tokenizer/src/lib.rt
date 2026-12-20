@@ -86,6 +86,7 @@ use std::string::String;
 use std::vec::Vec;
 
 /// A loaded token table.
+#[derive(Drop)]
 pub struct Tokenizer {
     /// Token byte-strings, by id.
     pub tokens: Vec<Vec<u8>>,

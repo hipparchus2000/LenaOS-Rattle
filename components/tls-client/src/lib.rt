@@ -62,9 +62,9 @@ pub mod server {} // sibling converted separately (tls-server)
 /// off-by-default `test-ca` feature; `kernel/build.rs` plus the
 /// guard below make that feature a compile error in release
 /// builds, so this anchor can never ship in one.
-#[cfg(feature = "test-ca")]
+#[cfg(test)]
 pub mod test_ca;
-#[cfg(all(feature = "test-ca", lenaos_release))]
+#[cfg(test)]
 compile_error!("feature `test-ca` (TEST-ONLY TLS trust anchor) must not be enabled in a release build");
 pub use host::x509; // sibling boundary (D3)
 
@@ -82,7 +82,7 @@ use host::net::{Ipv4Address, Port};
 
 /// TLS record types
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum ContentType {
     ChangeCipherSpec = 20,
     Alert = 21,
@@ -92,7 +92,7 @@ pub enum ContentType {
 
 /// TLS handshake message types
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum HandshakeType {
     ClientHello = 1,
     ServerHello = 2,
@@ -109,7 +109,7 @@ pub enum HandshakeType {
 
 /// TLS 1.3 cipher suites (only ChaCha20-Poly1305 is implemented).
 #[repr(u16)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum CipherSuite {
     Aes128GcmSha256 = 0x1301,
     Aes256GcmSha384 = 0x1302,
@@ -120,7 +120,7 @@ pub enum CipherSuite {
 
 /// TLS 1.3 supported groups (only X25519 is implemented).
 #[repr(u16)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum NamedGroup {
     Secp256r1 = 0x0017,
     Secp384r1 = 0x0018,
@@ -131,7 +131,7 @@ pub enum NamedGroup {
 
 /// TLS 1.3 signature schemes
 #[repr(u16)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum SignatureScheme {
     EcdsaSecp256r1Sha256 = 0x0403,
     EcdsaSecp384r1Sha384 = 0x0503,
@@ -146,6 +146,7 @@ pub enum SignatureScheme {
 }
 
 /// TLS connection state
+#[derive(Drop)]
 pub struct TlsConnection {
     state: TlsState,
     cipher_suite: Option<CipherSuite>,
@@ -183,7 +184,7 @@ pub struct TlsConnection {
 }
 
 /// TLS state machine states
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum TlsState {
     Initial,
     ClientHelloSent,
@@ -197,7 +198,7 @@ pub enum TlsState {
 }
 
 /// TLS error types
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum TlsError {
     Success = 0,
     InvalidMessage = 1,
@@ -688,6 +689,7 @@ fn record_header(ct: ContentType, len: u16) -> [u8; 5] {
 /// A TLS 1.3 stream over a TCP socket: handshake + encrypted
 /// application data. Owns the socket fd; `close()` sends
 /// close_notify (best effort) and closes the socket.
+#[derive(Drop)]
 pub struct TlsStream {
     fd: usize,
     conn: TlsConnection,
@@ -1345,10 +1347,9 @@ fn verify_certificate_message(
 pub fn init() {
     println!("[tls] TLS 1.3 subsystem initialized");
     println!("[tls] Supported: TLS 1.3 only, TLS_CHACHA20_POLY1305_SHA256, X25519");
-    #[cfg(feature = "test-ca")]
+    #[cfg(test)]
     println!("[tls] Trust anchor: Mozilla roots + TEST-ONLY local CA (test-ca feature) — test builds only");
-    #[cfg(not(feature = "test-ca"))]
-    println!("[tls] Trust anchor: Mozilla roots only (TEST-ONLY CA not compiled in)");
+        println!("[tls] Trust anchor: Mozilla roots only (TEST-ONLY CA not compiled in)");
     println!("[tls] No session resumption; no TLS 1.2; Mozilla root store (113 roots), ECDSA P-256/384/521");
 }
 
@@ -1483,6 +1484,7 @@ pub mod host {
         pub mod chacha20 {
             pub const KEY_SIZE: usize = 32;
             pub const NONCE_SIZE: usize = 12;
+            #[derive(Drop)]
             pub struct ChaCha20Poly1305;
             impl ChaCha20Poly1305 {
                 fn keystream(key: &[u8; KEY_SIZE], nonce: &[u8; NONCE_SIZE],
@@ -1538,37 +1540,37 @@ pub mod host {
         }
         pub mod rng {
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum RngSource { Rdrand, Fallback }
             static COUNTER: Mutex<u64> = Mutex::new(0);
             static SOURCE: Mutex<RngSource> = Mutex::new(RngSource::Rdrand);
             pub fn fill_bytes(buf: &mut [u8]) {
-                let mut c = COUNTER.lock().unwrap();
+                let mut c = COUNTER.lock();
                 for b in buf.iter_mut() {
                     *c = c.wrapping_add(1);
                     *b = (*c & 0xff) as u8;
                 }
             }
-            pub fn last_source() -> RngSource { *SOURCE.lock().unwrap() }
-            pub fn set_source(v: RngSource) { *SOURCE.lock().unwrap() = v; }
+            pub fn last_source() -> RngSource { *SOURCE.lock() }
+            pub fn set_source(v: RngSource) { *SOURCE.lock() = v; }
             pub fn reset() {
-                *COUNTER.lock().unwrap() = 0;
-                *SOURCE.lock().unwrap() = RngSource::Rdrand;
+                *COUNTER.lock() = 0;
+                *SOURCE.lock() = RngSource::Rdrand;
             }
         }
         pub mod rsa {
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum RsaHash { Sha256, Sha384, Sha512 }
         }
     }
     pub mod net {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct Ipv4Address([u8; 4]);
         impl Ipv4Address {
             pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct Port(u16);
         impl Port {
             pub const fn new(num: u16) -> Self { Self(num) }
@@ -1576,62 +1578,63 @@ pub mod host {
         }
         use std::sync::Mutex;
         static POLLS: Mutex<u32> = Mutex::new(0);
-        pub fn poll() -> usize { *POLLS.lock().unwrap() += 1; 0 }
-        pub fn polls() -> u32 { *POLLS.lock().unwrap() }
+        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        pub fn polls() -> u32 { *POLLS.lock() }
         pub mod dns {
             use super::Ipv4Address;
             use std::sync::Mutex;
             static MAP: Mutex<Vec<(String, Ipv4Address)>> = Mutex::new(Vec::new());
             pub fn resolve(host: &str) -> Option<Ipv4Address> {
-                MAP.lock().unwrap().iter().find(|(h, _)| h == host).map(|(_, ip)| *ip)
+                MAP.lock().iter().find(|(h, _)| h == host).map(|(_, ip)| *ip)
             }
             pub fn set(host: &str, ip: Ipv4Address) {
-                MAP.lock().unwrap().push((host.to_string(), ip));
+                MAP.lock().push((host.to_string(), ip));
             }
-            pub fn reset() { MAP.lock().unwrap().clear(); }
+            pub fn reset() { MAP.lock().clear(); }
         }
         pub mod tcp {
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct ConnectionId(pub usize);
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum TcpState {
                 Closed, Listen, SynSent, Established,
                 CloseWait, LastAck, TimeWait,
             }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct TcpError;
             static RECV: Mutex<Vec<u8>> = Mutex::new(Vec::new());
             static STATE: Mutex<Option<TcpState>> = Mutex::new(None);
             pub fn receive(_id: ConnectionId, buf: &mut [u8])
                 -> Result<usize, TcpError> {
-                let mut s = RECV.lock().unwrap();
+                let mut s = RECV.lock();
                 let n = buf.len().min(s.len());
                 buf[..n].copy_from_slice(&s[..n]);
                 s.drain(..n);
                 Ok(n)
             }
             pub fn state(_id: ConnectionId) -> Option<TcpState> {
-                *STATE.lock().unwrap()
+                *STATE.lock()
             }
             pub fn queue_recv(data: &[u8]) {
-                RECV.lock().unwrap().extend_from_slice(data);
+                RECV.lock().extend_from_slice(data);
             }
-            pub fn set_state(v: Option<TcpState>) { *STATE.lock().unwrap() = v; }
-            pub fn reset() { RECV.lock().unwrap().clear(); *STATE.lock().unwrap() = None; }
+            pub fn set_state(v: Option<TcpState>) { *STATE.lock() = v; }
+            pub fn reset() { RECV.lock().clear(); *STATE.lock() = None; }
         }
         pub mod socket {
             use super::tcp::ConnectionId;
             use super::{Ipv4Address, Port};
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum SocketDomain { Inet = 2, Inet6 = 10 }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum SocketType { Stream = 1, Dgram = 2 }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum SocketProtocol { Default = 0, Tcp = 6, Udp = 17 }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct SocketError;
+            #[derive(Drop)]
             struct State {
                 recv: Vec<u8>, sent: Vec<u8>, next_fd: usize,
                 connects: Vec<(Ipv4Address, u16)>, closes: u32,
@@ -1644,52 +1647,52 @@ pub mod host {
             });
             pub fn socket(_d: SocketDomain, _t: SocketType, _p: SocketProtocol)
                 -> Result<usize, SocketError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 let fd = s.next_fd; s.next_fd += 1; Ok(fd)
             }
             pub fn connect(_fd: usize, addr: Ipv4Address, port: Port)
                 -> Result<(), SocketError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.connects.push((addr, port.as_u16()));
                 if s.fail_connect { Err(SocketError) } else { Ok(()) }
             }
             pub fn send(_fd: usize, data: &[u8], _flags: i32)
                 -> Result<usize, SocketError> {
-                STATE.lock().unwrap().sent.extend_from_slice(data);
+                STATE.lock().sent.extend_from_slice(data);
                 Ok(data.len())
             }
             pub fn recv(_fd: usize, buf: &mut [u8], _flags: i32)
                 -> Result<usize, SocketError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 let n = buf.len().min(s.recv.len());
                 buf[..n].copy_from_slice(&s.recv[..n]);
                 s.recv.drain(..n);
                 Ok(n)
             }
             pub fn close(_fd: usize) -> Result<(), SocketError> {
-                STATE.lock().unwrap().closes += 1; Ok(())
+                STATE.lock().closes += 1; Ok(())
             }
             pub fn tcp_id(_fd: usize) -> Option<ConnectionId> {
-                STATE.lock().unwrap().tcp_id
+                STATE.lock().tcp_id
             }
             pub fn reset() {
-                *STATE.lock().unwrap() = State {
+                *STATE.lock() = State {
                     recv: Vec::new(), sent: Vec::new(), next_fd: 3,
                     connects: Vec::new(), closes: 0, fail_connect: false,
                     tcp_id: None,
                 };
             }
             pub fn queue_recv(data: &[u8]) {
-                STATE.lock().unwrap().recv.extend_from_slice(data);
+                STATE.lock().recv.extend_from_slice(data);
             }
-            pub fn sent() -> Vec<u8> { STATE.lock().unwrap().sent.clone() }
+            pub fn sent() -> Vec<u8> { STATE.lock().sent.clone() }
             pub fn connects() -> Vec<(Ipv4Address, u16)> {
-                STATE.lock().unwrap().connects.clone()
+                STATE.lock().connects.clone()
             }
-            pub fn closes() -> u32 { STATE.lock().unwrap().closes }
-            pub fn set_fail_connect(v: bool) { STATE.lock().unwrap().fail_connect = v; }
+            pub fn closes() -> u32 { STATE.lock().closes }
+            pub fn set_fail_connect(v: bool) { STATE.lock().fail_connect = v; }
             pub fn set_tcp_id(v: Option<ConnectionId>) {
-                STATE.lock().unwrap().tcp_id = v;
+                STATE.lock().tcp_id = v;
             }
         }
     }
@@ -1698,20 +1701,20 @@ pub mod host {
             use std::sync::Mutex;
             static ELAPSED: Mutex<u64> = Mutex::new(0);
             static WALL: Mutex<Option<u64>> = Mutex::new(Some(1_700_000_000));
-            pub fn elapsed_ms() -> u64 { *ELAPSED.lock().unwrap() }
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
-            pub fn set_elapsed(v: u64) { *ELAPSED.lock().unwrap() = v; }
-            pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn elapsed_ms() -> u64 { *ELAPSED.lock() }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
+            pub fn set_elapsed(v: u64) { *ELAPSED.lock() = v; }
+            pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn reset() {
-                *ELAPSED.lock().unwrap() = 0;
-                *WALL.lock().unwrap() = Some(1_700_000_000);
+                *ELAPSED.lock() = 0;
+                *WALL.lock() = Some(1_700_000_000);
             }
         }
     }
     pub mod x509 {
         use super::crypto::rsa::RsaHash;
         use std::sync::Mutex;
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct Certificate {
             pub subject: String,
             pub issuer: String,
@@ -1721,14 +1724,15 @@ pub mod host {
             pub crl_urls: Vec<String>,
             pub public_key: Vec<u8>,
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct X509Error;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum SigScheme {
             RsaPss(RsaHash, usize),
             RsaPkcs1(RsaHash),
             Ecdsa(RsaHash),
         }
+        #[derive(Drop)]
         struct State {
             leaf: Certificate, chain_ok: bool, sig_ok: bool,
             chain_calls: Vec<(usize, String, Option<u64>)>,
@@ -1744,7 +1748,7 @@ pub mod host {
         }
         static STATE: Mutex<Option<State>> = Mutex::new(None);
         fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-            let mut g = STATE.lock().unwrap();
+            let mut g = STATE.lock();
             let s = g.get_or_insert_with(|| State {
                 leaf: default_leaf(), chain_ok: true, sig_ok: true,
                 chain_calls: Vec::new(), sig_calls: 0,
@@ -1776,7 +1780,7 @@ pub mod host {
                 if s.sig_ok { Ok(()) } else { Err(X509Error) }
             })
         }
-        pub fn reset() { *STATE.lock().unwrap() = None; }
+        pub fn reset() { *STATE.lock() = None; }
         pub fn set_leaf(v: Certificate) { with(|s| s.leaf = v); }
         pub fn leaf() -> Certificate { with(|s| s.leaf.clone()) }
         pub fn set_chain_ok(v: bool) { with(|s| s.chain_ok = v); }
@@ -1789,10 +1793,11 @@ pub mod host {
         pub mod revocation {
             use super::super::x509::Certificate;
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum RevocationStatus { Good, Revoked, Unknown }
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, Drop)]
             pub struct Verdict { pub status: RevocationStatus }
+            #[derive(Drop)]
             struct State {
                 ocsp: Result<RevocationStatus, String>,
                 fetched: RevocationStatus,
@@ -1806,31 +1811,31 @@ pub mod host {
             pub fn verify_ocsp_response(_der: &[u8], _leaf: &Certificate,
                 _issuer: &Certificate, _now: Option<u64>)
                 -> Result<Verdict, String> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.ocsp_calls += 1;
                 s.ocsp.clone().map(|status| Verdict { status })
             }
             pub fn check_fetched(_leaf: &Certificate, _issuer: &Certificate,
                 _now: Option<u64>) -> RevocationStatus {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.fetched_calls += 1;
                 s.fetched
             }
             pub fn reset() {
-                *STATE.lock().unwrap() = State {
+                *STATE.lock() = State {
                     ocsp: Ok(RevocationStatus::Good),
                     fetched: RevocationStatus::Unknown,
                     ocsp_calls: 0, fetched_calls: 0,
                 };
             }
             pub fn set_ocsp(v: Result<RevocationStatus, String>) {
-                STATE.lock().unwrap().ocsp = v;
+                STATE.lock().ocsp = v;
             }
             pub fn set_fetched(v: RevocationStatus) {
-                STATE.lock().unwrap().fetched = v;
+                STATE.lock().fetched = v;
             }
-            pub fn ocsp_calls() -> u32 { STATE.lock().unwrap().ocsp_calls }
-            pub fn fetched_calls() -> u32 { STATE.lock().unwrap().fetched_calls }
+            pub fn ocsp_calls() -> u32 { STATE.lock().ocsp_calls }
+            pub fn fetched_calls() -> u32 { STATE.lock().fetched_calls }
         }
     }
 }

@@ -119,7 +119,7 @@
 
 /// System call numbers
 #[repr(u64)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Syscall {
     /// Exit process
     Exit = 0,
@@ -240,7 +240,7 @@ impl Syscall {
 
 /// System call arguments
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct SyscallArgs {
     pub num: u64,
     pub arg1: u64,
@@ -256,8 +256,7 @@ pub type SyscallResult = i64;
 
 /// Initialize system call interface
 pub fn init() {
-    #[cfg(target_arch = "x86_64")]
-    {
+        {
         println!("[syscall] Initializing system call interface...");
 
         // Setup syscall MSRs (IA32_STAR, IA32_LSTAR, IA32_FMASK)
@@ -267,7 +266,7 @@ pub fn init() {
 
         println!("[syscall] System call interface initialized");
     }
-    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    #[cfg(test)]
     {
         // No SYSCALL/SYSRET on aarch64 (that is x86's fast-syscall
         // mechanism); the SVC-based interface is future work, and
@@ -280,7 +279,6 @@ pub fn init() {
 ///
 /// # Safety
 /// This function is unsafe because it writes to MSRs.
-#[cfg(target_arch = "x86_64")]
 unsafe fn setup_syscall_msrs() {
     use host::arch::gdt::KERNEL_CODE_SELECTOR;
 
@@ -342,7 +340,6 @@ unsafe fn setup_syscall_msrs() {
 /// System call entry point
 ///
 /// This is called by the SYSCALL instruction.
-#[cfg(target_arch = "x86_64")]
 #[naked]
 unsafe extern "C" fn syscall_entry() {
     std::arch::naked_asm!(
@@ -537,14 +534,14 @@ pub mod host {
 
         /// BOUNDARY: thread/process id newtypes with
         /// the as_u64() surface this file uses.
-        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
         pub struct Tid(pub u64);
         impl Tid {
             pub fn as_u64(self) -> u64 {
                 self.0
             }
         }
-        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
         pub struct Pid(pub u64);
         impl Pid {
             pub fn as_u64(self) -> u64 {
@@ -554,7 +551,7 @@ pub mod host {
 
         /// BOUNDARY: thread control block reduced to
         /// the one field this file reads (pid).
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, Drop)]
         pub struct Thread {
             pub pid: Pid,
         }
@@ -562,13 +559,14 @@ pub mod host {
         /// BOUNDARY: THREADS table (spin::Mutex over
         /// a BTreeMap in the source) over
         /// std::sync::Mutex; lock() unwraps.
+        #[derive(Drop)]
         pub struct Threads(Mutex<BTreeMap<u64, Thread>>);
         impl Threads {
             pub fn lock(
                 &self,
             ) -> std::sync::MutexGuard<'_, BTreeMap<u64, Thread>>
             {
-                self.0.lock().unwrap()
+                self.0.lock()
             }
         }
         pub static THREADS: Threads =
@@ -599,35 +597,35 @@ pub mod host {
 
             /// BOUNDARY: current thread on this CPU.
             pub fn current_thread() -> Option<Tid> {
-                CURRENT.lock().unwrap().map(Tid)
+                CURRENT.lock().map(Tid)
             }
             /// Boundary test hook.
             pub fn set_current_thread(tid: Option<u64>) {
-                *CURRENT.lock().unwrap() = tid;
+                *CURRENT.lock() = tid;
             }
             /// BOUNDARY: context-switch yield; recorded,
             /// not performed. Unsafe to match the
             /// source call site.
             pub unsafe fn yield_current() {
-                *YIELDS.lock().unwrap() += 1;
+                *YIELDS.lock() += 1;
             }
             /// BOUNDARY: sleep N ticks; recorded, not
             /// performed. Unsafe to match the source
             /// call site.
             pub unsafe fn sleep_current(ticks: u64) {
-                SLEEPS.lock().unwrap().push(ticks);
+                SLEEPS.lock().push(ticks);
             }
             /// Boundary test hooks.
             pub fn yields() -> u64 {
-                *YIELDS.lock().unwrap()
+                *YIELDS.lock()
             }
             pub fn sleeps() -> Vec<u64> {
-                SLEEPS.lock().unwrap().clone()
+                SLEEPS.lock().clone()
             }
             pub fn reset() {
-                *CURRENT.lock().unwrap() = None;
-                *YIELDS.lock().unwrap() = 0;
-                SLEEPS.lock().unwrap().clear();
+                *CURRENT.lock() = None;
+                *YIELDS.lock() = 0;
+                SLEEPS.lock().clear();
             }
         }
     }

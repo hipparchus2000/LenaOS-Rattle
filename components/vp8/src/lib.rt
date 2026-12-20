@@ -117,7 +117,7 @@
 use std::vec;
 use std::vec::Vec;
 
-use crate::image::{check_dims, decode_vp8l_sized, Image};
+use image::{check_dims, decode_vp8l_sized, Image};
 
 // ---- RFC 6386 section 13.4: coeff_update_probs ----
 #[rustfmt::skip]
@@ -339,6 +339,7 @@ static BILINEAR_FILTERS: [[i32; 6]; 8] = [
 
 /// Boolean arithmetic decoder (RFC 6386 section 7). Running
 /// out of bytes reads zeros, as in libwebp.
+#[derive(Drop)]
 struct BoolDec<'a> {
     data: &'a [u8],
     pos: usize, // next byte to load
@@ -409,7 +410,7 @@ impl<'a> BoolDec<'a> {
 /// form: coded quarter-pel values doubled, section 18.1).
 type Mv = (i32, i32); // (row, col)
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct MbInfo {
     segment: u8,
     skip: bool,
@@ -480,7 +481,7 @@ fn eff_b_modes(mb: &MbInfo) -> [u8; 16] {
 /// Probability state carried between frames (reset to the
 /// defaults on a key frame; a frame's updates are discarded
 /// afterwards when refresh_entropy_probs is 0).
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct EntropyState {
     coeff_probs: [[[u8; 11]; 3]; 32],
     mv_probs: [[u8; 19]; 2],
@@ -502,7 +503,7 @@ impl EntropyState {
 /// Segmentation / loop-filter-delta state carried between
 /// frames (values persist until explicitly updated, even
 /// across frames where the feature is disabled).
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct PersistentState {
     seg_feature_abs: bool,
     seg_quant: [i32; 4],
@@ -527,6 +528,7 @@ impl PersistentState {
     }
 }
 
+#[derive(Drop)]
 struct FrameHeader {
     keyframe: bool,
     version: u32,
@@ -1344,7 +1346,7 @@ fn neighbour_sub_mv(mbs: &[MbInfo], mb_w: usize, mb_x: i32, mb_y: i32, sub: usiz
 /// One reconstructed reference frame: Y/U/V planes padded
 /// to whole macroblocks (excess pixels are maintained, as
 /// section 9.1 requires, for later prediction).
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct RefFrame {
     y: Vec<u8>,
     u: Vec<u8>,
@@ -1626,6 +1628,7 @@ fn parse_header(
 }
 
 /// One decoded frame from a `Vp8Decoder`.
+#[derive(Drop)]
 pub struct DecodedFrame {
     pub image: Image,
     /// False for invisible (altref) frames, which update
@@ -1638,6 +1641,7 @@ pub struct DecodedFrame {
 /// altref reference frames and the persistent probability,
 /// segmentation and loop-filter-delta state. Feed frames in
 /// decode order, starting from a key frame.
+#[derive(Drop)]
 pub struct Vp8Decoder {
     width: u32,
     height: u32,

@@ -168,10 +168,10 @@
 use std::sync::Arc;
 use std::vec::Vec;
 
-use crate::image::Image;
+use image::Image;
 use crate::{opus, opus_celt_synth, opus_hybrid, vorbis, vp8, webm};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum PlayState {
     Paused,
     Playing,
@@ -186,7 +186,7 @@ pub enum PlayState {
 /// count hybrid mode-transition redundancy
 /// frames parsed and decoded/cross-faded.
 /// Nothing is faked.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct OpusPcm {
     pub pcm: Vec<f32>,
     pub channels: usize,
@@ -209,7 +209,7 @@ pub struct OpusPcm {
 /// Decoded Vorbis audio for a WebM track:
 /// interleaved f32 PCM at the stream's native rate
 /// (slice 14, `vorbis.rs`), with block counts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct VorbisPcm {
     pub pcm: Vec<f32>,
     pub channels: usize,
@@ -253,7 +253,7 @@ const AUDIO_WARMUP_PACKETS: usize = 50;
 /// count packets fed to the decoder (DTX packets
 /// decode to counted comfort noise, slice 16;
 /// corrupt packets are PLC-concealed).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Drop)]
 pub struct AudioSyncStats {
     pub submitted_frames: u64,
     pub dropped_frames: u64,
@@ -288,6 +288,7 @@ pub struct AudioSyncStats {
 }
 
 /// One <video> element's player.
+#[derive(Drop)]
 pub struct VideoPlayer {
     data: Vec<u8>,
     webm: webm::Webm,
@@ -1496,7 +1497,7 @@ impl VideoPlayer {
 pub const CONTROLS_H: f32 = 28.0;
 pub const PLAY_BTN_W: f32 = 36.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Drop)]
 pub enum ControlHit {
     PlayPause,
     /// Seek to this fraction (0.0..=1.0) of the duration.

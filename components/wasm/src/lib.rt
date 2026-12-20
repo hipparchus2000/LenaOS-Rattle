@@ -131,7 +131,7 @@ use std::vec::Vec;
 // component compiles standalone; the browser server owns
 // the real type. Every trap/validation failure in this
 // component is BrowserError::WasmError.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BrowserError {
     Success = 0,
     InvalidUrl = 1,
@@ -156,7 +156,7 @@ pub enum BrowserError {
     Unknown = 255,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum ValueType {
     I32,
     I64,
@@ -164,7 +164,7 @@ pub enum ValueType {
     F64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub enum Value {
     I32(i32),
     I64(i64),
@@ -225,13 +225,13 @@ impl Value {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct FuncType {
     pub params: Vec<ValueType>,
     pub results: Vec<ValueType>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum ExportKind {
     Func,
     Table,
@@ -253,13 +253,13 @@ impl ExportKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Export {
     pub kind: ExportKind,
     pub idx: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Import {
     pub module: String,
     pub name: String,
@@ -271,14 +271,14 @@ pub struct Import {
     pub limits: Option<(u32, Option<u32>)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum BlockType {
     Empty,
     Val(ValueType),
     Func(u32),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Instr {
     Unreachable,
     Nop,
@@ -322,14 +322,14 @@ pub enum Instr {
     RefIsNull,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Function {
     pub type_idx: u32,
     pub locals: Vec<ValueType>,
     pub body: Vec<Instr>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct Memory {
     pub min: u32,
     pub max: Option<u32>,
@@ -374,21 +374,21 @@ impl Memory {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Global {
     pub value_type: ValueType,
     pub mutable: bool,
     pub init: Vec<Instr>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct DataSegment {
     pub memory_idx: u32,
     pub offset: Option<Vec<Instr>>, // None = passive
     pub data: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct ElemSegment {
     pub table_idx: u32,
     pub offset: Option<Vec<Instr>>,
@@ -398,7 +398,7 @@ pub struct ElemSegment {
     pub declarative: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Module {
     pub version: u32,
     pub types: Vec<FuncType>,
@@ -442,6 +442,7 @@ impl Module {
 // Parser
 // ------------------------------------------------------------------
 
+#[derive(Drop)]
 struct Parser<'a> {
     data: &'a [u8],
     pos: usize,
@@ -1205,7 +1206,7 @@ fn validate_structure(m: &Module) -> PResult<()> {
 // reject type-incorrect modules before any execution.
 // ------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 enum VT {
     I32,
     I64,
@@ -1229,7 +1230,7 @@ fn vts(types: &[ValueType]) -> Vec<VT> {
     types.iter().map(|t| VT::from(*t)).collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
 enum CtrlKind {
     Block,
     Loop,
@@ -1238,6 +1239,7 @@ enum CtrlKind {
     Func,
 }
 
+#[derive(Drop)]
 struct Ctrl {
     kind: CtrlKind,
     start: Vec<VT>,
@@ -1256,6 +1258,7 @@ impl Ctrl {
     }
 }
 
+#[derive(Drop)]
 struct Checker<'m> {
     m: &'m Module,
     locals: Vec<VT>,
@@ -1923,12 +1926,14 @@ pub type HostFn<'a> =
 const FUEL: u64 = 200_000_000;
 const MAX_DEPTH: usize = 512;
 
+#[derive(Drop)]
 enum Flow {
     Normal,
     Branch(u32),
     Return,
 }
 
+#[derive(Drop)]
 pub struct Runtime {
     pub module: Module,
     pub memories: Vec<Memory>,

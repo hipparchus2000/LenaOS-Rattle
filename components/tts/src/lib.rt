@@ -51,7 +51,7 @@
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the String/ToString and Vec
 //!   imports and the one alloc::vec! site (3 lines).
-//! D2 boundary: `crate::ai::math::` -> `crate::ai_math::`
+//! D2 boundary: `crate::ai::math::` -> `ai_math::`
 //!   for exp_f32/sin_cos_f32 (the real sibling
 //!   component, not a stub; the test recipe builds it
 //!   as a module as hkdf builds sha256).
@@ -99,7 +99,7 @@
 use std::string::{String, ToString};
 use std::vec::Vec;
 
-use crate::ai_math::{exp_f32, sin_cos_f32};
+use ai_math::{exp_f32, sin_cos_f32};
 
 pub const SYNTH_RATE: u32 = 22050;
 
@@ -698,6 +698,7 @@ pub fn phonemise(text: &str) -> Vec<Phoneme> {
 /// Formant targets per phoneme:
 /// (F1, F2, F3, duration_ms, voice_amp, fric_amp, fric_lp)
 /// Diphthongs carry an end target in `diphthong_end`.
+#[derive(Drop)]
 struct PhParams {
     f: [f32; 3],
     dur_ms: f32,
@@ -770,7 +771,7 @@ fn diphthong_end(p: &str) -> Option<[f32; 3]> {
 }
 
 /// One Klatt resonator: y = A x + B y1 + C y2.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct Resonator {
     a: f32,
     b: f32,
@@ -806,6 +807,7 @@ pub fn synthesise(text: &str) -> (Vec<i16>, Vec<Phoneme>) {
     let question = text.trim_end().ends_with('?');
 
     // Segment list with sample counts.
+    #[derive(Drop)]
     struct Seg {
         params: PhParams,
         end_f: [f32; 3],

@@ -191,6 +191,7 @@ fn records_offset(sector_count: u32) -> usize {
 
 /// An opened (unlocked) vault volume held in memory; `image` is
 /// the on-disk bytes, written back with `save`.
+#[derive(Drop)]
 pub struct Vault {
     key: [u8; 32],
     salt: [u8; 16],
@@ -612,6 +613,7 @@ pub mod crypto {
             0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
             0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
             0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+        #[derive(Drop)]
         pub struct Sha256 { buf: Vec<u8> }
         impl Sha256 {
             pub fn new() -> Self { Self { buf: Vec::new() } }
@@ -806,6 +808,7 @@ pub mod crypto {
             mac_data.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
             poly1305(&mac_data, &poly_key)
         }
+        #[derive(Drop)]
         pub struct ChaCha20Poly1305;
         impl ChaCha20Poly1305 {
             pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
@@ -822,29 +825,29 @@ pub mod crypto {
 
     pub mod ecdsa {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum Curve { P256, P384, P521 }
         static VERDICT: Mutex<bool> = Mutex::new(false);
         static CALLS: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
         pub fn verify(_curve: Curve, qx: &[u8], _qy: &[u8], digest: &[u8], _r: &[u8], _s: &[u8]) -> bool {
-            CALLS.lock().unwrap().push((qx.to_vec(), digest.to_vec()));
-            *VERDICT.lock().unwrap()
+            CALLS.lock().push((qx.to_vec(), digest.to_vec()));
+            *VERDICT.lock()
         }
-        pub fn set_verdict(v: bool) { *VERDICT.lock().unwrap() = v; }
-        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { set_verdict(false); CALLS.lock().unwrap().clear(); }
+        pub fn set_verdict(v: bool) { *VERDICT.lock() = v; }
+        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().clone() }
+        pub fn reset() { set_verdict(false); CALLS.lock().clear(); }
     }
     pub mod rng {
         use std::sync::Mutex;
         static STATE: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
         pub fn fill_bytes(out: &mut [u8]) {
-            let mut s = STATE.lock().unwrap();
+            let mut s = STATE.lock();
             for b in out.iter_mut() {
                 *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
                 *b = (*s >> 32) as u8;
             }
         }
-        pub fn set_seed(seed: u64) { *STATE.lock().unwrap() = if seed == 0 { 1 } else { seed }; }
+        pub fn set_seed(seed: u64) { *STATE.lock() = if seed == 0 { 1 } else { seed }; }
     }
 }
 }

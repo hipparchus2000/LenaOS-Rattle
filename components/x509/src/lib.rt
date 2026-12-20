@@ -45,7 +45,7 @@
 //! only dependency paths shortened, see below).
 //! Stubbed/omitted: nothing from the file. The boundaries
 //! are its dependencies:
-//! * crate::rsa::{RsaHash,RsaPublicKey,pkcs1_v15_verify,
+//! * rsa::{RsaHash,RsaPublicKey,pkcs1_v15_verify,
 //!   pss_verify} (source crate::crypto::rsa) --
 //!   components/rsa exists, with its own PSS findings
 //!   (emLen misalignment, panic domains) which propagate
@@ -53,12 +53,12 @@
 //!   chain whose issuer modulus bit length is 1 mod 8 is
 //!   rejected, and a certificate-stated salt length can
 //!   reach the rsa panic domain. Pinned there, not repeated.
-//! * crate::ecdsa::{Curve,verify} (source
+//! * ecdsa::{Curve,verify} (source
 //!   crate::crypto::ecdsa) -- components/ecdsa exists,
 //!   including its P-521/SHA-512 debug-underflow finding,
 //!   reachable here via an ECDSA-SHA512 P-521 chain in an
 //!   overflow-checked build.
-//! * crate::sha256::hash (source crate::crypto::sha256) --
+//! * sha256::hash (source crate::crypto::sha256) --
 //!   components/sha256 exists; used only as the root-store
 //!   lookup index in find_roots.
 //! * crate::roots::{ROOTS_LRS1,ROOT_COUNT} (source
@@ -227,12 +227,12 @@
 //! debug underflow, find_roots blob slicing) are listed
 //! above rather than contracted away.
 
-use alloc::string::String;
-use alloc::vec::Vec;
-use crate::rsa::{self, RsaHash, RsaPublicKey};
+use String;
+use Vec;
+use rsa::{self, RsaHash, RsaPublicKey};
 
 /// Errors from certificate parsing / verification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum X509Error {
     Malformed,
     UnexpectedTag,
@@ -295,7 +295,7 @@ pub mod eku {
 }
 
 /// Signature scheme of a certificate or CertificateVerify message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum SigScheme {
     RsaPkcs1(RsaHash),
     RsaPss(RsaHash, usize), // hash, salt length
@@ -303,16 +303,16 @@ pub enum SigScheme {
 }
 
 /// Parsed public key (RSA only; anything else is Unsupported).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum PublicKey {
     Rsa(RsaPublicKey),
     /// EC point, uncompressed 0x04||X||Y.
-    Ec(crate::ecdsa::Curve, Vec<u8>),
+    Ec(ecdsa::Curve, Vec<u8>),
     Unsupported,
 }
 
 /// A parsed X.509 certificate (owned copies of the fields TLS needs).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Certificate {
     /// Full DER encoding (kept for fingerprinting / anchor compare).
     pub der: Vec<u8>,
@@ -369,6 +369,7 @@ impl Certificate {
 }
 
 /// Minimal DER reader: bounds-checked TLV walking.
+#[derive(Drop)]
 struct Der<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -825,9 +826,9 @@ pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
         PublicKey::Rsa(RsaPublicKey::from_be_bytes(&n_bytes, &e_bytes))
     } else if spki_oid == oid::EC_PUBLIC_KEY {
         let curve = match spki_params {
-            Some(c) if c == oid::CURVE_P256 => Some(crate::ecdsa::Curve::P256),
-            Some(c) if c == oid::CURVE_P384 => Some(crate::ecdsa::Curve::P384),
-            Some(c) if c == oid::CURVE_P521 => Some(crate::ecdsa::Curve::P521),
+            Some(c) if c == oid::CURVE_P256 => Some(ecdsa::Curve::P256),
+            Some(c) if c == oid::CURVE_P384 => Some(ecdsa::Curve::P384),
+            Some(c) if c == oid::CURVE_P521 => Some(ecdsa::Curve::P521),
             _ => None,
         };
         match curve {
@@ -1080,7 +1081,7 @@ pub fn verify_chain(
     // Local-test fallback: test-ca feature builds only. In every
     // other build (including all release builds) the TEST-ONLY
     // anchor is neither trusted nor compiled in.
-    #[cfg(feature = "test-ca")]
+    #[cfg(test)]
     {
         crate::println!("[x509] WARNING: chain does not terminate at a Mozilla root; trying TEST-ONLY anchor");
         let anchor = parse_certificate(crate::test_ca::TEST_CA_DER)?;
@@ -1151,7 +1152,7 @@ fn build_path(
     false
 }
 
-#[cfg(feature = "test-ca")]
+#[cfg(test)]
 #[total]
 fn build_path_test(
     certs: &[Certificate],
@@ -1226,7 +1227,7 @@ pub fn verify_signature(
                 return Err(X509Error::Malformed);
             }
             let digest = hash.hash(data);
-            if crate::ecdsa::verify(
+            if ecdsa::verify(
                 *curve,
                 &point[1..1 + cl],
                 &point[1 + cl..],
@@ -1245,6 +1246,7 @@ pub fn verify_signature(
 }
 
 /// One Mozilla root-store anchor (LRS1 record, roots.rs).
+#[derive(Drop)]
 pub struct RootAnchor {
     pub not_before: u64,
     pub not_after: u64,
@@ -1263,7 +1265,7 @@ pub fn find_roots(issuer: &[u8]) -> Vec<RootAnchor> {
     if blob.len() < 16 || &blob[0..4] != b"LRS1" {
         return out;
     }
-    let want = crate::sha256::hash(issuer);
+    let want = sha256::hash(issuer);
     let mut pos = 16usize;
     while pos + 32 <= blob.len() {
         let hash = &blob[pos..pos + 16];
@@ -1282,9 +1284,9 @@ pub fn find_roots(issuer: &[u8]) -> Vec<RootAnchor> {
                     let exp = u32::from_le_bytes(e.try_into().unwrap());
                     PublicKey::Rsa(RsaPublicKey::from_be_bytes(m, &exp.to_be_bytes()))
                 }
-                2 => PublicKey::Ec(crate::ecdsa::Curve::P256, key_bytes.to_vec()),
-                3 => PublicKey::Ec(crate::ecdsa::Curve::P384, key_bytes.to_vec()),
-                4 => PublicKey::Ec(crate::ecdsa::Curve::P521, key_bytes.to_vec()),
+                2 => PublicKey::Ec(ecdsa::Curve::P256, key_bytes.to_vec()),
+                3 => PublicKey::Ec(ecdsa::Curve::P384, key_bytes.to_vec()),
+                4 => PublicKey::Ec(ecdsa::Curve::P521, key_bytes.to_vec()),
                 _ => PublicKey::Unsupported,
             };
             out.push(RootAnchor {

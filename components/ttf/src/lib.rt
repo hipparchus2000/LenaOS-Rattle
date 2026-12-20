@@ -67,15 +67,15 @@
 //!
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the Vec import, the one
-//!   alloc::vec! site, the alloc::string::String site
-//!   and the two alloc::boxed::Box::leak sites
+//!   alloc::vec! site, the String site
+//!   and the two Box::leak sites
 //!   (5 lines).
 //! D2 cross-file/host edges as documented boundaries
 //!   (5 lines): `use super::font_data;` and
 //!   `use spin::Mutex;` become comments pointing at
 //!   the boundary block at the end of this file;
 //!   crate::browser::image::unzlib becomes the
-//!   crate::image::unzlib spelling (the real image
+//!   image::unzlib spelling (the real image
 //!   sibling, as image spells crate::vp8; sibling
 //!   linking spelling is the compile-later question
 //!   shared with hkdf/tls-server/image);
@@ -213,7 +213,7 @@ fn ceilf(v: f32) -> f32 {
 // D2/D3: super::font_data is the empty boundary stub
 // at the end of this file (see header).
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct GlyphBitmap {
     pub w: u32,
     pub h: u32,
@@ -235,7 +235,7 @@ fn be32(d: &[u8], o: usize) -> u32 {
     u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Face<'a> {
     data: &'a [u8],
     units: f32,
@@ -250,7 +250,7 @@ pub struct Face<'a> {
 }
 
 /// Parsed CFF table locations (offsets into the font data).
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Cff {
     /// CharStrings INDEX (absolute offset of the INDEX).
     charstrings: usize,
@@ -882,6 +882,7 @@ fn cff_fd_index(d: &[u8], cff: &Cff, gid: u32) -> usize {
     fd.min(cff.privates.len() - 1)
 }
 
+#[derive(Drop)]
 struct Type2<'a> {
     d: &'a [u8],
     cff: &'a Cff,
@@ -1304,7 +1305,7 @@ fn face_data(which: u8) -> Option<&'static [u8]> {
     let mut guard = slot.lock();
     if guard.is_none() {
         let compressed = b64_decode(b64);
-        let raw = crate::image::unzlib(&compressed, 4 * 1024 * 1024).ok()?;
+        let raw = image::unzlib(&compressed, 4 * 1024 * 1024).ok()?;
         // Leak once: embedded faces live for the whole boot,
         // and cloning 100KB per glyph OOMed the browser heap.
         *guard = Some(std::boxed::Box::leak(raw.into_boxed_slice()));
@@ -1464,6 +1465,7 @@ mod font_data {
 // spin::Mutex replacement: std-backed, spin lock()
 // shape. Poison is recovered (into_inner) where spin
 // would simply keep spinning only on contention.
+#[derive(Drop)]
 struct Mutex<T>(std::sync::Mutex<T>);
 impl<T> Mutex<T> {
     const fn new(value: T) -> Self {

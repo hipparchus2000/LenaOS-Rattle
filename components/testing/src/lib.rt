@@ -20,7 +20,7 @@
 // host logging edge: std println!
 
 /// Test result
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum TestResult {
     Passed,
     Failed,
@@ -28,7 +28,7 @@ pub enum TestResult {
 }
 
 /// Test status
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct Test {
     pub name: &'static str,
     pub result: TestResult,
@@ -36,6 +36,7 @@ pub struct Test {
 }
 
 /// Test suite
+#[derive(Drop)]
 pub struct TestSuite {
     name: &'static str,
     tests: std::vec::Vec<Test>,
@@ -394,8 +395,7 @@ fn run_tls_tests() {
     // the expected CN. x86_64 only — kernel-pi has no `tls` module
     // (it includes crypto/ but not tls/), so these two tests live in
     // the cfg-gated helper below.
-    #[cfg(target_arch = "x86_64")]
-    add_x509_tests(&mut suite);
+        add_x509_tests(&mut suite);
     // RNG: two consecutive fills differ.
     let mut r1 = [0u8; 32];
     let mut r2 = [0u8; 32];
@@ -410,13 +410,12 @@ fn run_tls_tests() {
 }
 
 /// X.509 KATs — x86_64 only (see the call site in run_tls_tests).
-#[cfg(target_arch = "x86_64")]
 fn add_x509_tests(suite: &mut TestSuite) {
     // X.509: with the test-ca feature, the TEST-ONLY CA parses, is
     // a CA, and has the expected CN. Without it (default/release)
     // the anchor is not compiled in at all — record that instead,
     // so a default build's test run proves the gating.
-    #[cfg(feature = "test-ca")]
+    #[cfg(test)]
     {
         let ca = host::tls::x509::parse_certificate(host::tls::test_ca::TEST_CA_DER);
         suite.add_test(
@@ -433,8 +432,7 @@ fn add_x509_tests(suite: &mut TestSuite) {
             },
         );
     }
-    #[cfg(not(feature = "test-ca"))]
-    suite.add_test("TEST-ONLY CA not compiled in", TestResult::Passed);
+        suite.add_test("TEST-ONLY CA not compiled in", TestResult::Passed);
     // Hostname matching incl. wildcard rules.
     let hn_ok = host::tls::x509::hostname_matches("*.example.com", "a.example.com")
         && !host::tls::x509::hostname_matches("*.example.com", "a.b.example.com")
@@ -509,6 +507,7 @@ fn run_vfs_tests() {
 }
 
 /// Test runner for inline tests
+#[derive(Drop)]
 pub struct TestRunner {
     total: usize,
     passed: usize,
@@ -565,16 +564,16 @@ pub mod host {
             // Scripted KAT boundary: correct digest for the suite's
             // known input, zeros otherwise; corrupt toggle flips it.
             pub fn hash(data: &[u8]) -> [u8; 32] {
-                *CALLS.lock().unwrap() += 1;
-                if *CORRUPT.lock().unwrap() { return [0u8; 32]; }
+                *CALLS.lock() += 1;
+                if *CORRUPT.lock() { return [0u8; 32]; }
                 if data == b"abc" {
                     let v = unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
                     let mut out = [0u8; 32]; out.copy_from_slice(&v); out
                 } else { [0u8; 32] }
             }
-            pub fn set_corrupt(v: bool) { *CORRUPT.lock().unwrap() = v; }
-            pub fn calls() -> u64 { *CALLS.lock().unwrap() }
-            pub fn reset() { set_corrupt(false); *CALLS.lock().unwrap() = 0; }
+            pub fn set_corrupt(v: bool) { *CORRUPT.lock() = v; }
+            pub fn calls() -> u64 { *CALLS.lock() }
+            pub fn reset() { set_corrupt(false); *CALLS.lock() = 0; }
         }
         pub mod sha384 {
             fn unhex(s: &str) -> Vec<u8> {
@@ -624,6 +623,7 @@ pub mod host {
             }
         }
         pub mod chacha20 {
+            #[derive(Drop)]
             pub struct ChaCha20Poly1305;
             impl ChaCha20Poly1305 {
                 pub fn encrypt_in_place(_key: &[u8; 32], _nonce: &[u8; 12],
@@ -642,7 +642,7 @@ pub mod host {
             }
         }
         pub mod bignum {
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct BigUint(pub u64);
             impl BigUint {
                 pub fn from_u32(v: u32) -> Self { Self(v as u64) }
@@ -655,8 +655,9 @@ pub mod host {
         }
         pub mod rsa {
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, Drop)]
             pub enum RsaHash { Sha256 }
+            #[derive(Drop)]
             pub struct RsaPublicKey;
             impl RsaPublicKey {
                 pub fn from_be_bytes(_n: &[u8], _e: &[u8]) -> Self { Self }
@@ -666,25 +667,25 @@ pub mod host {
             // was tampered with by the suite (0x1a -> 0x1b).
             pub fn pkcs1_v15_verify(_key: &RsaPublicKey, _hash: RsaHash,
                                     _digest: &[u8], sig: &[u8]) -> bool {
-                *CALLS.lock().unwrap() += 1;
+                *CALLS.lock() += 1;
                 sig.first() == Some(&0x1a)
             }
             pub fn pss_verify(_key: &RsaPublicKey, _hash: RsaHash,
                               _digest: &[u8], _sig: &[u8], _salt: Option<usize>) -> bool {
-                *CALLS.lock().unwrap() += 1;
+                *CALLS.lock() += 1;
                 true
             }
-            pub fn calls() -> u64 { *CALLS.lock().unwrap() }
-            pub fn reset() { *CALLS.lock().unwrap() = 0; }
+            pub fn calls() -> u64 { *CALLS.lock() }
+            pub fn reset() { *CALLS.lock() = 0; }
         }
         pub mod rng {
             use std::sync::Mutex;
             static NEXT: Mutex<u8> = Mutex::new(1);
             pub fn fill_bytes(buf: &mut [u8]) {
-                let mut n = NEXT.lock().unwrap();
+                let mut n = NEXT.lock();
                 for b in buf.iter_mut() { *b = *n; *n = n.wrapping_add(1); }
             }
-            pub fn reset() { *NEXT.lock().unwrap() = 1; }
+            pub fn reset() { *NEXT.lock() = 1; }
         }
     }
     pub mod tls {

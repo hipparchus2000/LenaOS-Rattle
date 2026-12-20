@@ -95,7 +95,7 @@
 //!   advance the packet counters or the overlap state,
 //!   and reset() drops overlap but keeps counters.
 
-use crate::imdct_fft::{dct4_via_fft, C32, FftPlan};
+use imdct_fft::{dct4_via_fft, C32, FftPlan};
 use std::string::String;
 use std::vec;
 use std::vec::Vec;
@@ -204,6 +204,7 @@ fn lookup1_values(entries: u32, dimensions: u32) -> u32 {
 
 // ---------- bit reader (LSB first) ----------
 
+#[derive(Drop)]
 struct BitReader<'a> {
     data: &'a [u8],
     pos: usize, // bit position
@@ -236,7 +237,7 @@ impl<'a> BitReader<'a> {
 
 // ---------- codebooks ----------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct Codebook {
     dimensions: usize,
     entries: usize,
@@ -506,7 +507,7 @@ fn parse_codebook(br: &mut BitReader) -> Result<Codebook, &'static str> {
 
 // ---------- floors ----------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct Floor1Class {
     dimensions: usize,
     subclasses: u32,
@@ -514,7 +515,7 @@ struct Floor1Class {
     subclass_books: Vec<i32>, // -1 = none
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct Floor1 {
     partitions: Vec<usize>, // class per partition
     classes: Vec<Floor1Class>,
@@ -526,7 +527,7 @@ struct Floor1 {
     high_neighbor: Vec<i32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 enum Floor {
     Zero {
         #[allow(dead_code)]
@@ -815,7 +816,7 @@ fn decode_floor1(
 
 // ---------- residues ----------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct Residue {
     kind: u32, // 0, 1, 2
     begin: usize,
@@ -1004,26 +1005,26 @@ fn decode_residue(
 
 // ---------- mappings / modes / setup ----------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct Submap {
     floor: usize,
     residue: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct Mapping {
     submaps: Vec<Submap>,
     mux: Vec<usize>,               // per channel
     coupling: Vec<(usize, usize)>, // (magnitude, angle)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 struct Mode {
     blockflag: bool,
     mapping: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Drop)]
 pub struct VorbisInfo {
     pub channels: usize,
     pub sample_rate: u32,
@@ -1036,6 +1037,7 @@ pub struct VorbisInfo {
     pub comments: usize,
 }
 
+#[derive(Drop)]
 struct Setup {
     codebooks: Vec<Codebook>,
     floors: Vec<Floor>,
@@ -1272,6 +1274,7 @@ pub fn split_codec_private(data: &[u8]) -> Result<(&[u8], &[u8], &[u8]), &'stati
 
 // ---------- decoder ----------
 
+#[derive(Drop)]
 pub struct VorbisDecoder {
     info: VorbisInfo,
     setup: Setup,

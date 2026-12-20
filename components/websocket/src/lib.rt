@@ -15,7 +15,7 @@
 
 // Boundary placeholder for tcp::ConnectionId (socket::tcp_id
 // return type); the real type lives in net-tcp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct WsConnId(pub usize);
 
 //! WebSocket client transport (RFC 6455) over the existing TCP
@@ -40,7 +40,7 @@ use host::tls::TlsStream;
 use host::parent::{resolve_host, HttpError};
 
 /// One complete message (or control outcome) from `poll_message`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Drop)]
 pub enum WsMessage {
     Text(String),
     Binary(Vec<u8>),
@@ -51,11 +51,13 @@ pub enum WsMessage {
     Failed,
 }
 
+#[derive(Drop)]
 enum Transport {
     Plain(usize), // socket fd
     Tls(Box<TlsStream>),
 }
 
+#[derive(Drop)]
 pub struct WsStream {
     transport: Transport,
     /// Bytes read from the wire but not yet consumed as frames.
@@ -92,6 +94,7 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
+#[derive(Drop)]
 struct WsUrl {
     secure: bool,
     host: String,
@@ -552,6 +555,7 @@ impl WsStream {
     }
 }
 
+#[derive(Drop)]
 enum FrameParse {
     Incomplete,
     ProtocolError,
@@ -589,21 +593,21 @@ pub mod host {
             static WALL: Mutex<Option<u64>> = Mutex::new(None);
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-            pub fn elapsed_ms() -> u64 { *NOW.lock().unwrap() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().unwrap().push(ms); *NOW.lock().unwrap() += ms; }
-            pub fn set_now(v: u64) { *NOW.lock().unwrap() = v; }
-            pub fn advance(ms: u64) { *NOW.lock().unwrap() += ms; }
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
-            pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn elapsed_ms() -> u64 { *NOW.lock() }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            pub fn set_now(v: u64) { *NOW.lock() = v; }
+            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
+            pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
-                SET_WALL.lock().unwrap().push((unix, synced));
-                *WALL.lock().unwrap() = Some(unix);
+                SET_WALL.lock().push((unix, synced));
+                *WALL.lock() = Some(unix);
             }
-            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().unwrap().clone() }
-            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().unwrap().clone() }
+            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().clone() }
+            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().clone() }
             pub fn reset() {
                 set_now(0); set_wall(None);
-                SET_WALL.lock().unwrap().clear(); SLEEPS.lock().unwrap().clear();
+                SET_WALL.lock().clear(); SLEEPS.lock().clear();
             }
         }
     }
@@ -613,10 +617,10 @@ pub mod host {
         static SEQ: Mutex<Vec<u64>> = Mutex::new(Vec::new());
         static NEXT: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
         pub fn random_u64() -> u64 {
-            let mut s = SEQ.lock().unwrap();
+            let mut s = SEQ.lock();
             if !s.is_empty() { return s.remove(0); }
             drop(s);
-            let mut n = NEXT.lock().unwrap();
+            let mut n = NEXT.lock();
             *n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             *n >> 11
         }
@@ -626,8 +630,8 @@ pub mod host {
                 chunk.copy_from_slice(&v[..chunk.len()]);
             }
         }
-        pub fn script(vals: &[u64]) { *SEQ.lock().unwrap() = vals.to_vec(); }
-        pub fn reset() { SEQ.lock().unwrap().clear(); *NEXT.lock().unwrap() = 0x9E3779B97F4A7C15; }
+        pub fn script(vals: &[u64]) { *SEQ.lock() = vals.to_vec(); }
+        pub fn reset() { SEQ.lock().clear(); *NEXT.lock() = 0x9E3779B97F4A7C15; }
     }
 
     pub mod crypto {
@@ -640,50 +644,50 @@ pub mod host {
             static INPUTS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
             // Scripted digest boundary (not SHA-1).
             pub fn hash(data: &[u8]) -> [u8; 20] {
-                INPUTS.lock().unwrap().push(data.to_vec());
-                *DIGEST.lock().unwrap()
+                INPUTS.lock().push(data.to_vec());
+                *DIGEST.lock()
             }
-            pub fn set_digest(d: [u8; 20]) { *DIGEST.lock().unwrap() = d; }
-            pub fn inputs() -> Vec<Vec<u8>> { INPUTS.lock().unwrap().clone() }
-            pub fn reset() { set_digest([0u8; 20]); INPUTS.lock().unwrap().clear(); }
+            pub fn set_digest(d: [u8; 20]) { *DIGEST.lock() = d; }
+            pub fn inputs() -> Vec<Vec<u8>> { INPUTS.lock().clone() }
+            pub fn reset() { set_digest([0u8; 20]); INPUTS.lock().clear(); }
         }
     }
     pub mod net {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Ipv4Address([u8; 4]);
         impl Ipv4Address {
             pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
             pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a, b, c, d]) }
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Port(pub u16);
         impl Port {
             pub const fn new(num: u16) -> Self { Self(num) }
             pub fn as_u16(&self) -> u16 { self.0 }
         }
         static POLLS: Mutex<u64> = Mutex::new(0);
-        pub fn poll() -> usize { *POLLS.lock().unwrap() += 1; 0 }
+        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
         pub mod tcp {
             use std::sync::Mutex;
             use super::super::super::WsConnId as ConnectionId;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum TcpState { Closed, Listen, SynSent, SynReceived, Established,
                 FinWait1, FinWait2, CloseWait, Closing, LastAck, TimeWait }
             static RX: Mutex<Vec<u8>> = Mutex::new(Vec::new());
             static STATE: Mutex<Option<TcpState>> = Mutex::new(Some(TcpState::Established));
             pub fn receive(_id: ConnectionId, buf: &mut [u8]) -> Result<usize, ()> {
-                let mut rx = RX.lock().unwrap();
+                let mut rx = RX.lock();
                 let n = buf.len().min(rx.len());
                 buf[..n].copy_from_slice(&rx[..n]);
                 rx.drain(..n);
                 Ok(n)
             }
-            pub fn state(_id: ConnectionId) -> Option<TcpState> { *STATE.lock().unwrap() }
-            pub fn queue_rx(data: &[u8]) { RX.lock().unwrap().extend_from_slice(data); }
-            pub fn set_state(s: Option<TcpState>) { *STATE.lock().unwrap() = s; }
-            pub fn reset() { RX.lock().unwrap().clear(); set_state(Some(TcpState::Established)); }
+            pub fn state(_id: ConnectionId) -> Option<TcpState> { *STATE.lock() }
+            pub fn queue_rx(data: &[u8]) { RX.lock().extend_from_slice(data); }
+            pub fn set_state(s: Option<TcpState>) { *STATE.lock() = s; }
+            pub fn reset() { RX.lock().clear(); set_state(Some(TcpState::Established)); }
         }
         pub mod socket {
             use std::sync::Mutex;
@@ -699,20 +703,20 @@ pub mod host {
             static RECV_Q: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
             static CLOSED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
             pub fn socket(_d: SocketDomain, _t: SocketType, _p: SocketProtocol) -> Result<usize, ()> {
-                let mut n = NEXT_FD.lock().unwrap();
+                let mut n = NEXT_FD.lock();
                 let fd = *n; *n += 1; Ok(fd)
             }
             pub fn connect(fd: usize, ip: Ipv4Address, port: Port) -> Result<(), ()> {
-                CONNECTED.lock().unwrap().push((fd, ip, port));
-                if *CONNECT_FAIL.lock().unwrap() { Err(()) } else { Ok(()) }
+                CONNECTED.lock().push((fd, ip, port));
+                if *CONNECT_FAIL.lock() { Err(()) } else { Ok(()) }
             }
-            pub fn close(fd: usize) -> Result<(), ()> { CLOSED.lock().unwrap().push(fd); Ok(()) }
+            pub fn close(fd: usize) -> Result<(), ()> { CLOSED.lock().push(fd); Ok(()) }
             pub fn send(_fd: usize, data: &[u8], _flags: i32) -> Result<usize, ()> {
-                SENT.lock().unwrap().push(data.to_vec());
+                SENT.lock().push(data.to_vec());
                 Ok(data.len())
             }
             pub fn recv(_fd: usize, buf: &mut [u8], _flags: i32) -> Result<usize, ()> {
-                let mut q = RECV_Q.lock().unwrap();
+                let mut q = RECV_Q.lock();
                 if q.is_empty() { return Ok(0); }
                 let chunk = q.remove(0);
                 let n = buf.len().min(chunk.len());
@@ -721,14 +725,14 @@ pub mod host {
                 Ok(n)
             }
             pub fn tcp_id(fd: usize) -> Option<ConnectionId> { Some(ConnectionId(fd)) }
-            pub fn queue_recv(data: Vec<u8>) { RECV_Q.lock().unwrap().push(data); }
-            pub fn set_connect_fail(v: bool) { *CONNECT_FAIL.lock().unwrap() = v; }
-            pub fn sent() -> Vec<Vec<u8>> { SENT.lock().unwrap().clone() }
-            pub fn connected() -> Vec<(usize, Ipv4Address, Port)> { CONNECTED.lock().unwrap().clone() }
-            pub fn closed() -> Vec<usize> { CLOSED.lock().unwrap().clone() }
+            pub fn queue_recv(data: Vec<u8>) { RECV_Q.lock().push(data); }
+            pub fn set_connect_fail(v: bool) { *CONNECT_FAIL.lock() = v; }
+            pub fn sent() -> Vec<Vec<u8>> { SENT.lock().clone() }
+            pub fn connected() -> Vec<(usize, Ipv4Address, Port)> { CONNECTED.lock().clone() }
+            pub fn closed() -> Vec<usize> { CLOSED.lock().clone() }
             pub fn reset() {
-                CONNECTED.lock().unwrap().clear(); SENT.lock().unwrap().clear();
-                RECV_Q.lock().unwrap().clear(); CLOSED.lock().unwrap().clear();
+                CONNECTED.lock().clear(); SENT.lock().clear();
+                RECV_Q.lock().clear(); CLOSED.lock().clear();
                 set_connect_fail(false);
             }
         }
@@ -741,17 +745,18 @@ pub mod host {
         static SENT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
         static CONNECTED: Mutex<Vec<(String, Ipv4Address, u16)>> = Mutex::new(Vec::new());
         static FAIL: Mutex<bool> = Mutex::new(false);
+        #[derive(Drop)]
         pub struct TlsStream;
         impl TlsStream {
             pub fn connect(host: &str, ip: Ipv4Address, port: u16) -> Result<Self, ()> {
-                CONNECTED.lock().unwrap().push((host.to_string(), ip, port));
-                if *FAIL.lock().unwrap() { Err(()) } else { Ok(Self) }
+                CONNECTED.lock().push((host.to_string(), ip, port));
+                if *FAIL.lock() { Err(()) } else { Ok(Self) }
             }
             pub fn write_all(&mut self, data: &[u8]) -> Result<(), ()> {
-                SENT.lock().unwrap().push(data.to_vec()); Ok(())
+                SENT.lock().push(data.to_vec()); Ok(())
             }
             pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()> {
-                let mut q = RECV_Q.lock().unwrap();
+                let mut q = RECV_Q.lock();
                 if q.is_empty() { return Ok(0); }
                 let chunk = q.remove(0);
                 let n = buf.len().min(chunk.len());
@@ -760,7 +765,7 @@ pub mod host {
                 Ok(n)
             }
             pub fn try_read(&mut self, buf: &mut [u8]) -> Result<usize, ()> {
-                let mut q = TRY_Q.lock().unwrap();
+                let mut q = TRY_Q.lock();
                 if q.is_empty() { return Ok(0); }
                 let chunk = q.remove(0);
                 let n = buf.len().min(chunk.len());
@@ -770,51 +775,51 @@ pub mod host {
             }
             pub fn close(&mut self) {}
         }
-        pub fn queue_recv(data: Vec<u8>) { RECV_Q.lock().unwrap().push(data); }
-        pub fn queue_try(data: Vec<u8>) { TRY_Q.lock().unwrap().push(data); }
-        pub fn sent() -> Vec<Vec<u8>> { SENT.lock().unwrap().clone() }
-        pub fn connected() -> Vec<(String, Ipv4Address, u16)> { CONNECTED.lock().unwrap().clone() }
-        pub fn set_fail(v: bool) { *FAIL.lock().unwrap() = v; }
+        pub fn queue_recv(data: Vec<u8>) { RECV_Q.lock().push(data); }
+        pub fn queue_try(data: Vec<u8>) { TRY_Q.lock().push(data); }
+        pub fn sent() -> Vec<Vec<u8>> { SENT.lock().clone() }
+        pub fn connected() -> Vec<(String, Ipv4Address, u16)> { CONNECTED.lock().clone() }
+        pub fn set_fail(v: bool) { *FAIL.lock() = v; }
         pub fn reset() {
-            RECV_Q.lock().unwrap().clear(); TRY_Q.lock().unwrap().clear();
-            SENT.lock().unwrap().clear(); CONNECTED.lock().unwrap().clear(); set_fail(false);
+            RECV_Q.lock().clear(); TRY_Q.lock().clear();
+            SENT.lock().clear(); CONNECTED.lock().clear(); set_fail(false);
         }
     }
     pub mod platform {
         pub mod permissions {
             use std::sync::Mutex;
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct Principal { pub name: String }
             static CHECK_FAIL: Mutex<bool> = Mutex::new(false);
             static IP_FAIL: Mutex<bool> = Mutex::new(false);
             static RECORDED: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
             pub fn check_network(_p: &Principal, _url: &str, _write: bool) -> Result<(), ()> {
-                if *CHECK_FAIL.lock().unwrap() { Err(()) } else { Ok(()) }
+                if *CHECK_FAIL.lock() { Err(()) } else { Ok(()) }
             }
             pub fn check_resolved_ip(_p: &Principal, _host: &str, _ip: [u8; 4], _write: bool) -> Result<(), ()> {
-                if *IP_FAIL.lock().unwrap() { Err(()) } else { Ok(()) }
+                if *IP_FAIL.lock() { Err(()) } else { Ok(()) }
             }
             pub fn record_network(_p: &Principal, host: &str, bytes: u64) -> Result<(), ()> {
-                RECORDED.lock().unwrap().push((host.to_string(), bytes)); Ok(())
+                RECORDED.lock().push((host.to_string(), bytes)); Ok(())
             }
-            pub fn set_check_fail(v: bool) { *CHECK_FAIL.lock().unwrap() = v; }
-            pub fn set_ip_fail(v: bool) { *IP_FAIL.lock().unwrap() = v; }
-            pub fn recorded() -> Vec<(String, u64)> { RECORDED.lock().unwrap().clone() }
-            pub fn reset() { set_check_fail(false); set_ip_fail(false); RECORDED.lock().unwrap().clear(); }
+            pub fn set_check_fail(v: bool) { *CHECK_FAIL.lock() = v; }
+            pub fn set_ip_fail(v: bool) { *IP_FAIL.lock() = v; }
+            pub fn recorded() -> Vec<(String, u64)> { RECORDED.lock().clone() }
+            pub fn reset() { set_check_fail(false); set_ip_fail(false); RECORDED.lock().clear(); }
         }
     }
     pub mod parent {
         use std::sync::Mutex;
         use super::net::Ipv4Address;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum HttpError { Success = 0, InvalidUrl = 1, InvalidResponse = 2,
             ConnectionFailed = 3, Timeout = 4, TooManyRedirects = 5, TlsError = 6,
             DecompressionFailed = 7, Unknown = 255 }
         static VERDICT: Mutex<Option<Ipv4Address>> = Mutex::new(None);
         pub fn resolve_host(_host: &str) -> Result<Ipv4Address, HttpError> {
-            VERDICT.lock().unwrap().ok_or(HttpError::ConnectionFailed)
+            VERDICT.lock().ok_or(HttpError::ConnectionFailed)
         }
-        pub fn set_verdict(v: Option<Ipv4Address>) { *VERDICT.lock().unwrap() = v; }
+        pub fn set_verdict(v: Option<Ipv4Address>) { *VERDICT.lock() = v; }
         pub fn reset() { set_verdict(None); }
     }
 }

@@ -86,6 +86,7 @@ const FL_COUNT: usize = 26;
 /// of 16, so the low 4 bits are spare).
 const ALLOCATED: usize = 1;
 
+#[derive(Drop)]
 pub struct Heap {
     start: usize,
     end: usize,

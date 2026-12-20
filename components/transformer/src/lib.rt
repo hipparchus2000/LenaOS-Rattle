@@ -107,7 +107,7 @@ use std::vec::Vec;
 
 /// Errors from GGUF parsing. (duplicated-from gguf.rs;
 /// Display impl omitted.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum GgufError {
     Truncated,
     BadMagic,
@@ -120,7 +120,7 @@ pub enum GgufError {
 /// One metadata value. (duplicated-from gguf.rs; `short`
 /// omitted. Arrays are element type + count only, except the
 /// captured string/integer arrays.)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum MetaValue {
     Uint(u64),
     Int(i64),
@@ -134,7 +134,7 @@ pub enum MetaValue {
 
 /// One tensor descriptor from the tensor table.
 /// (duplicated-from gguf.rs; size_bytes omitted.)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct TensorInfo {
     pub name: String,
     /// Dimensions as stored (innermost first in the file).
@@ -155,7 +155,7 @@ impl TensorInfo {
 
 /// Parsed GGUF header. (duplicated-from gguf.rs;
 /// total_tensor_bytes omitted.)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct GgufFile {
     pub version: u32,
     pub metadata: Vec<(String, MetaValue)>,
@@ -317,7 +317,7 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 
 /// Errors from streaming GGUF access. (Variants
 /// duplicated-from stream.rs; Display/From impls omitted.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum StreamError {
     NotFound,
     Io,
@@ -335,6 +335,7 @@ pub enum StreamError {
 /// GgufStream pages the file from disk and dequantises rows
 /// on demand; the transformer above this boundary cannot
 /// tell the difference except in speed and error timing.
+#[derive(Drop)]
 pub struct GgufStream {
     pub parsed: GgufFile,
     pub data: Vec<Vec<f32>>,
@@ -491,6 +492,7 @@ pub fn gemv_batch(
 // =====================================================================
 
 /// Hyper-parameters + resolved tensor indices for one model.
+#[derive(Drop)]
 pub struct Model {
     pub n_embd: usize,
     pub n_layer: usize,
@@ -653,6 +655,7 @@ impl Model {
 }
 
 /// Per-run scratch: activations, KV cache, reusable row buffers.
+#[derive(Drop)]
 pub struct RunState {
     pub x: Vec<f32>,
     pub h: Vec<f32>,

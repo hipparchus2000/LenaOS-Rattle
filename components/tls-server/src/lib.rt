@@ -55,7 +55,7 @@
 //!   x25519}) -- sibling components exist for all five;
 //!   sibling linking spelling is the compile-later question
 //!   shared with components/rsa.
-//! * crate::rng::fill_bytes (source: crate::crypto::rng) --
+//! * rng::fill_bytes (source: crate::crypto::rng) --
 //!   no rng component; entropy is the linking server's
 //!   business, as in components/x25519/ecdsa. Server random
 //!   and (via x25519/ecdsa key generation) both ephemeral and
@@ -146,17 +146,17 @@
 //!   certificate returns None; unreachable barring an r/s of
 //!   zero, but it is a panic path, not an error return.
 
-use alloc::string::String;
-use alloc::vec::Vec;
+use String;
+use Vec;
 
-use crate::chacha20_poly1305::{ChaCha20Poly1305, KEY_SIZE as CHACHA_KEY_SIZE, NONCE_SIZE};
+use chacha20_poly1305::{ChaCha20Poly1305, KEY_SIZE as CHACHA_KEY_SIZE, NONCE_SIZE};
 use crate::rng;
 use crate::{ecdsa, hkdf, sha256, x25519};
 
 // Inlined verbatim from kernel/src/common/tls/mod.rs (see header).
 /// TLS record types
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum ContentType {
     ChangeCipherSpec = 20,
     Alert = 21,
@@ -165,7 +165,7 @@ pub enum ContentType {
 }
 
 /// TLS error types
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum TlsError {
     Success = 0,
     InvalidMessage = 1,
@@ -452,14 +452,14 @@ pub fn fingerprint(cert_der: &[u8]) -> String
         if i > 0 {
             out.push(':');
         }
-        out.push_str(&alloc::format!("{:02X}", byte));
+        out.push_str(&format!("{:02X}", byte));
     }
     out
 }
 
 // ============================ server session ============================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 enum Phase {
     /// Waiting for the ClientHello handshake message.
     ClientHello,
@@ -1100,6 +1100,7 @@ fn alert_for(error: TlsError) -> u8
     }
 }
 
+#[derive(Drop)]
 struct ClientHelloInfo {
     session_id: Vec<u8>,
     offers_chacha: bool,

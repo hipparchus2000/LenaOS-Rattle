@@ -79,14 +79,14 @@ pub const MAX_TRACKS: usize = 16;
 /// never sees half a header.
 pub const MAX_CODEC_PRIVATE_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum TrackKind {
     Video,
     Audio,
     Other,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Track {
     pub number: u64,
     pub kind: TrackKind,
@@ -110,7 +110,7 @@ pub struct Track {
     pub seek_pre_roll_ns: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct FrameRef {
     pub track: u64,
     /// Presentation timestamp in milliseconds.
@@ -129,7 +129,7 @@ pub struct FrameRef {
     pub discard_padding_ns: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Webm {
     pub tracks: Vec<Track>,
     /// Video-track frames only, in file order.
@@ -210,6 +210,7 @@ const ID_ATTACHMENTS: u32 = 0x1941_A469;
 const ID_VOID: u32 = 0xEC;
 const ID_CRC32: u32 = 0xBF;
 
+#[derive(Drop)]
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -372,6 +373,7 @@ fn read_unsigned_vint(data: &[u8], pos: &mut usize, end: usize) -> Option<u64> {
     Some(value)
 }
 
+#[derive(Drop)]
 struct Demux {
     tracks: Vec<Track>,
     frames: Vec<FrameRef>,

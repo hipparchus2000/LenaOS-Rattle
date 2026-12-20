@@ -210,7 +210,7 @@ pub type UserId = u32;
 pub type GroupId = u32;
 
 /// User account
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct User {
     pub id: UserId,
     pub username: String,
@@ -223,7 +223,7 @@ pub struct User {
 }
 
 /// User group
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Group {
     pub id: GroupId,
     pub name: String,
@@ -231,7 +231,7 @@ pub struct Group {
 }
 
 /// Session for logged-in user
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Session {
     pub session_id: u64,
     pub user_id: UserId,
@@ -239,6 +239,7 @@ pub struct Session {
 }
 
 /// User manager
+#[derive(Drop)]
 pub struct UserManager {
     users: BTreeMap<UserId, User>,
     groups: BTreeMap<GroupId, Group>,
@@ -589,7 +590,7 @@ impl UserManager {
 }
 
 /// User errors
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum UserError {
     UserNotFound,
     UsernameExists,
@@ -790,13 +791,14 @@ pub mod host {
         /// std::sync::Mutex (css pattern). lock()
         /// unwraps: a poisoned lock panics (spin
         /// would spin). Const new, as statics need.
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self {
                 Self(std::sync::Mutex::new(v))
             }
             pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-                self.0.lock().unwrap()
+                self.0.lock()
             }
         }
     }
@@ -809,6 +811,7 @@ pub mod host {
         /// (std OnceLock; the real host supplies its
         /// own once/locking story). lock() unwraps: a
         /// poisoned lock panics.
+        #[derive(Drop)]
         pub struct LazyMutex<T> {
             cell: OnceLock<Mutex<T>>,
             init: fn() -> T,
@@ -831,7 +834,7 @@ pub mod host {
             use std::collections::BTreeMap;
             use std::sync::Mutex;
 
-            #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+            #[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
             pub enum WriteCaller {
                 System,
                 User,
@@ -841,10 +844,11 @@ pub mod host {
             /// RAII write-caller elevation, as the
             /// source's `let _sys = as_caller(...)`
             /// binding implies: dropping restores.
+            #[derive(Drop)]
             pub struct CallerGuard(WriteCaller);
             impl Drop for CallerGuard {
                 fn drop(&mut self) {
-                    *CALLER.lock().unwrap() = self.0;
+                    *CALLER.lock() = self.0;
                 }
             }
 
@@ -858,7 +862,7 @@ pub mod host {
 
             pub fn as_caller(c: WriteCaller) -> CallerGuard {
                 let prev = std::mem::replace(
-                    &mut *CALLER.lock().unwrap(),
+                    &mut *CALLER.lock(),
                     c,
                 );
                 CallerGuard(prev)
@@ -866,28 +870,28 @@ pub mod host {
             /// Boundary test hook: caller recorded at
             /// the last write_file.
             pub fn last_write_caller() -> Option<WriteCaller> {
-                *LAST_WRITE_CALLER.lock().unwrap()
+                *LAST_WRITE_CALLER.lock()
             }
             /// Boundary test hook: make write_file fail
             /// (the source's best-effort save path).
             pub fn set_write_ok(ok: bool) {
-                *WRITE_OK.lock().unwrap() = ok;
+                *WRITE_OK.lock() = ok;
             }
             /// Boundary test hook: wipe the stub disk.
             pub fn reset() {
-                FILES.lock().unwrap().clear();
-                *CALLER.lock().unwrap() = WriteCaller::User;
-                *WRITE_OK.lock().unwrap() = true;
-                *LAST_WRITE_CALLER.lock().unwrap() = None;
+                FILES.lock().clear();
+                *CALLER.lock() = WriteCaller::User;
+                *WRITE_OK.lock() = true;
+                *LAST_WRITE_CALLER.lock() = None;
             }
 
             pub fn read_file(path: &str) -> Option<Vec<u8>> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
             }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
-                *LAST_WRITE_CALLER.lock().unwrap() =
-                    Some(*CALLER.lock().unwrap());
-                if !*WRITE_OK.lock().unwrap() {
+                *LAST_WRITE_CALLER.lock() =
+                    Some(*CALLER.lock());
+                if !*WRITE_OK.lock() {
                     return false;
                 }
                 FILES

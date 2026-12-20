@@ -147,6 +147,7 @@ pub trait Host {
 /// In-memory `Host`: models/files by path, canned capture,
 /// deterministic ticks, captured logs/asks. For tests and
 /// simple linkers; not part of the source.
+#[derive(Drop)]
 pub struct MemoryHost {
     pub models: Vec<(String, GgufStream)>,
     pub files: Vec<(String, Vec<u8>)>,
@@ -230,7 +231,7 @@ use std::fmt;
 
 /// Errors from GGUF parsing. Kept small and printable on the serial
 /// console; no allocation in the error path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum GgufError {
     /// Fewer bytes than the field needs.
     Truncated,
@@ -262,7 +263,7 @@ impl fmt::Display for GgufError {
 
 /// One metadata value. Arrays are represented by element type + count
 /// only — see the module docs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum MetaValue {
     Uint(u64),
     Int(i64),
@@ -280,7 +281,7 @@ pub enum MetaValue {
 }
 
 /// One tensor descriptor from the tensor table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct TensorInfo {
     pub name: String,
     /// Dimensions as stored (innermost first in the file).
@@ -355,7 +356,7 @@ pub fn ggml_block(ty: u32) -> Option<(u64, u64)> {
 }
 
 /// A parsed GGUF header: metadata + tensor table, no tensor data.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct GgufFile {
     pub version: u32,
     pub metadata: Vec<(String, MetaValue)>,
@@ -401,7 +402,7 @@ impl GgufFile {
 
 /// Errors from streaming GGUF access. Kept small and printable on
 /// the serial console; no allocation in the error path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum StreamError {
     /// The file could not be opened (not found / not mounted).
     NotFound,
@@ -450,7 +451,7 @@ impl From<GgufError> for StreamError {
 /// end, short-reads a short image; `load_cache`/`cache_bytes`
 /// track RAM residency against a budget (the image itself
 /// is host memory either way).
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct GgufStream {
     data: Vec<u8>,
     cache_loaded: bool,
@@ -1313,7 +1314,7 @@ const HOP: usize = 160;
 const MAX_SAMPLES: usize = 480_000; // 30 s
 const SILENCE_PAD: usize = 16_000; // 1 s, see module docs
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct Config {
     pub d: usize,
     pub heads: usize,
@@ -1826,7 +1827,7 @@ fn encode(
 
 // ---------- decoder ----------
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Decoder {
     cross_k: Vec<Vec<f32>>,
     cross_v: Vec<Vec<f32>>,
@@ -1935,7 +1936,7 @@ pub fn trigram_forbidden(out: &[u32]) -> Vec<u32>
     banned
 }
 
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct Transcript {
     pub text: String,
     pub ids: Vec<u32>,
@@ -2111,6 +2112,7 @@ fn transcribe_segment(host: &mut dyn Host, stream: &mut GgufStream, samples: &[i
     // Stage 77 beam search. Each beam owns a cloned decoder
     // (cross-KV included — ~1-2 MB for tiny.en, cloned once
     // per expansion step for the survivors only).
+    #[derive(Drop)]
     struct Beam {
         dec: Decoder,
         ids: Vec<u32>,
@@ -2429,6 +2431,7 @@ pub fn load_source(host: &mut dyn Host, arg: &str) -> Result<Vec<i16>, String> {
 
 /// The source's global `MODEL_CACHE` as explicit state:
 /// at most one resident model, keyed by path string.
+#[derive(Drop)]
 pub struct WhisperState {
     cache: Option<(String, GgufStream)>,
 }
