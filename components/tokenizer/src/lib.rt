@@ -1,0 +1,272 @@
+//! BPE tokenizer over a precomputed token table (TOKT v1),
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are single-line `requires`/`ensures` in
+//! the documented shape (as in components/ai-math and
+//! components/exfat-write); exact AnTT syntax to be confirmed
+//! against the real toolchain. Clauses claim only bounds
+//! and empty cases the source plainly guarantees: "encode
+//! and decode are inverses" is NOT claimed in general,
+//! because a table whose merged token bytes differ from
+//! the concatenation of its parts (accepted, below) breaks
+//! it. The differential tests pin the behaviour instead.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style). No
+//! syscalls and no file I/O: the linking server owns the
+//! token-table file and hands over its bytes; building the
+//! table from a GGUF vocabulary stays a host-side job,
+//! exactly as in the source (which deliberately does not
+//! parse the ~151k-string GGUF tokenizer metadata in-kernel).
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/ai/tokenizer.rs (210 lines, read
+//!     from ~/workspace/lenaos-beta101/slice6-docs)
+//! Converted: the whole file -- Tokenizer, rd_u32, load,
+//! id_of, merge_rank, encode, decode -- verbatim bodies/
+//! constants apart from the deviations below (extraction
+//! was mechanical; see README). There are no host edges in
+//! this source: no printing, no kernel calls, no other
+//! LenaOS module is referenced. Nothing is omitted or
+//! stubbed; there is no pre-tokenizer, special-token
+//! handling or table writer in the source to convert.
+//!
+//! Deviations (complete list):
+//! D1 alloc:: -> std:: in the two use lines: userspace,
+//!   not kernel. (No other alloc:: path occurs.)
+//! D2 contract clauses and #[total] added (#[total] only
+//!   on the non-allocating, non-panicking rd_u32, id_of
+//!   and merge_rank; load/encode/decode allocate).
+//!
+//! Findings and quirks preserved (honest list; pinned in
+//! tests/differential.rs, NOT fixed -- fixing is a LenaOS
+//! source change for Jeff to commission):
+//! * After load, the pub `merges` field is always empty:
+//!   load clears and shrinks it once the sorted copy is
+//!   built (source comment: saves ~1.8 MB on the real
+//!   vocab). Callers cannot recover rank order from the
+//!   loaded Tokenizer; only encode's behaviour shows it.
+//! * The table is not checked for BPE consistency: a merged
+//!   token's bytes need not equal left-bytes ++ right-bytes,
+//!   empty tokens are allowed, and duplicate token bytes
+//!   are allowed. Encode then produces ids whose decode is
+//!   not the input. Duplicate single-byte tokens: the LAST
+//!   id wins for encode's byte fallback, while id_of
+//!   returns the FIRST match. Duplicate merge pairs: the
+//!   lowest rank (first in file) wins, later duplicates
+//!   are dropped when the sorted copy is built.
+//! * `tokens` and `merges` are pub but merges_sorted and
+//!   byte_token are private snapshots taken at load, so
+//!   mutating `tokens` afterwards desynchronises the
+//!   tokenizer: a pushed single-byte token is findable by
+//!   id_of and decodable but encode still errors on that
+//!   byte; truncating `tokens` leaves encode returning
+//!   ids decode then silently skips.
+//! * decode silently skips unknown ids (no error, no
+//!   placeholder) and lossy-decodes the concatenated bytes,
+//!   so invalid sequences become U+FFFD. encode errors on
+//!   any byte with no single-byte token, does no
+//!   pre-tokenization (merges apply across spaces and
+//!   punctuation) and does not recognise special tokens:
+//!   "<|im_start|>" encodes byte-by-byte plus merges, even
+//!   if the table contains it as one token (id_of is the
+//!   only way to reach such a token).
+//! * load ignores trailing bytes after the merges. Caps:
+//!   1,000,000 tokens / merges (checked before allocating
+//!   the vectors, but Vec::with_capacity for a count at
+//!   the cap is allocated before the first element is
+//!   read), 1024 bytes per token -- a longer token errors
+//!   with the same "truncated token bytes" message as a
+//!   genuinely truncated one. Merge ids must be in range;
+//!   token bytes are arbitrary (not UTF-8-checked).
+
+use std::string::String;
+use std::vec::Vec;
+
+/// A loaded token table.
+pub struct Tokenizer {
+    /// Token byte-strings, by id.
+    pub tokens: Vec<Vec<u8>>,
+    /// Merges in rank order: (left id, right id, merged id).
+    pub merges: Vec<(u32, u32, u32)>,
+    /// Same merges sorted by (left, right), each with its rank:
+    /// (left id, right id, merged id, rank). Binary-searched by
+    /// `merge_rank`; the rank is what the BPE loop orders on.
+    merges_sorted: Vec<(u32, u32, u32, usize)>,
+    /// Single-byte token id per byte value, if the table has one.
+    byte_token: [Option<u32>; 256],
+}
+
+#[total]
+fn rd_u32(data: &[u8], pos: &mut usize) -> Option<u32>
+{
+    if *pos + 4 > data.len() {
+        return None;
+    }
+    let v = u32::from_le_bytes(data[*pos..*pos + 4].try_into().unwrap());
+    *pos += 4;
+    Some(v)
+}
+
+impl Tokenizer {
+    /// Parse a token table. Bounds-checked throughout; a truncated
+    /// or wrong-magic file is an error, never a panic.
+    pub fn load(data: &[u8]) -> Result<Tokenizer, &'static str>
+        ensures { (t : types.Tokenizer) → result ≡ Ok t → length t.merges ≡ 0 }
+        ensures { (t : types.Tokenizer) → result ≡ Ok t → length t.tokens ≤ 1000000 }
+    {
+        let mut pos = 0usize;
+        let magic = rd_u32(data, &mut pos).ok_or("table too short for magic")?;
+        if magic != 0x544B4F54 {
+            // "TOKT"
+            return Err("bad token-table magic (want TOKT)");
+        }
+        let version = rd_u32(data, &mut pos).ok_or("table too short for version")?;
+        if version != 1 {
+            return Err("unsupported token-table version (want 1)");
+        }
+        let n_tokens = rd_u32(data, &mut pos).ok_or("table too short for count")?;
+        let n_merges = rd_u32(data, &mut pos).ok_or("table too short for count")?;
+        if n_tokens > 1_000_000 || n_merges > 1_000_000 {
+            return Err("token/merge count absurd");
+        }
+        let mut tokens = Vec::with_capacity(n_tokens as usize);
+        for _ in 0..n_tokens {
+            let len = rd_u32(data, &mut pos).ok_or("truncated token")? as usize;
+            if len > 1024 || pos + len > data.len() {
+                return Err("truncated token bytes");
+            }
+            tokens.push(data[pos..pos + len].to_vec());
+            pos += len;
+        }
+        let mut merges = Vec::with_capacity(n_merges as usize);
+        for _ in 0..n_merges {
+            let a = rd_u32(data, &mut pos).ok_or("truncated merge")?;
+            let b = rd_u32(data, &mut pos).ok_or("truncated merge")?;
+            let out = rd_u32(data, &mut pos).ok_or("truncated merge")?;
+            if a >= n_tokens || b >= n_tokens || out >= n_tokens {
+                return Err("merge references a token id out of range");
+            }
+            merges.push((a, b, out));
+        }
+        let mut byte_token = [None; 256];
+        for (id, tok) in tokens.iter().enumerate() {
+            if tok.len() == 1 {
+                byte_token[tok[0] as usize] = Some(id as u32);
+            }
+        }
+        // Sorted copy for binary search: sort by (left, right, rank)
+        // and drop duplicate pairs, keeping the lowest rank.
+        let mut merges_sorted: Vec<(u32, u32, u32, usize)> = merges
+            .iter()
+            .enumerate()
+            .map(|(rank, &(a, b, out))| (a, b, out, rank))
+            .collect();
+        merges_sorted.sort_by(|x, y| {
+            (x.0, x.1, x.3).cmp(&(y.0, y.1, y.3))
+        });
+        merges_sorted.dedup_by(|next, cur| {
+            // dedup_by removes `next` when the closure is true and
+            // `next` is the later element: keep the earlier (lower
+            // rank) entry, so drop `next` when the pair matches.
+            next.0 == cur.0 && next.1 == cur.1
+        });
+        // Rank-order merges are only needed to build the sorted
+        // copy; freeing them saves ~1.8MB on the real vocab.
+        merges.clear();
+        merges.shrink_to_fit();
+        Ok(Tokenizer {
+            tokens,
+            merges,
+            merges_sorted,
+            byte_token,
+        })
+    }
+
+    /// Id of the token whose bytes are exactly `bytes`, if present
+    /// (linear scan — used for the handful of special tokens, e.g.
+    /// `<|im_start|>`, not per input byte).
+    #[total]
+    pub fn id_of(&self, bytes: &[u8]) -> Option<u32>
+        ensures { (id : ℕ) → result ≡ Some id → id < length self.tokens }
+    {
+        self.tokens
+            .iter()
+            .position(|t| t.as_slice() == bytes)
+            .map(|i| i as u32)
+    }
+
+    /// Rank of the merge (left, right), or None. Lower is higher
+    /// priority (earlier in the file). Binary search on the sorted
+    /// copy — O(log n) even at 151,387 merges.
+    #[total]
+    fn merge_rank(&self, left: u32, right: u32) -> Option<(usize, u32)>
+        ensures { (rank : ℕ) → (out : ℕ) → result ≡ Some (rank, out) → rank < length self.merges_sorted }
+    {
+        self.merges_sorted
+            .binary_search_by(|&(a, b, _, _)| (a, b).cmp(&(left, right)))
+            .ok()
+            .map(|i| {
+                let (_, _, out, rank) = self.merges_sorted[i];
+                (rank, out)
+            })
+    }
+
+    /// BPE-encode `text` into token ids. Every byte must have a
+    /// single-byte token in the table, else an error.
+    pub fn encode(&self, text: &[u8]) -> Result<Vec<u32>, &'static str>
+        ensures { (v : Vec u32) → result ≡ Ok v → length v ≤ length text }
+        ensures { (v : Vec u32) → result ≡ Ok v → length text ≡ 0 → length v ≡ 0 }
+    {
+        let mut syms: Vec<u32> = Vec::with_capacity(text.len());
+        for &b in text {
+            match self.byte_token[b as usize] {
+                Some(id) => syms.push(id),
+                None => return Err("byte has no single-byte token in the table"),
+            }
+        }
+        loop {
+            // Lowest-rank adjacent pair present.
+            let mut best: Option<(usize, u32, u32, u32)> = None;
+            for w in syms.windows(2) {
+                if let Some((rank, out)) = self.merge_rank(w[0], w[1]) {
+                    if best.map_or(true, |(br, _, _, _)| rank < br) {
+                        best = Some((rank, w[0], w[1], out));
+                    }
+                }
+            }
+            let Some((_, left, right, merged)) = best else {
+                break;
+            };
+            // Merge every non-overlapping occurrence of that pair.
+            let mut out_syms: Vec<u32> = Vec::with_capacity(syms.len());
+            let mut i = 0usize;
+            while i < syms.len() {
+                if i + 1 < syms.len() && syms[i] == left && syms[i + 1] == right {
+                    out_syms.push(merged);
+                    i += 2;
+                    continue;
+                }
+                out_syms.push(syms[i]);
+                i += 1;
+            }
+            syms = out_syms;
+        }
+        Ok(syms)
+    }
+
+    /// Decode token ids back to text (lossy UTF-8: BPE pieces are
+    /// byte strings, and a lone piece can split a character).
+    pub fn decode(&self, ids: &[u32]) -> String
+        ensures { length ids ≡ 0 → result ≡ "" }
+    {
+        let mut bytes = Vec::new();
+        for &id in ids {
+            if let Some(tok) = self.tokens.get(id as usize) {
+                bytes.extend_from_slice(tok);
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}

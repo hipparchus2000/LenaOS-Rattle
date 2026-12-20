@@ -1,0 +1,518 @@
+// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
+// the synthetic image is hand-built below from the ext4
+// on-disk layout (superblock at byte 1024, 1024-byte blocks,
+// 256-byte inodes, 32-byte descriptors, one group, GDT at
+// block 2, bitmaps 3/4, inode table 5..20, root dir 21,
+// hello.txt 22, sub 23, sub/nested.txt 24; blocks 0..24 and
+// inodes 1,2,11..15 used, 135 blocks / 57 inodes free,
+// metadata_csum on, no journal) and every write is verified
+// against the resulting image bytes and/or read back through
+// the scaffolding read path. Cross-checked 20 Dec 2026
+// against real mkfs.ext4 images (default 4K, -b 1024,
+// -b 2048, -I 128; populated with debugfs): basic
+// create/mkdir/overwrite/rename/copy/delete/stream, 300
+// files in the root, 120 more after e2fsck -D indexed the
+// root (htree insert + leaf split), all e2fsck-clean and
+// readable by debugfs; the finding pins below were also
+// reproduced on real images where noted (see README).
+// Expected values encode as-is behaviour, findings included.
+// NOT run against Rattle.
+//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
+//     src/lib.rt > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs \
+//     -o /tmp/diff-ext4-write && /tmp/diff-ext4-write
+// (Delete tests/lib.rs afterwards; it is generated.)
+// NOTE: deleting a fast symlink HANGS (collect_blocks reads
+// the target bytes as indirect pointers; commit_free then
+// loops forever on a run starting past blocks_count). That
+// pin is by construction + real-image timeout only --
+// running it here would hang this test. The slow-symlink
+// delete below is the runnable neighbour.
+#[path = "lib.rs"]
+mod lib;
+use lib::*;
+use std::sync::Arc;
+
+const BS: usize = 1024;
+const EXTENTS_FL: u32 = 0x0008_0000;
+fn wr16(img: &mut [u8], off: usize, v: u16) { img[off..off + 2].copy_from_slice(&v.to_le_bytes()); }
+fn wr32(img: &mut [u8], off: usize, v: u32) { img[off..off + 4].copy_from_slice(&v.to_le_bytes()); }
+fn rd16(img: &[u8], off: usize) -> u16 { u16::from_le_bytes(img[off..off + 2].try_into().unwrap()) }
+fn rd32(img: &[u8], off: usize) -> u32 { u32::from_le_bytes(img[off..off + 4].try_into().unwrap()) }
+fn sb32(img: &mut [u8], off: usize, v: u32) { wr32(img, 1024 + off, v); }
+fn sb16(img: &mut [u8], off: usize, v: u16) { wr16(img, 1024 + off, v); }
+fn ioff(num: u32) -> usize { 5 * BS + (num as usize - 1) * 256 }
+fn put(img: &mut [u8], blk: usize, data: &[u8]) {
+    img[blk * BS..blk * BS + data.len()].copy_from_slice(data);
+}
+fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 { crc = if crc & 1 != 0 { (crc >> 1) ^ 0x82F6_3B78 } else { crc >> 1 }; }
+    }
+    crc
+}
+fn inode_ext(img: &mut [u8], num: u32, mode: u16, size: u64, exts: &[(u32, u16, u32)]) {
+    let o = ioff(num);
+    wr16(img, o, mode);
+    wr32(img, o + 4, size as u32);
+    wr16(img, o + 26, 1);
+    wr32(img, o + 32, EXTENTS_FL);
+    wr16(img, o + 40, 0xF30A);
+    wr16(img, o + 42, exts.len() as u16);
+    wr16(img, o + 44, 4);
+    wr16(img, o + 46, 0);
+    for (i, (logical, len, phys)) in exts.iter().enumerate() {
+        let e = o + 52 + i * 12;
+        wr32(img, e, *logical);
+        wr16(img, e + 4, *len);
+        wr32(img, e + 8, *phys);
+    }
+}
+fn dir_block(img: &mut [u8], blk: usize, entries: &[(u32, &[u8], u8)]) {
+    let mut off = blk * BS;
+    let limit = blk * BS + BS - 12; // metadata_csum tail
+    for (i, (ino, name, ft)) in entries.iter().enumerate() {
+        let rec = if i + 1 == entries.len() { limit - off } else { (8 + name.len() + 3) & !3 };
+        wr32(img, off, *ino);
+        wr16(img, off + 4, rec as u16);
+        img[off + 6] = name.len() as u8;
+        img[off + 7] = *ft;
+        img[off + 8..off + 8 + name.len()].copy_from_slice(name);
+        off += rec;
+    }
+    wr32(img, blk * BS + BS - 12, 0);
+    wr16(img, blk * BS + BS - 8, 12);
+    img[blk * BS + BS - 5] = 0xDE;
+}
+fn set_bit(img: &mut [u8], blk: usize, bit: usize) { img[blk * BS + bit / 8] |= 1 << (bit % 8); }
+fn bit(img: &[u8], blk: usize, bit: usize) -> bool { img[blk * BS + bit / 8] >> (bit % 8) & 1 != 0 }
+
+fn base_image() -> Vec<u8> {
+    let mut img = vec![0u8; 160 * BS];
+    sb32(&mut img, 0, 64); // inodes_count
+    sb32(&mut img, 4, 160); // blocks_count
+    sb32(&mut img, 12, 135); // free_blocks
+    sb32(&mut img, 16, 57); // free_inodes
+    sb32(&mut img, 20, 1); // first_data_block
+    sb32(&mut img, 24, 0); // log_block_size
+    sb32(&mut img, 32, 8192); // blocks_per_group
+    sb32(&mut img, 40, 64); // inodes_per_group
+    sb16(&mut img, 56, 0xEF53);
+    sb16(&mut img, 58, 1); // state clean
+    sb32(&mut img, 76, 1); // rev
+    sb32(&mut img, 84, 11); // first_ino
+    sb16(&mut img, 88, 256); // inode_size
+    sb32(&mut img, 92, 0x0020); // compat: dir_index
+    sb32(&mut img, 96, 0x0002 | 0x0040 | 0x0080); // filetype|extents|64bit
+    sb32(&mut img, 100, 0x0400); // ro_compat metadata_csum
+    for i in 0..16 { img[1024 + 104 + i] = (i + 1) as u8; } // uuid
+    img[1024 + 120..1024 + 128].copy_from_slice(b"LENAEXT4");
+    img[1024 + 0xFC] = 1; // hash_version (half-MD4)
+    sb16(&mut img, 254, 32); // desc_size
+    // Group descriptor 0: bitmaps 3/4, inode table 5, counts.
+    wr32(&mut img, 2 * BS, 3);
+    wr32(&mut img, 2 * BS + 4, 4);
+    wr32(&mut img, 2 * BS + 8, 5);
+    wr16(&mut img, 2 * BS + 12, 135); // free blocks
+    wr16(&mut img, 2 * BS + 14, 57); // free inodes
+    wr16(&mut img, 2 * BS + 16, 2); // used dirs (root+sub)
+    for b in 1..=24usize { set_bit(&mut img, 3, b - 1); } // blocks 1..24
+    for i in [1u32, 2, 11, 12, 13, 14, 15] { set_bit(&mut img, 4, (i - 1) as usize); }
+    inode_ext(&mut img, 2, 0o40755, 1024, &[(0, 1, 21)]);
+    wr16(&mut img, ioff(2) + 26, 3); // root links (., sub/..)
+    inode_ext(&mut img, 11, 0o100644, 17, &[(0, 1, 22)]);
+    wr16(&mut img, ioff(11) + 26, 2); // hello + hard link
+    inode_ext(&mut img, 12, 0o40755, 1024, &[(0, 1, 23)]);
+    wr16(&mut img, ioff(12) + 26, 2);
+    inode_ext(&mut img, 13, 0o100644, 7, &[(0, 1, 24)]);
+    // 14: fast symlink -> hello.txt. 15: slow symlink -> sub (block 25 used below).
+    let o = ioff(14);
+    wr16(&mut img, o, 0o120777);
+    wr32(&mut img, o + 4, 9);
+    wr16(&mut img, o + 26, 1);
+    img[o + 40..o + 49].copy_from_slice(b"hello.txt");
+    inode_ext(&mut img, 15, 0o120777, 3, &[(0, 1, 25)]);
+    put(&mut img, 25, b"sub");
+    set_bit(&mut img, 3, 24); // block 25
+    sb32(&mut img, 12, 134);
+    wr16(&mut img, 2 * BS + 12, 134);
+    dir_block(&mut img, 21, &[(2, b".", 2), (2, b"..", 2), (11, b"hello.txt", 1),
+        (12, b"sub", 2), (11, b"hard.txt", 1), (14, b"link.txt", 7), (15, b"slowlink", 7)]);
+    dir_block(&mut img, 23, &[(12, b".", 2), (2, b"..", 2), (13, b"nested.txt", 1)]);
+    put(&mut img, 22, b"hello ext4 world\n");
+    put(&mut img, 24, b"nested\n");
+    img
+}
+fn mount(img: Vec<u8>) -> Arc<Ext4Fs> {
+    let fs = Arc::new(Ext4Fs::new(img, 512, "test".into()).unwrap());
+    fs.set_now_unix(1_766_000_000);
+    fs
+}
+fn sb_state(img: &[u8]) -> u16 { rd16(img, 1024 + 0x3A) }
+fn sb_free_blocks(img: &[u8]) -> u32 { rd32(img, 1024 + 12) }
+fn sb_free_inodes(img: &[u8]) -> u32 { rd32(img, 1024 + 16) }
+
+fn main() {
+    let mut pass = 0;
+    macro_rules! check {
+        ($name:expr, $ok:expr) => {{
+            let ok = $ok;
+            if !ok { println!("FAIL {}", $name); }
+            assert!(ok);
+            pass += 1;
+            println!("PASS {}", $name);
+        }};
+    }
+
+    // Mount + create + read back + image state.
+    let fs = mount(base_image());
+    check!("mount-write-enabled", fs.write_enabled() && fs.ro_reason() == ""
+        && fs.label() == "LENAEXT4" && fs.free_bytes() == 134 * 1024
+        && fs.list_dir("/").unwrap() == ["hello.txt", "sub", "hard.txt", "link.txt", "slowlink"]);
+    fs.write_file("/new.txt", b"brand new\n").unwrap();
+    let img = fs.image_snapshot();
+    check!("create-file", fs.read_file("/new.txt").unwrap() == b"brand new\n"
+        && sb_free_blocks(&img) == 133 && sb_free_inodes(&img) == 56
+        && sb_state(&img) == 1 && bit(&img, 3, 25) // block 26 allocated
+        && rd16(&img, 1024 + 0x34) == 1 // mount count +1 for the op
+        && &img[1024 + 0x88..1024 + 0x88 + 13] == b"LenaOS /linux");
+    // New inode: lowest free >= 11 is 16; mode/uid/gid/times/gen.
+    let o = ioff(16);
+    check!("create-inode-fields", rd16(&img, o) == 0o100644
+        && rd32(&img, o + 16) == 1_766_000_000 // mtime = set_now_unix
+        && rd32(&img, o + 144) == 1_766_000_000 // crtime
+        && rd32(&img, o + 100) == (1_766_000_000u32 ^ 0x4C45_4E41) // generation
+        && rd16(&img, o + 128) == 32); // extra_isize
+
+    // Empty + multi-block + overwrite grow/shrink.
+    let fs = mount(base_image());
+    fs.write_file("/empty", b"").unwrap();
+    fs.write_file("/multi", &vec![b'm'; 5000]).unwrap();
+    let img = fs.image_snapshot();
+    check!("create-empty-and-multi", fs.read_file("/empty").unwrap().is_empty()
+        && fs.read_file("/multi").unwrap() == vec![b'm'; 5000]
+        && sb_free_blocks(&img) == 134 - 5 && sb_free_inodes(&img) == 55);
+    fs.write_file("/multi", b"small").unwrap();
+    let img = fs.image_snapshot();
+    check!("overwrite-shrink-frees", fs.read_file("/multi").unwrap() == b"small"
+        && sb_free_blocks(&img) == 133 && sb_free_inodes(&img) == 55);
+    fs.write_file("/hello.txt", &vec![b'H'; 3000]).unwrap();
+    check!("overwrite-grow-hardlink-sees", fs.read_file("/hello.txt").unwrap().len() == 3000
+        && fs.read_file("/hard.txt").unwrap().len() == 3000);
+
+    // Overwrite preserves mode/uid/gid/links; encrypt flag too.
+    let mut img0 = base_image();
+    wr16(&mut img0, ioff(11), 0o100600);
+    wr16(&mut img0, ioff(11) + 2, 1000);
+    wr32(&mut img0, ioff(11) + 32, EXTENTS_FL | 0x800); // ENCRYPT_FL
+    let fs = mount(img0);
+    fs.write_file("/hello.txt", b"secret").unwrap();
+    let img = fs.image_snapshot();
+    check!("overwrite-preserves-inode", rd16(&img, ioff(11)) == 0o100600
+        && rd16(&img, ioff(11) + 2) == 1000 && rd16(&img, ioff(11) + 26) == 2
+        && rd32(&img, ioff(11) + 32) & 0x800 != 0); // plaintext, still "encrypted"
+
+    // Failed ops leave the superblock marked dirty (state 2):
+    // begin_write marks it, finish_write only cleans on Ok.
+    // Real-image confirmed (dumpe2fs: not clean with errors).
+    let fs = mount(base_image());
+    let r1 = fs.write_file("/sub", b"nope");
+    let img = fs.image_snapshot();
+    check!("write-over-dir-dirty", r1 == Err(FsError::IsDirectory) && sb_state(&img) == 2
+        && fs.read_file("/sub/nested.txt").unwrap() == b"nested\n");
+    fs.sync().unwrap();
+    check!("sync-cleans-after-failure", sb_state(&fs.image_snapshot()) == 1);
+    let r2 = fs.delete_file("/nope.txt");
+    let r3 = fs.write_file("/link.txt", b"through");
+    let img = fs.image_snapshot();
+    check!("failed-ops-dirty-symlink-refused", r2 == Err(FsError::NotFound)
+        && r3 == Err(FsError::InvalidArgument) && sb_state(&img) == 2);
+    fs.write_file("/ok.txt", b"ok").unwrap();
+    check!("next-success-cleans", sb_state(&fs.image_snapshot()) == 1);
+
+    // mkdir / rmdir via delete_file, links + used_dirs.
+    let fs = mount(base_image());
+    fs.create_dir("/newdir").unwrap();
+    fs.write_file("/newdir/inner.txt", b"inner").unwrap();
+    let img = fs.image_snapshot();
+    check!("create-dir", fs.list_dir("/newdir").unwrap() == ["inner.txt"]
+        && rd16(&img, ioff(2) + 26) == 4 // root links +1
+        && rd16(&img, 2 * BS + 16) == 3); // used_dirs +1
+    check!("create-dir-errors", fs.create_dir("/newdir") == Err(FsError::AlreadyExists)
+        && fs.create_dir("/nope/x") == Err(FsError::NotFound)
+        && fs.delete_file("/newdir") == Err(FsError::InvalidArgument)); // nonempty
+    fs.delete_file("/newdir/inner.txt").unwrap();
+    fs.delete_file("/newdir").unwrap();
+    let img = fs.image_snapshot();
+    check!("delete-empty-dir", !fs.list_dir("/").unwrap().contains(&"newdir".to_string())
+        && rd16(&img, ioff(2) + 26) == 3 && rd16(&img, 2 * BS + 16) == 2
+        && sb_free_inodes(&img) == 57);
+
+    // Delete file / hard link / slow symlink.
+    let fs = mount(base_image());
+    fs.delete_file("/hard.txt").unwrap();
+    let img = fs.image_snapshot();
+    check!("delete-hardlink", fs.read_file("/hello.txt").unwrap() == b"hello ext4 world\n"
+        && rd16(&img, ioff(11) + 26) == 1 && sb_free_inodes(&img) == 57
+        && sb_free_blocks(&img) == 134);
+    // delete_file decides want_dir via is_dir, which FOLLOWS
+    // the final symlink: a link to a directory is refused.
+    check!("delete-symlink-to-dir-refused",
+        fs.delete_file("/slowlink") == Err(FsError::NotDirectory));
+    fs.sync().unwrap();
+    // A slow symlink to a file deletes cleanly (extent block
+    // freed); the fast-symlink neighbour hangs (header note).
+    let mut img0 = base_image();
+    wr32(&mut img0, ioff(15) + 4, 9);
+    put(&mut img0, 25, b"hello.txt");
+    let fs2 = mount(img0);
+    fs2.delete_file("/slowlink").unwrap();
+    let img2 = fs2.image_snapshot();
+    check!("delete-slow-symlink", sb_free_blocks(&img2) == 135 && sb_free_inodes(&img2) == 58
+        && !bit(&img2, 3, 24)); // block 25 freed
+    fs.delete_file("/hello.txt").unwrap();
+    let img = fs.image_snapshot();
+    check!("delete-file", fs.read_file("/hello.txt") == Err(FsError::NotFound)
+        && rd16(&img, ioff(11)) == 0 // mode zeroed
+        && rd32(&img, ioff(11) + 20) == 1_766_000_000 // dtime
+        && sb_free_blocks(&img) == 135);
+    // Inode reuse: lowest free >= 11.
+    fs.write_file("/reuse.txt", b"r").unwrap();
+    check!("inode-reuse", fs.list_dir("/").unwrap().contains(&"reuse.txt".to_string())
+        && rd16(&fs.image_snapshot(), ioff(11)) == 0o100644);
+
+    // Rename family.
+    let fs = mount(base_image());
+    fs.rename_file("/hello.txt", "/renamed.txt").unwrap();
+    check!("rename-same-dir", fs.read_file("/renamed.txt").unwrap() == b"hello ext4 world\n"
+        && fs.read_file("/hello.txt") == Err(FsError::NotFound));
+    check!("rename-errors", fs.rename_file("/renamed.txt", "/hard.txt") == Err(FsError::AlreadyExists)
+        && fs.rename_file("/nope", "/x") == Err(FsError::NotFound)
+        && fs.rename_file("/sub", "/renamed.txt") == Err(FsError::AlreadyExists));
+    fs.create_dir("/other").unwrap();
+    check!("rename-dir-cross-refused", fs.rename_file("/sub", "/other/sub") == Err(FsError::NotImplemented));
+    fs.rename_file("/renamed.txt", "/other/moved.txt").unwrap();
+    check!("rename-file-cross-dir", fs.read_file("/other/moved.txt").unwrap() == b"hello ext4 world\n");
+
+    // Copy.
+    let fs = mount(base_image());
+    fs.copy_file("/hello.txt", "/copy.txt").unwrap();
+    fs.copy_file("/hello.txt", "/hello.txt").unwrap();
+    check!("copy-file", fs.read_file("/copy.txt").unwrap() == b"hello ext4 world\n"
+        && fs.read_file("/hello.txt").unwrap() == b"hello ext4 world\n"
+        && fs.copy_file("/sub", "/x") == Err(FsError::IsDirectory)
+        && fs.copy_file("/hello.txt", "/sub") == Err(FsError::IsDirectory));
+
+    // Stream writer: buffered whole-file on finish.
+    let fs = mount(base_image());
+    let mut w = fs.create_stream_writer("/stream.bin", 7000).unwrap();
+    w.write_chunk(&vec![b'A'; 3000]).unwrap();
+    w.write_chunk(&vec![b'B'; 4000]).unwrap();
+    w.finish().unwrap();
+    let got = fs.read_file("/stream.bin").unwrap();
+    check!("stream-basic", got.len() == 7000 && got[0] == b'A' && got[6999] == b'B');
+    // Short finish still writes what arrived (unlike fat32-write).
+    let mut w = fs.create_stream_writer("/short.bin", 10).unwrap();
+    w.write_chunk(b"12345").unwrap();
+    let r = w.finish();
+    check!("stream-short-finish-writes", r == Ok(())
+        && fs.read_file("/short.bin").unwrap() == b"12345");
+    let mut w = fs.create_stream_writer("/abort.bin", 3).unwrap();
+    w.write_chunk(b"xyz").unwrap();
+    w.abort();
+    check!("stream-abort-and-caps", fs.read_file("/abort.bin") == Err(FsError::NotFound)
+        && fs.create_stream_writer("/big", MAX_WRITE_FILE + 1).map(|_| ()) == Err(FsError::NoSpace));
+    let mut w = fs.create_stream_writer("/chunk.bin", 4).unwrap();
+    let r = w.write_chunk(&vec![b'z'; (MAX_WRITE_FILE + 1) as usize]);
+    check!("stream-oversize-chunk", r == Err(FsError::NoSpace));
+    w.abort();
+
+    // Trait write operations are stubs in the source.
+    let fs = mount(base_image());
+    check!("trait-stubs", fs.fs_write(INode::new(11), 0, b"x") == Err(FsError::NotImplemented)
+        && fs.fs_create(INode::new(2), "x", FileType::Regular) == Err(FsError::NotImplemented)
+        && fs.fs_remove(INode::new(2), "hello.txt") == Err(FsError::NotImplemented)
+        && fs.fs_name() == "ext4" && fs.fs_root().as_u64() == 2);
+
+    // Read-only gate: no metadata_csum => ReadOnly, and the
+    // refusal happens before the dirty marking.
+    let mut img0 = base_image();
+    sb32(&mut img0, 100, 0);
+    let fs = mount(img0);
+    check!("readonly-gate", !fs.write_enabled()
+        && fs.write_file("/x", b"x") == Err(FsError::ReadOnly)
+        && fs.create_dir("/x") == Err(FsError::ReadOnly)
+        && sb_state(&fs.image_snapshot()) == 1);
+
+    // Name/path rules.
+    let fs = mount(base_image());
+    let long = "a".repeat(255);
+    fs.write_file(&format!("/{long}"), b"L").unwrap();
+    check!("name-255-ok-256-refused", fs.read_file(&format!("/{long}")).unwrap() == b"L"
+        && fs.write_file(&format!("/{}", "a".repeat(256)), b"L") == Err(FsError::InvalidArgument));
+    fs.write_file("trailing/", b"T").unwrap();
+    check!("path-quirks", fs.read_file("/trailing").unwrap() == b"T"
+        && fs.write_file("/", b"x") == Err(FsError::InvalidArgument)
+        && fs.write_file("/sub/../dotdot.txt", b"D") == Ok(())
+        && fs.read_file("/dotdot.txt").unwrap() == b"D"
+        && fs.write_file("/slowlink/inner.txt", b"S") == Ok(()) // parent symlink followed
+        && fs.read_file("/sub/inner.txt").unwrap() == b"S");
+    // NUL in a name is written verbatim into the dirent.
+    fs.write_file("/a\0b", b"N").unwrap();
+    check!("nul-in-name", fs.read_file("/a\0b").unwrap() == b"N");
+
+    // Directory growth: fill root past one block.
+    let fs = mount(base_image());
+    for i in 0..45 { fs.write_file(&format!("/file-{i:02}-longer.txt"), b"x").unwrap(); }
+    let img = fs.image_snapshot();
+    check!("dir-growth-linear", fs.list_dir("/").unwrap().len() == 50
+        && rd32(&img, ioff(2) + 4) == 2048 // root size grew
+        && fs.read_file("/file-44-longer.txt").unwrap() == b"x");
+
+    // Indexed (htree) directory: hand-built dx root, one leaf.
+    let mut img0 = base_image();
+    inode_ext(&mut img0, 12, 0o40755, 2048, &[(0, 1, 23), (1, 1, 26)]);
+    wr32(&mut img0, ioff(12) + 32, EXTENTS_FL | 0x1000); // INDEX_FL
+    set_bit(&mut img0, 3, 25); // block 26 = leaf
+    sb32(&mut img0, 12, 133);
+    wr16(&mut img0, 2 * BS + 12, 133);
+    // dx root block 23: . .. then dx_root_info + countlimit.
+    dir_block(&mut img0, 23, &[(12, b".", 2), (2, b"..", 2)]);
+    let r = 23 * BS;
+    wr16(&mut img0, r + 16, 1012 - 12); // .. rec_len ends at 24
+    img0[r + 28] = 1; // hash_version
+    img0[r + 29] = 8; // info_length
+    img0[r + 30] = 0; // indirect_levels
+    wr16(&mut img0, r + 32, 124); // limit
+    wr16(&mut img0, r + 34, 1); // count
+    wr32(&mut img0, r + 36, 1); // first leaf = logical 1
+    dir_block(&mut img0, 26, &[(13, b"nested.txt", 1)]);
+    let fs = mount(img0);
+    fs.write_file("/sub/indexed.txt", b"I").unwrap();
+    check!("indexed-insert", fs.read_file("/sub/indexed.txt").unwrap() == b"I"
+        && fs.list_dir("/sub").unwrap().len() == 2);
+    // Fill the leaf until a split is forced.
+    for i in 0..40 { fs.write_file(&format!("/sub/file-{i:02}-longer.txt"), b"g").unwrap(); }
+    let img = fs.image_snapshot();
+    check!("indexed-split", fs.list_dir("/sub").unwrap().len() == 42
+        && rd16(&img, 23 * BS + 34) >= 2 // dx count grew: leaf split
+        && fs.read_file("/sub/file-39-longer.txt").unwrap() == b"g"
+        && fs.read_file("/sub/nested.txt").unwrap() == b"nested\n");
+
+    // Fragmented allocation => depth-1 extent tree.
+    let mut img0 = base_image();
+    for b in (26..160usize).step_by(2) { set_bit(&mut img0, 3, b - 1); } // checkerboard
+    sb32(&mut img0, 12, 134 - 67);
+    wr16(&mut img0, 2 * BS + 12, 134 - 67);
+    let fs = mount(img0);
+    fs.write_file("/frag", &vec![b'F'; 6000]).unwrap();
+    let img = fs.image_snapshot();
+    // New inode 16: depth 1 in i_block header.
+    check!("fragmented-depth1-tree", fs.read_file("/frag").unwrap() == vec![b'F'; 6000]
+        && rd16(&img, ioff(16) + 46) == 1);
+    let before = sb_free_blocks(&img);
+    fs.delete_file("/frag").unwrap();
+    check!("fragmented-delete-frees-leaf", sb_free_blocks(&fs.image_snapshot()) == before + 7);
+
+    // Checksum maintenance, verified with an independent crc32c.
+    let fs = mount(base_image());
+    fs.write_file("/csum.txt", b"c").unwrap();
+    let img = fs.image_snapshot();
+    let seed = crc32c(0xFFFF_FFFF, &img[1024 + 104..1024 + 120]);
+    let sb_ok = crc32c(0xFFFF_FFFF, &img[1024..1024 + 0x3FC]) == rd32(&img, 1024 + 0x3FC);
+    let mut gd = img[2 * BS..2 * BS + 32].to_vec();
+    let gd_stored = rd16(&gd, 30);
+    wr16(&mut gd, 30, 0);
+    let gd_ok = (crc32c(crc32c(seed, &0u32.to_le_bytes()), &gd) & 0xFFFF) as u16 == gd_stored;
+    let mut ino = img[ioff(16)..ioff(16) + 256].to_vec();
+    let ino_stored = rd16(&ino, 124) as u32 | ((rd16(&ino, 130) as u32) << 16);
+    wr16(&mut ino, 124, 0); wr16(&mut ino, 130, 0);
+    let gen = rd32(&ino, 100);
+    let ino_ok = crc32c(crc32c(crc32c(seed, &16u32.to_le_bytes()), &gen.to_le_bytes()), &ino) == ino_stored;
+    let root = &img[21 * BS..22 * BS];
+    let dir_ok = crc32c(crc32c(crc32c(seed, &2u32.to_le_bytes()), &0u32.to_le_bytes()),
+        &root[..BS - 12]) == rd32(root, BS - 4);
+    check!("metadata-csums-maintained", sb_ok && gd_ok && ino_ok && dir_ok);
+
+    // BLOCK_UNINIT group: allocation does not clear bg_flags.
+    // On a real mkfs image this is an e2fsck error once a
+    // write spills into a lazy-init group (README).
+    let mut img0 = base_image();
+    wr16(&mut img0, 2 * BS + 18, 0x0002); // BLOCK_UNINIT
+    let fs = mount(img0);
+    fs.write_file("/uninit.txt", b"u").unwrap();
+    check!("block-uninit-not-cleared",
+        rd16(&fs.image_snapshot(), 2 * BS + 18) & 0x0002 != 0);
+
+    // Space accounting gates.
+    let mut img0 = base_image();
+    sb32(&mut img0, 8, 134); // reserved_blocks == free
+    let fs = mount(img0);
+    check!("reserved-blocks-gate", fs.write_file("/x", b"x") == Err(FsError::NoSpace));
+    let fs = mount(base_image());
+    check!("oversize-write-refused-clean",
+        fs.write_file("/huge", &vec![0u8; (MAX_WRITE_FILE + 1) as usize]) == Err(FsError::NoSpace)
+        && sb_state(&fs.image_snapshot()) == 1); // cap checked before begin_write
+
+    // Non-extent parent: dir_insert refuses ReadOnly, but only
+    // after the data block was already written to a free block.
+    let mut img0 = base_image();
+    wr32(&mut img0, ioff(2) + 32, 0); // root: no extents flag
+    wr32(&mut img0, ioff(2) + 40, 21); // direct pointer
+    let fs = mount(img0);
+    let r = fs.write_file("/orphan.txt", b"orphan-data");
+    let img = fs.image_snapshot();
+    check!("nonextent-parent-orphan-data", r == Err(FsError::ReadOnly)
+        && &img[26 * BS..26 * BS + 11] == b"orphan-data" // in free block 26
+        && !bit(&img, 3, 25) && sb_state(&img) == 2);
+
+    // Inline-data / triple-indirect existing files refuse.
+    let mut img0 = base_image();
+    wr32(&mut img0, ioff(11) + 32, EXTENTS_FL | 0x1000_0000);
+    let fs = mount(img0);
+    check!("overwrite-inline-data", fs.write_file("/hello.txt", b"x") == Err(FsError::NotImplemented));
+    let mut img0 = base_image();
+    wr32(&mut img0, ioff(11) + 32, 0);
+    wr32(&mut img0, ioff(11) + 40, 22);
+    wr32(&mut img0, ioff(11) + 96, 30); // triple indirect
+    let fs = mount(img0);
+    check!("delete-triple-indirect", fs.delete_file("/hello.txt") == Err(FsError::NotImplemented));
+
+    // Duplicate extents: delete frees the block twice and the
+    // free counts inflate (bitmap clear is idempotent).
+    let mut img0 = base_image();
+    inode_ext(&mut img0, 11, 0o100644, 2048, &[(0, 1, 22), (1, 1, 22)]);
+    wr16(&mut img0, ioff(11) + 26, 1);
+    let fs = mount(img0);
+    fs.delete_file("/hello.txt").unwrap();
+    check!("duplicate-extent-double-free", sb_free_blocks(&fs.image_snapshot()) == 136);
+
+    // Truncated image: IoError mid-write disables writes, but
+    // sync() still marks the superblock clean.
+    let mut img0 = base_image();
+    img0.truncate(26 * BS);
+    let fs = mount(img0);
+    let r = fs.write_file("/beyond.txt", &vec![b'B'; 5000]);
+    let was_enabled = fs.write_enabled();
+    let sync_r = fs.sync();
+    check!("ioerror-then-sync-marks-clean", r == Err(FsError::IoError) && !was_enabled
+        && sync_r == Ok(()) && sb_state(&fs.image_snapshot()) == 1);
+
+    // Mount count increments per write op, not per mount.
+    let fs = mount(base_image());
+    fs.write_file("/a", b"a").unwrap();
+    fs.write_file("/b", b"b").unwrap();
+    fs.delete_file("/a").unwrap();
+    check!("mnt-count-per-op", rd16(&fs.image_snapshot(), 1024 + 0x34) == 3);
+
+    // Default clock (no set_now_unix): epoch timestamps and a
+    // constant generation, the kernel's no-wall-clock fallback.
+    let fs = Arc::new(Ext4Fs::new(base_image(), 512, "test".into()).unwrap());
+    fs.write_file("/epoch.txt", b"e").unwrap();
+    let img = fs.image_snapshot();
+    check!("default-clock-epoch", rd32(&img, ioff(16) + 16) == 0
+        && rd32(&img, ioff(16) + 100) == 0x4C45_4E41);
+
+    println!("{pass}/{pass} passed");
+}

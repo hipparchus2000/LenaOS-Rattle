@@ -1,0 +1,569 @@
+//! Initial RAM disk (initrd) in-memory filesystem,
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are single-line `ensures` in the
+//! documented shape (as in components/fat-read-path and
+//! docs/CONTRACT-FIXES.md); exact AnTT syntax to be
+//! confirmed against the real toolchain. Clauses claim
+//! only bounds (read/write lengths): no no-panic, type-
+//! safety or tree-shape property is claimed, because the
+//! source does not have them (findings below). The
+//! differential tests pin the behaviour instead.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style; see
+//! userspace/docs/USERSPACE.md). Not a kernel component,
+//! no syscalls. This is not an image parser — there is no
+//! on-disk format; "malformed input" here means malformed
+//! paths, offsets and operation sequences, which is what
+//! the tests exercise.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/fs/initrd.rs (351 lines)
+//!   kernel/src/common/fs/mod.rs (FsError/FileType/
+//!     Permissions/Metadata/INode subset plus the
+//!     Permissions::default and Metadata::directory/file
+//!     constructors this file uses, as fat-read-path)
+//! Converted: InodeData, InitRamFs (new, alloc_inode,
+//! create_file, create_dir, read_file, lookup_path), the
+//! FileSystem trait operations as fs_* inherent methods,
+//! create_basic_initrd, print_initrd — verbatim bodies
+//! apart from the deviations below (extraction was
+//! mechanical, substitutions asserted; see README).
+//! Omitted: nothing.
+//!
+//! Deviations (complete list):
+//! D1 spin::Mutex -> RefCell/Cell: inodes and next_inode
+//!   were Mutex-guarded for kernel sharing; the userspace
+//!   component is single-threaded, so lock() becomes
+//!   borrow()/borrow_mut() and alloc_inode uses get/set.
+//!   A re-entrant call while borrowed would panic here
+//!   where the original would spin/deadlock; no converted
+//!   body re-enters while holding a borrow. Whether
+//!   Rattle's std has RefCell/Cell/BTreeMap/Rc with Rust
+//!   semantics is a compile-later question (README).
+//! D2 Arc<InitRamFs> -> Rc<InitRamFs> in
+//!   create_basic_initrd (same single-threaded reason).
+//! D7 FileSystem trait impl -> fs_* inherent methods
+//!   (fat-read-path pattern); private lookup_path widened
+//!   to pub for the tests. Bodies unchanged. print_initrd
+//!   keeps its println! and its unused type_char/path
+//!   locals, verbatim.
+//!
+//! Findings and quirks preserved (honest list; pinned in
+//! tests/differential.rs, NOT fixed):
+//! * fs_read past end-of-file panics instead of returning
+//!   Ok(0): len saturates to 0 but the copy still slices
+//!   data[offset..offset] with offset > data.len().
+//!   Exactly-at-EOF returns Ok(0). Reachable by any
+//!   caller reading at a stale offset — in the kernel a
+//!   panic, not a short read.
+//! * No type checks anywhere: create_file/create_dir
+//!   under a regular file succeeds (the file gains
+//!   entries), read_file/fs_read on a directory returns
+//!   its (usually empty) data, fs_write to a directory
+//!   grows its data and metadata size, fs_read_dir on a
+//!   file lists whatever entries it accumulated, and
+//!   fs_lookup resolves through files. Only fs_create's
+//!   FileType match rejects anything (NotImplemented for
+//!   non-regular/directory).
+//! * No existence checks: creating over an existing name
+//!   silently replaces the directory entry and orphans
+//!   the old inode (still in the table, still readable
+//!   by number, inode number consumed). fs_create with
+//!   a nonexistent parent returns Ok(new_inode) for an
+//!   inode linked nowhere. fs_remove of a non-empty
+//!   directory succeeds and orphans its children the
+//!   same way; there is no AlreadyExists/IsDirectory
+//!   error path in the file at all.
+//! * Paths are split on '/' with empty components
+//!   dropped and no other normalisation: "." and ".."
+//!   are literal names (create_dir("/a/../b") makes a
+//!   directory called ".."), trailing/leading/double
+//!   slashes are fine, "" and "/" are InvalidArgument
+//!   for create but resolve to the root for read/lookup.
+//!   fs_create accepts empty, "."/".." and '/'-containing
+//!   names as entry keys, some unreachable by path.
+//! * fs_write zero-fills gaps and updates metadata.size,
+//!   but fs_write_metadata can desync size from data
+//!   arbitrarily, and metadata.blocks/nlink/times are
+//!   never maintained after creation. A huge offset
+//!   overflows offset+len (panic in debug, wrap in
+//!   release) or attempts a gigantic resize (abort);
+//!   offset truncates u64 -> usize on 32-bit targets.
+//!   Inode numbers increase monotonically from 1 (root
+//!   is 0) and are never reused.
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsError {
+    Success = 0,
+    PermissionDenied = 1,
+    NotFound = 2,
+    AlreadyExists = 3,
+    NotDirectory = 4,
+    IsDirectory = 5,
+    InvalidArgument = 6,
+    TooManyOpenFiles = 7,
+    OutOfMemory = 8,
+    IoError = 9,
+    NotImplemented = 10,
+    InvalidFilesystem = 11,
+    ReadOnly = 12,
+    NoSpace = 13,
+    Unknown = 255,
+}
+
+pub type FsResult<T> = Result<T, FsError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileType {
+    Regular,
+    Directory,
+    CharDevice,
+    BlockDevice,
+    Fifo,
+    Symlink,
+    Socket,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permissions {
+    pub owner_read: bool,
+    pub owner_write: bool,
+    pub owner_execute: bool,
+    pub group_read: bool,
+    pub group_write: bool,
+    pub group_execute: bool,
+    pub other_read: bool,
+    pub other_write: bool,
+    pub other_execute: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Metadata {
+    pub file_type: FileType,
+    pub size: u64,
+    pub permissions: Permissions,
+    pub created: u64,
+    pub modified: u64,
+    pub accessed: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub nlink: u32,
+    pub block_size: u32,
+    pub blocks: u64,
+}
+
+/// Inode number; for FAT32 the inode IS the start cluster (as in LenaOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct INode(u64);
+
+impl INode {
+    pub const fn new(num: u64) -> Self {
+        Self(num)
+    }
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl Permissions {
+    /// Default permissions (rw-r--r--)
+    pub const fn default() -> Self {
+        Self {
+            owner_read: true,
+            owner_write: true,
+            owner_execute: false,
+            group_read: true,
+            group_write: false,
+            group_execute: false,
+            other_read: true,
+            other_write: false,
+            other_execute: false,
+        }
+    }
+}
+
+impl Metadata {
+    /// Create metadata for a directory
+    pub fn directory() -> Self {
+        Self {
+            file_type: FileType::Directory,
+            size: 0,
+            permissions: Permissions::default(),
+            created: 0,
+            modified: 0,
+            accessed: 0,
+            uid: 0,
+            gid: 0,
+            nlink: 2,
+            block_size: 4096,
+            blocks: 0,
+        }
+    }
+
+    /// Create metadata for a regular file
+    pub fn file(size: u64) -> Self {
+        Self {
+            file_type: FileType::Regular,
+            size,
+            permissions: Permissions::default(),
+            created: 0,
+            modified: 0,
+            accessed: 0,
+            uid: 0,
+            gid: 0,
+            nlink: 1,
+            block_size: 4096,
+            blocks: (size + 4095) / 4096,
+        }
+    }
+}
+
+/// Inode data
+struct InodeData {
+    /// Inode number
+    num: INode,
+    /// Metadata
+    metadata: Metadata,
+    /// File data (for regular files)
+    data: Vec<u8>,
+    /// Directory entries (for directories)
+    entries: BTreeMap<String, INode>,
+}
+
+/// Initial RAM Disk filesystem
+pub struct InitRamFs {
+    /// Filesystem name
+    name: String,
+    /// Inode table
+    inodes: RefCell<BTreeMap<u64, InodeData>>,
+    /// Next inode number
+    next_inode: Cell<u64>,
+}
+
+impl InitRamFs {
+    /// Create a new empty initrd
+    pub fn new(name: &str) -> Self {
+        let mut fs = Self {
+            name: name.to_string(),
+            inodes: RefCell::new(BTreeMap::new()),
+            next_inode: Cell::new(1),
+        };
+
+        // Create root directory (inode 0)
+        let root = InodeData {
+            num: INode::new(0),
+            metadata: Metadata::directory(),
+            data: Vec::new(),
+            entries: BTreeMap::new(),
+        };
+
+        fs.inodes.borrow_mut().insert(0, root);
+
+        fs
+    }
+
+    /// Allocate a new inode number
+    fn alloc_inode(&self) -> INode {
+        let num = self.next_inode.get();
+        self.next_inode.set(num + 1);
+        INode::new(num)
+    }
+
+    /// Create a file
+    pub fn create_file(&self, path: &str, data: Vec<u8>) -> FsResult<()> {
+        // Parse path
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            return Err(FsError::InvalidArgument);
+        }
+
+        let file_name = parts.last().unwrap();
+        let parent_path = &parts[..parts.len() - 1];
+
+        // Find parent directory
+        let mut parent_inode = INode::new(0);
+        for part in parent_path {
+            let inodes = self.inodes.borrow();
+            let parent = inodes.get(&parent_inode.as_u64())
+                .ok_or(FsError::NotFound)?;
+            
+            let child = parent.entries.get(*part)
+                .ok_or(FsError::NotFound)?;
+            
+            parent_inode = *child;
+        }
+
+        // Create file inode
+        let file_inode = self.alloc_inode();
+        let file_data = InodeData {
+            num: file_inode,
+            metadata: Metadata::file(data.len() as u64),
+            data,
+            entries: BTreeMap::new(),
+        };
+
+        // Add to parent directory
+        {
+            let mut inodes = self.inodes.borrow_mut();
+            inodes.insert(file_inode.as_u64(), file_data);
+            
+            if let Some(parent) = inodes.get_mut(&parent_inode.as_u64()) {
+                parent.entries.insert(file_name.to_string(), file_inode);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Create a directory
+    pub fn create_dir(&self, path: &str) -> FsResult<()> {
+        // Parse path
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            return Err(FsError::InvalidArgument);
+        }
+
+        let dir_name = parts.last().unwrap();
+        let parent_path = &parts[..parts.len() - 1];
+
+        // Find parent directory
+        let mut parent_inode = INode::new(0);
+        for part in parent_path {
+            let inodes = self.inodes.borrow();
+            let parent = inodes.get(&parent_inode.as_u64())
+                .ok_or(FsError::NotFound)?;
+            
+            let child = parent.entries.get(*part)
+                .ok_or(FsError::NotFound)?;
+            
+            parent_inode = *child;
+        }
+
+        // Create directory inode
+        let dir_inode = self.alloc_inode();
+        let dir_data = InodeData {
+            num: dir_inode,
+            metadata: Metadata::directory(),
+            data: Vec::new(),
+            entries: BTreeMap::new(),
+        };
+
+        // Add to parent directory
+        {
+            let mut inodes = self.inodes.borrow_mut();
+            inodes.insert(dir_inode.as_u64(), dir_data);
+            
+            if let Some(parent) = inodes.get_mut(&parent_inode.as_u64()) {
+                parent.entries.insert(dir_name.to_string(), dir_inode);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Read file contents
+    pub fn read_file(&self, path: &str) -> FsResult<Vec<u8>> {
+        let inode = self.lookup_path(path)?;
+        
+        let inodes = self.inodes.borrow();
+        let data = inodes.get(&inode.as_u64())
+            .ok_or(FsError::NotFound)?;
+        
+        Ok(data.data.clone())
+    }
+
+    /// Lookup path
+    pub fn lookup_path(&self, path: &str) -> FsResult<INode> {
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        
+        let mut current = INode::new(0); // Start at root
+        
+        for part in &parts {
+            let inodes = self.inodes.borrow();
+            let inode_data = inodes.get(&current.as_u64())
+                .ok_or(FsError::NotFound)?;
+            
+            current = *inode_data.entries.get(*part)
+                .ok_or(FsError::NotFound)?;
+        }
+        
+        Ok(current)
+    }
+}
+
+impl InitRamFs {
+    pub fn fs_name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn fs_root(&self) -> INode {
+        INode::new(0)
+    }
+
+    pub fn fs_read_metadata(&self, inode: INode) -> FsResult<Metadata> {
+        let inodes = self.inodes.borrow();
+        let data = inodes.get(&inode.as_u64())
+            .ok_or(FsError::NotFound)?;
+        Ok(data.metadata.clone())
+    }
+
+    pub fn fs_write_metadata(&self, inode: INode, metadata: &Metadata) -> FsResult<()> {
+        let mut inodes = self.inodes.borrow_mut();
+        let data = inodes.get_mut(&inode.as_u64())
+            .ok_or(FsError::NotFound)?;
+        data.metadata = metadata.clone();
+        Ok(())
+    }
+
+    pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+    {
+        let inodes = self.inodes.borrow();
+        let data = inodes.get(&inode.as_u64())
+            .ok_or(FsError::NotFound)?;
+        
+        let offset = offset as usize;
+        let len = buf.len().min(data.data.len().saturating_sub(offset));
+        
+        buf[..len].copy_from_slice(&data.data[offset..offset + len]);
+        Ok(len)
+    }
+
+    pub fn fs_write(&self, inode: INode, offset: u64, buf: &[u8]) -> FsResult<usize>
+        ensures { (n : ℕ) → result ≡ Ok n → n ≡ length buf.old }
+    {
+        let mut inodes = self.inodes.borrow_mut();
+        let data = inodes.get_mut(&inode.as_u64())
+            .ok_or(FsError::NotFound)?;
+        
+        let offset = offset as usize;
+        let end = offset + buf.len();
+        
+        if end > data.data.len() {
+            data.data.resize(end, 0);
+        }
+        
+        data.data[offset..end].copy_from_slice(buf);
+        data.metadata.size = data.data.len() as u64;
+        
+        Ok(buf.len())
+    }
+
+    pub fn fs_lookup(&self, parent: INode, name: &str) -> FsResult<INode> {
+        let inodes = self.inodes.borrow();
+        let parent_data = inodes.get(&parent.as_u64())
+            .ok_or(FsError::NotFound)?;
+        
+        parent_data.entries.get(name)
+            .copied()
+            .ok_or(FsError::NotFound)
+    }
+
+    pub fn fs_create(&self, parent: INode, name: &str, file_type: FileType) -> FsResult<INode> {
+        let new_inode = self.alloc_inode();
+        
+        let metadata = match file_type {
+            FileType::Directory => Metadata::directory(),
+            FileType::Regular => Metadata::file(0),
+            _ => return Err(FsError::NotImplemented),
+        };
+
+        let data = InodeData {
+            num: new_inode,
+            metadata,
+            data: Vec::new(),
+            entries: BTreeMap::new(),
+        };
+
+        {
+            let mut inodes = self.inodes.borrow_mut();
+            inodes.insert(new_inode.as_u64(), data);
+            
+            if let Some(parent_data) = inodes.get_mut(&parent.as_u64()) {
+                parent_data.entries.insert(name.to_string(), new_inode);
+            }
+        }
+
+        Ok(new_inode)
+    }
+
+    pub fn fs_remove(&self, parent: INode, name: &str) -> FsResult<()> {
+        let mut inodes = self.inodes.borrow_mut();
+        let parent_data = inodes.get_mut(&parent.as_u64())
+            .ok_or(FsError::NotFound)?;
+        
+        let inode = parent_data.entries.remove(name)
+            .ok_or(FsError::NotFound)?;
+        
+        inodes.remove(&inode.as_u64());
+        Ok(())
+    }
+
+    pub fn fs_read_dir(&self, inode: INode) -> FsResult<Vec<(String, INode)>> {
+        let inodes = self.inodes.borrow();
+        let data = inodes.get(&inode.as_u64())
+            .ok_or(FsError::NotFound)?;
+        
+        let entries: Vec<(String, INode)> = data.entries
+            .iter()
+            .map(|(name, inode)| (name.clone(), *inode))
+            .collect();
+        
+        Ok(entries)
+    }
+}
+
+/// Create a basic initrd with essential directories
+pub fn create_basic_initrd() -> Rc<InitRamFs> {
+    let initrd = Rc::new(InitRamFs::new("initrd"));
+
+    // Create essential directories
+    let _ = initrd.create_dir("/bin");
+    let _ = initrd.create_dir("/etc");
+    let _ = initrd.create_dir("/tmp");
+    let _ = initrd.create_dir("/dev");
+    let _ = initrd.create_dir("/proc");
+    let _ = initrd.create_dir("/var");
+    let _ = initrd.create_dir("/home");
+
+    // Create a welcome file
+    let welcome = b"Welcome to LenaOS 1.0-beta\n";
+    let _ = initrd.create_file("/etc/welcome", welcome.to_vec());
+
+    initrd
+}
+
+/// Print initrd contents
+pub fn print_initrd(initrd: &InitRamFs) {
+    fn print_dir(initrd: &InitRamFs, inode: INode, prefix: &str) {
+        if let Ok(entries) = initrd.fs_read_dir(inode) {
+            for (name, child_inode) in entries {
+                let path = format!("{}{}", prefix, name);
+                
+                if let Ok(metadata) = initrd.fs_read_metadata(child_inode) {
+                    let type_char = match metadata.file_type {
+                        FileType::Directory => 'd',
+                        FileType::Regular => '-',
+                        _ => '?',
+                    };
+                    
+                    println!("{}{} {} bytes", prefix, name, metadata.size);
+                    
+                    if metadata.file_type == FileType::Directory {
+                        print_dir(initrd, child_inode, &format!("{}  ", prefix));
+                    }
+                }
+            }
+        }
+    }
+
+    println!("Initial RAM Disk contents:");
+    print_dir(initrd, INode::new(0), "");
+}

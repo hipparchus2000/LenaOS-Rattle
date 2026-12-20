@@ -1,0 +1,207 @@
+//! Shared types for LenaOS userspace, translated Rust ->
+//! Rattle. UNVERIFIED: not compiled or proved with Rattle
+//! (compiles/proves next VM session; offline conversion, no
+//! server). Contract clauses are in the documented Rattle
+//! shape (`ensures`, `result`), as in components/rsa; exact
+//! AnTT syntax is to be confirmed on the toolchain. Clauses
+//! claim only value/length facts (round-trips, conversions
+//! never grow the value); what a Pid or an Error *means* to
+//! the substrate is the linking server's business and is not
+//! claimed.
+//!
+//! Target shape: a Rattle userspace library for LenaOS in
+//! userspace within Unix/Linux (Hurd-style; see
+//! userspace/docs/USERSPACE.md). Plain value types only: no
+//! syscalls, no allocation, no key material (no
+//! derive(Drop)).
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   shared/src/types.rs (247 lines)
+//!   shared/src/lib.rs (11 lines: crate root, re-export)
+//! Converted, verbatim bodies: ByteSize, Pid, Tid,
+//! Result<T>, Error (is_ok/is_err), PAGE_SIZE, PAGE_SHIFT.
+//! The crate root is flattened into this file: `pub mod
+//! types; pub use types::*;` becomes the definitions
+//! themselves, and the `#![no_std]` / docsrs attributes are
+//! dropped (userspace component, not a no_std crate).
+//!
+//! Dropped at the boundary (boot/physical types, per the
+//! conversion inventory: "drop physical-address/boot-only
+//! types at the boundary"):
+//! * shared/src/bootinfo.rs -- the bootloader-to-kernel
+//!   handoff; KERNEL-ONLY, no userspace equivalent.
+//! * PhysAddr, VirtAddr (including as_ptr/as_mut_ptr and
+//!   VirtAddr::to_phys identity mapping), MemoryRegionType,
+//!   MemoryRegion -- physical memory description for the
+//!   kernel/bootloader. A userspace server has no physical
+//!   addresses; the substrate owns the memory map.
+//! * KERNEL_BASE, USER_SPACE_LIMIT, KERNEL_STACK_SIZE --
+//!   kernel address-space layout constants.
+//! PAGE_SIZE/PAGE_SHIFT are kept as buffer-granularity
+//! constants for userspace servers, with the finding below.
+//! Anything that referenced the dropped types stays on the
+//! kernel side of the boundary; nothing here stubs them.
+//!
+//! Findings and quirks preserved, not fixed (pinned in
+//! tests/differential.rs):
+//! * Error::Success is a variant of the error type, so
+//!   Err(Error::Success) is constructible and Error::is_ok
+//!   exists to ask an error whether it is not one. The
+//!   discriminants are explicit (repr(u32), Unknown =
+//!   0xFFFFFFFF) -- an ABI-shaped numbering with no
+//!   conversion from raw values, no Display, and no mapping
+//!   to substrate errno values; the linking server invents
+//!   that mapping at its own risk.
+//! * Pid/Tid accept every u64 including 0 (special in the
+//!   Linux substrate) and values above pid_t's i32 range,
+//!   which cannot name a substrate process; truncation at
+//!   the boundary is the caller's problem. No generation
+//!   counter, so a recycled id is indistinguishable.
+//! * ByteSize::as_usize truncates on a 32-bit host (the
+//!   contract states only result <= value);
+//!   to_kb/to_mb/to_gb are lossy floor divisions with no
+//!   rounding or remainder access, and there is no checked
+//!   arithmetic -- ByteSize is a wrapper, not a quantity
+//!   type with operations.
+//! * PAGE_SIZE is hard-coded 4096 (PAGE_SHIFT 12, consistent
+//!   with it). On a substrate with 16 KiB or 64 KiB pages
+//!   (some ARM64 Linux) the constant is simply wrong; it is
+//!   a LenaOS convention, not a host query.
+//! * `Result` and `Error` are unqualified names re-exported
+//!   at the crate root in the source; importing this
+//!   component wholesale shadows core::result::Result in the
+//!   importer, exactly as in the source crate.
+
+/// Size in bytes
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct ByteSize(u64);
+
+impl ByteSize {
+    #[total]
+    pub const fn new(size: u64) -> Self
+        ensures { result.0 ≡ size }
+    {
+        Self(size)
+    }
+
+    #[total]
+    pub const fn as_u64(self) -> u64
+        ensures { result ≡ self.0 }
+    {
+        self.0
+    }
+
+    #[total]
+    pub const fn as_usize(self) -> usize
+        ensures { result ≤ self.0 }
+    {
+        self.0 as usize
+    }
+
+    #[total]
+    pub const fn to_kb(self) -> u64
+        ensures { result ≤ self.0 }
+    {
+        self.0 / 1024
+    }
+
+    #[total]
+    pub const fn to_mb(self) -> u64
+        ensures { result ≤ self.0 }
+    {
+        self.0 / (1024 * 1024)
+    }
+
+    #[total]
+    pub const fn to_gb(self) -> u64
+        ensures { result ≤ self.0 }
+    {
+        self.0 / (1024 * 1024 * 1024)
+    }
+}
+
+/// Process ID
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct Pid(u64);
+
+impl Pid {
+    #[total]
+    pub const fn new(id: u64) -> Self
+        ensures { result.0 ≡ id }
+    {
+        Self(id)
+    }
+
+    #[total]
+    pub const fn as_u64(self) -> u64
+        ensures { result ≡ self.0 }
+    {
+        self.0
+    }
+}
+
+/// Thread ID
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct Tid(u64);
+
+impl Tid {
+    #[total]
+    pub const fn new(id: u64) -> Self
+        ensures { result.0 ≡ id }
+    {
+        Self(id)
+    }
+
+    #[total]
+    pub const fn as_u64(self) -> u64
+        ensures { result ≡ self.0 }
+    {
+        self.0
+    }
+}
+
+/// Result type for WebbOS
+pub type Result<T> = core::result::Result<T, Error>;
+
+/// Common error types
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Error {
+    Success = 0,
+    InvalidArgument = 1,
+    OutOfMemory = 2,
+    NotFound = 3,
+    AlreadyExists = 4,
+    PermissionDenied = 5,
+    InvalidOperation = 6,
+    NotSupported = 7,
+    IoError = 8,
+    Timeout = 9,
+    Busy = 10,
+    BufferTooSmall = 11,
+    InvalidPointer = 12,
+    Unknown = 0xFFFFFFFF,
+}
+
+impl Error {
+    #[total]
+    pub const fn is_ok(self) -> bool
+        ensures { result ≡ true ↔ self ≡ Error.Success }
+    {
+        matches!(self, Error::Success)
+    }
+
+    #[total]
+    pub const fn is_err(self) -> bool
+        ensures { result ≡ true ↔ self ≢ Error.Success }
+    {
+        !self.is_ok()
+    }
+}
+
+/// Common constants
+pub const PAGE_SIZE: usize = 4096;
+pub const PAGE_SHIFT: usize = 12;
