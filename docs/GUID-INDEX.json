@@ -108,6 +108,18 @@
   "tests": "components/ai-tools/tests/differential.rs"
  },
  {
+  "guid": "542ee481-9099-59c5-a5d3-7f77efb7e9e0",
+  "component": "app-isolation",
+  "area": "app-isolation",
+  "requirement": "app-isolation \u2014 domain supervisor policy core (panic containment)",
+  "design": "components/app-isolation/README.md",
+  "fs": "UNIMPLEMENTED",
+  "urs": "UNIMPLEMENTED",
+  "rust": "kernel/src/common/process/isolation.rs",
+  "rattle": "components/app-isolation/src/lib.rt",
+  "tests": "components/app-isolation/tests/differential.rs"
+ },
+ {
   "guid": "d95d6cd7-f697-5dd7-8c04-3096cb8619d1",
   "component": "appstore",
   "area": "appstore",
