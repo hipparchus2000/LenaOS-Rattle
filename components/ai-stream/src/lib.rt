@@ -36,7 +36,7 @@
 //! is GgufError::Truncated.
 //! More in README.
 
-use core::fmt;
+use std::fmt;
 
 use host::fs::boot_disk;
 use host::fs::fat32::PagedFile;

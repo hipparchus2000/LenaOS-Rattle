@@ -471,7 +471,7 @@ fn cap_result(mut s: String) -> String {
 /// `consent(name, arguments)` first; denial returns an error
 /// result and nothing executes. Read tools never prompt.
 /// Unknown tools error (the registry is the allowlist).
-pub fn dispatch_with_consent<F: FnMut(&str, &str) -> bool>(
+pub fn dispatch_with_consent<F: FnMut(&str, &str) -> bool + Drop>(
     call: &ToolCall,
     mut consent: F,
 ) -> String {

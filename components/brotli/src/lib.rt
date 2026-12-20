@@ -767,8 +767,9 @@ fn compressed_meta_block(
 
 /// Decompress a complete Brotli stream, refusing to produce
 /// more than `max_out` bytes.
-pub fn brotli_decompress(data: &[u8], max_out: usize) -> Result<Vec<u8>> {
+pub fn brotli_decompress(data: &[u8], max_out: usize) -> Result<Vec<u8>>
     ensures { result.is_err() || result.unwrap().len() <= max_out }
+{
     let mut br = BitReader::new(data);
     // Window size header (Section 9.1).
     let wbits = if br.bit()? == 0 {

@@ -110,7 +110,7 @@ impl GenOutput {
 /// tool-response turn and produces the next assistant text.
 pub fn run_tool_loop<F>(prompt: &str, generate: F) -> Result<LoopOutcome, String>
 where
-    F: FnMut(Option<&str>) -> Result<GenOutput, String>,
+    F: FnMut(Option<&str>) -> Result<GenOutput, String> + Drop,
 {
     run_tool_loop_with(prompt, generate, |q| knowledge::lookup_chain(q))
 }
@@ -182,8 +182,8 @@ pub fn run_tool_loop_with<F, L>(
     lookup: L,
 ) -> Result<LoopOutcome, String>
 where
-    F: FnMut(Option<&str>) -> Result<GenOutput, String>,
-    L: FnMut(&str) -> Option<(knowledge::Passage, knowledge::LookupSource)>,
+    F: FnMut(Option<&str>) -> Result<GenOutput, String> + Drop,
+    L: FnMut(&str) -> Option<(knowledge::Passage, knowledge::LookupSource)> + Drop,
 {
     run_tool_loop_with_consent(prompt, generate, lookup, default_consent)
 }
@@ -198,9 +198,9 @@ pub fn run_tool_loop_with_consent<F, L, C>(
     mut consent: C,
 ) -> Result<LoopOutcome, String>
 where
-    F: FnMut(Option<&str>) -> Result<GenOutput, String>,
-    L: FnMut(&str) -> Option<(knowledge::Passage, knowledge::LookupSource)>,
-    C: FnMut(&str, &str) -> bool,
+    F: FnMut(Option<&str>) -> Result<GenOutput, String> + Drop,
+    L: FnMut(&str) -> Option<(knowledge::Passage, knowledge::LookupSource)> + Drop,
+    C: FnMut(&str, &str) -> bool + Drop,
 {
     let mut outcome = LoopOutcome {
         answer: String::new(),
@@ -214,11 +214,11 @@ where
     let mut feedback: Option<String> = None;
     let mut grounded = false;
     loop {
-        let gen = generate(feedback.as_deref())?;
-        let text = gen.text;
+        let gen_ = generate(feedback.as_deref())?;
+        let text = gen_.text;
         outcome.generations += 1;
         if outcome.generations == 1 {
-            outcome.entropy = gen.entropy;
+            outcome.entropy = gen_.entropy;
         }
         let calls = tools::parse_tool_calls(&text);
         if calls.is_empty() {
@@ -240,11 +240,11 @@ where
             // local source exists, say so rather than present
             // the guess as fact. Tool calls above take
             // precedence — state changes are not factual recall.
-            if !grounded && gen.entropy.is_high() {
+            if !grounded && gen_.entropy.is_high() {
                 outcome.lookup_triggered = true;
                 println!(
                     "[ai] ask entropy {:.2} nats > {:.2} threshold: local lookup",
-                    gen.entropy.mean_entropy,
+                    gen_.entropy.mean_entropy,
                     knowledge::threshold()
                 );
                 match lookup(prompt) {
@@ -1619,7 +1619,7 @@ pub mod host {
         }
         pub fn set_snapshot(s: &str) { *SNAPSHOT.lock() = s.to_string(); }
         pub fn calls() -> Vec<String> { CALLS.lock().clone() }
-        pub fn dispatch_with_consent<F: FnMut(&str, &str) -> bool>(call: &ToolCall, mut consent: F) -> String {
+        pub fn dispatch_with_consent<F: FnMut(&str, &str) -> bool + Drop>(call: &ToolCall, mut consent: F) -> String {
             CALLS.lock().push(call.name.clone());
             let Some(spec) = tool_spec(&call.name) else {
                 return format!("error: unknown tool \"{}\"", call.name);

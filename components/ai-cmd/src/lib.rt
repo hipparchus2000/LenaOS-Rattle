@@ -90,7 +90,7 @@ pub fn handle_command(rest: &str) {
 fn print_usage() {
     println!("[ai] Usage:");
     println!("[ai]   ai toy <path> [steps] [start_token]  - toy-model forward loop");
-    println!("[ai]   ai gen <path> [steps] [temp] [top_p] [seed] [start] - sampled generation");
+    println!("[ai]   ai gen_ <path> [steps] [temp] [top_p] [seed] [start] - sampled generation");
     println!("[ai]   ai tokenize <table> <text...>        - BPE-encode text with a token table");
     println!("[ai]   ai chat <table> <text...>            - ChatML prompt ids for user text");
     println!("[ai]   ai dequant <path> <tensor> [row]     - dequantise one tensor row");
@@ -415,7 +415,7 @@ fn cmd_bench(mut parts: core::str::SplitWhitespace) {
     );
 }
 
-/// `ai gen <path> [steps] [temp] [top_p] [seed] [start]`: sampled
+/// `ai gen_ <path> [steps] [temp] [top_p] [seed] [start]`: sampled
 /// generation (M4). Same forward loop as `ai toy`, but the next
 /// token comes from `transformer::sample` instead of argmax, so
 /// `temp`/`top_p`/`seed` are exercised. `temp <= 0` is greedy.
@@ -423,7 +423,7 @@ fn cmd_bench(mut parts: core::str::SplitWhitespace) {
 /// same tokens, which the host test checks.
 fn cmd_gen(mut parts: core::str::SplitWhitespace) {
     let Some(path) = parts.next() else {
-        println!("[ai] Usage: ai gen <path> [steps] [temp] [top_p] [seed] [start]");
+        println!("[ai] Usage: ai gen_ <path> [steps] [temp] [top_p] [seed] [start]");
         return;
     };
     let steps = parts.next().and_then(parse_usize).unwrap_or(4);

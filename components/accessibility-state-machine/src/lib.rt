@@ -583,7 +583,7 @@ impl ListenState {
         ensures { result ≡ true → score_milli < types.WAKE_THRESHOLD_MILLI }
         ensures { score_milli < types.WAKE_THRESHOLD_MILLI → result ≡ true }
     {
-        score_milli < types.WAKE_THRESHOLD_MILLI
+        score_milli < WAKE_THRESHOLD_MILLI
     }
 
     #[total]

@@ -982,9 +982,9 @@ impl ArchPageTables {
     /// Plan a domain switch; flush when ASID/generation differs from
     /// the outgoing domain (stale translations never survive).
     pub fn switch_plan(&mut self, from: i32, to: i32) -> Option<SwitchPlan> {
-        let (root, asid, gen) = self.root_of(to)?;
+        let (root, asid, gen_) = self.root_of(to)?;
         let flush = match self.root_of(from) {
-            Some((_, f_asid, f_gen)) => f_asid != asid || f_gen != gen,
+            Some((_, f_asid, f_gen)) => f_asid != asid || f_gen != gen_,
             None => true,
         };
         self.switches = self.switches.saturating_add(1);
@@ -1329,12 +1329,6 @@ pub fn validate_switch(plan: &SwitchPlan, pcid_enabled: bool) -> Result<u64, Swi
         .ok_or(SwitchError::BadAsid)
 }
 
-#[cfg(test)]
-pub fn read_cr3() -> u64 {
-    let v: u64;
-    unsafe { core::arch::asm!("mov {}, cr3", out(reg) v, options(nomem, nostack)); }
-    v
-}
 pub fn read_cr3() -> u64 { 0 }
 
 /// Load CR3 (full TLB flush unless NO_FLUSH/PCID). Caller must
@@ -1343,23 +1337,14 @@ pub fn read_cr3() -> u64 { 0 }
 ///
 /// # Safety
 /// `value` must be a validated cr3_value for a live root.
-#[cfg(test)]
-pub unsafe fn load_cr3(value: u64) {
-    core::arch::asm!("mov cr3, {}", in(reg) value, options(nostack));
-}
 pub unsafe fn load_cr3(_value: u64) {}
 
-#[cfg(test)]
-pub fn invlpg(addr: u64) {
-    unsafe { core::arch::asm!("invlpg [{}]", in(reg) addr, options(nostack, preserves_flags)); }
-}
 pub fn invlpg(_addr: u64) {}
 
 /// Apply a switch plan to the real register and read it back.
 /// Host stub: validates, then refuses (no register to load).
 pub fn apply_switch_plan(plan: &SwitchPlan, pcid_enabled: bool) -> Result<u64, SwitchError> {
     let value = validate_switch(plan, pcid_enabled)?;
-    #[cfg(test)]
     {
         unsafe { load_cr3(value) };
         let back = read_cr3();
@@ -1460,12 +1445,11 @@ pub struct VtdProbe {
 /// Read the real VT-d registers at a mapped MMIO base.
 /// Host stub returns None (no MMIO in the differential harness).
 pub fn probe_vtd_mmio(base_virt: u64) -> Option<VtdProbe> {
-    #[cfg(test)]
     {
         if base_virt == 0 { return None; }
         unsafe {
-            let r32 = |off: u64| core::ptr::read_volatile((base_virt + off) as *const u32);
-            let r64 = |off: u64| core::ptr::read_volatile((base_virt + off) as *const u64);
+            let r32 = |off: u64| read_volatile((base_virt + off) as *const u32);
+            let r64 = |off: u64| read_volatile((base_virt + off) as *const u64);
             Some(VtdProbe {
                 version: r32(vtd::VER), cap: r64(vtd::CAP),
                 ecap: r64(vtd::ECAP), gsts: r32(vtd::GSTS),
@@ -1484,13 +1468,12 @@ pub fn probe_vtd_mmio(base_virt: u64) -> Option<VtdProbe> {
 /// base_virt must be the mapped VT-d register block and
 /// root_phys a live, aligned root table.
 pub unsafe fn vtd_enable_translation(base_virt: u64, root_phys: u64, max_polls: u32) -> bool {
-    #[cfg(test)]
     {
         let Some(rt) = vtd_rtaddr(root_phys) else { return false };
         if base_virt == 0 { return false; }
-        let w32 = |off: u64, v: u32| core::ptr::write_volatile((base_virt + off) as *mut u32, v);
-        let r32 = |off: u64| core::ptr::read_volatile((base_virt + off) as *const u32);
-        core::ptr::write_volatile((base_virt + vtd::RTADDR) as *mut u64, rt);
+        let w32 = |off: u64, v: u32| write_volatile((base_virt + off) as *mut u32, v);
+        let r32 = |off: u64| read_volatile((base_virt + off) as *const u32);
+        write_volatile((base_virt + vtd::RTADDR) as *mut u64, rt);
         w32(vtd::GCMD, vtd_gcmd(false, true, false));
         let mut ok = false;
         for _ in 0..max_polls {
@@ -1498,7 +1481,7 @@ pub unsafe fn vtd_enable_translation(base_virt: u64, root_phys: u64, max_polls: 
             core::hint::spin_loop();
         }
         if !ok { return false; }
-        core::ptr::write_volatile((base_virt + vtd::CCMD) as *mut u64,
+        write_volatile((base_virt + vtd::CCMD) as *mut u64,
                                   vtd_ccmd_global_invalidate());
         w32(vtd::GCMD, vtd_gcmd(true, false, false));
         for _ in 0..max_polls {
@@ -1724,8 +1707,8 @@ impl StatusLine {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
 }
-impl core::fmt::Write for StatusLine {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+impl std::fmt::Write for StatusLine {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
         for b in s.bytes() {
             if self.len >= STATUS_LINE_LEN { break; }
             self.buf[self.len] = b;
@@ -1738,7 +1721,7 @@ pub fn render_isolation_status(
     shell: &ShellIsolation, dumps: &CrashDumpRing, broker: &CapabilityBroker,
     out: &mut [StatusLine; MAX_STATUS_LINES],
 ) -> usize {
-    use core::fmt::Write as _;
+    use std::fmt::Write as _;
     for l in out.iter_mut() { *l = StatusLine::EMPTY; }
     let mut n = 0usize;
     let _ = write!(out[n], "isolation: {} domain(s) running, broker allow={} deny={}",
@@ -2075,7 +2058,6 @@ pub unsafe fn execute_live_switch(
     plan: &LiveSwitchPlan,
     gate: &mut LiveSwitchGate,
 ) -> Result<u64, LiveSwitchError> {
-    #[cfg(test)]
     {
         load_cr3(plan.cr3);
         let back = read_cr3();
@@ -2103,7 +2085,6 @@ pub unsafe fn return_from_domain(
     plan: &LiveSwitchPlan,
     gate: &mut LiveSwitchGate,
 ) -> Result<u64, LiveSwitchError> {
-    #[cfg(test)]
     {
         load_cr3(plan.prev_cr3);
         let back = read_cr3();
@@ -2502,15 +2483,14 @@ pub unsafe fn vtd_enable_translation_proven(
     proof: &VtdTablesProof,
     max_polls: u32,
 ) -> bool {
-    #[cfg(test)]
     {
         if base_virt == 0 || max_polls == 0 { return false; }
         let Some(rt) = vtd_rtaddr(proof.root_phys) else { return false };
-        let w32 = |off: u64, v: u32| core::ptr::write_volatile((base_virt + off) as *mut u32, v);
-        let r32 = |off: u64| core::ptr::read_volatile((base_virt + off) as *const u32);
+        let w32 = |off: u64, v: u32| write_volatile((base_virt + off) as *mut u32, v);
+        let r32 = |off: u64| read_volatile((base_virt + off) as *const u32);
         // Already on with some other root: refuse to swap live.
         if vtd_translation_enabled(r32(vtd::GSTS)) { return false; }
-        core::ptr::write_volatile((base_virt + vtd::RTADDR) as *mut u64, rt);
+        write_volatile((base_virt + vtd::RTADDR) as *mut u64, rt);
         w32(vtd::GCMD, vtd_gcmd(false, true, false));
         let mut ok = false;
         for _ in 0..max_polls {
@@ -2518,7 +2498,7 @@ pub unsafe fn vtd_enable_translation_proven(
             core::hint::spin_loop();
         }
         if !ok { return false; }
-        core::ptr::write_volatile((base_virt + vtd::CCMD) as *mut u64,
+        write_volatile((base_virt + vtd::CCMD) as *mut u64,
                                   vtd_ccmd_global_invalidate());
         w32(vtd::GCMD, vtd_gcmd(true, false, false));
         let mut enabled = false;
@@ -2586,11 +2566,10 @@ pub fn vtd_fault_record_index(fsts: u32) -> u32 { (fsts >> 8) & 0xFF }
 /// # Safety
 /// base_virt must be the mapped VT-d register block.
 pub unsafe fn vtd_disable_translation(base_virt: u64, max_polls: u32) -> bool {
-    #[cfg(test)]
     {
         if base_virt == 0 || max_polls == 0 { return false; }
-        let w32 = |off: u64, v: u32| core::ptr::write_volatile((base_virt + off) as *mut u32, v);
-        let r32 = |off: u64| core::ptr::read_volatile((base_virt + off) as *const u32);
+        let w32 = |off: u64, v: u32| write_volatile((base_virt + off) as *mut u32, v);
+        let r32 = |off: u64| read_volatile((base_virt + off) as *const u32);
         w32(vtd::GCMD, vtd_gcmd(false, false, false));
         for _ in 0..max_polls {
             if !vtd_translation_enabled(r32(vtd::GSTS)) { return true; }
@@ -2607,15 +2586,14 @@ pub unsafe fn vtd_disable_translation(base_virt: u64, max_polls: u32) -> bool {
 /// # Safety
 /// base_virt must be the mapped VT-d register block.
 pub unsafe fn vtd_read_fault(base_virt: u64, cap: u64) -> VtdFaultRecord {
-    #[cfg(test)]
     {
         if base_virt == 0 { return VtdFaultRecord::default(); }
-        let fsts = core::ptr::read_volatile((base_virt + vtd::FSTS) as *const u32);
+        let fsts = read_volatile((base_virt + vtd::FSTS) as *const u32);
         if !vtd_fault_pending(fsts) { return VtdFaultRecord::default(); }
         let idx = vtd_fault_record_index(fsts) % vtd_num_fault_records(cap).max(1);
         let off = base_virt + vtd_fault_record_offset(cap) + idx as u64 * 16;
-        let lo = core::ptr::read_volatile(off as *const u64);
-        let hi = core::ptr::read_volatile((off + 8) as *const u64);
+        let lo = read_volatile(off as *const u64);
+        let hi = read_volatile((off + 8) as *const u64);
         decode_vtd_fault_record(lo, hi)
     }
         { let _ = (base_virt, cap); VtdFaultRecord::default() }

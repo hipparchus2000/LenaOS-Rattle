@@ -797,7 +797,7 @@ pub mod permissions {
         !matches!(cap.as_str(), "storage.private" | "storage.cache" | "audio.playback" | "network.none" | "clipboard.write")
     }
     pub fn describe_capability(cap: &str) -> String { normalize_capability(cap) }
-    pub fn with_system_broker<R>(f: impl FnOnce() -> R) -> R { f() }
+    pub fn with_system_broker<R>(f: impl FnOnce() -> R + Drop) -> R { f() }
     #[derive(Debug, Clone, Drop)]
     pub struct Principal { pub app_id: String }
     static KNOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());

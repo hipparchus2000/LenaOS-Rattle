@@ -1127,7 +1127,7 @@ pub mod bundle1 {
 }
 pub mod permissions {
     use std::sync::Mutex;
-    pub fn with_system_broker<R>(f: impl FnOnce() -> R) -> R { f() }
+    pub fn with_system_broker<R>(f: impl FnOnce() -> R + Drop) -> R { f() }
     static GRANTS: Mutex<String> = Mutex::new(String::new());
     static IMPORTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static WRAP_KEY: Mutex<Option<Vec<u8>>> = Mutex::new(None);

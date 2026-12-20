@@ -1865,7 +1865,7 @@ fn packet_is_inquiry_result(pkt: &[u8]) -> bool {
 
 pub static STACK: Mutex<Option<BtStack>> = Mutex::new(None);
 
-pub fn with_stack<R>(f: impl FnOnce(&mut BtStack) -> R) -> R {
+pub fn with_stack<R>(f: impl FnOnce(&mut BtStack) -> R + Drop) -> R {
     let mut guard = STACK.lock();
     let stack = guard.get_or_insert_with(BtStack::new);
     f(stack)
@@ -2291,16 +2291,9 @@ pub struct UsbTransport;
 
 impl Transport for UsbTransport {
     fn present(&self) -> bool {
-        #[cfg(test)]
-        {
-            host::usb::bt::present() || host::drivers::usb::xhci::bt_present()
-        }
-        {
-            host::drivers::usb::xhci::bt_present()
-        }
+        host::usb::bt::present() || host::drivers::usb::xhci::bt_present()
     }
     fn send_command(&mut self, h4: &[u8]) -> Result<(), &'static str> {
-        #[cfg(test)]
         {
             if host::usb::bt::present() {
                 return host::usb::bt::send_command(h4)
@@ -2310,7 +2303,6 @@ impl Transport for UsbTransport {
         host::drivers::usb::xhci::bt_send_command(h4)
     }
     fn next_event(&mut self, timeout_ms: u64) -> Option<Vec<u8>> {
-        #[cfg(test)]
         {
             if host::usb::bt::present() {
                 return host::usb::bt::next_event(timeout_ms);
@@ -2319,7 +2311,6 @@ impl Transport for UsbTransport {
         host::drivers::usb::xhci::bt_next_event(timeout_ms)
     }
     fn acl_send(&mut self, h4: &[u8]) -> Result<(), &'static str> {
-        #[cfg(test)]
         {
             if host::usb::bt::present() {
                 return host::usb::bt::acl_send(h4)
@@ -2330,7 +2321,6 @@ impl Transport for UsbTransport {
         host::drivers::usb::xhci::bt_acl_send(h4)
     }
     fn acl_recv(&mut self) -> Result<Vec<u8>, &'static str> {
-        #[cfg(test)]
         {
             if host::usb::bt::present() {
                 return host::usb::bt::acl_recv()
