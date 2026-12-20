@@ -1,0 +1,900 @@
+//! voice music library, matching and playback queue, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates, locks, host edges.
+//! Slice B (20 Dec 2026), bundle2/music.rs whole;
+//! siblings are boundaries (own components).
+//! Source: kernel/src/common/bundle2/music.rs
+//! (665 lines, md5 9c90630daf9da3d9aa6d59cf5fe024bd,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! No unsafe in source (grep); none added.
+//! Deviations: D1 alloc:: -> std::; D2 crate/super/
+//! spin edges -> host boundaries; D3 appended host
+//! block (in-memory FS/net, recording drivers,
+//! deterministic crypto stubs; SHA-256/BLAKE2s
+//! boundary copies real); D4 ensures clause.
+//! Findings pinned, NOT fixed: see README.
+
+
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+use host::spin::Mutex;
+
+// host logging edge: std println!
+
+#[derive(Clone, Debug, Default)]
+pub struct Track {
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub track_no: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Playlist {
+    pub name: String,
+    pub path: String,
+    pub entries: Vec<String>, // track paths
+}
+
+struct State {
+    tracks: Vec<Track>,
+    playlists: Vec<Playlist>,
+    queue: Vec<usize>, // indices into tracks
+    queue_pos: usize,
+    shuffle: bool,
+    scanned: bool,
+    now_playing: String,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    tracks: Vec::new(),
+    playlists: Vec::new(),
+    queue: Vec::new(),
+    queue_pos: 0,
+    shuffle: false,
+    scanned: false,
+    now_playing: String::new(),
+});
+
+// ============================ ID3 ============================
+
+fn id3_text(data: &[u8]) -> String {
+    if data.is_empty() {
+        return String::new();
+    }
+    let enc = data[0];
+    let body = &data[1..];
+    let s = match enc {
+        1 | 2 => {
+            // UTF-16 with/without BOM.
+            let mut units: Vec<u16> = Vec::new();
+            let mut i = if body.len() >= 2 && ((body[0] == 0xFF && body[1] == 0xFE) || (body[0] == 0xFE && body[1] == 0xFF)) {
+                2
+            } else {
+                0
+            };
+            let be = enc == 2 || (body.len() >= 2 && body[0] == 0xFE);
+            while i + 1 < body.len() {
+                units.push(if be {
+                    u16::from_be_bytes([body[i], body[i + 1]])
+                } else {
+                    u16::from_le_bytes([body[i], body[i + 1]])
+                });
+                i += 2;
+            }
+            String::from_utf16_lossy(&units)
+        }
+        _ => String::from_utf8_lossy(body).into_owned(),
+    };
+    String::from(s.trim_matches('\0').trim())
+}
+
+/// Parse ID3v2 (2.2/2.3/2.4) title/artist/album/track. Pure.
+pub fn parse_id3(data: &[u8]) -> (String, String, String, u32) {
+    let (mut title, mut artist, mut album, mut track_no) =
+        (String::new(), String::new(), String::new(), 0u32);
+    if data.len() < 10 || &data[0..3] != b"ID3" {
+        return (title, artist, album, track_no);
+    }
+    let major = data[3];
+    let size = ((data[6] as usize & 0x7F) << 21)
+        | ((data[7] as usize & 0x7F) << 14)
+        | ((data[8] as usize & 0x7F) << 7)
+        | (data[9] as usize & 0x7F);
+    let end = (10 + size).min(data.len());
+    let mut pos = 10;
+    // Skip extended header (v2.3 flag 0x40 / v2.4 flag 0x40).
+    if data[5] & 0x40 != 0 && pos + 4 <= end {
+        let ext = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        pos += 4 + ext;
+    }
+    while pos + 10 <= end {
+        let (id, frame_size, header_len): (String, usize, usize) = if major == 2 {
+            if pos + 6 > end {
+                break;
+            }
+            let id = String::from_utf8_lossy(&data[pos..pos + 3]).into_owned();
+            let sz = ((data[pos + 3] as usize) << 16) | ((data[pos + 4] as usize) << 8) | data[pos + 5] as usize;
+            (id, sz, 6)
+        } else {
+            let id = String::from_utf8_lossy(&data[pos..pos + 4]).into_owned();
+            let sz = if major == 4 {
+                ((data[pos + 4] as usize & 0x7F) << 21)
+                    | ((data[pos + 5] as usize & 0x7F) << 14)
+                    | ((data[pos + 6] as usize & 0x7F) << 7)
+                    | (data[pos + 7] as usize & 0x7F)
+            } else {
+                u32::from_be_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize
+            };
+            (id, sz, 10)
+        };
+        if id.trim_matches('\0').is_empty() || frame_size == 0 {
+            break;
+        }
+        let body_start = pos + header_len;
+        let body_end = (body_start + frame_size).min(end);
+        if body_start >= body_end {
+            break;
+        }
+        let body = &data[body_start..body_end];
+        match id.as_str() {
+            "TIT2" | "TT2" => title = id3_text(body),
+            "TPE1" | "TP1" => artist = id3_text(body),
+            "TALB" | "TAL" => album = id3_text(body),
+            "TRCK" | "TRK" => {
+                let t = id3_text(body);
+                track_no = t.split('/').next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+            }
+            _ => {}
+        }
+        pos = body_start + frame_size;
+    }
+    (title, artist, album, track_no)
+}
+
+/// Parse an M3U playlist to entry paths (comments dropped).
+pub fn parse_m3u(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+// ============================ library scan ============================
+
+fn scan_dir(dir: &str, depth: u32, tracks: &mut Vec<Track>, playlists: &mut Vec<Playlist>) {
+    let Some(names) = host::fs::boot_disk::list_dir(dir) else {
+        return;
+    };
+    for name in names {
+        if tracks.len() >= 2000 {
+            return;
+        }
+        let path = if dir == "/" {
+            format!("/{}", name)
+        } else {
+            format!("{}/{}", dir.trim_end_matches('/'), name)
+        };
+        let lower = name.to_ascii_lowercase();
+        if host::fs::boot_disk::is_dir(&path) {
+            if depth > 0 {
+                scan_dir(&path, depth - 1, tracks, playlists);
+            }
+        } else if lower.ends_with(".mp3") {
+            let (mut title, artist, album, track_no) = host::fs::boot_disk::read_file(&path)
+                .map(|d| parse_id3(&d[..d.len().min(256 * 1024)]))
+                .unwrap_or_default();
+            if title.is_empty() {
+                title = String::from(name.trim_end_matches(".mp3").trim_end_matches(".MP3"));
+            }
+            tracks.push(Track { path, title, artist, album, track_no });
+        } else if lower.ends_with(".m3u") || lower.ends_with(".m3u8") {
+            if let Some(data) = host::fs::boot_disk::read_file(&path) {
+                let entries = parse_m3u(&String::from_utf8_lossy(&data));
+                playlists.push(Playlist {
+                    name: String::from(name.rsplit('.').nth(1).unwrap_or(&name)),
+                    path,
+                    entries,
+                });
+            }
+        }
+    }
+}
+
+pub fn scan() -> (usize, usize) {
+    let mut tracks = Vec::new();
+    let mut playlists = Vec::new();
+    if host::fs::boot_disk::is_dir("/MUSIC") {
+        scan_dir("/MUSIC", 3, &mut tracks, &mut playlists);
+    } else {
+        scan_dir("/", 1, &mut tracks, &mut playlists);
+    }
+    tracks.sort_by(|a, b| {
+        a.artist
+            .to_ascii_lowercase()
+            .cmp(&b.artist.to_ascii_lowercase())
+            .then(a.album.to_ascii_lowercase().cmp(&b.album.to_ascii_lowercase()))
+            .then(a.track_no.cmp(&b.track_no))
+            .then(a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+    });
+    let counts = (tracks.len(), playlists.len());
+    let mut st = STATE.lock();
+    st.tracks = tracks;
+    st.playlists = playlists;
+    st.queue.clear();
+    st.queue_pos = 0;
+    st.scanned = true;
+    println!("[music] library: {} tracks, {} playlists", counts.0, counts.1);
+    counts
+}
+
+fn ensure_scanned() {
+    if !STATE.lock().scanned {
+        scan();
+    }
+}
+
+// ============================ matching ============================
+
+fn normalise(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with(' ') && !out.is_empty() {
+            out.push(' ');
+        }
+    }
+    String::from(out.trim())
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len() > 64 || b.len() > 64 {
+        return usize::MAX / 2;
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = std::vec![0usize; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        core::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// Match score 0..1000 for a spoken query against a field value.
+pub fn match_score(query: &str, value: &str) -> u32
+    ensures { result <= 1000 }
+{
+    let q = normalise(query);
+    let v = normalise(value);
+    if q.is_empty() || v.is_empty() {
+        return 0;
+    }
+    if q == v {
+        return 1000;
+    }
+    if v.contains(&q) || q.contains(&v) {
+        return 850;
+    }
+    // Token overlap (transcripts drop/merge words).
+    let qt: Vec<&str> = q.split(' ').collect();
+    let vt: Vec<&str> = v.split(' ').collect();
+    let hits = qt.iter().filter(|t| vt.contains(t)).count();
+    let token_score = if qt.is_empty() { 0 } else { hits * 700 / qt.len() };
+    let dist = edit_distance(&q, &v);
+    let max_len = q.len().max(v.len()).max(1);
+    let edit_score = 700usize.saturating_sub(dist * 700 / max_len);
+    token_score.max(edit_score) as u32
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceCommand {
+    PlayArtist(String),
+    PlayAlbum(String),
+    PlaySong(String),
+    PlaySongBy(String, String),
+    PlayPlaylist(String),
+    PlayAny(String),
+    Next,
+    Previous,
+    Stop,
+    Shuffle(bool),
+    Unknown(String),
+}
+
+/// Parse a transcript / typed phrase into a music command. Pure.
+pub fn parse_voice(text: &str) -> VoiceCommand {
+    let t = text.trim().trim_end_matches(['.', '!', '?']).trim();
+    let lower = t.to_ascii_lowercase();
+    match lower.as_str() {
+        "next" | "next track" | "skip" => return VoiceCommand::Next,
+        "previous" | "previous track" | "back" => return VoiceCommand::Previous,
+        "stop" | "stop music" | "pause" => return VoiceCommand::Stop,
+        "shuffle on" | "shuffle" => return VoiceCommand::Shuffle(true),
+        "shuffle off" => return VoiceCommand::Shuffle(false),
+        _ => {}
+    }
+    let rest = lower
+        .strip_prefix("play ")
+        .or_else(|| lower.strip_prefix("put on "))
+        .unwrap_or(&lower);
+    // Keep original casing for the query by slicing the same length.
+    let orig_rest = &t[t.len() - rest.len()..];
+    for (prefix, make) in [
+        ("artist ", 0u8),
+        ("album ", 1),
+        ("song ", 2),
+        ("track ", 2),
+        ("playlist ", 3),
+    ] {
+        if let Some(q) = rest.strip_prefix(prefix) {
+            let orig = &orig_rest[orig_rest.len() - q.len()..];
+            return match make {
+                0 => VoiceCommand::PlayArtist(String::from(orig.trim())),
+                1 => VoiceCommand::PlayAlbum(String::from(orig.trim())),
+                2 => VoiceCommand::PlaySong(String::from(orig.trim())),
+                _ => VoiceCommand::PlayPlaylist(String::from(orig.trim())),
+            };
+        }
+    }
+    if let Some(idx) = rest.rfind(" by ") {
+        let song = orig_rest[..idx].trim();
+        let artist = orig_rest[idx + 4..].trim();
+        if !song.is_empty() && !artist.is_empty() {
+            return VoiceCommand::PlaySongBy(String::from(song), String::from(artist));
+        }
+    }
+    if rest.is_empty() {
+        return VoiceCommand::Unknown(String::from(text));
+    }
+    VoiceCommand::PlayAny(String::from(orig_rest.trim()))
+}
+
+// ============================ playback ============================
+
+fn play_track(index: usize) -> bool {
+    let track = {
+        let mut st = STATE.lock();
+        let Some(t) = st.tracks.get(index).cloned() else {
+            return false;
+        };
+        st.now_playing = format!("{} — {} ({})", t.artist, t.title, t.album);
+        t
+    };
+    println!("[music] playing {} — {} [{}] {}", track.artist, track.title, track.album, track.path);
+    play_mp3_file(&track.path, 0)
+}
+
+/// Decode + play an MP3 file from `offset_ms` (podcast resume
+/// shares this). Blocking, like `audio mp3`.
+pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool {
+    let Some(data) = host::fs::boot_disk::read_file(path) else {
+        println!("[music] cannot read {}", path);
+        return false;
+    };
+    match host::drivers::audio::mp3::decode(&data) {
+        Ok((samples, rate, channels)) => {
+            let mono: Vec<i16> = if channels >= 2 {
+                samples.chunks_exact(2).map(|c| ((c[0] as i32 + c[1] as i32) / 2) as i16).collect()
+            } else {
+                samples
+            };
+            let skip = (rate as u64 * offset_ms as u64 / 1000) as usize;
+            let slice = if skip < mono.len() { &mono[skip..] } else { &[][..] };
+            println!(
+                "[music] decoded {} frames at {} Hz (offset {} ms)",
+                mono.len(), rate, offset_ms
+            );
+            match host::drivers::audio::play_pcm(slice, rate) {
+                Ok(used) => {
+                    println!("[music] played via {}", used);
+                    true
+                }
+                Err(e) => {
+                    println!("[music] PLAY FAILED: {}", e);
+                    false
+                }
+            }
+        }
+        Err(e) => {
+            println!("[music] DECODE FAILED {}: {}", path, e);
+            false
+        }
+    }
+}
+
+fn queue_and_play(indices: Vec<usize>, what: &str) {
+    if indices.is_empty() {
+        println!("[music] no match for {}", what);
+        return;
+    }
+    let shuffle = STATE.lock().shuffle;
+    let mut indices = indices;
+    if shuffle && indices.len() > 1 {
+        // Fisher-Yates with the kernel RNG.
+        for i in (1..indices.len()).rev() {
+            let j = (host::crypto::rng::random_u64() % (i as u64 + 1)) as usize;
+            indices.swap(i, j);
+        }
+    }
+    println!("[music] queued {} track(s): {}", indices.len(), what);
+    {
+        let mut st = STATE.lock();
+        st.queue = indices.clone();
+        st.queue_pos = 0;
+    }
+    // Play through the queue (blocking per track). `music stop`
+    // cannot interrupt a playing track — stated honestly; the
+    // queue is checked between tracks via queue_pos reset.
+    for (pos, idx) in indices.iter().enumerate() {
+        {
+            let mut st = STATE.lock();
+            if st.queue.is_empty() {
+                println!("[music] queue stopped");
+                return;
+            }
+            st.queue_pos = pos;
+        }
+        play_track(*idx);
+    }
+    println!("[music] queue finished");
+}
+
+fn best_field_matches(query: &str, field: fn(&Track) -> &str) -> Vec<usize> {
+    let st = STATE.lock();
+    let mut scored: Vec<(u32, usize)> = st
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (match_score(query, field(t)), i))
+        .filter(|(s, _)| *s >= 450)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    // For artist/album: every track of the best-scoring value.
+    if let Some((top, first)) = scored.first().copied() {
+        let best_value = normalise(field(&st.tracks[first]));
+        let _ = top;
+        return st
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| normalise(field(t)) == best_value)
+            .map(|(i, _)| i)
+            .collect();
+    }
+    Vec::new()
+}
+
+pub fn execute(cmd: VoiceCommand) {
+    ensure_scanned();
+    match cmd {
+        VoiceCommand::PlayArtist(q) => {
+            let idx = best_field_matches(&q, |t| &t.artist);
+            queue_and_play(idx, &format!("artist {}", q));
+        }
+        VoiceCommand::PlayAlbum(q) => {
+            let idx = best_field_matches(&q, |t| &t.album);
+            queue_and_play(idx, &format!("album {}", q));
+        }
+        VoiceCommand::PlaySong(q) => {
+            let idx = {
+                let st = STATE.lock();
+                st.tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (match_score(&q, &t.title), i))
+                    .filter(|(s, _)| *s >= 450)
+                    .max_by_key(|(s, _)| *s)
+                    .map(|(_, i)| std::vec![i])
+                    .unwrap_or_default()
+            };
+            queue_and_play(idx, &format!("song {}", q));
+        }
+        VoiceCommand::PlaySongBy(song, artist) => {
+            let idx = {
+                let st = STATE.lock();
+                st.tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (match_score(&song, &t.title) + match_score(&artist, &t.artist), i))
+                    .filter(|(s, _)| *s >= 900)
+                    .max_by_key(|(s, _)| *s)
+                    .map(|(_, i)| std::vec![i])
+                    .unwrap_or_default()
+            };
+            queue_and_play(idx, &format!("{} by {}", song, artist));
+        }
+        VoiceCommand::PlayPlaylist(q) => {
+            let entries = {
+                let st = STATE.lock();
+                st.playlists
+                    .iter()
+                    .map(|p| (match_score(&q, &p.name), p.entries.clone()))
+                    .filter(|(s, _)| *s >= 450)
+                    .max_by_key(|(s, _)| *s)
+                    .map(|(_, e)| e)
+                    .unwrap_or_default()
+            };
+            if entries.is_empty() {
+                println!("[music] no playlist matching {}", q);
+                return;
+            }
+            // Resolve entries to library tracks by basename.
+            let idx: Vec<usize> = {
+                let st = STATE.lock();
+                entries
+                    .iter()
+                    .filter_map(|e| {
+                        let base = e.rsplit(['/', '\\']).next().unwrap_or(e);
+                        st.tracks.iter().position(|t| {
+                            t.path.rsplit('/').next().map(|b| b.eq_ignore_ascii_case(base)).unwrap_or(false)
+                        })
+                    })
+                    .collect()
+            };
+            queue_and_play(idx, &format!("playlist {}", q));
+        }
+        VoiceCommand::PlayAny(q) => {
+            // Artist first, then album, then song.
+            let by_artist = best_field_matches(&q, |t| &t.artist);
+            if !by_artist.is_empty() {
+                queue_and_play(by_artist, &format!("artist {}", q));
+                return;
+            }
+            let by_album = best_field_matches(&q, |t| &t.album);
+            if !by_album.is_empty() {
+                queue_and_play(by_album, &format!("album {}", q));
+                return;
+            }
+            execute(VoiceCommand::PlaySong(q));
+        }
+        VoiceCommand::Next => {
+            let next = {
+                let st = STATE.lock();
+                st.queue.get(st.queue_pos + 1).copied()
+            };
+            match next {
+                Some(idx) => {
+                    STATE.lock().queue_pos += 1;
+                    play_track(idx);
+                }
+                None => println!("[music] no next track in queue"),
+            }
+        }
+        VoiceCommand::Previous => {
+            let prev = {
+                let st = STATE.lock();
+                if st.queue_pos > 0 {
+                    st.queue.get(st.queue_pos - 1).copied()
+                } else {
+                    None
+                }
+            };
+            match prev {
+                Some(idx) => {
+                    STATE.lock().queue_pos -= 1;
+                    play_track(idx);
+                }
+                None => println!("[music] no previous track in queue"),
+            }
+        }
+        VoiceCommand::Stop => {
+            let mut st = STATE.lock();
+            st.queue.clear();
+            st.now_playing.clear();
+            println!("[music] stopped (queue cleared; a track already playing finishes — blocking PCM path)");
+        }
+        VoiceCommand::Shuffle(on) => {
+            STATE.lock().shuffle = on;
+            println!("[music] shuffle {}", if on { "on" } else { "off" });
+        }
+        VoiceCommand::Unknown(t) => println!("[music] did not understand: {}", t),
+    }
+}
+
+pub fn handle_command(rest: &str) {
+    let (sub, arg) = match rest.split_once(' ') {
+        Some((s, a)) => (s, a.trim()),
+        None => (rest, ""),
+    };
+    match sub {
+        "" | "status" => {
+            ensure_scanned();
+            let st = STATE.lock();
+            println!(
+                "[music] {} tracks, {} playlists, queue {} (pos {}), shuffle {}, now: {}",
+                st.tracks.len(), st.playlists.len(), st.queue.len(), st.queue_pos,
+                st.shuffle, st.now_playing
+            );
+        }
+        "scan" => {
+            scan();
+        }
+        "list" => {
+            ensure_scanned();
+            let st = STATE.lock();
+            for t in st.tracks.iter().take(100) {
+                println!("[music] {} — {} [{}] {}", t.artist, t.title, t.album, t.path);
+            }
+            for p in st.playlists.iter() {
+                println!("[music] playlist {} ({} entries) {}", p.name, p.entries.len(), p.path);
+            }
+        }
+        "play" => execute(parse_voice(&format!("play {}", arg))),
+        "next" => execute(VoiceCommand::Next),
+        "stop" => execute(VoiceCommand::Stop),
+        "shuffle" => execute(VoiceCommand::Shuffle(arg != "off")),
+        "queue" => {
+            let st = STATE.lock();
+            for (pos, idx) in st.queue.iter().enumerate() {
+                if let Some(t) = st.tracks.get(*idx) {
+                    println!("[music] queue {} {} — {}{}", pos, t.artist, t.title, if pos == st.queue_pos { " (current)" } else { "" });
+                }
+            }
+        }
+        "voice" => {
+            // music voice <whisper.gguf> <wav|record[:ms]>
+            let mut parts = arg.split_whitespace();
+            match (parts.next(), parts.next()) {
+                (Some(model), Some(source)) => {
+                    match host::ai::whisper::transcribe_source(model, source) {
+                        Some(text) if !text.trim().is_empty() => {
+                            println!("[music] heard: {}", text.trim());
+                            execute(parse_voice(text.trim()));
+                        }
+                        _ => println!("[music] no transcript (silence or model missing)"),
+                    }
+                }
+                _ => println!("Usage: music voice <whisper.gguf> <wav|record[:ms]>"),
+            }
+        }
+        _ => {
+            // Bare words are a voice-style command: `music play ...`
+            // is canonical, but `music artist X` etc. also work.
+            execute(parse_voice(rest));
+        }
+    }
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). In-memory /
+// recording / deterministic stubs: FS, net, drivers, crypto
+// edges are boundaries, not I/O or cryptography performed
+// here (SHA-256/BLAKE2s boundary copies are real so vectors
+// check; AEAD/DH/ECDSA/TLS stubs are consistent fakes).
+// ------------------------------------------------------------------
+#[allow(dead_code)]
+pub mod host {
+
+    pub mod spin {
+        pub struct Mutex<T>(std::sync::Mutex<T>);
+        impl<T> Mutex<T> {
+            pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+        }
+    }
+
+    pub mod fs {
+        pub mod boot_disk {
+            use std::collections::{BTreeMap, BTreeSet};
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum WriteCaller { System, User, App }
+            pub struct CallerGuard;
+            static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
+            static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+            static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
+            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock().unwrap() }
+            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock().unwrap() }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock().unwrap() = WriteCaller::System; }
+            pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
+            pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
+            pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
+            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock().unwrap() = c; CallerGuard }
+            pub fn is_system_path(path: &str) -> bool {
+                let p = path.replace('\\', "/");
+                // Resolve .. lexically for the policy stub.
+                let mut parts: Vec<&str> = Vec::new();
+                for seg in p.split('/') {
+                    match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
+                }
+                let norm = format!("/{}", parts.join("/"));
+                let lower = norm.to_ascii_lowercase();
+                norm == "/users.txt" || norm == "/settings.cfg" || norm == "/BUNDLE2.TXT"
+                    || lower.starts_with("/efi/") || lower.starts_with("/system/")
+                    || lower.starts_with("/apps/added/") || lower.starts_with("/store/")
+                    || lower.starts_with("/linux/etc/") || lower.ends_with(".gguf") && !lower.contains("/home/")
+            }
+            pub fn write_allowed_for(caller: WriteCaller, path: &str) -> bool {
+                match caller {
+                    WriteCaller::System => true,
+                    WriteCaller::User => !is_system_path(path),
+                    WriteCaller::App => path == "/WEBSTOR.TXT",
+                }
+            }
+            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock().unwrap(), path) }
+            pub fn read_file(path: &str) -> Option<Vec<u8>> { snapshot(path) }
+            pub fn write_file(path: &str, data: &[u8]) -> bool {
+                if !allowed(path) { return false; }
+                seed(path, data); true
+            }
+            pub fn delete_file(path: &str) -> bool {
+                if !allowed(path) { return false; }
+                files().get_or_insert_with(BTreeMap::new).remove(path).is_some()
+            }
+            pub fn is_file(path: &str) -> bool { snapshot(path).is_some() }
+            pub fn is_dir(path: &str) -> bool {
+                if dirs().as_ref().map(|d| d.contains(path)).unwrap_or(false) { return true; }
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                files().as_ref().map(|m| m.keys().any(|k| k.starts_with(&prefix))).unwrap_or(false)
+            }
+            pub fn list_dir(path: &str) -> Option<Vec<String>> {
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                let mut out: Vec<String> = Vec::new();
+                if let Some(m) = files().as_ref() {
+                    for k in m.keys() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if let Some(d) = dirs().as_ref() {
+                    for k in d.iter() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !name.is_empty() && !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if out.is_empty() && !is_dir(path) { None } else { Some(out) }
+            }
+            pub fn create_dir(path: &str) -> Result<(), String> { seed_dir(path); Ok(()) }
+            pub fn rename_file(old: &str, new: &str) -> Result<(), String> {
+                let data = snapshot(old).ok_or_else(|| "missing".to_string())?;
+                if !write_file(new, &data) { return Err("denied".to_string()); }
+                files().get_or_insert_with(BTreeMap::new).remove(old);
+                Ok(())
+            }
+        }
+    }
+    pub mod crypto {
+
+        pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+            if a.len() != b.len() { return false; }
+            let mut diff = 0u8;
+            for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+            diff == 0
+        }
+        pub mod rng {
+            use std::sync::Mutex;
+            static STATE: Mutex<u64> = Mutex::new(0x9E37_79B9_7F4A_7C15);
+            pub fn reset() { *STATE.lock().unwrap() = 0x9E37_79B9_7F4A_7C15; }
+            pub fn random_u64() -> u64 {
+                let mut s = STATE.lock().unwrap();
+                *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
+                *s
+            }
+            pub fn fill_bytes(out: &mut [u8]) {
+                for chunk in out.chunks_mut(8) {
+                    let v = random_u64().to_le_bytes();
+                    chunk.copy_from_slice(&v[..chunk.len()]);
+                }
+            }
+        }
+        // Deterministic fake AEAD/DH/ECDSA boundary: consistent
+        // round-trips and tamper rejection, NOT cryptography.
+        pub(crate) fn fake_hash(parts: &[&[u8]]) -> [u8; 32] {
+            let mut h = [0u8; 32];
+            for (pi, part) in parts.iter().enumerate() {
+                for (i, &b) in part.iter().enumerate() {
+                    let j = (i + pi * 7) % 32;
+                    h[j] = h[j].wrapping_add(b).rotate_left(3) ^ (i as u8);
+                    h[(j + 13) % 32] ^= h[j].wrapping_mul(31);
+                }
+            }
+            for i in 0..32 { h[i] ^= (i as u8).wrapping_mul(17); }
+            h
+        }
+        pub(crate) fn fake_xor(key: &[u8], nonce: &[u8], data: &mut [u8]) {
+            let mut stream = fake_hash(&[key, nonce]);
+            for (i, b) in data.iter_mut().enumerate() {
+                if i > 0 && i % 32 == 0 { stream = fake_hash(&[&stream, &(i as u64).to_le_bytes()]); }
+                *b ^= stream[i % 32];
+            }
+        }
+        pub mod x25519 {
+            pub fn generate_keypair() -> ([u8; 32], [u8; 32]) {
+                let mut priv_key = [0u8; 32];
+                super::rng::fill_bytes(&mut priv_key);
+                let pub_key = public_key_from_private(&mut priv_key.clone());
+                (priv_key, pub_key)
+            }
+            pub fn public_key_from_private(priv_key: &mut [u8; 32]) -> [u8; 32] { *priv_key }
+            pub fn shared_secret(priv_key: &[u8; 32], peer_pub: &[u8; 32]) -> [u8; 32] {
+                if priv_key <= peer_pub { super::fake_hash(&[priv_key, peer_pub]) } else { super::fake_hash(&[peer_pub, priv_key]) }
+            }
+        }
+        pub mod chacha20 {
+            pub struct ChaCha20Poly1305;
+            impl ChaCha20Poly1305 {
+                pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+                    super::fake_xor(key, nonce, data);
+                    let h = super::fake_hash(&[key, nonce, aad, data]);
+                    let mut tag = [0u8; 16]; tag.copy_from_slice(&h[..16]); tag
+                }
+                pub fn decrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
+                    let h = super::fake_hash(&[key, nonce, aad, data]);
+                    if h[..16] != *tag { return false; }
+                    super::fake_xor(key, nonce, data);
+                    true
+                }
+            }
+        }
+        pub mod ecdsa {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Curve { P256 }
+            pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32]) {
+                let mut priv_key = [0u8; 32];
+                super::rng::fill_bytes(&mut priv_key);
+                (priv_key, priv_key, super::fake_hash(&[&priv_key]))
+            }
+            pub fn sign_p256(priv_key: &[u8; 32], digest: &[u8; 32]) -> Option<([u8; 32], [u8; 32])> {
+                Some((super::fake_hash(&[priv_key, digest]), super::fake_hash(&[digest, priv_key])))
+            }
+            pub fn verify(_curve: Curve, qx: &[u8; 32], _qy: &[u8; 32], digest: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> bool {
+                *r == super::fake_hash(&[qx, digest]) && *s == super::fake_hash(&[digest, qx])
+            }
+        }
+    }
+    pub mod drivers {
+        pub mod audio {
+            use std::sync::Mutex;
+            pub mod mp3 {
+                use std::sync::Mutex;
+                static DECODED: Mutex<Option<Result<(Vec<i16>, u32, u16), String>>> = Mutex::new(None);
+                static PROBE: Mutex<Option<u32>> = Mutex::new(None);
+                pub fn set_decoded(v: Result<(Vec<i16>, u32, u16), String>) { *DECODED.lock().unwrap() = Some(v); }
+                pub fn set_probe(v: Option<u32>) { *PROBE.lock().unwrap() = v; }
+                pub fn decode(_data: &[u8]) -> Result<(Vec<i16>, u32, u16), String> {
+                    DECODED.lock().unwrap().clone().unwrap_or_else(|| Err("no stub decode".to_string()))
+                }
+                pub fn probe(_data: &[u8]) -> Option<u32> { *PROBE.lock().unwrap() }
+                pub fn reset() { *DECODED.lock().unwrap() = None; set_probe(None); }
+            }
+            static PLAYED: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
+            static RESULT: Mutex<Option<Result<String, String>>> = Mutex::new(None);
+            pub fn set_result(v: Result<String, String>) { *RESULT.lock().unwrap() = Some(v); }
+            pub fn play_pcm(samples: &[i16], rate: u32) -> Result<String, String> {
+                PLAYED.lock().unwrap().push((samples.len(), rate));
+                RESULT.lock().unwrap().clone().unwrap_or_else(|| Ok("stub".to_string()))
+            }
+            pub fn played() -> Vec<(usize, u32)> { PLAYED.lock().unwrap().clone() }
+            pub fn reset() { PLAYED.lock().unwrap().clear(); *RESULT.lock().unwrap() = None; mp3::reset(); }
+        }    }
+    pub mod ai {
+        pub mod whisper {
+            use std::sync::Mutex;
+            static TEXT: Mutex<Option<String>> = Mutex::new(None);
+            static CALLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+            pub fn set_text(v: Option<String>) { *TEXT.lock().unwrap() = v; }
+            pub fn transcribe_source(model: &str, source: &str) -> Option<String> {
+                CALLS.lock().unwrap().push((model.to_string(), source.to_string()));
+                TEXT.lock().unwrap().clone()
+            }
+            pub fn calls() -> Vec<(String, String)> { CALLS.lock().unwrap().clone() }
+            pub fn reset() { set_text(None); CALLS.lock().unwrap().clear(); }
+        }
+    }
+}
