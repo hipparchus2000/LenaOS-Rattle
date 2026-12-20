@@ -3521,3 +3521,15 @@ main 59c6a23 (verified 20 Dec); tranche 4d slices 4-5
 setup, syscall, scheduler, graphics, login-screen,
 desktop, desktop-apps) local-only awaiting push
 approval. Remaining tranche 5: desktop/ui.rs.
+
+Tranche 5 slice 8 (20 Dec 2026): desktop/ui.rs
+converted whole as components/desktop-ui (6,284
+source lines, 5,970/6,276 body lines byte-verbatim;
+differential 80/80; preflight clean). Findings pinned:
+one app window only, opening another app discards
+current app state; is_active always true; update_mouse
+unclamped; dead palette/cursor/background/icon/close
+helpers; dock label truncation; browser window overlaps
+dock row; permission Escape is remembered Deny and
+Enter cannot approve; pressed_keys no dedup/cap.
+Tranche 5 desktop trio complete. Component count 73.
