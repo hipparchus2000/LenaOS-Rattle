@@ -1100,3 +1100,301 @@ line 14182 (evaluator core second part remainder
 inline handlers, events, path/grid/css helpers), then
 the remaining JS slices completing 4b, then 4c media
 codecs (19,350), 4d other pure engines (8,669).
+
+20 Dec 2026 (offline, browser tranche 4b slice 7 — JS
+programme slice 6): js component extended with source
+lines 14182-17136 (dom_window_get/window synthesis and
+named access, style/computed-style, inline handlers,
+events/dispatch/bubbling, child/parent paths,
+grid/serialize/css-prop helpers, and the native builtins
+first part — eval, Function, console, Math, JSON,
+Object, Array statics, Proxy, Reflect, global functions,
+Promise instance methods, promise_all/race/any
+internals; planned 14182-15499, ran on into native
+builtins to native_any_reject; 17137, the Map/Set doc
+comment, is the next boundary, new_map itself at 17139;
+slice map in `components/js/README.md`). Window/style/
+events and the first native builtins are real now, so
+Math.floor/Object.keys/JSON.stringify work and
+window.Math is Math; the prelude global count is 301.
+But 42 native handlers still return Undefined and
+collection/dataset/classList synthesis is still stubbed,
+so [].push/Promise.resolve/parseInt are stub-shaped and
+a Promise executor never runs. 39 components still under
+`components/`. All UNVERIFIED as Rattle; bodies verified
+by stripped-Rust differential tests re-run at
+reconciliation (js 294/294: 131 slice-1 + 45 slice-2 +
+37 slice-3 + 31 slice-4 + 23 slice-5 + 27 new;
+stub-shaped pins honestly re-pinned as window/native
+behaviour became real). Later-line stubs are marked
+(D3): empty url/storage/history/LenaOS objects, no
+typed-array globals, prototype method kinds 0, 42
+native handlers returning Undefined (slice 6 adds
+native_computed_style/native_event_method/
+native_style_method, so event preventDefault and style
+getPropertyValue are stub-shaped), parse_int_js/
+parse_float_js NaN, deliver_mutations/make_response/
+make_selection/queue_attribute_mutation inert/bare,
+values_same_object/origin_of/make_array_buffer/make_blob
+empty-shaped, plus new_map/new_set/map_set/set_add/
+make_regexp(-value)/http_request/new_xhr,
+builtin_object_get, collection/dataset/classList/
+text-node/mutation helpers, and free attr_for/
+current_attrs/make_generator/gen_result/
+search_params_object/parse_url_parts/split_parent_index/
+make_named_node_map/custom_subtree/percent_decode_str/
+b64_decode/typed_set; host edges (principal_for_url,
+actor/write-caller, hanglog, timer clock incl. ticks,
+en-GB locale, WsMessage duplicated with inert
+poll_message, resolve_url identity, Response
+status/body, reduced html Document/Element/Node with no
+parser, layout always failing, inert cookies, empty
+storage_partition, slice 6's reduced CSS cascade —
+computed_styles plus inline style attribute, no
+stylesheet/selectors/specificity/var(), hex/integer-rgb
+Color::parse only — plus slice 1's DOM/regex/image/
+websocket/wasm/spin/BrowserError) are documented
+boundaries, so the component compiles standalone
+stripped. No `unsafe` in the slice. Findings pinned in
+component README/tests, fixes are Jeff's call:
+Math.round(-2.6) is -2 and Math.sign(-0) is +0;
+JSON.parse ignores trailing garbage/trailing commas/
+leading zeroes, mojibakes non-ASCII strings, and its
+errors are uncatchable Browser(JsError) not SyntaxError;
+JSON.stringify ignores toJSON/replacer/space;
+Object.keys('ab') is [] and Object.assign(null, ...)
+returns null; structuredClone(function) returns the
+function; el.style does not read the inline style
+attribute. Local-only: this and the previous
+twenty-three tranches are unpushed (twenty-four in all;
+remote main still 55afc246; push approval expired,
+awaiting Jeff). Next: JS slice 7 from source line 17137
+(native builtins remainder 17137-19599: Map/Set, RegExp,
+XHR, Symbol, Promise statics, prototype methods), then
+the remaining JS slices completing 4b, then 4c media
+codecs (19,350), 4d other pure engines (8,669).
+
+20 Dec 2026 (offline, browser tranche 4b slice 8 — JS
+programme slice 7): js component extended with source
+lines 17137-19597 (native builtins remainder — Map/Set,
+RegExp, http_request/Response/XHR, iterators/generators,
+Symbol, Promise statics, parseInt/parseFloat, Object/
+Function/Boolean/Number/String/Array prototype methods
+and kind tables; the planned remainder ran to 19599 but
+that line is the DOM native methods banner, so the slice
+ends at native_array_method's close, 19598 blank; slice
+map in `components/js/README.md`). Map/Set/RegExp/Symbol/
+Promise statics and prototype methods are real now, so
+[].push/Promise.resolve/parseInt work and a Promise
+executor settles; the prelude global count stays 301.
+But 29 native handlers still return Undefined and
+collection/dataset/classList synthesis is still stubbed,
+so DOM methods, encodeURIComponent/atob and new Error's
+message are stub-shaped, and fetch/XHR reject at the
+network boundary. 39 components still under
+`components/`. All UNVERIFIED as Rattle; bodies verified
+by stripped-Rust differential tests re-run at
+reconciliation (js 321/321: 131 slice-1 + 45 slice-2 +
+37 slice-3 + 31 slice-4 + 23 slice-5 + 27 slice-6 + 27
+new; stub-shaped pins honestly re-pinned as native
+behaviour became real). Later-line stubs are marked
+(D3): empty url/storage/history/LenaOS objects, no
+typed-array globals, 29 native handlers returning
+Undefined (event preventDefault and style
+getPropertyValue still stub-shaped),
+deliver_mutations/make_selection/queue_attribute_mutation
+inert/bare, values_same_object/origin_of/
+make_array_buffer/make_blob/make_typed/make_stream
+empty/bare-shaped, plus builtin_object_get, collection/
+dataset/classList/text-node/mutation helpers, and free
+attr_for/current_attrs/search_params_object/
+parse_url_parts/split_parent_index/make_named_node_map/
+custom_subtree/percent_decode_str/b64_decode/typed_set;
+host edges (principal_for_url, actor/write-caller,
+hanglog, timer clock incl. ticks, en-GB locale, WsMessage
+duplicated with inert poll_message, resolve_url identity,
+reduced html Document/Element/Node with no parser, layout
+always failing, inert cookies, empty storage_partition,
+slice 6's reduced CSS cascade, slice 7's JsRegex
+duplicated whole from components/regex, Principal
+tier/request with allowing permission checks, and reduced
+net/http/fs shapes so http_request always returns Err —
+plus slice 1's DOM/image/websocket/wasm/spin/BrowserError)
+are documented boundaries, so the component compiles
+standalone stripped. No `unsafe` in the slice. Findings
+pinned in component README/tests, fixes are Jeff's call:
+Object.prototype.toString.call stringifies the receiver;
+array callbacks ignore thisArg and visit holes; sort puts
+null/undefined first; flat keeps holes; substring
+negatives are from-the-end; string-pattern replace
+stringifies a function replacement; Number.toString(radix)
+drops fractions and accepts radix 37; parseInt('0b11')
+is 0; Symbol().description is ""; new Set('abc') is
+empty; a bound method's name is "bound " with length 0;
+an exec result is not an Array; typeof Map is "object".
+Local-only: this and the previous twenty-four tranches
+are unpushed (twenty-five in all; remote main still
+55afc246; push approval expired, awaiting Jeff). Next:
+JS slice 8 from source line 19599 (DOM + WASM bridge
+19599-23939), then the remaining JS slices completing
+4b, then 4c media codecs (19,350), 4d other pure engines
+(8,669).
+
+20 Dec 2026 (offline, browser tranche 4b slice 8 — JS
+programme slice 8): js lines 19599–21685 added to
+`components/js` (DOM native-methods helpers + WASM bridge
++ custom elements: DomScope, take/rekey wrappers,
+dom_append/remove_child, Attr/NamedNodeMap,
+compare/normalize/equality, validate_insert, XML/PI
+helpers, namespace lookup, custom-element
+upgrade/subtree, wasm_to_js/js_to_wasm, native_wasm_prim,
+wasm_host_call, native_custom_elements; 19598 and 21686
+blank — the slice stops before the 2,122-line
+native_dom_method at 21687 rather than splitting it, so
+slice 9 takes it whole plus percent_decode_str/
+postMessage/window methods to 23939; slice map in
+`components/js/README.md`). el.attributes
+(NamedNodeMap/Attr, stable identity), customElements
+(define/get/whenDefined, upgrade of existing elements)
+and the WebAssembly bridge primitives are real now; the
+prelude global count stays 301. But 27 native handlers
+still return Undefined (native_dom_method among them)
+and collection/dataset/classList synthesis is still
+stubbed, so DOM methods proper, encodeURIComponent/atob
+and new Error's message are stub-shaped, and fetch/XHR
+reject at the network boundary. 39 components still
+under `components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests (js
+341/341: 131 slice-1 + 45 slice-2 + 37 slice-3 + 31
+slice-4 + 23 slice-5 + 27 slice-6 + 27 slice-7 + 20
+new; no earlier pin needed re-pinning). Later-line stubs
+are marked (D3): empty url/storage/history/LenaOS
+objects, no typed-array globals, 27 native handlers
+returning Undefined (event preventDefault, style
+getPropertyValue and native_dom_method still
+stub-shaped), deliver_mutations/make_selection/
+queue_attribute_mutation inert/bare, values_same_object
+false (so customElements.getName is null here),
+origin_of/make_array_buffer/make_blob/make_typed/
+make_stream empty/bare-shaped, plus builtin_object_get,
+collection/dataset/classList/text-node/mutation helpers,
+search_params_object/parse_url_parts/
+percent_decode_str/b64_decode/typed_set, and slice 8's
+bytes_of_value empty, shift_sibling_wrappers/
+detach_text_wrapper inert, child_wrapper_at/
+html_attr_name/is_comment_path/remove_attr_mutating
+None/identity/false/None (so removeNamedItem does not
+remove); host edges (principal_for_url, actor/write-
+caller, hanglog, timer clock incl. ticks, en-GB locale,
+WsMessage duplicated with inert poll_message,
+resolve_url identity, reduced html Document/Element/
+Node with no parser — slice 8 adds attr_namespaces and
+a tag/[is=]-only query_all — layout always failing,
+inert cookies, empty storage_partition, slice 6's
+reduced CSS cascade, slice 7's JsRegex duplicated whole
+from components/regex, Principal tier/request with
+allowing permission checks, reduced net/http/fs shapes
+so http_request always returns Err, and slice 8's wasm
+module reduced to the shapes the bridge reads with
+load() always failing — no WASM engine wired in, so
+WebAssembly.validate is false and compile rejects
+CompileError — plus slice 1's DOM/image/websocket/spin/
+BrowserError) are documented boundaries, so the
+component compiles standalone stripped. No `unsafe` in
+the slice (48 documented non-verbatim lines: 25 D1, 9
+D2, 16 D6, two lines both D2 and D6). Findings pinned
+in component README/tests, fixes are Jeff's call: i64
+crosses the WASM bridge as Number, losing precision
+past 2^53; dom_append_child silently returns Undefined
+for non-element parent/child and returns the child for
+parent == child (not JS-reachable until slice 9).
+Local-only: this and the previous twenty-five tranches
+are unpushed (twenty-six in all; remote main still
+55afc246; push approval expired, awaiting Jeff — not
+retried). Next: JS slice 9 from source line 21687
+(native_dom_method whole, 21687–23939), then the
+remaining JS slices completing 4b, then 4c media codecs
+(19,350), 4d other pure engines (8,669).
+
+20 Dec 2026 (offline, browser tranche 4b slice 9 — JS
+programme slice 9): js lines 21687–23936 added to
+`components/js` (`native_dom_method` whole, 21687–23806,
+one 2,120-line function not split, plus
+percent_decode_str, native_post_message,
+native_add/remove_event_listener and
+native_window_method; planned end 23939 is not clean —
+23938–23939 are `execute`'s doc comment, 23937 blank —
+so the slice stops at 23936, the nearest clean boundary;
+slice map in `components/js/README.md`). DOM methods
+proper are real now (getElementById, querySelector,
+createElement, removeChild, contains/closest/matches,
+cloneNode, add/removeEventListener + dispatchEvent,
+alert/confirm/prompt, postMessage microtask delivery);
+the prelude global count stays 301. But 25 native
+handlers still return Undefined (incl. native_noop,
+whose real body is also Undefined) and insertion/
+attribute-mutation/collection helpers are still
+stubbed, so appendChild/setAttribute validate/return
+but do not mutate the tree here, collections have no
+length, encodeURIComponent/atob and new Error's message
+are stub-shaped, and fetch/XHR reject at the network
+boundary. 39 components still under `components/`. All
+UNVERIFIED as Rattle; bodies verified by stripped-Rust
+differential tests (js 361/361: 131 slice-1 + 45 slice-2
++ 37 slice-3 + 31 slice-4 + 23 slice-5 + 27 slice-6 +
+27 slice-7 + 20 slice-8 + 20 new; the slice-5 STUB DOM
+pin honestly re-pinned as getElementById became real).
+Later-line stubs are marked (D3): empty
+url/storage/history/LenaOS objects, no typed-array
+globals, 25 native handlers returning Undefined (event
+preventDefault and style getPropertyValue still
+stub-shaped), deliver_mutations/make_selection/
+queue_attribute_mutation inert/bare, values_same_object
+false (so customElements.getName is null here),
+origin_of/make_array_buffer/make_blob/make_typed/
+make_stream empty/bare-shaped, builtin_object_get,
+collection/dataset/classList/text-node/mutation helpers,
+search_params_object/parse_url_parts/b64_decode/
+typed_set, slice 8's bytes_of_value empty,
+shift_sibling_wrappers/detach_text_wrapper inert,
+child_wrapper_at/html_attr_name/is_comment_path/
+remove_attr_mutating None/identity/false/None, and
+slice 9's native_noop Undefined, is_xml_name minimal
+functional, validate_qualified_name accepting,
+take_node None, dom_insert inert, node_index_of None,
+element_matches_detached false, make_range/
+make_tree_walker/canvas_context bare, exec_command
+false; host edges (principal_for_url, actor/write-
+caller, hanglog, timer clock incl. ticks, en-GB locale,
+WsMessage duplicated with inert poll_message,
+resolve_url identity, reduced html Document/Element/
+Node with no parser — slice 9 adds find_by_id(_from)/
+query_all_from/clone_element/closest_path/matches_path
+walks with compound-selector-only matching and
+Principal::authorize allowing — layout always failing,
+inert cookies, empty storage_partition, slice 6's
+reduced CSS cascade, slice 7's JsRegex duplicated whole
+from components/regex, Principal tier/request with
+allowing permission checks, reduced net/http/fs shapes
+so http_request always returns Err, slice 8's wasm
+module with load() always failing, plus slice 1's
+DOM/image/websocket/spin/BrowserError) are documented
+boundaries, so the component compiles standalone
+stripped. No `unsafe` in the slice (39 documented
+non-verbatim lines: 33 D1, 6 D6). Findings pinned in
+component README/tests, fixes are Jeff's call: confirm
+auto-accepts, prompt returns its default or "", alert
+only logs; document.hasFocus() and queryCommandSupported
+are hard-coded true, queryCommandValue "", getAnimations
+always [], animate a finished stub, document.write
+appends to body; JS appendChild validates and throws
+for self/invalid/document appends, so dom_append_child's
+silent-invalid behaviour is not what appendChild does.
+Local-only: this and the previous twenty-six tranches
+are unpushed (twenty-seven in all; remote main still
+55afc246; push approval expired, awaiting Jeff — not
+retried, no server used). Next: JS slice 10 from source
+line 23938 (execute/init + Stage 70 web-API tail,
+23938–~26200 suggested, split at a clean boundary),
+then the remaining JS slices completing 4b, then 4c
+media codecs (19,350), 4d other pure engines (8,669).

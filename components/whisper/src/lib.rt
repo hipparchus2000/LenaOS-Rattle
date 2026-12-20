@@ -1,0 +1,2720 @@
+//! Whisper speech-to-text (STT), translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (offline
+//! conversion, no server; compiles/proves in a later VM
+//! session). Contract clauses are single-line
+//! `requires`/`ensures` in the documented shape (as in
+//! components/ai-math and components/exfat-write); exact AnTT
+//! syntax -- and whether AnTT can state float bounds at all --
+//! to be confirmed against the real toolchain. Clauses claim
+//! only small bounds/identities; "transcription is correct"
+//! is NOT claimed. The differential tests pin behaviour.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style). No
+//! syscalls, no drivers, no filesystem, no clock: the linking
+//! server implements `Host` (model open, file read, mic
+//! capture, heap query, ticks, watchdog, log sink, and the
+//! `ai ask` hand-off) and owns the explicit `WhisperState`
+//! model cache. `MemoryHost` is an in-memory `Host` for tests
+//! and simple linkers; `GgufStream` is slice-backed (the host
+//! hands over the parsed header plus the whole file image --
+//! see deviations in README; tensor reads keep the source's
+//! offset/size/error semantics).
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/ai/whisper.rs (1446 lines, read from
+//!     ~/workspace/lenaos-beta101/slice6-docs)
+//! Converted: the whole file -- Config::from_stream,
+//! tanh/gelu/layernorm, tensor access (find_idx/read_vec/
+//! linear_batch/linear_one/read_row), attn_core/mlp_batch,
+//! reflect_idx/log_mel (direct 400-point DFT, no FFT),
+//! conv_stage/encode, Decoder (self/cross KV cache),
+//! trigram_forbidden, Transcript, transcribe_pcm (long-form
+//! segmentation) / transcribe_segment (beam width 3),
+//! byte_table/detokenize, parse_wav_16k_mono, load_source,
+//! and the shell surface (evict_cache/preload/
+//! resident_bytes/transcribe_samples/run_transcribe/
+//! transcribe_source/cmd_transcribe/cmd_listen/
+//! cmd_voiceask/cmd_whispertest) -- verbatim bodies apart
+//! from the deviations below (extraction was mechanical,
+//! substitutions asserted; see README).
+//! Duplicated-from dependency helpers (minimum the module
+//! itself calls; sibling components own the full modules):
+//! math floor/sqrt/f16/exp/sin_cos/ln, gguf MetaValue/
+//! TensorInfo/GgufFile/ggml_block/GgufError, dequant
+//! row_bytes/block dequantisers/dequant_row/
+//! dequant_dot_scalar, matmul dot (scalar multi-accumulator
+//! fallback) / axpy (scalar fallback) / read_dequant_row /
+//! read_f32_tensor / gemv, stream StreamError, audio pcm
+//! VAD_THRESHOLD/rms/peak/decimate48_stereo_to_16k_mono/
+//! wav_encode_mono.
+//! Omitted: nothing from whisper.rs. Not converted (host
+//! side, behind `Host`): GGUF header parsing and paged disk
+//! streaming (stream.rs/gguf.rs parse), boot-disk file read,
+//! HDA capture + VAD, timer/watchdog hardware, heap
+//! accounting, `ai ask` (ask.rs), console printing.
+//!
+//! Deviations (complete list; see README for detail):
+//! D1 global `MODEL_CACHE: spin::Mutex<Option<(String,
+//!   GgufStream)>>` -> explicit `WhisperState { cache }`;
+//!   shell fns become methods taking `&mut self` and
+//!   `&mut dyn Host`. Cache semantics preserved (path-string
+//!   hit, evict, resident bytes, preload budget).
+//! D2 kernel services -> `Host` trait: `crate::println!` ->
+//!   `host.log(&format!(..))` (same message text),
+//!   `ticks()`/`watchdog_kick()` -> host methods threaded as
+//!   a first `host` parameter through linear_batch/log_mel/
+//!   encode/Decoder::step/transcribe_*/gemv/linear_one/
+//!   mlp_batch/conv_stage/Decoder::new, `heap_free()` ->
+//!   `host.heap_free()`, `GgufStream::open_with_arrays(path)`
+//!   -> `host.open_model(path)`, `boot_disk::read_file` ->
+//!   `host.read_file`, `capture_utterance_ms` ->
+//!   `host.capture_utterance_ms` (error widened
+//!   `&'static str` -> `String`), `ask::cmd_ask` ->
+//!   `host.ask`.
+//! D3 `GgufStream` slice-backed: host supplies parsed header
+//!   + whole file image; `read_tensor`/`cached_range`/
+//!   `load_cache`/`cache_bytes` keep source semantics
+//!   (load_cache only flips the resident flag -- the image
+//!   is already host memory; a short image yields short
+//!   reads / TensorTruncated exactly where the paged file
+//!   would). No `PagedFile`, no cluster walks.
+//! D4 SIMD dot/axpy -> the source's own scalar fallbacks
+//!   (dot_multiacc renamed `dot`; axpy scalar loop).
+//!   Summation order differs from SSE2/NEON by float
+//!   rounding, as the source itself notes. `gemv` calls
+//!   `dequant_dot_scalar` instead of the fused
+//!   `dequant_dot_xsums` fast path (per-32 x-sum precompute
+//!   dropped): same maths, different summation order.
+//! D5 visibility widened for the component boundary/tests:
+//!   Config + fields, tanh_f32, gelu, layernorm_rows,
+//!   attn_core, reflect_idx, log_mel, trigram_forbidden,
+//!   byte_table, detokenize, load_source, and the duplicated
+//!   helpers are `pub`; `#[derive(Debug)]` added to
+//!   Transcript, `Clone` to GgufFile. Added accessors: WhisperState::new/
+//!   cached_path, GgufStream::new/is_cached, MemoryHost.
+//! D6 `alloc::` -> `std::`, `core::` -> `std::`.
+//! Findings preserved, not fixed (pinned in tests, listed
+//! in README): WAV chunk clamping/last-wins/RIFF-size
+//! ignored, resample truncation, detokenize silent drops,
+//! candidate filter `id > eos`, beam tie-breaking, NaN
+//! logits panic in top-8 selection, mel_bins=0 division
+//! panic, long-form silence/tiny-segment skips and the
+//! 20-segment cap leaving one oversized final segment
+//! (truncated flag set), preload path-string cache hit.
+
+use std::string::String;
+use std::vec::Vec;
+
+// ---------- host boundary (D2) ----------
+
+/// Everything whisper.rs reached outside itself, as one
+/// host interface. The linking LenaOS server implements
+/// this over its filesystem/audio/timer/console; tests use
+/// `MemoryHost`.
+pub trait Host {
+    /// Monotonic millisecond ticks (source:
+    /// `drivers::timer::ticks`); only differences are used,
+    /// for the Transcript *_ms fields and log lines.
+    fn ticks(&mut self) -> u64;
+    /// Feed the watchdog (source:
+    /// `drivers::timer::watchdog_kick`); called inside the
+    /// long loops exactly where the source called it.
+    fn watchdog_kick(&mut self);
+    /// One console line, without newline (source:
+    /// `crate::println!` with the same formatted text).
+    fn log(&mut self, msg: &str);
+    /// Free heap bytes (source: `stream::heap_free`), for
+    /// the preload RAM-cache budget.
+    fn heap_free(&mut self) -> u64;
+    /// Open a model with metadata arrays captured (source:
+    /// `GgufStream::open_with_arrays`): the host parses the
+    /// GGUF header (token list + suppress lists captured)
+    /// and hands over the slice-backed stream.
+    fn open_model(&mut self, path: &str) -> Result<GgufStream, StreamError>;
+    /// Read a whole file (source: `fs::boot_disk::read_file`);
+    /// None = cannot read.
+    fn read_file(&mut self, path: &str) -> Option<Vec<u8>>;
+    /// Capture an utterance via mic + VAD (source:
+    /// `drivers::audio::capture_utterance_ms`), 16 kHz mono.
+    fn capture_utterance_ms(&mut self, ms: u32) -> Result<Vec<i16>, String>;
+    /// Hand a transcript to the LLM (source:
+    /// `ai::ask::cmd_ask` with the same argument string).
+    fn ask(&mut self, arg: &str);
+}
+
+/// In-memory `Host`: models/files by path, canned capture,
+/// deterministic ticks, captured logs/asks. For tests and
+/// simple linkers; not part of the source.
+pub struct MemoryHost {
+    pub models: Vec<(String, GgufStream)>,
+    pub files: Vec<(String, Vec<u8>)>,
+    pub capture: Result<Vec<i16>, String>,
+    pub capture_requests: Vec<u32>,
+    pub heap_free_bytes: u64,
+    pub tick: u64,
+    pub tick_step: u64,
+    pub watchdog_kicks: u64,
+    pub logs: Vec<String>,
+    pub asks: Vec<String>,
+    pub open_count: usize,
+}
+
+impl MemoryHost {
+    pub fn new() -> MemoryHost {
+        MemoryHost {
+            models: Vec::new(),
+            files: Vec::new(),
+            capture: Ok(Vec::new()),
+            capture_requests: Vec::new(),
+            heap_free_bytes: u64::MAX,
+            tick: 0,
+            tick_step: 1,
+            watchdog_kicks: 0,
+            logs: Vec::new(),
+            asks: Vec::new(),
+            open_count: 0,
+        }
+    }
+}
+
+impl Default for MemoryHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Host for MemoryHost {
+    fn ticks(&mut self) -> u64 {
+        let t = self.tick;
+        self.tick = self.tick.saturating_add(self.tick_step);
+        t
+    }
+    fn watchdog_kick(&mut self) {
+        self.watchdog_kicks += 1;
+    }
+    fn log(&mut self, msg: &str) {
+        self.logs.push(String::from(msg));
+    }
+    fn heap_free(&mut self) -> u64 {
+        self.heap_free_bytes
+    }
+    fn open_model(&mut self, path: &str) -> Result<GgufStream, StreamError> {
+        self.open_count += 1;
+        self.models
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, s)| s.clone())
+            .ok_or(StreamError::NotFound)
+    }
+    fn read_file(&mut self, path: &str) -> Option<Vec<u8>> {
+        self.files
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, d)| d.clone())
+    }
+    fn capture_utterance_ms(&mut self, ms: u32) -> Result<Vec<i16>, String> {
+        self.capture_requests.push(ms);
+        self.capture.clone()
+    }
+    fn ask(&mut self, arg: &str) {
+        self.asks.push(String::from(arg));
+    }
+}
+
+// ---------- duplicated-from gguf.rs (minimal subset) ----------
+
+use std::fmt;
+
+
+/// Errors from GGUF parsing. Kept small and printable on the serial
+/// console; no allocation in the error path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GgufError {
+    /// Fewer bytes than the field needs.
+    Truncated,
+    /// First four bytes are not `GGUF`.
+    BadMagic,
+    /// Version field is not 3.
+    UnsupportedVersion,
+    /// Unknown metadata value-type tag.
+    BadValueType,
+    /// A string is not valid UTF-8.
+    BadUtf8,
+    /// Count field is absurd (corrupt file / overflow guard).
+    CountTooLarge,
+}
+
+impl fmt::Display for GgufError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            GgufError::Truncated => "truncated file",
+            GgufError::BadMagic => "not a GGUF file (bad magic)",
+            GgufError::UnsupportedVersion => "unsupported GGUF version (want 3)",
+            GgufError::BadValueType => "unknown metadata value type",
+            GgufError::BadUtf8 => "string is not valid UTF-8",
+            GgufError::CountTooLarge => "count field too large",
+        };
+        f.write_str(s)
+    }
+}
+
+/// One metadata value. Arrays are represented by element type + count
+/// only — see the module docs.
+#[derive(Debug, Clone)]
+pub enum MetaValue {
+    Uint(u64),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Array { elem_type: u32, len: u64 },
+    /// Captured string array (Stage 73, opt-in via
+    /// `parse_from_opts(.., true)`): the Whisper tokenizer token
+    /// list lives in metadata, unlike Qwen's external table file.
+    StrArray(Vec<String>),
+    /// Captured integer array (Stage 73, opt-in): Whisper
+    /// suppress-token lists.
+    IntArray(Vec<i64>),
+}
+
+/// One tensor descriptor from the tensor table.
+#[derive(Debug, Clone)]
+pub struct TensorInfo {
+    pub name: String,
+    /// Dimensions as stored (innermost first in the file).
+    pub dims: Vec<u64>,
+    /// ggml type id (0 F32, 1 F16, 2 Q4_0, 8 Q8_0, 12 Q4_K, 14 Q6_K, ...).
+    pub ty: u32,
+    /// Byte offset from the start of the tensor-data section.
+    pub offset: u64,
+}
+
+impl TensorInfo {
+    /// Number of elements (product of dimensions), saturating.
+    pub fn n_elements(&self) -> u64 {
+        self.dims.iter().fold(1u64, |a, &d| a.saturating_mul(d))
+    }
+
+    /// Byte size of the tensor data, or None for an unknown type.
+    pub fn size_bytes(&self) -> Option<u64> {
+        let (block_elems, block_bytes) = ggml_block(self.ty)?;
+        let blocks = self.n_elements().div_ceil(block_elems);
+        Some(blocks.saturating_mul(block_bytes))
+    }
+}
+
+/// (elements per block, bytes per block) for the ggml types this reader
+/// knows. Returns None for types it does not know (IQ variants other
+/// than IQ4_NL, vendor types, ...).
+///
+/// Type ids are llama.cpp's ggml_type enum, WITH the removed types
+/// keeping their numbers (Q4_2=4, Q4_3=5 are reserved, support
+/// removed — "always add types at the end ... to keep backward
+/// compatibility"). M4, issue #87: the M3 table was off by one for
+/// everything from Q5_0 on (it read 11=Q4_K, 13=Q6_K, 29=BF16),
+/// which the toy writer copied, so M3 passed self-consistently —
+/// but the real Qwen file uses 12=Q4_K, 14=Q6_K (proven by the
+/// tensor-offset chain: 338/338 offsets chain exactly under this
+/// table and the total is byte-exact; under the M3 table it was
+/// 140/338). A real llama.cpp file was unreadable until this fix.
+pub fn ggml_block(ty: u32) -> Option<(u64, u64)> {
+    Some(match ty {
+        0 => (1, 4),      // F32
+        1 => (1, 2),      // F16
+        2 => (32, 18),    // Q4_0
+        3 => (32, 20),    // Q4_1
+        6 => (32, 22),    // Q5_0
+        7 => (32, 24),    // Q5_1
+        8 => (32, 34),    // Q8_0
+        9 => (32, 36),    // Q8_1
+        10 => (256, 84),  // Q2_K
+        11 => (256, 110), // Q3_K
+        12 => (256, 144), // Q4_K
+        13 => (256, 176), // Q5_K
+        14 => (256, 210), // Q6_K
+        15 => (256, 292), // Q8_K
+        16 => (256, 66),  // IQ2_XXS
+        17 => (256, 74),  // IQ2_XS
+        18 => (256, 98),  // IQ3_XXS
+        19 => (256, 50),  // IQ1_S
+        20 => (32, 18),   // IQ4_NL
+        21 => (256, 110), // IQ3_S
+        22 => (256, 82),  // IQ2_S
+        23 => (256, 136), // IQ4_XS
+        24 => (1, 1),     // I8
+        25 => (1, 2),     // I16
+        26 => (1, 4),     // I32
+        27 => (1, 8),     // I64
+        28 => (1, 8),     // F64
+        29 => (256, 56),  // IQ1_M
+        30 => (1, 2),     // BF16
+        _ => return None,
+    })
+}
+
+/// A parsed GGUF header: metadata + tensor table, no tensor data.
+#[derive(Debug, Clone)]
+pub struct GgufFile {
+    pub version: u32,
+    pub metadata: Vec<(String, MetaValue)>,
+    pub tensors: Vec<TensorInfo>,
+    /// Alignment of the tensor-data section (general.alignment, else 32).
+    pub alignment: u64,
+    /// File offset where the tensor-data section starts.
+    pub data_offset: u64,
+}
+
+impl GgufFile {
+    /// Look up a metadata value by key.
+    pub fn get(&self, key: &str) -> Option<&MetaValue> {
+        self.metadata.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn get_u32(&self, key: &str) -> Option<u32> {
+        match self.get(key)? {
+            MetaValue::Uint(v) => Some(*v as u32),
+            _ => None,
+        }
+    }
+
+    pub fn get_string(&self, key: &str) -> Option<&str> {
+        match self.get(key)? {
+            MetaValue::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Total tensor-data bytes (sum of known tensor sizes; None if any
+    /// tensor has an unknown type).
+    pub fn total_tensor_bytes(&self) -> Option<u64> {
+        let mut total = 0u64;
+        for t in &self.tensors {
+            total = total.saturating_add(t.size_bytes()?);
+        }
+        Some(total)
+    }
+}
+
+// ---------- duplicated-from stream.rs (error type) ----------
+
+/// Errors from streaming GGUF access. Kept small and printable on
+/// the serial console; no allocation in the error path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamError {
+    /// The file could not be opened (not found / not mounted).
+    NotFound,
+    /// A disk read failed, or the file ended mid-field / mid-tensor.
+    Io,
+    /// The GGUF header did not parse.
+    Parse(GgufError),
+    /// Tensor index out of range.
+    BadTensorIndex,
+    /// Tensor has a ggml type `gguf::ggml_block` does not know.
+    UnknownTensorType,
+    /// The cluster chain ended before the tensor's bytes did.
+    TensorTruncated,
+}
+
+impl fmt::Display for StreamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StreamError::NotFound => f.write_str("cannot open file"),
+            StreamError::Io => f.write_str("disk read failed / truncated file"),
+            StreamError::Parse(e) => write!(f, "GGUF parse failed: {}", e),
+            StreamError::BadTensorIndex => f.write_str("no such tensor"),
+            StreamError::UnknownTensorType => {
+                f.write_str("tensor has an unknown ggml type")
+            }
+            StreamError::TensorTruncated => {
+                f.write_str("tensor data ends before the tensor does")
+            }
+        }
+    }
+}
+
+impl From<GgufError> for StreamError {
+    fn from(e: GgufError) -> Self {
+        StreamError::Parse(e)
+    }
+}
+
+/// Feed the GGUF parser from a paged file. A short read is a
+
+
+/// Slice-backed model stream (D3): parsed header plus the
+/// whole file image, handed over by the host. Method
+/// semantics mirror stream.rs `GgufStream`: `read_tensor`
+/// bounds by the tensor's byte size, returns 0 at/past the
+/// end, short-reads a short image; `load_cache`/`cache_bytes`
+/// track RAM residency against a budget (the image itself
+/// is host memory either way).
+#[derive(Clone)]
+pub struct GgufStream {
+    data: Vec<u8>,
+    cache_loaded: bool,
+    /// Parsed header: metadata + tensor table, no tensor data.
+    pub parsed: GgufFile,
+    /// Whole-file size in bytes.
+    pub file_size: u64,
+}
+
+impl GgufStream {
+    pub fn new(parsed: GgufFile, data: Vec<u8>) -> GgufStream {
+        let file_size = data.len() as u64;
+        GgufStream { data, cache_loaded: false, parsed, file_size }
+    }
+
+    /// Read up to `buf.len()` bytes of tensor `index` starting
+    /// at `offset` within the tensor. Returns bytes read (0 at
+    /// the end of the tensor).
+    pub fn read_tensor(
+        &mut self,
+        index: usize,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StreamError> {
+        let t = self
+            .parsed
+            .tensors
+            .get(index)
+            .ok_or(StreamError::BadTensorIndex)?;
+        let size = t.size_bytes().ok_or(StreamError::UnknownTensorType)?;
+        if offset >= size || buf.is_empty() {
+            return Ok(0);
+        }
+        let file_off = self
+            .parsed
+            .data_offset
+            .checked_add(t.offset)
+            .and_then(|o| o.checked_add(offset))
+            .ok_or(StreamError::TensorTruncated)?;
+        let want = (buf.len() as u64).min(size - offset) as usize;
+        if self.cache_loaded {
+            let start = file_off as usize;
+            if start + want > self.data.len() {
+                return Err(StreamError::TensorTruncated);
+            }
+            buf[..want].copy_from_slice(&self.data[start..start + want]);
+            return Ok(want);
+        }
+        // Uncached: the image stands in for the paged file; a
+        // short image short-reads like a short disk read.
+        let start = file_off as usize;
+        if start >= self.data.len() {
+            return Err(StreamError::TensorTruncated);
+        }
+        let n = want.min(self.data.len() - start);
+        if n == 0 {
+            return Err(StreamError::TensorTruncated);
+        }
+        buf[..n].copy_from_slice(&self.data[start..start + n]);
+        Ok(n)
+    }
+
+    /// Mark the whole file RAM-resident if `budget` allows.
+    /// Returns true when cached (source: sequential load;
+    /// here the host image is already in memory, D3).
+    pub fn load_cache(&mut self, budget: u64) -> bool {
+        if self.cache_loaded {
+            return true;
+        }
+        if self.file_size > budget {
+            return false;
+        }
+        self.cache_loaded = true;
+        true
+    }
+
+    pub fn is_cached(&self) -> bool {
+        self.cache_loaded
+    }
+
+    /// RAM-cache bytes resident (0 when streaming).
+    pub fn cache_bytes(&self) -> u64 {
+        if self.cache_loaded { self.file_size } else { 0 }
+    }
+
+    /// Zero-copy view of `len` bytes of tensor `index` at
+    /// `offset` when RAM-cached; None otherwise / out of range.
+    pub fn cached_range(&self, index: usize, offset: u64, len: usize) -> Option<&[u8]> {
+        if !self.cache_loaded {
+            return None;
+        }
+        let t = self.parsed.tensors.get(index)?;
+        let size = t.size_bytes()?;
+        if offset.checked_add(len as u64)? > size {
+            return None;
+        }
+        let start = self
+            .parsed
+            .data_offset
+            .checked_add(t.offset)?
+            .checked_add(offset)? as usize;
+        self.data.get(start..start.checked_add(len)?)
+    }
+}
+
+// ---------- duplicated-from math.rs (floor/sqrt/f16/exp/sin_cos/ln) ----------
+
+pub fn floor_f32(x: f32) -> f32 {
+    let t = x as i32 as f32;
+    if x < 0.0 && t != x {
+        t - 1.0
+    } else {
+        t
+    }
+}
+
+/// `sqrt(x)` by Newton iteration from a bit-hack seed (core has no
+/// `sqrt` in this build-std config — same reason `browser/js.rs`
+/// carries its own). ~5 iterations, error ~1e-6 relative for
+/// ordinary magnitudes; `sqrt(0) = 0`.
+pub fn sqrt_f32(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC00000);
+    for _ in 0..5 {
+        y = 0.5 * (y + x / y);
+    }
+    y
+}
+
+/// Convert an IEEE-754 binary16 bit pattern to f32 (exact, including
+/// subnormals, infinities and NaNs).
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h >> 15) & 1) as u32;
+    let exp = ((h >> 10) & 0x1F) as u32;
+    let mant = (h & 0x3FF) as u32;
+    let bits = if exp == 0 {
+        if mant == 0 {
+            sign << 31
+        } else {
+            // Subnormal: value = mant * 2^-24. Normalise: shift left
+            // `e` times until bit 10 is set, so the value is
+            // (1.frac) * 2^(-14-e) and the f32 exponent field is
+            // 127-14-e. (M4, issue #87: this was 127-15-e, one less,
+            // so every subnormal converted to exactly HALF its true
+            // value. Real Qwen2.5 Q4_K/Q6_K blocks routinely have
+            // subnormal `d` (~1e-5..5e-5, below the f16 normal floor
+            // 2^-14): attn_q row 0 read -11.42 instead of -0.09 and
+            // attn_v row 0 read exactly half, while token_embd row 0
+            // — normal `d` — passed, which hid it.)
+            let mut e = 0i32;
+            let mut m = mant;
+            while m & 0x400 == 0 {
+                m <<= 1;
+                e += 1;
+            }
+            m &= 0x3FF;
+            (sign << 31) | (((127 - 14 - e) as u32) << 23) | (m << 13)
+        }
+    } else if exp == 31 {
+        (sign << 31) | (0xFF << 23) | (mant << 13)
+    } else {
+        (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13)
+    };
+    f32::from_bits(bits)
+}
+
+/// `exp(x)` for the range a transformer needs (sigmoid / softmax).
+/// Returns 0 below -80 and +inf above +80. Error ~1e-4 relative.
+pub fn exp_f32(x: f32) -> f32 {
+    if x < -80.0 {
+        return 0.0;
+    }
+    if x > 80.0 {
+        return f32::INFINITY;
+    }
+    // exp(x) = 2^(x*log2(e)); split into integer + fraction in [0,1).
+    let t = x * std::f32::consts::LOG2_E;
+    let n = floor_f32(t);
+    let f = t - n;
+    // 2^f = e^(f*ln2), Taylor in f to degree 5.
+    let p = 1.0
+        + f * (std::f32::consts::LN_2
+            + f * (0.2402265069591007
+                + f * (0.05550410866482158
+                    + f * (0.009618129107628477 + f * 0.0013333558146428443))));
+    p * f32::from_bits(((n as i32 + 127) << 23) as u32)
+}
+
+/// `(sin(x), cos(x))` with `x` in radians, range-reduced to [-pi, pi].
+/// Taylor to degree 9 (sin) / 8 (cos); error ~1e-6 on the reduced range.
+pub fn sin_cos_f32(x: f32) -> (f32, f32) {
+    const TWO_PI: f32 = std::f32::consts::TAU;
+    const PI: f32 = std::f32::consts::PI;
+    let mut a = x - floor_f32(x / TWO_PI) * TWO_PI;
+    if a > PI {
+        a -= TWO_PI;
+    }
+    let x2 = a * a;
+    let sin = a
+        * (1.0
+            + x2 * (-0.16666667
+                + x2 * (0.008333333
+                    + x2 * (-0.0001984127 + x2 * 0.0000027557319))));
+    let cos = 1.0
+        + x2 * (-0.5
+            + x2 * (0.041666668 + x2 * (-0.0013888889 + x2 * 0.000024801587)));
+    (sin, cos)
+}
+
+/// Natural log for `x > 0`. Range-reduces `x = m * 2^e` with
+/// `m` in [1, 2) via the bit pattern, then `ln(m) = 2*atanh(y)`,
+/// `y = (m-1)/(m+1)` in [0, 1/3), series to degree 9. Error ~1e-7.
+/// Needed for RoPE frequencies (`base^(-2i/d)`), which need ln(base).
+pub fn ln_f32(x: f32) -> f32 {
+    if x <= 0.0 {
+        return f32::NEG_INFINITY;
+    }
+    // Frexp by hand: extract exponent and mantissa.
+    let bits = x.to_bits();
+    let e = ((bits >> 23) & 0xFF) as i32 - 127;
+    if e == -127 {
+        // Subnormal f32 — scale up (not expected for rope bases).
+        return ln_f32(x * 16777216.0) - 16.635532333438686;
+    }
+    // m in [1, 2): rebuild with exponent 127.
+    let m = f32::from_bits((bits & 0x7FFFFF) | (127 << 23));
+    let y = (m - 1.0) / (m + 1.0);
+    let y2 = y * y;
+    // atanh(y) = y + y^3/3 + y^5/5 + y^7/7 + y^9/9
+    let atanh = y * (1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * (0.14285714 + y2 * 0.11111111))));
+    2.0 * atanh + e as f32 * std::f32::consts::LN_2
+}
+
+// ---------- duplicated-from dequant.rs (row_bytes/blocks/dequant_row/dequant_dot_scalar) ----------
+
+
+/// Bytes of one row of `cols` elements of ggml type `ty`, or None for
+/// an unknown type / a column count that is not a whole number of
+/// blocks. (K-quant rows need `cols % 256 == 0`; Q4_0/Q8_0 need
+/// `cols % 32 == 0`.)
+pub fn row_bytes(ty: u32, cols: usize) -> Option<usize> {
+    let (block_elems, block_bytes) = ggml_block(ty)?;
+    if cols % block_elems as usize != 0 {
+        return None;
+    }
+    Some(cols / block_elems as usize * block_bytes as usize)
+}
+
+/// Unpack the 6-bit scale/min of group `j` (0..8) from a Q4_K/Q5_K
+/// `scales[12]` array. Direct transcription of
+/// `get_scale_min_k4` in ggml-quants.c.
+fn scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
+    if j < 4 {
+        (q[j] & 63, q[j + 4] & 63)
+    } else {
+        (
+            (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4),
+            (q[j + 4] >> 4) | ((q[j] >> 6) << 4),
+        )
+    }
+}
+
+/// Dequantise one 144-byte Q4_K block into 256 f32 values.
+pub fn dequant_q4k_block(block: &[u8], out: &mut [f32]) {
+    debug_assert_eq!(block.len(), 144);
+    debug_assert_eq!(out.len(), 256);
+    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    let dmin = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
+    let scales = &block[4..16];
+    let qs = &block[16..144];
+    let mut is = 0usize;
+    let mut qoff = 0usize;
+    let mut ooff = 0usize;
+    for _ in 0..4 {
+        let (sc0, m0) = scale_min_k4(is, scales);
+        let (sc1, m1) = scale_min_k4(is + 1, scales);
+        let d1 = d * sc0 as f32;
+        let m1f = dmin * m0 as f32;
+        let d2 = d * sc1 as f32;
+        let m2f = dmin * m1 as f32;
+        for l in 0..32 {
+            out[ooff + l] = d1 * (qs[qoff + l] & 0xF) as f32 - m1f;
+        }
+        for l in 0..32 {
+            out[ooff + 32 + l] = d2 * (qs[qoff + l] >> 4) as f32 - m2f;
+        }
+        qoff += 32;
+        ooff += 64;
+        is += 2;
+    }
+}
+
+/// Dequantise one 210-byte Q6_K block into 256 f32 values.
+/// Layout (llama.cpp `block_q6_K`): ql[128], qh[64], scales[16]
+/// (i8), d: f16 LAST — not first (M4 fix, issue #87).
+pub fn dequant_q6k_block(block: &[u8], out: &mut [f32]) {
+    debug_assert_eq!(block.len(), 210);
+    debug_assert_eq!(out.len(), 256);
+    let d = f16_to_f32(u16::from_le_bytes([block[208], block[209]]));
+    // ql[128] at 0..128, qh[64] at 128..192, scales[16] (i8) at 192..208.
+    let mut ql_off = 0usize;
+    let mut qh_off = 128usize;
+    let mut sc_off = 192usize;
+    let mut ooff = 0usize;
+    for _ in 0..2 {
+        for l in 0..32 {
+            let is = l / 16;
+            let q1 = ((block[ql_off + l] & 0xF) | (((block[qh_off + l] >> 0) & 3) << 4)) as i32
+                - 32;
+            let q2 = ((block[ql_off + l + 32] & 0xF)
+                | (((block[qh_off + l] >> 2) & 3) << 4)) as i32
+                - 32;
+            let q3 = ((block[ql_off + l] >> 4) | (((block[qh_off + l] >> 4) & 3) << 4)) as i32
+                - 32;
+            let q4 = ((block[ql_off + l + 32] >> 4)
+                | (((block[qh_off + l] >> 6) & 3) << 4)) as i32
+                - 32;
+            out[ooff + l] = d * block[sc_off + is] as i8 as f32 * q1 as f32;
+            out[ooff + l + 32] = d * block[sc_off + is + 2] as i8 as f32 * q2 as f32;
+            out[ooff + l + 64] = d * block[sc_off + is + 4] as i8 as f32 * q3 as f32;
+            out[ooff + l + 96] = d * block[sc_off + is + 6] as i8 as f32 * q4 as f32;
+        }
+        ooff += 128;
+        ql_off += 64;
+        qh_off += 32;
+        sc_off += 8;
+    }
+}
+
+/// Dequantise one 18-byte Q4_0 block into 32 f32 values.
+pub fn dequant_q4_0_block(block: &[u8], out: &mut [f32]) {
+    debug_assert_eq!(block.len(), 18);
+    debug_assert_eq!(out.len(), 32);
+    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    for l in 0..16 {
+        out[l] = d * (block[2 + l] & 0xF) as f32 - 8.0 * d;
+        out[16 + l] = d * (block[2 + l] >> 4) as f32 - 8.0 * d;
+    }
+}
+
+/// Dequantise one 34-byte Q8_0 block into 32 f32 values.
+pub fn dequant_q8_0_block(block: &[u8], out: &mut [f32]) {
+    debug_assert_eq!(block.len(), 34);
+    debug_assert_eq!(out.len(), 32);
+    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    for l in 0..32 {
+        out[l] = d * block[2 + l] as i8 as f32;
+    }
+}
+
+/// Dequantise a whole row (`data` is one row's bytes, `out.len()` is
+/// the element count) of any supported ggml type. Returns an error
+/// string for an unknown type or a length mismatch.
+pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static str> {
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    let block_elems = block_elems as usize;
+    let block_bytes = block_bytes as usize;
+    if out.len() % block_elems != 0 {
+        return Err("row length is not a whole number of blocks");
+    }
+    if data.len() != out.len() / block_elems * block_bytes {
+        return Err("row byte length does not match element count");
+    }
+    match ty {
+        0 => {
+            // F32
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
+            }
+        }
+        1 | 30 => {
+            // F16 / BF16: BF16 is truncated f32, not f16 — only F16
+            // is decoded here; BF16 falls through to the same path
+            // only if the caller meant F16. (Real Qwen files do not
+            // use BF16 weights; this arm is F16.)
+            if ty == 30 {
+                return Err("BF16 weights not supported");
+            }
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = f16_to_f32(u16::from_le_bytes(
+                    data[i * 2..i * 2 + 2].try_into().unwrap(),
+                ));
+            }
+        }
+        2 => {
+            for b in 0..out.len() / 32 {
+                dequant_q4_0_block(&data[b * 18..(b + 1) * 18], &mut out[b * 32..(b + 1) * 32]);
+            }
+        }
+        3 | 6 | 7 => {
+            // Q4_1 (3): d,m f16 + qs[16], value d*nibble + m.
+            // Q5_0 (6): d f16 + qh u32 + qs[16], value
+            //   d*((qh_bit<<4)|nibble - 16). Qwen2.5-0.5B Q4_K_M is
+            //   mostly Q5_0 (small-model recipe) — Stage 67.
+            // Q5_1 (7): d,m f16 + qh u32 + qs[16], value
+            //   d*((qh_bit<<4)|nibble) + m.
+            let bb = block_bytes;
+            for b in 0..out.len() / 32 {
+                let blk = &data[b * bb..(b + 1) * bb];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
+                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
+                    _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
+                          u32::from_le_bytes(blk[4..8].try_into().unwrap()), 8),
+                };
+                for l in 0..16 {
+                    let lo = (blk[qs_off + l] & 0xF) as u32 | (((qh >> l) & 1) << 4);
+                    let hi = (blk[qs_off + l] >> 4) as u32 | (((qh >> (l + 16)) & 1) << 4);
+                    let base = if ty == 6 { -16.0 * d } else { m };
+                    out[b * 32 + l] = d * lo as f32 + base;
+                    out[b * 32 + 16 + l] = d * hi as f32 + base;
+                }
+            }
+        }
+        8 => {
+            // ggml type 8 = Q8_0 (7 is Q5_1) — Stage 67 fix: this
+            // arm was keyed 7, so real Q8_0 tensors (Qwen2.5-0.5B
+            // embeddings) failed as unknown type.
+            for b in 0..out.len() / 32 {
+                dequant_q8_0_block(&data[b * 34..(b + 1) * 34], &mut out[b * 32..(b + 1) * 32]);
+            }
+        }
+        12 => {
+            for b in 0..out.len() / 256 {
+                dequant_q4k_block(&data[b * 144..(b + 1) * 144], &mut out[b * 256..(b + 1) * 256]);
+            }
+        }
+        14 => {
+            for b in 0..out.len() / 256 {
+                dequant_q6k_block(&data[b * 210..(b + 1) * 210], &mut out[b * 256..(b + 1) * 256]);
+            }
+        }
+        _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    Ok(())
+}
+
+/// Fused dequantise-and-dot for one row (Stage 67): `sum(dequant(data) * x)`
+/// without materialising the f32 row. Same values as dequant_row + dot,
+/// one pass over the quantised bytes, no scratch traffic. Q4_K uses the
+/// group structure: per 32-group, d*sc*sum(q*x) - dmin*m*sum(x).
+pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str> {
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    let (be, bb) = (block_elems as usize, block_bytes as usize);
+    if x.len() % be != 0 || data.len() != x.len() / be * bb {
+        return Err("row length mismatch");
+    }
+    let mut total = 0.0f32;
+    match ty {
+        0 => {
+            for (i, &xv) in x.iter().enumerate() {
+                total += f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap()) * xv;
+            }
+        }
+        1 => {
+            for (i, &xv) in x.iter().enumerate() {
+                total += f16_to_f32(u16::from_le_bytes(data[i * 2..i * 2 + 2].try_into().unwrap())) * xv;
+            }
+        }
+        2 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * 18..(b + 1) * 18];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let xb = &x[b * 32..(b + 1) * 32];
+                let mut s = 0.0f32;
+                for l in 0..16 {
+                    s += (blk[2 + l] & 0xF) as f32 * xb[l]
+                        + (blk[2 + l] >> 4) as f32 * xb[16 + l];
+                }
+                let xsum: f32 = xb.iter().sum();
+                total += d * (s - 8.0 * xsum);
+            }
+        }
+        3 | 6 | 7 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * bb..(b + 1) * bb];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
+                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
+                    _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
+                          u32::from_le_bytes(blk[4..8].try_into().unwrap()), 8),
+                };
+                let xb = &x[b * 32..(b + 1) * 32];
+                let base = if ty == 6 { -16.0 * d } else { m };
+                let mut s = 0.0f32;
+                let mut xsum = 0.0f32;
+                for l in 0..16 {
+                    let lo = (blk[qs_off + l] & 0xF) as u32 | (((qh >> l) & 1) << 4);
+                    let hi = (blk[qs_off + l] >> 4) as u32 | (((qh >> (l + 16)) & 1) << 4);
+                    s += lo as f32 * xb[l] + hi as f32 * xb[16 + l];
+                    xsum += xb[l] + xb[16 + l];
+                }
+                total += d * s + base * xsum;
+            }
+        }
+        8 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * 34..(b + 1) * 34];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let xb = &x[b * 32..(b + 1) * 32];
+                let mut s = 0.0f32;
+                for l in 0..32 {
+                    s += blk[2 + l] as i8 as f32 * xb[l];
+                }
+                total += d * s;
+            }
+        }
+        12 => {
+            for b in 0..x.len() / 256 {
+                let blk = &data[b * 144..(b + 1) * 144];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                let scales = &blk[4..16];
+                let qs = &blk[16..144];
+                let xb = &x[b * 256..(b + 1) * 256];
+                let mut is = 0usize;
+                for chunk in 0..4 {
+                    let (sc0, m0) = scale_min_k4(is, scales);
+                    let (sc1, m1) = scale_min_k4(is + 1, scales);
+                    let qoff = chunk * 32;
+                    let xoff = chunk * 64;
+                    let mut s0 = 0.0f32;
+                    let mut s1 = 0.0f32;
+                    let mut x0 = 0.0f32;
+                    let mut x1 = 0.0f32;
+                    for l in 0..32 {
+                        let byte = qs[qoff + l];
+                        s0 += (byte & 0xF) as f32 * xb[xoff + l];
+                        s1 += (byte >> 4) as f32 * xb[xoff + 32 + l];
+                        x0 += xb[xoff + l];
+                        x1 += xb[xoff + 32 + l];
+                    }
+                    total += d * sc0 as f32 * s0 - dmin * m0 as f32 * x0
+                        + d * sc1 as f32 * s1 - dmin * m1 as f32 * x1;
+                    is += 2;
+                }
+            }
+        }
+        14 => {
+            for b in 0..x.len() / 256 {
+                let blk = &data[b * 210..(b + 1) * 210];
+                let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
+                let xb = &x[b * 256..(b + 1) * 256];
+                let mut ql_off = 0usize;
+                let mut qh_off = 128usize;
+                let mut sc_off = 192usize;
+                let mut ooff = 0usize;
+                for _ in 0..2 {
+                    // Four 32-lanes, each split into two 16-groups by scale.
+                    let mut acc = [0.0f32; 8];
+                    for l in 0..32 {
+                        let g = l / 16;
+                        let q1 = ((blk[ql_off + l] & 0xF) | (((blk[qh_off + l] >> 0) & 3) << 4)) as i32 - 32;
+                        let q2 = ((blk[ql_off + l + 32] & 0xF) | (((blk[qh_off + l] >> 2) & 3) << 4)) as i32 - 32;
+                        let q3 = ((blk[ql_off + l] >> 4) | (((blk[qh_off + l] >> 4) & 3) << 4)) as i32 - 32;
+                        let q4 = ((blk[ql_off + l + 32] >> 4) | (((blk[qh_off + l] >> 6) & 3) << 4)) as i32 - 32;
+                        acc[g] += q1 as f32 * xb[ooff + l];
+                        acc[2 + g] += q2 as f32 * xb[ooff + 32 + l];
+                        acc[4 + g] += q3 as f32 * xb[ooff + 64 + l];
+                        acc[6 + g] += q4 as f32 * xb[ooff + 96 + l];
+                    }
+                    for g in 0..8 {
+                        total += d * blk[sc_off + g] as i8 as f32 * acc[g];
+                    }
+                    ooff += 128;
+                    ql_off += 64;
+                    qh_off += 32;
+                    sc_off += 8;
+                }
+            }
+        }
+        _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    Ok(total)
+}
+
+
+// ---------- duplicated-from matmul.rs (dot/axpy scalar fallbacks, read_dequant_row/read_f32_tensor/gemv) ----------
+
+/// Dot product: the source's scalar 4-accumulator fallback
+/// (D4; SSE2/NEON paths omitted, summation order differs
+/// from SIMD by float rounding as the source notes).
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut s = [0.0f32; 4];
+    let mut i = 0;
+    while i + 4 <= a.len() {
+        for j in 0..4 {
+            s[j] += a[i + j] * b[i + j];
+        }
+        i += 4;
+    }
+    let mut total = (s[0] + s[1]) + (s[2] + s[3]);
+    while i < a.len() {
+        total += a[i] * b[i];
+        i += 1;
+    }
+    total
+}
+
+
+
+/// `dst[i] += a * src[i]`: the source's scalar fallback
+/// (D4; SSE2/NEON paths omitted, bit-exact vs scalar).
+pub fn axpy(dst: &mut [f32], a: f32, src: &[f32]) {
+    debug_assert_eq!(dst.len(), src.len());
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        *d += a * s;
+    }
+}
+
+/// Read row `row` of tensor `idx` and dequantise it into `out`
+/// (`out.len()` must equal the tensor's row length). `row_buf` is a
+/// reusable byte scratch buffer, grown to one row's bytes.
+pub fn read_dequant_row(
+    stream: &mut GgufStream,
+    idx: usize,
+    row: usize,
+    out: &mut [f32],
+    row_buf: &mut Vec<u8>,
+) -> Result<(), StreamError> {
+    let (cols, ty) = {
+        let t = stream
+            .parsed
+            .tensors
+            .get(idx)
+            .ok_or(StreamError::BadTensorIndex)?;
+        if t.dims.len() < 2 {
+            return Err(StreamError::BadTensorIndex);
+        }
+        (t.dims[0] as usize, t.ty)
+    };
+    if out.len() != cols {
+        return Err(StreamError::BadTensorIndex);
+    }
+    let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
+    if let Some(bytes) = stream.cached_range(idx, (row * rb) as u64, rb) {
+        return dequant_row(ty, bytes, out).map_err(|_| StreamError::UnknownTensorType);
+    }
+    if row_buf.len() < rb {
+        row_buf.resize(rb, 0);
+    }
+    let n = stream.read_tensor(idx, (row * rb) as u64, &mut row_buf[..rb])?;
+    if n != rb {
+        return Err(StreamError::TensorTruncated);
+    }
+    dequant_row(ty, &row_buf[..rb], out).map_err(|_| StreamError::UnknownTensorType)
+}
+
+/// Read a whole small tensor (norm weights, biases) as f32. Only F32
+/// and F16 tensors are accepted — quantised tensors go through
+/// `read_dequant_row` / `gemv` instead.
+pub fn read_f32_tensor(
+    stream: &mut GgufStream,
+    idx: usize,
+    out: &mut Vec<f32>,
+) -> Result<(), StreamError> {
+    let (n, ty) = {
+        let t = stream
+            .parsed
+            .tensors
+            .get(idx)
+            .ok_or(StreamError::BadTensorIndex)?;
+        (t.n_elements() as usize, t.ty)
+    };
+    if ty != 0 && ty != 1 {
+        return Err(StreamError::UnknownTensorType);
+    }
+    let elem_bytes = if ty == 0 { 4 } else { 2 };
+    let size = n * elem_bytes;
+    let mut buf = vec![0u8; size];
+    let got = stream.read_tensor(idx, 0, &mut buf)?;
+    if got != size {
+        return Err(StreamError::TensorTruncated);
+    }
+    out.clear();
+    out.reserve(n);
+    for i in 0..n {
+        if ty == 0 {
+            out.push(f32::from_le_bytes(
+                buf[i * 4..i * 4 + 4].try_into().unwrap(),
+            ));
+        } else {
+            out.push(f16_to_f32(u16::from_le_bytes(
+                buf[i * 2..i * 2 + 2].try_into().unwrap(),
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `y = W x` for tensor `idx` (`W` is `[rows, cols]`, `x.len() ==
+/// cols`, `y.len() == rows`). Streams one row at a time; `row_buf`
+/// and `deq` are reusable scratch buffers.
+pub fn gemv(
+    host: &mut dyn Host,
+    stream: &mut GgufStream,
+    idx: usize,
+    x: &[f32],
+    y: &mut [f32],
+    row_buf: &mut Vec<u8>,
+    deq: &mut Vec<f32>,
+) -> Result<(), StreamError> {
+    let (cols, rows) = {
+        let t = stream
+            .parsed
+            .tensors
+            .get(idx)
+            .ok_or(StreamError::BadTensorIndex)?;
+        if t.dims.len() < 2 {
+            return Err(StreamError::BadTensorIndex);
+        }
+        (t.dims[0] as usize, t.dims[1] as usize)
+    };
+    if x.len() != cols || y.len() != rows {
+        return Err(StreamError::BadTensorIndex);
+    }
+    // D4: fused dequant_dot_xsums replaced by
+    // dequant_dot_scalar; no per-32 x-sum precompute.
+    let _ = deq;
+    let ty = stream.parsed.tensors[idx].ty;
+    let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
+    if row_buf.len() < rb {
+        row_buf.resize(rb, 0);
+    }
+    for r in 0..rows {
+        // Stage 74: a disk-streamed 1.5B forward pass reads
+        // ~1.1 GB and can exceed the 120 s watchdog between the
+        // per-token kicks in transformer::forward; stamp
+        // progress inside the row loop too (cheap atomic store).
+        if r % 4096 == 0 {
+            host.watchdog_kick();
+        }
+        // Zero-copy row view when RAM-cached (Stage 74): no
+        // per-row memcpy of the weights.
+        if let Some(bytes) = stream.cached_range(idx, (r * rb) as u64, rb) {
+            y[r] = dequant_dot_scalar(ty, bytes, x)
+                .map_err(|_| StreamError::UnknownTensorType)?;
+            continue;
+        }
+        let n = stream.read_tensor(idx, (r * rb) as u64, &mut row_buf[..rb])?;
+        if n != rb {
+            return Err(StreamError::TensorTruncated);
+        }
+        y[r] = dequant_dot_scalar(ty, &row_buf[..rb], x)
+            .map_err(|_| StreamError::UnknownTensorType)?;
+    }
+    Ok(())
+}
+
+// ---------- duplicated-from drivers/audio/pcm.rs (VAD_THRESHOLD/rms/peak/decimate48/wav_encode_mono) ----------
+
+/// Python `SPEECH_THRESHOLD`: RMS on 16-bit samples; room noise
+/// floor ~140-160, speech well clear of it.
+pub const VAD_THRESHOLD: f32 = 160.0;
+
+/// RMS level of 16-bit mono samples (0..32768 scale, Python `_rms`).
+pub fn rms(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut acc: f64 = 0.0;
+    for &s in samples {
+        acc += (s as f64) * (s as f64);
+    }
+    sqrt_f32((acc / samples.len() as f64) as f32)
+}
+
+/// Peak absolute sample (0..32768).
+pub fn peak(samples: &[i16]) -> u32 {
+    samples.iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0)
+}
+
+/// average, 31-tap FIR low-pass (cutoff ~7 kHz), divide by 3.
+/// The Python reference used nearest-sample (aliases); the design
+/// asks for the FIR done properly (~60 lines, §2).
+pub fn decimate48_stereo_to_16k_mono(stereo: &[i16]) -> Vec<i16> {
+    let frames = stereo.len() / 2;
+    if frames == 0 {
+        return Vec::new();
+    }
+    // Mono mix first (f32 to avoid overflow/clipping in the FIR).
+    let mut mono = Vec::with_capacity(frames);
+    for f in 0..frames {
+        mono.push((stereo[f * 2] as f32 + stereo[f * 2 + 1] as f32) * 0.5);
+    }
+    // Windowed-sinc FIR, 31 taps, fc = 7000/48000 cycles/sample,
+    // Hamming window, normalised to unity DC gain. Coefficients
+    // computed at runtime with the kernel's sin_cos (deterministic).
+    const TAPS: usize = 31;
+    const HALF: i32 = (TAPS / 2) as i32;
+    let fc = 7000.0f32 / 48000.0;
+    let mut coef = [0f32; TAPS];
+    let mut sum = 0f32;
+    for i in 0..TAPS {
+        let n = i as i32 - HALF;
+        let sinc = if n == 0 {
+            2.0 * fc
+        } else {
+            let x = 2.0 * std::f32::consts::PI * fc * n as f32;
+            let (s, _) = sin_cos_f32(x);
+            s / (std::f32::consts::PI * n as f32)
+        };
+        let warg = 2.0 * std::f32::consts::PI * i as f32 / (TAPS as f32 - 1.0);
+        let (_, cw) = sin_cos_f32(warg);
+        let window = 0.54 - 0.46 * cw;
+        coef[i] = sinc * window;
+        sum += coef[i];
+    }
+    for c in coef.iter_mut() {
+        *c /= sum;
+    }
+    let out_len = frames / 3;
+    let mut out = Vec::with_capacity(out_len);
+    for o in 0..out_len {
+        let centre = (o * 3) as i32;
+        let mut acc = 0f32;
+        for i in 0..TAPS {
+            let idx = centre + i as i32 - HALF;
+            if idx >= 0 && (idx as usize) < frames {
+                acc += coef[i] * mono[idx as usize];
+            }
+        }
+        out.push(acc.clamp(-32768.0, 32767.0) as i16);
+    }
+    out
+}
+
+/// Encode 16-bit mono PCM as a WAV file (44-byte header).
+pub fn wav_encode_mono(samples: &[i16], rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes()); // byte rate
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+// ---------- whisper.rs (converted) ----------
+
+const SAMPLE_RATE: usize = 16_000;
+const N_FFT: usize = 400;
+const HOP: usize = 160;
+const MAX_SAMPLES: usize = 480_000; // 30 s
+const SILENCE_PAD: usize = 16_000; // 1 s, see module docs
+
+#[derive(Clone, Copy)]
+pub struct Config {
+    pub d: usize,
+    pub heads: usize,
+    pub head_dim: usize,
+    pub enc_layers: usize,
+    pub dec_layers: usize,
+    pub ffn: usize,
+    pub mel_bins: usize,
+    pub vocab: usize,
+    pub max_src: usize,
+    pub max_tgt: usize,
+    pub sot: u32,
+    pub transcribe: u32,
+    pub no_timestamps: u32,
+    pub eos: u32,
+    pub lang_detect: bool,
+}
+
+impl Config {
+    fn from_stream(stream: &GgufStream) -> Result<Config, String> {
+        let p = &stream.parsed;
+        let arch = p.get_string("general.architecture").unwrap_or("");
+        if arch != "whisper" {
+            return Err(format!("unsupported architecture: {} (want whisper)", arch));
+        }
+        let get = |k: &str| -> Result<usize, String> {
+            p.get_u32(k)
+                .map(|v| v as usize)
+                .ok_or_else(|| format!("missing metadata {}", k))
+        };
+        let d = get("stt.whisper.encoder.d_model")?;
+        let heads = get("stt.whisper.encoder.n_heads")?;
+        if d == 0 || heads == 0 || d % heads != 0 {
+            return Err(format!("bad d_model/heads {}/{}", d, heads));
+        }
+        let lang_detect = matches!(
+            p.get("stt.capability.lang_detect"),
+            Some(MetaValue::Bool(true))
+        );
+        Ok(Config {
+            d,
+            heads,
+            head_dim: d / heads,
+            enc_layers: get("stt.whisper.encoder.n_layers")?,
+            dec_layers: get("stt.whisper.decoder.n_layers")?,
+            ffn: get("stt.whisper.encoder.ffn_dim")?,
+            mel_bins: get("stt.whisper.encoder.num_mel_bins")?,
+            vocab: get("stt.whisper.decoder.vocab_size")?,
+            max_src: get("stt.whisper.encoder.max_source_positions")?,
+            max_tgt: get("stt.whisper.decoder.max_target_positions")?,
+            sot: get("stt.whisper.sot_token_id")? as u32,
+            transcribe: get("stt.whisper.transcribe_token_id")? as u32,
+            no_timestamps: get("stt.whisper.no_timestamps_token_id")? as u32,
+            eos: p
+                .get_u32("tokenizer.ggml.eos_token_id")
+                .ok_or("missing tokenizer.ggml.eos_token_id")?,
+            lang_detect,
+        })
+    }
+}
+
+// ---------- small numeric helpers ----------
+
+pub fn tanh_f32(x: f32) -> f32
+    requires { x is finite }
+    ensures { -1.0 ≤ result × result ≤ 1.0 }
+{
+    if x > 10.0 {
+        return 1.0;
+    }
+    if x < -10.0 {
+        return -1.0;
+    }
+    1.0 - 2.0 / (exp_f32(2.0 * x) + 1.0)
+}
+
+/// GELU, tanh approximation (Whisper trains with exact erf GELU;
+/// the approximation differs by <1e-3, host-verified transcript-
+/// identical on the fixture).
+pub fn gelu(x: f32) -> f32
+    ensures { x ≡ 0.0 → result ≡ 0.0 }
+{
+    0.5 * x * (1.0 + tanh_f32(0.7978845608028654 * (x + 0.044715 * x * x * x)))
+}
+
+pub fn layernorm_rows(xs: &[f32], rows: usize, d: usize, w: &[f32], b: &[f32], ys: &mut [f32]) {
+    for r in 0..rows {
+        let x = &xs[r * d..(r + 1) * d];
+        let mut mean = 0.0f32;
+        for &v in x {
+            mean += v;
+        }
+        mean /= d as f32;
+        let mut var = 0.0f32;
+        for &v in x {
+            let dv = v - mean;
+            var += dv * dv;
+        }
+        var /= d as f32;
+        let inv = 1.0 / sqrt_f32(var + 1e-5);
+        for i in 0..d {
+            ys[r * d + i] = (x[i] - mean) * inv * w[i] + b[i];
+        }
+    }
+}
+
+// ---------- tensor access ----------
+
+fn find_idx(stream: &GgufStream, name: &str) -> Result<usize, String> {
+    stream
+        .parsed
+        .tensors
+        .iter()
+        .position(|t| t.name == name)
+        .ok_or_else(|| format!("missing tensor {}", name))
+}
+
+fn read_vec(stream: &mut GgufStream, name: &str, expect: usize) -> Result<Vec<f32>, String> {
+    let idx = find_idx(stream, name)?;
+    let mut out = Vec::new();
+    read_f32_tensor(stream, idx, &mut out).map_err(|e| format!("{}: {}", name, e))?;
+    if out.len() != expect {
+        return Err(format!(
+            "{}: {} elements, want {}",
+            name,
+            out.len(),
+            expect
+        ));
+    }
+    Ok(out)
+}
+
+/// `ys[t] = W xs[t] + bias` for `t` frames, W a `[out][in]` GGUF
+/// tensor (dims innermost-first `[in, out]`). Each weight row is
+/// read + dequantised once, then dotted against every frame.
+#[allow(clippy::too_many_arguments)]
+fn linear_batch(
+    host: &mut dyn Host,
+    stream: &mut GgufStream,
+    name: &str,
+    bias_name: Option<&str>,
+    xs: &[f32],
+    t: usize,
+    in_dim: usize,
+    out_dim: usize,
+) -> Result<Vec<f32>, String> {
+    let idx = find_idx(stream, name)?;
+    {
+        let ten = &stream.parsed.tensors[idx];
+        // Row = one output channel: dims are innermost-first, so
+        // in_dim is the product of all but the last dim (conv
+        // weights are [3, cin, cout], linears [in, out]).
+        let row_elems: u64 = ten.dims[..ten.dims.len().saturating_sub(1)]
+            .iter()
+            .product();
+        if ten.dims.len() < 2
+            || row_elems as usize != in_dim
+            || *ten.dims.last().unwrap() as usize != out_dim
+        {
+            return Err(format!(
+                "{}: dims {:?}, want [{}, {}]",
+                name, ten.dims, in_dim, out_dim
+            ));
+        }
+    }
+    let bias = match bias_name {
+        Some(bn) => Some(read_vec(stream, bn, out_dim)?),
+        None => None,
+    };
+    let ty = stream.parsed.tensors[idx].ty;
+    let rb = row_bytes(ty, in_dim)
+        .ok_or_else(|| format!("{}: row of {} not dequantisable (type {})", name, in_dim, ty))?;
+    let mut ys = vec![0.0f32; t * out_dim];
+    let mut row_buf = vec![0u8; rb];
+    let mut deq = vec![0.0f32; in_dim];
+    for r in 0..out_dim {
+        if r % 128 == 0 {
+            host.watchdog_kick();
+        }
+        // Not matmul::read_dequant_row: that assumes dims[0] is the
+        // row length, but conv rows span dims [3, cin].
+        let n = stream
+            .read_tensor(idx, (r * rb) as u64, &mut row_buf)
+            .map_err(|e| format!("{} row {}: {}", name, r, e))?;
+        if n != rb {
+            return Err(format!("{} row {}: short read {}/{}", name, r, n, rb));
+        }
+        dequant_row(ty, &row_buf, &mut deq)
+            .map_err(|e| format!("{} row {}: {}", name, r, e))?;
+        let b = bias.as_ref().map(|v| v[r]).unwrap_or(0.0);
+        for f in 0..t {
+            ys[f * out_dim + r] = dot(&deq, &xs[f * in_dim..(f + 1) * in_dim]) + b;
+        }
+    }
+    Ok(ys)
+}
+
+/// Single-vector linear via the existing fused-dequant GEMV.
+fn linear_one(
+    host: &mut dyn Host,
+    stream: &mut GgufStream,
+    name: &str,
+    bias_name: Option<&str>,
+    x: &[f32],
+    out_dim: usize,
+) -> Result<Vec<f32>, String> {
+    let idx = find_idx(stream, name)?;
+    let bias = match bias_name {
+        Some(bn) => Some(read_vec(stream, bn, out_dim)?),
+        None => None,
+    };
+    let mut y = vec![0.0f32; out_dim];
+    let mut row_buf: Vec<u8> = Vec::new();
+    let mut scratch: Vec<f32> = Vec::new();
+    gemv(host, stream, idx, x, &mut y, &mut row_buf, &mut scratch)
+        .map_err(|e| format!("{}: {}", name, e))?;
+    if let Some(b) = bias {
+        for i in 0..out_dim {
+            y[i] += b[i];
+        }
+    }
+    Ok(y)
+}
+
+fn read_row(stream: &mut GgufStream, name: &str, row: usize, cols: usize) -> Result<Vec<f32>, String> {
+    let idx = find_idx(stream, name)?;
+    let mut out = vec![0.0f32; cols];
+    let mut row_buf: Vec<u8> = Vec::new();
+    read_dequant_row(stream, idx, row, &mut out, &mut row_buf)
+        .map_err(|e| format!("{} row {}: {}", name, row, e))?;
+    Ok(out)
+}
+
+// ---------- attention / MLP ----------
+
+/// Multi-head attention core: q `[tq][d]`, k/v `[tk][d]` ->
+/// `[tq][d]`. No causal mask: the encoder is bidirectional and the
+/// decoder runs one token at a time against its KV cache, so a
+/// query never sees a future key by construction.
+pub fn attn_core(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    tq: usize,
+    tk: usize,
+    cfg: &Config,
+) -> Vec<f32> {
+    let (d, hd) = (cfg.d, cfg.head_dim);
+    let scale = 1.0 / sqrt_f32(hd as f32);
+    let mut out = vec![0.0f32; tq * d];
+    let mut scores = vec![0.0f32; tk];
+    for head in 0..cfg.heads {
+        let off = head * hd;
+        for i in 0..tq {
+            let qi = &q[i * d + off..i * d + off + hd];
+            let mut max = f32::NEG_INFINITY;
+            for j in 0..tk {
+                let s = dot(qi, &k[j * d + off..j * d + off + hd]) * scale;
+                scores[j] = s;
+                if s > max {
+                    max = s;
+                }
+            }
+            let mut sum = 0.0f32;
+            for s in scores.iter_mut() {
+                *s = exp_f32(*s - max);
+                sum += *s;
+            }
+            let inv = 1.0 / sum;
+            for j in 0..tk {
+                let w = scores[j] * inv;
+                if w == 0.0 {
+                    continue;
+                }
+                let vj = &v[j * d + off..j * d + off + hd];
+                let oi = &mut out[i * d + off..i * d + off + hd];
+                axpy(oi, w, vj);
+            }
+        }
+    }
+    out
+}
+
+fn mlp_batch(
+    host: &mut dyn Host,
+    stream: &mut GgufStream,
+    prefix: &str,
+    xs: &[f32],
+    t: usize,
+    cfg: &Config,
+) -> Result<Vec<f32>, String> {
+    let mut hidden = linear_batch(host, 
+        stream,
+        &format!("{}.fc1.weight", prefix),
+        Some(&format!("{}.fc1.bias", prefix)),
+        xs,
+        t,
+        cfg.d,
+        cfg.ffn,
+    )?;
+    for v in hidden.iter_mut() {
+        *v = gelu(*v);
+    }
+    linear_batch(host, 
+        stream,
+        &format!("{}.fc2.weight", prefix),
+        Some(&format!("{}.fc2.bias", prefix)),
+        &hidden,
+        t,
+        cfg.ffn,
+        cfg.d,
+    )
+}
+
+fn add_into(dst: &mut [f32], src: &[f32]) {
+    for (a, b) in dst.iter_mut().zip(src.iter()) {
+        *a += b;
+    }
+}
+
+// ---------- log-mel front end ----------
+
+/// Reflect index into `[0, n)` (PyTorch `reflect` centre padding:
+/// -1 -> 1, n -> n-2; repeats for tiny n).
+pub fn reflect_idx(mut i: i64, n: usize) -> usize
+    ensures { n ≥ 1 → result < n }
+{
+    let n = n as i64;
+    if n <= 1 {
+        return 0;
+    }
+    loop {
+        if i < 0 {
+            i = -i;
+        } else if i >= n {
+            i = 2 * n - 2 - i;
+        } else {
+            return i as usize;
+        }
+    }
+}
+
+/// Log-mel spectrogram, frame-major `[frames][mel_bins]`, frames =
+/// `samples.len() / 160` (Whisper drops the final STFT frame).
+/// `filterbank` is `[mel_bins][201]` row-major as stored in the
+/// GGUF; `window` is the 400-sample Hann window from the file.
+pub fn log_mel(host: &mut dyn Host, samples: &[f32], filterbank: &[f32], window: &[f32], mel_bins: usize) -> Vec<f32>
+    requires { length window ≥ 400 }
+    ensures { length result ≤ length samples × mel_bins }
+{
+    let frames = samples.len() / HOP;
+    let bins = N_FFT / 2 + 1; // 201
+    // cos/sin table for angle 2*pi*i/400; DFT index steps mod 400.
+    let mut cos_t = [0.0f32; N_FFT];
+    let mut sin_t = [0.0f32; N_FFT];
+    for i in 0..N_FFT {
+        let (s, c) = sin_cos_f32(2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32);
+        sin_t[i] = s;
+        cos_t[i] = c;
+    }
+    let mut mel = vec![0.0f32; frames * mel_bins];
+    let mut seg = [0.0f32; N_FFT];
+    let mut power = vec![0.0f32; bins];
+    let mut global_max = f32::NEG_INFINITY;
+    for f in 0..frames {
+        if f % 64 == 0 {
+            host.watchdog_kick();
+        }
+        let centre = (f * HOP) as i64;
+        for n in 0..N_FFT {
+            let idx = reflect_idx(centre - (N_FFT / 2) as i64 + n as i64, samples.len());
+            seg[n] = samples[idx] * window[n];
+        }
+        for (bin, p) in power.iter_mut().enumerate() {
+            let mut re = 0.0f32;
+            let mut im = 0.0f32;
+            let mut idx = 0usize;
+            for &x in seg.iter() {
+                re += x * cos_t[idx];
+                im -= x * sin_t[idx];
+                idx += bin;
+                if idx >= N_FFT {
+                    idx -= N_FFT;
+                    if idx >= N_FFT {
+                        idx %= N_FFT;
+                    }
+                }
+            }
+            *p = re * re + im * im;
+        }
+        for m in 0..mel_bins {
+            let e = dot(&filterbank[m * bins..(m + 1) * bins], &power);
+            let lm = ln_f32(e.max(1e-10)) / std::f32::consts::LN_10;
+            mel[f * mel_bins + m] = lm;
+            if lm > global_max {
+                global_max = lm;
+            }
+        }
+    }
+    let floor = global_max - 8.0;
+    for v in mel.iter_mut() {
+        *v = (v.max(floor) + 4.0) / 4.0;
+    }
+    mel
+}
+
+// ---------- encoder ----------
+
+/// One conv stage via im2col: input `[t_in][cin]`, kernel 3,
+/// padding 1, given stride -> GELU -> `[t_out][d]`. The im2col
+/// column order `[cin][k]` matches the GGUF row layout
+/// (`k + 3*cin` within one output channel's row).
+fn conv_stage(
+    host: &mut dyn Host,
+    stream: &mut GgufStream,
+    weight: &str,
+    bias: &str,
+    input: &[f32],
+    t_in: usize,
+    cin: usize,
+    stride: usize,
+    cfg: &Config,
+) -> Result<(Vec<f32>, usize), String> {
+    let t_out = (t_in - 1) / stride + 1;
+    let cols_dim = cin * 3;
+    let mut cols = vec![0.0f32; t_out * cols_dim];
+    for to in 0..t_out {
+        for c in 0..cin {
+            for k in 0..3 {
+                let src = to as i64 * stride as i64 + k as i64 - 1;
+                if src >= 0 && (src as usize) < t_in {
+                    cols[to * cols_dim + c * 3 + k] = input[src as usize * cin + c];
+                }
+            }
+        }
+    }
+    let mut out = linear_batch(host, stream, weight, Some(bias), &cols, t_out, cols_dim, cfg.d)?;
+    for v in out.iter_mut() {
+        *v = gelu(*v);
+    }
+    Ok((out, t_out))
+}
+
+fn encode(
+    host: &mut dyn Host,
+    stream: &mut GgufStream,
+    cfg: &Config,
+    mel: &[f32],
+    mel_frames: usize,
+) -> Result<(Vec<f32>, usize), String> {
+    let (x1, t1) = conv_stage(host, 
+        stream,
+        "enc.conv.0.weight",
+        "enc.conv.0.bias",
+        mel,
+        mel_frames,
+        cfg.mel_bins,
+        1,
+        cfg,
+    )?;
+    let (mut x, t) = conv_stage(host, 
+        stream,
+        "enc.conv.1.weight",
+        "enc.conv.1.bias",
+        &x1,
+        t1,
+        cfg.d,
+        2,
+        cfg,
+    )?;
+    if t > cfg.max_src {
+        return Err(format!(
+            "encoder frames {} exceed positional limit {}",
+            t, cfg.max_src
+        ));
+    }
+    // Learned positional embeddings, sliced to the cropped length.
+    let pos = read_vec(stream, "enc.pos_emb.weight", cfg.max_src * cfg.d)?;
+    add_into(&mut x, &pos[..t * cfg.d]);
+    for layer in 0..cfg.enc_layers {
+        let t0 = host.ticks();
+        let p = format!("enc.blocks.{}", layer);
+        let nw = read_vec(stream, &format!("{}.norm_attn.weight", p), cfg.d)?;
+        let nb = read_vec(stream, &format!("{}.norm_attn.bias", p), cfg.d)?;
+        let mut y = vec![0.0f32; t * cfg.d];
+        layernorm_rows(&x, t, cfg.d, &nw, &nb, &mut y);
+        let q = linear_batch(host, stream, &format!("{}.attn.q.weight", p),
+            Some(&format!("{}.attn.q.bias", p)), &y, t, cfg.d, cfg.d)?;
+        let k = linear_batch(host, stream, &format!("{}.attn.k.weight", p),
+            None, &y, t, cfg.d, cfg.d)?;
+        let v = linear_batch(host, stream, &format!("{}.attn.v.weight", p),
+            Some(&format!("{}.attn.v.bias", p)), &y, t, cfg.d, cfg.d)?;
+        let a = attn_core(&q, &k, &v, t, t, cfg);
+        let o = linear_batch(host, stream, &format!("{}.attn.out.weight", p),
+            Some(&format!("{}.attn.out.bias", p)), &a, t, cfg.d, cfg.d)?;
+        add_into(&mut x, &o);
+        let nw = read_vec(stream, &format!("{}.norm_ffn.weight", p), cfg.d)?;
+        let nb = read_vec(stream, &format!("{}.norm_ffn.bias", p), cfg.d)?;
+        layernorm_rows(&x, t, cfg.d, &nw, &nb, &mut y);
+        let m = mlp_batch(host, stream, &format!("{}.ffn", p), &y, t, cfg)?;
+        add_into(&mut x, &m);
+        { let __ms = host.ticks().saturating_sub(t0); host.log(&format!("[whisper] enc layer {} done ({} ms)", layer, __ms)); }
+    }
+    let nw = read_vec(stream, "enc.final_norm.weight", cfg.d)?;
+    let nb = read_vec(stream, "enc.final_norm.bias", cfg.d)?;
+    let mut out = vec![0.0f32; t * cfg.d];
+    layernorm_rows(&x, t, cfg.d, &nw, &nb, &mut out);
+    Ok((out, t))
+}
+
+// ---------- decoder ----------
+
+#[derive(Clone)]
+struct Decoder {
+    cross_k: Vec<Vec<f32>>,
+    cross_v: Vec<Vec<f32>>,
+    self_k: Vec<Vec<f32>>,
+    self_v: Vec<Vec<f32>>,
+    t_enc: usize,
+    pos: usize,
+}
+
+impl Decoder {
+    fn new(host: &mut dyn Host, stream: &mut GgufStream, cfg: &Config, enc: &[f32], t_enc: usize) -> Result<Decoder, String> {
+        let mut cross_k = Vec::new();
+        let mut cross_v = Vec::new();
+        for layer in 0..cfg.dec_layers {
+            let p = format!("dec.blocks.{}.cross_attn", layer);
+            cross_k.push(linear_batch(host, stream, &format!("{}.k.weight", p),
+                None, enc, t_enc, cfg.d, cfg.d)?);
+            cross_v.push(linear_batch(host, stream, &format!("{}.v.weight", p),
+                Some(&format!("{}.v.bias", p)), enc, t_enc, cfg.d, cfg.d)?);
+        }
+        Ok(Decoder {
+            cross_k,
+            cross_v,
+            self_k: (0..cfg.dec_layers).map(|_| Vec::new()).collect(),
+            self_v: (0..cfg.dec_layers).map(|_| Vec::new()).collect(),
+            t_enc,
+            pos: 0,
+        })
+    }
+
+    /// One decoder step for `token`; returns vocab logits.
+    fn step(&mut self, host: &mut dyn Host, stream: &mut GgufStream, cfg: &Config, token: u32) -> Result<Vec<f32>, String> {
+        if self.pos >= cfg.max_tgt {
+            return Err(String::from("decoder position limit reached"));
+        }
+        let mut x = read_row(stream, "dec.token_embd.weight", token as usize, cfg.d)?;
+        let pos = read_row(stream, "dec.pos_emb.weight", self.pos, cfg.d)?;
+        add_into(&mut x, &pos);
+        for layer in 0..cfg.dec_layers {
+            let p = format!("dec.blocks.{}", layer);
+            // Self-attention against the KV cache.
+            let nw = read_vec(stream, &format!("{}.norm_self.weight", p), cfg.d)?;
+            let nb = read_vec(stream, &format!("{}.norm_self.bias", p), cfg.d)?;
+            let mut y = vec![0.0f32; cfg.d];
+            layernorm_rows(&x, 1, cfg.d, &nw, &nb, &mut y);
+            let q = linear_one(host, stream, &format!("{}.self_attn.q.weight", p),
+                Some(&format!("{}.self_attn.q.bias", p)), &y, cfg.d)?;
+            let k = linear_one(host, stream, &format!("{}.self_attn.k.weight", p), None, &y, cfg.d)?;
+            let v = linear_one(host, stream, &format!("{}.self_attn.v.weight", p),
+                Some(&format!("{}.self_attn.v.bias", p)), &y, cfg.d)?;
+            self.self_k[layer].extend_from_slice(&k);
+            self.self_v[layer].extend_from_slice(&v);
+            let tk = self.pos + 1;
+            let a = attn_core(&q, &self.self_k[layer], &self.self_v[layer], 1, tk, cfg);
+            let o = linear_one(host, stream, &format!("{}.self_attn.out.weight", p),
+                Some(&format!("{}.self_attn.out.bias", p)), &a, cfg.d)?;
+            add_into(&mut x, &o);
+            // Cross-attention to the encoder output.
+            let nw = read_vec(stream, &format!("{}.norm_cross.weight", p), cfg.d)?;
+            let nb = read_vec(stream, &format!("{}.norm_cross.bias", p), cfg.d)?;
+            layernorm_rows(&x, 1, cfg.d, &nw, &nb, &mut y);
+            let q = linear_one(host, stream, &format!("{}.cross_attn.q.weight", p),
+                Some(&format!("{}.cross_attn.q.bias", p)), &y, cfg.d)?;
+            let a = attn_core(&q, &self.cross_k[layer], &self.cross_v[layer], 1, self.t_enc, cfg);
+            let o = linear_one(host, stream, &format!("{}.cross_attn.out.weight", p),
+                Some(&format!("{}.cross_attn.out.bias", p)), &a, cfg.d)?;
+            add_into(&mut x, &o);
+            // MLP.
+            let nw = read_vec(stream, &format!("{}.norm_ffn.weight", p), cfg.d)?;
+            let nb = read_vec(stream, &format!("{}.norm_ffn.bias", p), cfg.d)?;
+            layernorm_rows(&x, 1, cfg.d, &nw, &nb, &mut y);
+            let mut hidden = linear_one(host, stream, &format!("{}.ffn.fc1.weight", p),
+                Some(&format!("{}.ffn.fc1.bias", p)), &y, cfg.ffn)?;
+            for v in hidden.iter_mut() {
+                *v = gelu(*v);
+            }
+            let m = linear_one(host, stream, &format!("{}.ffn.fc2.weight", p),
+                Some(&format!("{}.ffn.fc2.bias", p)), &hidden, cfg.d)?;
+            add_into(&mut x, &m);
+        }
+        let nw = read_vec(stream, "dec.final_norm.weight", cfg.d)?;
+        let nb = read_vec(stream, "dec.final_norm.bias", cfg.d)?;
+        let mut y = vec![0.0f32; cfg.d];
+        layernorm_rows(&x, 1, cfg.d, &nw, &nb, &mut y);
+        // Tied output head.
+        let logits = linear_one(host, stream, "dec.token_embd.weight", None, &y, cfg.vocab)?;
+        self.pos += 1;
+        host.watchdog_kick();
+        Ok(logits)
+    }
+}
+
+/// Tokens banned by the no-repeat-trigram rule for the next step.
+pub fn trigram_forbidden(out: &[u32]) -> Vec<u32>
+    ensures { length result ≤ length out }
+{
+    let mut banned = Vec::new();
+    if out.len() >= 2 {
+        let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
+        for w in out.windows(3) {
+            if w[0] == a && w[1] == b && !banned.contains(&w[2]) {
+                banned.push(w[2]);
+            }
+        }
+    }
+    banned
+}
+
+#[derive(Debug)]
+pub struct Transcript {
+    pub text: String,
+    pub ids: Vec<u32>,
+    pub mel_frames: usize,
+    pub enc_frames: usize,
+    pub mel_ms: u64,
+    pub enc_ms: u64,
+    pub dec_ms: u64,
+    pub truncated: bool,
+}
+
+/// Beam width for decode (Stage 77). 3 beams with
+/// length-normalised log-probability; greedy was width 1.
+/// Decoder steps dominate cost, so this roughly triples
+/// decode time for measurably fewer dropped/repeated words
+/// on noisy input — the encoder (the expensive part) runs
+/// once either way.
+const BEAM_WIDTH: usize = 3;
+const BEAM_ALPHA: f32 = 0.6;
+
+/// Transcribe 16 kHz mono PCM of any length (Stage 77
+/// long-form): audio past one 30 s window is segmented at
+/// the quietest 0.5 s point in the last 5 s of each window
+/// (so cuts land in pauses, not mid-word, when a pause
+/// exists), each segment transcribed independently, texts
+/// joined. Cap: 20 segments (~10 min) — bounded like
+/// everything else; longer input is truncated with the
+/// flag set, never silently.
+pub fn transcribe_pcm(host: &mut dyn Host, stream: &mut GgufStream, samples: &[i16]) -> Result<Transcript, String>
+    ensures { result is Ok → result.mel_frames ≤ length samples / 160 + 100 × 20 }
+{
+    const WINDOW: usize = 29 * SAMPLE_RATE;
+    if samples.len() <= WINDOW {
+        return transcribe_segment(host, stream, samples);
+    }
+    let mut bounds: Vec<usize> = vec![0];
+    let mut start = 0usize;
+    while samples.len() - start > WINDOW && bounds.len() < 20 {
+        // Quietest 0.5 s frame in [start+24s, start+29s].
+        let lo = start + 24 * SAMPLE_RATE;
+        let hi = start + WINDOW;
+        let frame = SAMPLE_RATE / 2;
+        let mut best = hi;
+        let mut best_e = f64::INFINITY;
+        let mut pos = lo;
+        while pos + frame <= hi {
+            let e: f64 = samples[pos..pos + frame]
+                .iter()
+                .map(|&v| (v as f64) * (v as f64))
+                .sum();
+            if e < best_e {
+                best_e = e;
+                best = pos + frame / 2;
+            }
+            pos += frame / 2;
+        }
+        bounds.push(best);
+        start = best;
+    }
+    bounds.push(samples.len());
+    host.log(&format!(
+        "[whisper] long-form: {} samples -> {} segments",
+        samples.len(),
+        bounds.len() - 1
+    ));
+    let mut text = String::new();
+    let mut ids: Vec<u32> = Vec::new();
+    let (mut mel_f, mut enc_f, mut mel_ms, mut enc_ms, mut dec_ms) = (0, 0, 0, 0, 0);
+    let mut truncated = bounds.len() - 1 >= 20 && samples.len() - start > WINDOW;
+    for w in bounds.windows(2) {
+        let seg = &samples[w[0]..w[1]];
+        if seg.len() < SAMPLE_RATE / 10 {
+            continue;
+        }
+        // Silence gate per segment (same threshold as the
+        // whole-utterance gate in run_transcribe).
+        if rms(seg)
+            < VAD_THRESHOLD
+        {
+            host.log(&format!("[whisper] long-form segment {}..{} silence, skipped", w[0], w[1]));
+            continue;
+        }
+        let tr = transcribe_segment(host, stream, seg)?;
+        if !text.is_empty() && !tr.text.trim().is_empty() {
+            text.push(' ');
+        }
+        text.push_str(tr.text.trim());
+        ids.extend_from_slice(&tr.ids);
+        mel_f += tr.mel_frames;
+        enc_f += tr.enc_frames;
+        mel_ms += tr.mel_ms;
+        enc_ms += tr.enc_ms;
+        dec_ms += tr.dec_ms;
+        truncated = truncated || tr.truncated;
+    }
+    Ok(Transcript {
+        text,
+        ids,
+        mel_frames: mel_f,
+        enc_frames: enc_f,
+        mel_ms,
+        enc_ms,
+        dec_ms,
+        truncated,
+    })
+}
+
+/// One <=30 s segment. The stream must have been opened
+/// with `open_with_arrays` (token list + suppress lists).
+fn transcribe_segment(host: &mut dyn Host, stream: &mut GgufStream, samples: &[i16]) -> Result<Transcript, String> {
+    let cfg = Config::from_stream(stream)?;
+    if samples.len() < SAMPLE_RATE / 10 {
+        return Err(format!("audio too short: {} samples", samples.len()));
+    }
+    // Suppress lists + prompt (cloned/searched before &mut reads).
+    let suppress: Vec<i64> = match stream.parsed.get("stt.whisper.suppress_tokens") {
+        Some(MetaValue::IntArray(v)) => v.clone(),
+        _ => Vec::new(),
+    };
+    let begin_suppress: Vec<i64> = match stream.parsed.get("stt.whisper.begin_suppress_tokens") {
+        Some(MetaValue::IntArray(v)) => v.clone(),
+        _ => Vec::new(),
+    };
+    let mut prompt = vec![cfg.sot];
+    if cfg.lang_detect {
+        // Multilingual file: force English. (tiny.en is not
+        // lang-detect; this is for a future base/small swap.)
+        let en = match stream.parsed.get("tokenizer.ggml.tokens") {
+            Some(MetaValue::StrArray(toks)) => toks.iter().position(|t| t == "<|en|>"),
+            _ => None,
+        };
+        match en {
+            Some(id) => prompt.push(id as u32),
+            None => return Err(String::from("lang-detect model without <|en|> token")),
+        }
+    }
+    prompt.push(cfg.transcribe);
+    prompt.push(cfg.no_timestamps);
+
+    // Normalise, cap at 30 s, append the 1 s silence tail.
+    let n = samples.len().min(MAX_SAMPLES);
+    let total = (n + SILENCE_PAD).min(MAX_SAMPLES);
+    let mut audio = vec![0.0f32; total];
+    for i in 0..n {
+        audio[i] = samples[i] as f32 / 32768.0;
+    }
+    let filterbank = read_vec(stream, "frontend.mel_filterbank", cfg.mel_bins * (N_FFT / 2 + 1))?;
+    let window = read_vec(stream, "frontend.window", N_FFT)?;
+    let t0 = host.ticks();
+    let mel = log_mel(host, &audio, &filterbank, &window, cfg.mel_bins);
+    let mel_frames = mel.len() / cfg.mel_bins;
+    let mel_ms = host.ticks().saturating_sub(t0);
+    host.log(&format!("[whisper] mel {} frames in {} ms", mel_frames, mel_ms));
+
+    let t0 = host.ticks();
+    let (enc, enc_frames) = encode(host, stream, &cfg, &mel, mel_frames)?;
+    let enc_ms = host.ticks().saturating_sub(t0);
+    host.log(&format!("[whisper] encoder {} frames in {} ms", enc_frames, enc_ms));
+
+    let t0 = host.ticks();
+    let mut dec = Decoder::new(host, stream, &cfg, &enc, enc_frames)?;
+    let mut logits = Vec::new();
+    for &tok in &prompt {
+        logits = dec.step(host, stream, &cfg, tok)?;
+    }
+    let mut suppressed = vec![false; cfg.vocab];
+    for &s in &suppress {
+        if s >= 0 && (s as usize) < cfg.vocab {
+            suppressed[s as usize] = true;
+        }
+    }
+    let max_new = (16 + (n / SAMPLE_RATE) * 8).min(cfg.max_tgt - prompt.len());
+    // Stage 77 beam search. Each beam owns a cloned decoder
+    // (cross-KV included — ~1-2 MB for tiny.en, cloned once
+    // per expansion step for the survivors only).
+    struct Beam {
+        dec: Decoder,
+        ids: Vec<u32>,
+        score: f32, // summed log-probability
+        logits: Vec<f32>,
+    }
+    let norm = |score: f32, len: usize| -> f32 {
+        // Length normalisation ((5+len)/6)^alpha, Whisper's.
+        let lp = exp_f32(BEAM_ALPHA * ln_f32((5.0 + len as f32) / 6.0));
+        score / lp
+    };
+    let mut beams: Vec<Beam> = vec![Beam {
+        dec,
+        ids: Vec::new(),
+        score: 0.0,
+        logits,
+    }];
+    let mut finished: Vec<(Vec<u32>, f32)> = Vec::new();
+    let mut truncated = false;
+    loop {
+        if beams.is_empty() {
+            break;
+        }
+        if beams[0].ids.len() >= max_new {
+            truncated = true;
+            break;
+        }
+        // Expand: (normalised score, raw score, beam idx, token)
+        let mut cands: Vec<(f32, f32, usize, u32)> = Vec::new();
+        for (bi, beam) in beams.iter().enumerate() {
+            // log-sum-exp over the full vocab for true
+            // log-probabilities (suppression then removes
+            // candidates, as in stock Whisper).
+            let max = beam.logits.iter().fold(f32::NEG_INFINITY, |a, &v| a.max(v));
+            let lse = max
+                + ln_f32(
+                    beam.logits
+                        .iter()
+                        .map(|&v| exp_f32(v - max))
+                        .sum::<f32>(),
+                );
+            let banned = trigram_forbidden(&beam.ids);
+            // Top-8 allowed tokens from this beam.
+            let mut top: Vec<(f32, u32)> = Vec::new();
+            for (i, &val) in beam.logits.iter().enumerate() {
+                let id = i as u32;
+                if suppressed[i] || id > cfg.eos || banned.contains(&id) {
+                    continue;
+                }
+                if beam.ids.is_empty()
+                    && (id == cfg.eos || begin_suppress.contains(&(id as i64)))
+                {
+                    continue;
+                }
+                let lp = val - lse;
+                if top.len() < 8 {
+                    top.push((lp, id));
+                } else if let Some(min) = top
+                    .iter_mut()
+                    .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+                {
+                    if lp > min.0 {
+                        *min = (lp, id);
+                    }
+                }
+            }
+            for (lp, id) in top {
+                let raw = beam.score + lp;
+                cands.push((norm(raw, beam.ids.len() + 1), raw, bi, id));
+            }
+        }
+        if cands.is_empty() {
+            return Err(String::from("no candidate token (all suppressed)"));
+        }
+        cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut next_beams: Vec<Beam> = Vec::new();
+        for (_, raw, bi, id) in cands {
+            if next_beams.len() >= BEAM_WIDTH {
+                break;
+            }
+            if id == cfg.eos {
+                finished.push((beams[bi].ids.clone(), raw));
+                continue;
+            }
+            // Avoid duplicate token sequences from different
+            // parents crowding out diversity.
+            let mut ids = beams[bi].ids.clone();
+            ids.push(id);
+            if next_beams.iter().any(|b: &Beam| b.ids == ids) {
+                continue;
+            }
+            let mut dec = beams[bi].dec.clone();
+            let logits = dec.step(host, stream, &cfg, id)?;
+            next_beams.push(Beam { dec, ids, score: raw, logits });
+        }
+        beams = next_beams;
+        // Early stop: once the best finished hypothesis beats
+        // every live beam's normalised score, live beams can
+        // only accumulate more negative log-probability, so
+        // expanding them to max_new (the first Stage 77 cut:
+        // 83 s decode on QEMU for a 14-token transcript) buys
+        // nothing. Standard beam-search termination heuristic.
+        if !finished.is_empty() && !beams.is_empty() {
+            let best_fin = finished
+                .iter()
+                .map(|(ids, raw)| norm(*raw, ids.len()))
+                .fold(f32::NEG_INFINITY, f32::max);
+            let best_live = beams
+                .iter()
+                .map(|b| norm(b.score, b.ids.len()))
+                .fold(f32::NEG_INFINITY, f32::max);
+            if best_fin >= best_live {
+                break;
+            }
+        }
+    }
+    let ids = if let Some((ids, _)) = finished.iter().max_by(|a, b| {
+        norm(a.1, a.0.len())
+            .partial_cmp(&norm(b.1, b.0.len()))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }) {
+        ids.clone()
+    } else if let Some(beam) = beams.iter().max_by(|a, b| {
+        norm(a.score, a.ids.len())
+            .partial_cmp(&norm(b.score, b.ids.len()))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }) {
+        beam.ids.clone()
+    } else {
+        Vec::new()
+    };
+    host.log(&format!(
+        "[whisper] beam width {} -> {} tokens ({} finished)",
+        BEAM_WIDTH,
+        ids.len(),
+        finished.len()
+    ));
+    let dec_ms = host.ticks().saturating_sub(t0);
+    let text = match stream.parsed.get("tokenizer.ggml.tokens") {
+        Some(MetaValue::StrArray(toks)) => detokenize(toks, &ids),
+        _ => return Err(String::from(
+            "tokenizer tokens not captured (open_with_arrays required)",
+        )),
+    };
+    Ok(Transcript {
+        text,
+        ids,
+        mel_frames,
+        enc_frames,
+        mel_ms,
+        enc_ms,
+        dec_ms,
+        truncated,
+    })
+}
+
+// ---------- detokenize (GPT-2 byte BPE) ----------
+
+/// Inverse of GPT-2 `bytes_to_unicode`: printable bytes map to
+/// themselves, the rest to codepoints 256.. in order.
+pub fn byte_table() -> [Option<u8>; 512]
+    ensures { length result ≡ 512 }
+{
+    let mut table = [None; 512];
+    let mut printable = [false; 256];
+    for b in 0..256usize {
+        printable[b] = (0x21..=0x7e).contains(&b)
+            || (0xa1..=0xac).contains(&b)
+            || (0xae..=0xff).contains(&b);
+    }
+    let mut next = 256usize;
+    for b in 0..256usize {
+        if printable[b] {
+            table[b] = Some(b as u8);
+        } else {
+            table[next] = Some(b as u8);
+            next += 1;
+        }
+    }
+    table
+}
+
+pub fn detokenize(tokens: &[String], ids: &[u32]) -> String {
+    let table = byte_table();
+    let mut bytes: Vec<u8> = Vec::new();
+    for &id in ids {
+        if let Some(tok) = tokens.get(id as usize) {
+            if tok.starts_with("<|") {
+                continue; // special token, never emitted as text
+            }
+            for c in tok.chars() {
+                let cp = c as usize;
+                if cp < table.len() {
+                    if let Some(b) = table[cp] {
+                        bytes.push(b);
+                    }
+                }
+            }
+        }
+    }
+    match String::from_utf8(bytes.clone()) {
+        Ok(s) => s,
+        Err(_) => String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
+// ---------- WAV input ----------
+
+/// Parse a PCM16 WAV (mono/stereo, any rate 8-48 kHz) to 16 kHz
+/// mono. 48 kHz goes through the Stage 72 FIR decimator; other
+/// rates use linear interpolation (aliasing accepted for file
+/// fixtures — the capture path is natively 48k->16k FIR).
+pub fn parse_wav_16k_mono(data: &[u8]) -> Result<Vec<i16>, String>
+    ensures { result is Ok → length result ≤ length data }
+{
+    if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err(String::from("not a RIFF/WAVE file"));
+    }
+    let mut fmt: Option<(u16, u16, u32, u16)> = None; // format, channels, rate, bits
+    let mut pcm: Option<&[u8]> = None;
+    let mut off = 12usize;
+    while off + 8 <= data.len() {
+        let id = &data[off..off + 4];
+        let size = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap()) as usize;
+        let start = off + 8;
+        let end = start.saturating_add(size).min(data.len());
+        if id == b"fmt " && end - start >= 16 {
+            let format = u16::from_le_bytes(data[start..start + 2].try_into().unwrap());
+            let channels = u16::from_le_bytes(data[start + 2..start + 4].try_into().unwrap());
+            let rate = u32::from_le_bytes(data[start + 4..start + 8].try_into().unwrap());
+            let bits = u16::from_le_bytes(data[start + 14..start + 16].try_into().unwrap());
+            fmt = Some((format, channels, rate, bits));
+        } else if id == b"data" {
+            pcm = Some(&data[start..end]);
+        }
+        off = start + size + (size & 1);
+    }
+    let (format, channels, rate, bits) = fmt.ok_or("WAV has no fmt chunk")?;
+    let pcm = pcm.ok_or("WAV has no data chunk")?;
+    if format != 1 || bits != 16 || !(1..=2).contains(&channels) {
+        return Err(format!(
+            "unsupported WAV: format {} channels {} bits {} (want PCM16 mono/stereo)",
+            format, channels, bits
+        ));
+    }
+    if !(8_000..=48_000).contains(&rate) {
+        return Err(format!("unsupported WAV sample rate {}", rate));
+    }
+    let frames = pcm.len() / (2 * channels as usize);
+    let sample = |f: usize, c: usize| -> i16 {
+        let o = (f * channels as usize + c) * 2;
+        i16::from_le_bytes([pcm[o], pcm[o + 1]])
+    };
+    if rate == 48_000 {
+        let mut stereo = Vec::with_capacity(frames * 2);
+        for f in 0..frames {
+            stereo.push(sample(f, 0));
+            stereo.push(if channels == 2 { sample(f, 1) } else { sample(f, 0) });
+        }
+        return Ok(decimate48_stereo_to_16k_mono(&stereo));
+    }
+    let mut mono = Vec::with_capacity(frames);
+    for f in 0..frames {
+        let v = if channels == 2 {
+            (sample(f, 0) as i32 + sample(f, 1) as i32) / 2
+        } else {
+            sample(f, 0) as i32
+        };
+        mono.push(v as i16);
+    }
+    if rate == SAMPLE_RATE as u32 {
+        return Ok(mono);
+    }
+    // Linear resample to 16 kHz.
+    let out_len = frames * SAMPLE_RATE / rate as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f32 * rate as f32 / SAMPLE_RATE as f32;
+        let idx = (pos as usize).min(frames.saturating_sub(1));
+        let frac = pos - idx as f32;
+        let a = mono[idx] as f32;
+        let b = mono[(idx + 1).min(frames - 1)] as f32;
+        out.push((a + (b - a) * frac) as i16);
+    }
+    Ok(out)
+}
+
+
+
+pub fn load_source(host: &mut dyn Host, arg: &str) -> Result<Vec<i16>, String> {
+    if arg == "record" || arg.starts_with("record:") {
+        let ms: u32 = arg
+            .strip_prefix("record:")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5000);
+        host.log(&format!("[whisper] capturing {} ms via HDA + VAD...", ms));
+        return host.capture_utterance_ms(ms)
+            .map_err(|e| format!("capture failed: {}", e));
+    }
+    let data = host.read_file(arg)
+        .ok_or_else(|| format!("cannot read {}", arg))?;
+    let samples = parse_wav_16k_mono(&data)?;
+    host.log(&format!(
+        "[whisper] {}: {} samples at 16 kHz ({} ms) rms {} peak {}",
+        arg,
+        samples.len(),
+        samples.len() * 1000 / SAMPLE_RATE,
+        rms(&samples) as u32,
+        peak(&samples)
+    ));
+    Ok(samples)
+}
+
+
+// ---------- shell commands + explicit model cache (D1) ----------
+
+/// The source's global `MODEL_CACHE` as explicit state:
+/// at most one resident model, keyed by path string.
+pub struct WhisperState {
+    cache: Option<(String, GgufStream)>,
+}
+
+impl WhisperState {
+    pub fn new() -> WhisperState {
+        WhisperState { cache: None }
+    }
+
+    /// Path of the resident model, if any (added accessor).
+    pub fn cached_path(&self) -> Option<&str> {
+        self.cache.as_ref().map(|(p, _)| p.as_str())
+    }
+
+    /// before the LLM loads, so the heap is free for it).
+    pub fn evict_cache(&mut self, host: &mut dyn Host) {
+        if self.cache.take().is_some() {
+            host.log(&format!("[whisper] model cache evicted"));
+        }
+    }
+
+    /// GGUF autoload: open + RAM-cache the model now.
+    pub fn preload(&mut self, host: &mut dyn Host, model_path: &str) -> Result<(), String> {
+        let hit = matches!(self.cache.as_ref(), Some((path, _)) if path == model_path);
+        if hit {
+            return Ok(());
+        }
+        let mut stream = host.open_model(model_path)
+            .map_err(|e| format!("open {} failed: {}", model_path, e))?;
+        let budget = host.heap_free().saturating_sub(16 * 1024 * 1024);
+        let cached = stream.load_cache(budget);
+        host.log(&format!("[whisper] preload {}: ram_cache={}", model_path, cached));
+        self.cache = Some((model_path.into(), stream));
+        Ok(())
+    }
+
+    pub fn resident_bytes(&self) -> u64
+        ensures { self.cache is None → result ≡ 0 }
+    {
+        self.cache
+            .as_ref()
+            .map(|(_, s)| s.cache_bytes())
+            .unwrap_or(0)
+    }
+
+    /// Transcribe already-captured 16 kHz samples (wake/push-to-talk
+    /// path; silence gate included, same as run_transcribe).
+    pub fn transcribe_samples(&mut self, host: &mut dyn Host, model_path: &str, samples: &[i16]) -> Option<String> {
+        let level = rms(samples);
+        if level < VAD_THRESHOLD {
+            host.log(&format!("[whisper] silence (rms {}), not transcribing", level as u32));
+            return Some(String::new());
+        }
+        if self.preload(host, model_path).is_err() {
+            return None;
+        }
+        let stream = &mut self.cache.as_mut()?.1;
+        match transcribe_pcm(host, stream, samples) {
+            Ok(tr) => {
+                host.log(&format!("[whisper] transcript: {}", tr.text.trim()));
+                Some(tr.text.trim().into())
+            }
+            Err(e) => {
+                host.log(&format!("[whisper] transcribe failed: {}", e));
+                None
+            }
+        }
+    }
+
+    /// Transcribe with the cached model, print, return the text.
+    fn run_transcribe(&mut self, host: &mut dyn Host, model_path: &str, source: &str) -> Option<String> {
+        let samples = match load_source(host, source) {
+            Ok(s) => s,
+            Err(e) => {
+                host.log(&format!("[whisper] {}", e));
+                return None;
+            }
+        };
+        // Silence gate: Whisper hallucinates short phrases on silence
+        // (QEMU capture leg: 2 s of digital silence -> "you"), and a
+        // hallucination must never drive `ai ask`. Below the VAD
+        // threshold there is no speech to transcribe.
+        let level = rms(&samples);
+        if level < VAD_THRESHOLD {
+            host.log(&format!(
+                "[whisper] silence (rms {} < {}), not transcribing",
+                level as u32,
+                VAD_THRESHOLD as u32
+            ));
+            host.log(&format!("[whisper] transcript: "));
+            host.log(&format!("[whisper] done: 0 tokens (silence gate)"));
+            return Some(String::new());
+        }
+        // Stage 77: model cached across utterances (parsed
+        // GGUF + RAM-cached weights), like Piper. voiceask
+        // evicts before loading the LLM.
+        let hit = matches!(self.cache.as_ref(), Some((path, _)) if path == model_path);
+        if !hit {
+            let mut stream = match host.open_model(model_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    host.log(&format!("[whisper] open {} failed: {}", model_path, e));
+                    return None;
+                }
+            };
+            let free = host.heap_free();
+            let budget = free.saturating_sub(16 * 1024 * 1024);
+            let t0 = host.ticks();
+            let cached = stream.load_cache(budget);
+            let __ms = host.ticks().saturating_sub(t0);
+            host.log(&format!(
+                "[whisper] model {} bytes, ram_cache={} ({} ms), heap free {}",
+                stream.file_size,
+                cached,
+                __ms,
+                free
+            ));
+            self.cache = Some((model_path.into(), stream));
+        } else {
+            host.log(&format!("[whisper] model cache hit ({})", model_path));
+        }
+        let stream = &mut self.cache.as_mut().unwrap().1;
+        match transcribe_pcm(host, stream, &samples) {
+            Ok(tr) => {
+                let mut id_str = String::new();
+                for (i, id) in tr.ids.iter().enumerate() {
+                    if i > 0 {
+                        id_str.push(',');
+                    }
+                    id_str.push_str(&format!("{}", id));
+                }
+                host.log(&format!("[whisper] ids: {}", id_str));
+                host.log(&format!("[whisper] transcript: {}", tr.text.trim()));
+                host.log(&format!(
+                    "[whisper] done: {} tokens, mel {}f/{}ms enc {}f/{}ms dec {}ms truncated={}",
+                    tr.ids.len(),
+                    tr.mel_frames,
+                    tr.mel_ms,
+                    tr.enc_frames,
+                    tr.enc_ms,
+                    tr.dec_ms,
+                    tr.truncated
+                ));
+                Some(tr.text.trim().into())
+            }
+            Err(e) => {
+                host.log(&format!("[whisper] transcribe failed: {}", e));
+                None
+            }
+        }
+    }
+
+    /// Public wrapper for voice-command callers (bundle2 music):
+    /// transcribe a WAV path or `record[:ms]` source and return text.
+    pub fn transcribe_source(&mut self, host: &mut dyn Host, model_path: &str, source: &str) -> Option<String> {
+        self.run_transcribe(host, model_path, source)
+    }
+
+    pub fn cmd_transcribe(&mut self, host: &mut dyn Host, rest: &str) {
+        let mut parts = rest.split_whitespace();
+        let _ = parts.next(); // "transcribe"
+        match (parts.next(), parts.next()) {
+            (Some(model), Some(source)) => {
+                self.run_transcribe(host, model, source);
+            }
+            _ => host.log(&format!("[ai] Usage: ai transcribe <model.gguf> <wav|record[:ms]>")),
+        }
+    }
+
+    pub fn cmd_listen(&mut self, host: &mut dyn Host, rest: &str) {
+        let mut parts = rest.split_whitespace();
+        let _ = parts.next(); // "listen"
+        match parts.next() {
+            Some(model) => {
+                let ms: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(5000);
+                self.run_transcribe(host, model, &format!("record:{}", ms));
+            }
+            None => host.log(&format!("[ai] Usage: ai listen <model.gguf> [ms]")),
+        }
+    }
+
+    pub fn cmd_voiceask(&mut self, host: &mut dyn Host, rest: &str) {
+        let mut parts = rest.split_whitespace();
+        let _ = parts.next(); // "voiceask"
+        let (Some(model), Some(source), Some(llm), Some(table)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            host.log(&format!(
+                "[ai] Usage: ai voiceask <whisper.gguf> <wav|record[:ms]> <llm.gguf> <table>"
+            ));
+            return;
+        };
+        let Some(text) = self.run_transcribe(host, model, source) else {
+            return;
+        };
+        if text.is_empty() {
+            host.log(&format!("[whisper] empty transcript, not asking"));
+            return;
+        }
+        self.evict_cache(host);
+        host.log(&format!("[whisper] asking: {}", text));
+        host.ask(&format!("ask {} {} {}", llm, table, text));
+    }
+
+}
+
+impl Default for WhisperState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// round-trip, byte-BPE detokenize, trigram ban, reflect indexing.
+pub fn cmd_whispertest(host: &mut dyn Host) {
+    let mut pass = 0u32;
+    let mut total = 0u32;
+    let mut leg_lines: Vec<String> = Vec::new();
+    let mut leg = |name: &str, ok: bool, detail: String| {
+        total += 1;
+        if ok {
+            pass += 1;
+        }
+        leg_lines.push(format!(
+            "[whispertest] {} {} ({})",
+            if ok { "PASS" } else { "FAIL" },
+            name,
+            detail
+        ));
+    };
+    leg("gelu", gelu(0.0).abs() < 1e-6 && (gelu(1.0) - 0.8412).abs() < 0.002,
+        format!("gelu(1)={:.4}", gelu(1.0)));
+    let x = [1.0f32, 2.0, 3.0, 4.0];
+    let mut y = [0.0f32; 4];
+    layernorm_rows(&x, 1, 4, &[1.0; 4], &[0.0; 4], &mut y);
+    // mean 2.5 var 1.25 -> y[0] = -1.5/sqrt(1.25) = -1.3416
+    leg("layernorm", (y[0] + 1.3416).abs() < 0.001, format!("y0={:.4}", y[0]));
+    leg("reflect", reflect_idx(-1, 100) == 1 && reflect_idx(100, 100) == 98
+        && reflect_idx(-200, 61600) == 200, String::from("idx"));
+    // Mel of silence: log10(1e-10) = -10 -> (-10+4)/4 = -1.5.
+    let window: Vec<f32> = (0..N_FFT)
+        .map(|i| {
+            let (_, c) = sin_cos_f32(2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32);
+            0.5 - 0.5 * c
+        })
+        .collect();
+    let fb_zero = vec![0.0f32; 80 * 201];
+    let mel = log_mel(host, &vec![0.0f32; 16000], &fb_zero, &window, 80);
+    leg("mel-silence", mel.len() == 100 * 80 && mel.iter().all(|v| (v + 1.5).abs() < 0.01),
+        format!("frames={} v0={:.3}", mel.len() / 80, mel[0]));
+    // 1 kHz sine, delta filterbank: mel bin 25 (=1000/40) must win.
+    let mut fb_delta = vec![0.0f32; 80 * 201];
+    for m in 0..80 {
+        fb_delta[m * 201 + m] = 1.0;
+    }
+    let sine: Vec<f32> = (0..16000)
+        .map(|i| sin_cos_f32(2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 16000.0).0 * 0.5)
+        .collect();
+    let mel = log_mel(host, &sine, &fb_delta, &window, 80);
+    let mid = &mel[50 * 80..51 * 80];
+    let argmax = mid.iter().enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(i, _)| i).unwrap_or(0);
+    leg("dft-1khz-bin25", argmax == 25, format!("argmax={}", argmax));
+    // WAV round-trip at 16 kHz mono.
+    let pcm: Vec<i16> = (0..1600).map(|i| (i as i32 * 7 % 20000 - 10000) as i16).collect();
+    let wav = wav_encode_mono(&pcm, 16000);
+    let back = parse_wav_16k_mono(&wav).unwrap_or_default();
+    leg("wav-roundtrip", back == pcm, format!("{} samples", back.len()));
+    // Byte-BPE detokenize incl. a UTF-8 pair (Ã© = C3 A9 = é).
+    let toks: Vec<String> = ["\u{120}Hello", "\u{120}world", "!", "\u{c3}\u{a9}"]
+        .iter().map(|s| String::from(*s)).collect();
+    let text = detokenize(&toks, &[0, 1, 2, 3]);
+    leg("detokenize", text == " Hello world!\u{e9}", format!("{:?}", text));
+    leg("trigram-ban", trigram_forbidden(&[1, 2, 3, 1, 2]) == vec![3],
+        String::from("[1,2,3,1,2]->[3]"));
+    // Q8_0 dequant row sanity via the shared dequantiser: d=0.5
+    // (f16 0x3800), qs all 2 -> every value 1.0.
+    let mut block = vec![0u8; 34];
+    block[0] = 0x00;
+    block[1] = 0x38;
+    for b in block.iter_mut().skip(2) {
+        *b = 2;
+    }
+    let mut out = [0.0f32; 32];
+    let ok = dequant_row(8, &block, &mut out).is_ok()
+        && out.iter().all(|v| (v - 1.0).abs() < 1e-6);
+    leg("q8-dequant", ok, format!("v0={:.3}", out[0]));
+    for line in &leg_lines { host.log(line); }
+    host.log(&format!("[whispertest] {}/{} passed", pass, total));
+}

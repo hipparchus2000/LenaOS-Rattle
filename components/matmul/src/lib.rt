@@ -1,0 +1,1652 @@
+//! Streaming matrix-vector products over GGUF tensors,
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are single-line `requires`/`ensures` in
+//! the documented shape (as in components/exfat-write); exact
+//! AnTT syntax to be confirmed against the real toolchain.
+//! Float clauses claim only exact zero/empty cases and length
+//! bounds; the numeric behaviour is pinned by the
+//! differential tests, not by contract.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style; see
+//! userspace/docs/USERSPACE.md). No syscalls: the linking
+//! server owns the GGUF file/stream and implements the
+//! TensorSource boundary below; SliceStream is the
+//! slice-backed implementation for tests/synthetic tensors.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/ai/matmul.rs (530 lines, read from
+//!     ~/workspace/lenaos-beta101/slice6-docs)
+//! Converted: the whole file -- dot_scalar, dot, sum_f32,
+//! dot_multiacc, dot_sse2, sum_sse2, dot_neon, sum_neon,
+//! axpy, axpy_sse2, axpy_neon, read_dequant_row,
+//! read_f32_tensor, gemv, gemv_batch -- verbatim
+//! bodies/constants apart from the deviations below
+//! (extraction was mechanical, substitutions asserted).
+//! The original module doc comment is preserved below.
+//!
+//! Mutual dependence with dequant.rs: matmul calls dequant::
+//! {dequant_dot_xsums, dequant_row, row_bytes}; dequant
+//! calls matmul::{dot, sum_f32}. Split: this component is
+//! canonical for dot/sum_f32/axpy/gemv and duplicates the
+//! whole dequant body at the end of the file;
+//! components/dequant is canonical for dequantisation and
+//! duplicates dot/sum_f32. Both compile standalone when
+//! contract-stripped; duplication is marked duplicated-from
+//! and must be kept in sync by re-translation.
+//!
+//! Deviations (complete list):
+//! D1 alloc:: -> std:: (Vec in signatures and the
+//!   read_f32_tensor buffer).
+//! D2 host/stream edge -> trait boundary: `&mut GgufStream`
+//!   becomes `&mut S where S: TensorSource`;
+//!   `stream.parsed.tensors` becomes `stream.tensors()`;
+//!   `crate::drivers::timer::watchdog_kick()` becomes
+//!   `stream.watchdog_kick()` (default no-op). TensorInfo
+//!   and the StreamError variants the bodies use are
+//!   duplicated from gguf.rs/stream.rs (Parse(GgufError)
+//!   omitted -- no converted body constructs it).
+//!   SliceStream is new boundary code (not translated),
+//!   modelling stream.rs's cached_range/read_tensor
+//!   semantics over an in-memory image; see its doc comment
+//!   for where the model cannot reproduce the disk path
+//!   (short read counts).
+//! D3 unsafe -> safe, all 12 sites. The 6 dispatch sites
+//!   (dot/sum_f32/axpy x x86_64/aarch64) lose their unsafe
+//!   blocks (the calls are block-wrapped, as a bare call
+//!   needs a semicolon where an unsafe block did not);
+//!   cfg(target_arch) dispatch is retained as in the source. The 6 SIMD bodies (dot_sse2, sum_sse2,
+//!   dot_neon, sum_neon, axpy_sse2, axpy_neon) lose
+//!   unsafe/target_feature/intrinsics and become safe lane
+//!   emulations: two [f32; 4] accumulators lane-for-lane
+//!   with the vector originals, horizontal sum keeping each
+//!   arch's grouping (SSE2 (a0+a2)+(a1+a3) from
+//!   _mm_movehl_ps; NEON (a0+a1)+(a2+a3) from vpadd_f32),
+//!   scalar tail unchanged. Every f32 multiply/add is the
+//!   same operation in the same order (the originals use
+//!   separate mul+add, no FMA), so dot/sum_f32/axpy results
+//!   are bit-identical to the unsafe originals on their
+//!   respective arches -- and, as in the source, SSE2 and
+//!   NEON groupings differ from each other and from
+//!   dot_scalar, agreeing only to float rounding (pinned
+//!   with a crafted vector where all three differ). The
+//!   one forced behaviour change: length mismatches the
+//!   source only debug_asserts were out-of-bounds
+//!   reads/writes (undefined) in the SIMD bodies; the safe
+//!   bodies panic on indexing instead (axpy after updating
+//!   the elements before the panic point). Names dot_sse2
+//!   etc. are retained so the cfg dispatch and call sites
+//!   stay verbatim; they no longer contain SSE2/NEON.
+//! D4 dependency helpers duplicated verbatim at the end of
+//!   the file: ggml_block (gguf.rs), f16_to_f32 (math.rs,
+//!   canonical in components/ai-math), and the whole
+//!   dequant.rs body (canonical in components/dequant).
+//! D5 contract clauses added on key pub fns (single-line,
+//!   stripped by the test recipe). The dot/axpy `requires`
+//!   clauses state the equal-length precondition the source
+//!   only debug_asserts.
+//!
+//! Findings pinned, not fixed (see README): no row bound
+//! check in read_dequant_row (an out-of-range row is caught
+//! only by the stream returning short/truncated); dims
+//! beyond [cols, rows] silently ignored by gemv/gemv_batch/
+//! read_dequant_row while read_f32_tensor multiplies all
+//! dims (and accepts 0-d tensors as 1 element); dequantiser
+//! errors all collapse to UnknownTensorType, including
+//! known-but-unimplemented types; batch*cols / batch*rows
+//! length checks wrap in release arithmetic (a huge batch
+//! over a 0-row tensor passes the checks, then the
+//! per-batch xsums loop iterates `batch` times -- a hang,
+//! pinned by construction, not run); cols not a
+//! multiple of 32 silently floors the xsums block count
+//! (harmless for F32/F16, which ignore xsums).
+
+//! Streaming matrix-vector products over GGUF tensors (LenaOS M3).
+//!
+//! `y = W x` where `W` is a GGUF tensor stored row-major (each row is
+//! one ggml row: `dims[0]` elements, innermost first). Weights are
+//! never held whole: one row at a time is paged in through
+//! `GgufStream::read_tensor`, dequantised into a caller scratch
+//! buffer, dotted with `x`, and dropped. Heap use is one row of
+//! bytes + one row of f32, no matter how big the tensor is.
+//!
+//! GGUF tensor dims are innermost-first, so for a weight matrix
+//! `dims[0]` is the row length (input dim) and `dims[1]` the row
+//! count (output dim).
+
+
+/// Scalar reference dot product (single accumulator, in order).
+/// Kept as the correctness reference for `dot` (`ai dotbench`
+/// compares the two) and as the fallback on arches with no SIMD
+/// path below.
+pub fn dot_scalar(a: &[f32], b: &[f32]) -> f32
+    requires { length a.now ≡ length b.now }
+    ensures { length a.now ≡ 0 → result ≡ 0.0 }
+{
+    debug_assert_eq!(a.len(), b.len());
+    let mut s = 0.0f32;
+    for i in 0..a.len() {
+        s += a[i] * b[i];
+    }
+    s
+}
+
+/// Dot product, SIMD where the target has it (Stage 72): SSE2 on
+/// x86_64 (the qemu64 CPU has SSE2 and the build enables
+/// +sse,+sse2; cpu::init turns SSE on), NEON on aarch64 (Pi 3/4/5
+/// all have it), 4-accumulator scalar elsewhere. Two vector
+/// accumulators break the add dependency chain as well as going
+/// 4-wide. Summation order differs from `dot_scalar`, so results
+/// agree to float rounding, not bit-exactly.
+pub fn dot(a: &[f32], b: &[f32]) -> f32
+    requires { length a.now ≡ length b.now }
+    ensures { length a.now ≡ 0 → result ≡ 0.0 }
+{
+    debug_assert_eq!(a.len(), b.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        dot_sse2(a, b)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        dot_neon(a, b)
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        dot_multiacc(a, b)
+    }
+}
+
+/// Sum of a slice, same SIMD treatment as `dot` (the dequant-dot
+/// paths need sum(x) per block for the min/base terms).
+pub fn sum_f32(a: &[f32]) -> f32
+    ensures { length a.now ≡ 0 → result ≡ 0.0 }
+{
+    #[cfg(target_arch = "x86_64")]
+    {
+        sum_sse2(a)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        sum_neon(a)
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let mut s = [0.0f32; 4];
+        let mut chunks = a.chunks_exact(4);
+        for c in &mut chunks {
+            for i in 0..4 {
+                s[i] += c[i];
+            }
+        }
+        let mut total = (s[0] + s[1]) + (s[2] + s[3]);
+        for v in chunks.remainder() {
+            total += *v;
+        }
+        total
+    }
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn dot_multiacc(a: &[f32], b: &[f32]) -> f32 {
+    let mut s = [0.0f32; 4];
+    let mut i = 0;
+    while i + 4 <= a.len() {
+        for j in 0..4 {
+            s[j] += a[i + j] * b[i + j];
+        }
+        i += 4;
+    }
+    let mut total = (s[0] + s[1]) + (s[2] + s[3]);
+    while i < a.len() {
+        total += a[i] * b[i];
+        i += 1;
+    }
+    total
+}
+
+#[cfg(target_arch = "x86_64")]
+fn dot_sse2(a: &[f32], b: &[f32]) -> f32 {
+    // Safe lane emulation of the SSE2 original: acc0/acc1 are
+    // the two vector accumulators lane for lane, and the
+    // horizontal sum keeps the SSE2 grouping (acc[0] + acc[2]) + (acc[1] + acc[3]).
+    // Every multiply and add is the same f32 operation in the
+    // same order as the intrinsics (separate mul+add, no FMA
+    // in either), so the result is bit-identical to the
+    // unsafe original on its arch. Note the SSE2 grouping
+    // (acc[0]+acc[2])+(acc[1]+acc[3]) and the NEON grouping
+    // (acc[0]+acc[1])+(acc[2]+acc[3]) differ from each other,
+    // as they do in the source.
+    let n = a.len();
+    let mut acc0 = [0.0f32; 4];
+    let mut acc1 = [0.0f32; 4];
+    let mut i = 0usize;
+    while i + 8 <= n {
+        for lane in 0..4 {
+            acc0[lane] += a[i + lane] * b[i + lane];
+            acc1[lane] += a[i + 4 + lane] * b[i + 4 + lane];
+        }
+        i += 8;
+    }
+    if i + 4 <= n {
+        for lane in 0..4 {
+            acc0[lane] += a[i + lane] * b[i + lane];
+        }
+        i += 4;
+    }
+    let acc = [
+        acc0[0] + acc1[0],
+        acc0[1] + acc1[1],
+        acc0[2] + acc1[2],
+        acc0[3] + acc1[3],
+    ];
+    let mut total = (acc[0] + acc[2]) + (acc[1] + acc[3]);
+    while i < n {
+        total += a[i] * b[i];
+        i += 1;
+    }
+    total
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sum_sse2(a: &[f32]) -> f32 {
+    // Safe lane emulation of the SSE2 original: acc0/acc1 are
+    // the two vector accumulators lane for lane, and the
+    // horizontal sum keeps the SSE2 grouping (acc[0] + acc[2]) + (acc[1] + acc[3]).
+    // Every multiply and add is the same f32 operation in the
+    // same order as the intrinsics (separate mul+add, no FMA
+    // in either), so the result is bit-identical to the
+    // unsafe original on its arch. Note the SSE2 grouping
+    // (acc[0]+acc[2])+(acc[1]+acc[3]) and the NEON grouping
+    // (acc[0]+acc[1])+(acc[2]+acc[3]) differ from each other,
+    // as they do in the source.
+    let n = a.len();
+    let mut acc0 = [0.0f32; 4];
+    let mut acc1 = [0.0f32; 4];
+    let mut i = 0usize;
+    while i + 8 <= n {
+        for lane in 0..4 {
+            acc0[lane] += a[i + lane];
+            acc1[lane] += a[i + 4 + lane];
+        }
+        i += 8;
+    }
+    if i + 4 <= n {
+        for lane in 0..4 {
+            acc0[lane] += a[i + lane];
+        }
+        i += 4;
+    }
+    let acc = [
+        acc0[0] + acc1[0],
+        acc0[1] + acc1[1],
+        acc0[2] + acc1[2],
+        acc0[3] + acc1[3],
+    ];
+    let mut total = (acc[0] + acc[2]) + (acc[1] + acc[3]);
+    while i < n {
+        total += a[i];
+        i += 1;
+    }
+    total
+}
+
+#[cfg(target_arch = "aarch64")]
+fn dot_neon(a: &[f32], b: &[f32]) -> f32 {
+    // Safe lane emulation of the NEON original: acc0/acc1 are
+    // the two vector accumulators lane for lane, and the
+    // horizontal sum keeps the NEON grouping (acc[0] + acc[1]) + (acc[2] + acc[3]).
+    // Every multiply and add is the same f32 operation in the
+    // same order as the intrinsics (separate mul+add, no FMA
+    // in either), so the result is bit-identical to the
+    // unsafe original on its arch. Note the SSE2 grouping
+    // (acc[0]+acc[2])+(acc[1]+acc[3]) and the NEON grouping
+    // (acc[0]+acc[1])+(acc[2]+acc[3]) differ from each other,
+    // as they do in the source.
+    let n = a.len();
+    let mut acc0 = [0.0f32; 4];
+    let mut acc1 = [0.0f32; 4];
+    let mut i = 0usize;
+    while i + 8 <= n {
+        for lane in 0..4 {
+            acc0[lane] += a[i + lane] * b[i + lane];
+            acc1[lane] += a[i + 4 + lane] * b[i + 4 + lane];
+        }
+        i += 8;
+    }
+    if i + 4 <= n {
+        for lane in 0..4 {
+            acc0[lane] += a[i + lane] * b[i + lane];
+        }
+        i += 4;
+    }
+    let acc = [
+        acc0[0] + acc1[0],
+        acc0[1] + acc1[1],
+        acc0[2] + acc1[2],
+        acc0[3] + acc1[3],
+    ];
+    let mut total = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    while i < n {
+        total += a[i] * b[i];
+        i += 1;
+    }
+    total
+}
+
+#[cfg(target_arch = "aarch64")]
+fn sum_neon(a: &[f32]) -> f32 {
+    // Safe lane emulation of the NEON original: acc0/acc1 are
+    // the two vector accumulators lane for lane, and the
+    // horizontal sum keeps the NEON grouping (acc[0] + acc[1]) + (acc[2] + acc[3]).
+    // Every multiply and add is the same f32 operation in the
+    // same order as the intrinsics (separate mul+add, no FMA
+    // in either), so the result is bit-identical to the
+    // unsafe original on its arch. Note the SSE2 grouping
+    // (acc[0]+acc[2])+(acc[1]+acc[3]) and the NEON grouping
+    // (acc[0]+acc[1])+(acc[2]+acc[3]) differ from each other,
+    // as they do in the source.
+    let n = a.len();
+    let mut acc0 = [0.0f32; 4];
+    let mut acc1 = [0.0f32; 4];
+    let mut i = 0usize;
+    while i + 8 <= n {
+        for lane in 0..4 {
+            acc0[lane] += a[i + lane];
+            acc1[lane] += a[i + 4 + lane];
+        }
+        i += 8;
+    }
+    if i + 4 <= n {
+        for lane in 0..4 {
+            acc0[lane] += a[i + lane];
+        }
+        i += 4;
+    }
+    let acc = [
+        acc0[0] + acc1[0],
+        acc0[1] + acc1[1],
+        acc0[2] + acc1[2],
+        acc0[3] + acc1[3],
+    ];
+    let mut total = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    while i < n {
+        total += a[i];
+        i += 1;
+    }
+    total
+}
+
+/// `dst[i] += a * src[i]` (Stage 77): the Piper conv inner
+/// loop and Whisper's attention weighted-sum, SIMD where
+/// the target has it (SSE2 / NEON, 8-wide unrolled), scalar
+/// elsewhere. Bit-exact vs the scalar loop (same per-element
+/// multiply-add order; no FMA contraction in either path).
+pub fn axpy(dst: &mut [f32], a: f32, src: &[f32])
+    requires { length dst.now ≡ length src.now }
+    ensures { length dst.new ≡ length dst.now }
+{
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        axpy_sse2(dst, a, src)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        axpy_neon(dst, a, src)
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        for (d, s) in dst.iter_mut().zip(src.iter()) {
+            *d += a * s;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn axpy_sse2(dst: &mut [f32], a: f32, src: &[f32]) {
+    // Safe replacement for the SSE2 original: per-element
+    // dst[i] += a * src[i], the same multiply-add per element
+    // (no FMA in either), bit-identical. One behaviour change
+    // is forced: where the original read/wrote out of bounds
+    // (undefined) when src was shorter than dst, this panics
+    // on the index, after updating the elements before it.
+    for i in 0..dst.len() {
+        dst[i] += a * src[i];
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn axpy_neon(dst: &mut [f32], a: f32, src: &[f32]) {
+    // Safe replacement for the NEON original: per-element
+    // dst[i] += a * src[i], the same multiply-add per element
+    // (no FMA in either), bit-identical. One behaviour change
+    // is forced: where the original read/wrote out of bounds
+    // (undefined) when src was shorter than dst, this panics
+    // on the index, after updating the elements before it.
+    for i in 0..dst.len() {
+        dst[i] += a * src[i];
+    }
+}
+
+
+// ---------------------------------------------------------------------
+// Boundary types (deviation D2, see header): the minimum of
+// stream.rs / gguf.rs the converted bodies name, as a trait the
+// linking server implements over its real GGUF stream, plus a
+// slice-backed implementation for tests and synthetic tensors.
+// ---------------------------------------------------------------------
+
+/// Errors from streaming GGUF access, subset of
+/// stream::StreamError: every variant the converted bodies
+/// construct or match. The source also has Parse(GgufError),
+/// omitted here because it names the GGUF parser's error type
+/// (gguf tranche); no converted body constructs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamError {
+    /// The file could not be opened (not found / not mounted).
+    NotFound,
+    /// A disk read failed, or the file ended mid-field / mid-tensor.
+    Io,
+    /// Tensor index out of range.
+    BadTensorIndex,
+    /// Tensor has a ggml type `ggml_block` does not know.
+    UnknownTensorType,
+    /// The cluster chain ended before the tensor's bytes did.
+    TensorTruncated,
+}
+
+/// One tensor descriptor from the tensor table.
+/// duplicated-from: kernel/src/common/ai/gguf.rs TensorInfo
+/// (fields and n_elements/size_bytes verbatim).
+#[derive(Debug, Clone)]
+pub struct TensorInfo {
+    pub name: std::string::String,
+    /// Dimensions as stored (innermost first in the file).
+    pub dims: std::vec::Vec<u64>,
+    /// ggml type id (0 F32, 1 F16, 2 Q4_0, 8 Q8_0, 12 Q4_K, 14 Q6_K, ...).
+    pub ty: u32,
+    /// Byte offset from the start of the tensor-data section.
+    pub offset: u64,
+}
+
+impl TensorInfo {
+    /// Number of elements (product of dimensions), saturating.
+    pub fn n_elements(&self) -> u64 {
+        self.dims.iter().fold(1u64, |a, &d| a.saturating_mul(d))
+    }
+
+    /// Byte size of the tensor data, or None for an unknown type.
+    pub fn size_bytes(&self) -> Option<u64> {
+        let (block_elems, block_bytes) = ggml_block(self.ty)?;
+        let blocks = self.n_elements().div_ceil(block_elems);
+        Some(blocks.saturating_mul(block_bytes))
+    }
+}
+
+/// The host edge the converted bodies use, replacing
+/// `&mut GgufStream` + `crate::drivers::timer::watchdog_kick`.
+/// Method semantics are stream.rs's: `read_tensor` reads up to
+/// `buf.len()` bytes of tensor `index` at `offset` within the
+/// tensor and returns the count (0 at/past the end);
+/// `cached_range` is the zero-copy RAM-cache view, None when
+/// not cached or the range is invalid (callers then fall back
+/// to read_tensor, which reports the proper error);
+/// `watchdog_kick` is the progress stamp the row loops make
+/// every 4096 rows (default: no-op; the linking server wires
+/// it to its watchdog, tests count it).
+pub trait TensorSource {
+    fn tensors(&self) -> &[TensorInfo];
+    fn cached_range(&self, index: usize, offset: u64, len: usize) -> Option<&[u8]>;
+    fn read_tensor(
+        &mut self,
+        index: usize,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StreamError>;
+    fn watchdog_kick(&mut self) {}
+}
+
+/// Slice-backed TensorSource over an in-memory image: tensor
+/// bytes live in `data` at `data_offset + tensor.offset`, as
+/// in a GGUF file. `cached` models stream.rs's whole-file RAM
+/// cache: when true, cached_range serves zero-copy views;
+/// when false it always returns None and every read goes
+/// through read_tensor (the disk-streamed path). read_tensor
+/// itself copies from `data` either way -- in the slice model
+/// cache and disk are the same bytes; where the image is
+/// shorter than the tensor claims, it returns
+/// TensorTruncated (stream.rs's cache-path behaviour; the
+/// disk path can also return a short count, which the
+/// converted bodies check -- that branch is exercised in the
+/// tests through a stub TensorSource, not this type).
+/// `kicks` counts watchdog_kick calls so tests can pin the
+/// every-4096-rows cadence.
+pub struct SliceStream {
+    pub tensors: std::vec::Vec<TensorInfo>,
+    pub data: std::vec::Vec<u8>,
+    pub data_offset: usize,
+    pub cached: bool,
+    pub kicks: usize,
+}
+
+impl TensorSource for SliceStream {
+    fn tensors(&self) -> &[TensorInfo] {
+        &self.tensors
+    }
+
+    fn cached_range(&self, index: usize, offset: u64, len: usize) -> Option<&[u8]> {
+        if !self.cached {
+            return None;
+        }
+        let t = self.tensors.get(index)?;
+        let size = t.size_bytes()?;
+        if offset.checked_add(len as u64)? > size {
+            return None;
+        }
+        let start = (self.data_offset as u64)
+            .checked_add(t.offset)?
+            .checked_add(offset)? as usize;
+        self.data.get(start..start.checked_add(len)?)
+    }
+
+    fn read_tensor(
+        &mut self,
+        index: usize,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StreamError> {
+        let t = self
+            .tensors
+            .get(index)
+            .ok_or(StreamError::BadTensorIndex)?;
+        let size = t.size_bytes().ok_or(StreamError::UnknownTensorType)?;
+        if offset >= size || buf.is_empty() {
+            return Ok(0);
+        }
+        let start = (self.data_offset as u64)
+            .checked_add(t.offset)
+            .and_then(|o| o.checked_add(offset))
+            .ok_or(StreamError::TensorTruncated)? as usize;
+        let want = (buf.len() as u64).min(size - offset) as usize;
+        if start + want > self.data.len() {
+            return Err(StreamError::TensorTruncated);
+        }
+        buf[..want].copy_from_slice(&self.data[start..start + want]);
+        Ok(want)
+    }
+
+    fn watchdog_kick(&mut self) {
+        self.kicks += 1;
+    }
+}
+
+/// Read row `row` of tensor `idx` and dequantise it into `out`
+/// (`out.len()` must equal the tensor's row length). `row_buf` is a
+/// reusable byte scratch buffer, grown to one row's bytes.
+pub fn read_dequant_row<S: TensorSource>(
+    stream: &mut S,
+    idx: usize,
+    row: usize,
+    out: &mut [f32],
+    row_buf: &mut std::vec::Vec<u8>,
+) -> Result<(), StreamError>
+    ensures { specs.is_ok result → length out.new ≡ length out.now }
+{
+    let (cols, ty) = {
+        let t = stream
+            .tensors()
+            .get(idx)
+            .ok_or(StreamError::BadTensorIndex)?;
+        if t.dims.len() < 2 {
+            return Err(StreamError::BadTensorIndex);
+        }
+        (t.dims[0] as usize, t.ty)
+    };
+    if out.len() != cols {
+        return Err(StreamError::BadTensorIndex);
+    }
+    let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
+    if let Some(bytes) = stream.cached_range(idx, (row * rb) as u64, rb) {
+        return dequant_row(ty, bytes, out).map_err(|_| StreamError::UnknownTensorType);
+    }
+    if row_buf.len() < rb {
+        row_buf.resize(rb, 0);
+    }
+    let n = stream.read_tensor(idx, (row * rb) as u64, &mut row_buf[..rb])?;
+    if n != rb {
+        return Err(StreamError::TensorTruncated);
+    }
+    dequant_row(ty, &row_buf[..rb], out).map_err(|_| StreamError::UnknownTensorType)
+}
+
+/// Read a whole small tensor (norm weights, biases) as f32. Only F32
+/// and F16 tensors are accepted — quantised tensors go through
+/// `read_dequant_row` / `gemv` instead.
+pub fn read_f32_tensor<S: TensorSource>(
+    stream: &mut S,
+    idx: usize,
+    out: &mut std::vec::Vec<f32>,
+) -> Result<(), StreamError> {
+    let (n, ty) = {
+        let t = stream
+            .tensors()
+            .get(idx)
+            .ok_or(StreamError::BadTensorIndex)?;
+        (t.n_elements() as usize, t.ty)
+    };
+    if ty != 0 && ty != 1 {
+        return Err(StreamError::UnknownTensorType);
+    }
+    let elem_bytes = if ty == 0 { 4 } else { 2 };
+    let size = n * elem_bytes;
+    let mut buf = std::vec![0u8; size];
+    let got = stream.read_tensor(idx, 0, &mut buf)?;
+    if got != size {
+        return Err(StreamError::TensorTruncated);
+    }
+    out.clear();
+    out.reserve(n);
+    for i in 0..n {
+        if ty == 0 {
+            out.push(f32::from_le_bytes(
+                buf[i * 4..i * 4 + 4].try_into().unwrap(),
+            ));
+        } else {
+            out.push(f16_to_f32(u16::from_le_bytes(
+                buf[i * 2..i * 2 + 2].try_into().unwrap(),
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `y = W x` for tensor `idx` (`W` is `[rows, cols]`, `x.len() ==
+/// cols`, `y.len() == rows`). Streams one row at a time; `row_buf`
+/// and `deq` are reusable scratch buffers.
+pub fn gemv<S: TensorSource>(
+    stream: &mut S,
+    idx: usize,
+    x: &[f32],
+    y: &mut [f32],
+    row_buf: &mut std::vec::Vec<u8>,
+    deq: &mut std::vec::Vec<f32>,
+) -> Result<(), StreamError>
+    ensures { specs.is_ok result → length y.new ≡ length y.now }
+{
+    let (cols, rows) = {
+        let t = stream
+            .tensors()
+            .get(idx)
+            .ok_or(StreamError::BadTensorIndex)?;
+        if t.dims.len() < 2 {
+            return Err(StreamError::BadTensorIndex);
+        }
+        (t.dims[0] as usize, t.dims[1] as usize)
+    };
+    if x.len() != cols || y.len() != rows {
+        return Err(StreamError::BadTensorIndex);
+    }
+    // Per-32-block sums of x, computed once for the whole matrix
+    // (the min/base terms need them; per-row recomputation was
+    // measurably slower than the scalar path, Stage 72 bench).
+    // Stored in the caller's `deq` scratch.
+    let nblocks = cols / 32;
+    if deq.len() < nblocks {
+        deq.resize(nblocks, 0.0);
+    }
+    for b in 0..nblocks {
+        deq[b] = sum_f32(&x[b * 32..(b + 1) * 32]);
+    }
+    let ty = stream.tensors()[idx].ty;
+    let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
+    if row_buf.len() < rb {
+        row_buf.resize(rb, 0);
+    }
+    for r in 0..rows {
+        // Stage 74: a disk-streamed 1.5B forward pass reads
+        // ~1.1 GB and can exceed the 120 s watchdog between the
+        // per-token kicks in transformer::forward; stamp
+        // progress inside the row loop too (cheap atomic store).
+        if r % 4096 == 0 {
+            stream.watchdog_kick();
+        }
+        // Zero-copy row view when RAM-cached (Stage 74): no
+        // per-row memcpy of the weights.
+        if let Some(bytes) = stream.cached_range(idx, (r * rb) as u64, rb) {
+            y[r] = dequant_dot_xsums(ty, bytes, x, &deq[..nblocks])
+                .map_err(|_| StreamError::UnknownTensorType)?;
+            continue;
+        }
+        let n = stream.read_tensor(idx, (r * rb) as u64, &mut row_buf[..rb])?;
+        if n != rb {
+            return Err(StreamError::TensorTruncated);
+        }
+        y[r] = dequant_dot_xsums(ty, &row_buf[..rb], x, &deq[..nblocks])
+            .map_err(|_| StreamError::UnknownTensorType)?;
+    }
+    Ok(())
+}
+
+/// Batched GEMV for prefill (Stage 72): `ys[b] = W xs[b]` for
+/// `batch` activation vectors sharing one weight matrix. Each
+/// weight row is READ once, then the fused dequant-dot runs per
+/// activation vector. Measured reasoning: on a disk-streamed
+/// model the row-read sharing is a ~5x prefill win (mid toy,
+/// `ai dotbench`); on a RAM-cached model, dequantising the row
+/// to an f32 buffer and SIMD-dotting it per token was SLOWER
+/// than the fused per-token dot (buffer+SIMD Q5_0 measured
+/// 0.58x fused), so the unpack is deliberately not shared —
+/// batched then costs about the same compute as single-token
+/// prefill and never much worse. `xs` is flat `[batch][cols]`,
+/// `ys` flat `[batch][rows]`; `deq` is scratch for the
+/// per-batch x block sums.
+pub fn gemv_batch<S: TensorSource>(
+    stream: &mut S,
+    idx: usize,
+    xs: &[f32],
+    ys: &mut [f32],
+    batch: usize,
+    row_buf: &mut std::vec::Vec<u8>,
+    deq: &mut std::vec::Vec<f32>,
+) -> Result<(), StreamError>
+    ensures { specs.is_ok result → length ys.new ≡ length ys.now }
+{
+    let (cols, rows) = {
+        let t = stream
+            .tensors()
+            .get(idx)
+            .ok_or(StreamError::BadTensorIndex)?;
+        if t.dims.len() < 2 {
+            return Err(StreamError::BadTensorIndex);
+        }
+        (t.dims[0] as usize, t.dims[1] as usize)
+    };
+    if batch == 0 || xs.len() != batch * cols || ys.len() != batch * rows {
+        return Err(StreamError::BadTensorIndex);
+    }
+    let ty = stream.tensors()[idx].ty;
+    let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
+    if row_buf.len() < rb {
+        row_buf.resize(rb, 0);
+    }
+    // Per-batch, per-32-block sums of x (min/base terms).
+    let nblocks = cols / 32;
+    if deq.len() < batch * nblocks {
+        deq.resize(batch * nblocks, 0.0);
+    }
+    for b in 0..batch {
+        for blk in 0..nblocks {
+            deq[b * nblocks + blk] =
+                sum_f32(&xs[b * cols + blk * 32..b * cols + (blk + 1) * 32]);
+        }
+    }
+    for r in 0..rows {
+        if r % 4096 == 0 {
+            stream.watchdog_kick();
+        }
+        // Zero-copy row view when RAM-cached (Stage 74), as in gemv.
+        if let Some(bytes) = stream.cached_range(idx, (r * rb) as u64, rb) {
+            for b in 0..batch {
+                ys[b * rows + r] = dequant_dot_xsums(
+                    ty,
+                    bytes,
+                    &xs[b * cols..(b + 1) * cols],
+                    &deq[b * nblocks..(b + 1) * nblocks],
+                )
+                .map_err(|_| StreamError::UnknownTensorType)?;
+            }
+            continue;
+        }
+        let n = stream.read_tensor(idx, (r * rb) as u64, &mut row_buf[..rb])?;
+        if n != rb {
+            return Err(StreamError::TensorTruncated);
+        }
+        for b in 0..batch {
+            ys[b * rows + r] = dequant_dot_xsums(
+                ty,
+                &row_buf[..rb],
+                &xs[b * cols..(b + 1) * cols],
+                &deq[b * nblocks..(b + 1) * nblocks],
+            )
+            .map_err(|_| StreamError::UnknownTensorType)?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Duplicated dependency helpers (marked duplicated-from; see README).
+// This component must compile standalone, so the minimum it calls
+// from other LenaOS modules is copied here verbatim apart from
+// the contract clauses (and, in components/dequant, the safe lane
+// rewrites of dot/sum_f32 documented in components/matmul).
+// Canonical homes: components/ai-math (f16_to_f32),
+// components/dequant (dequant body), components/matmul
+// (dot/sum_f32); ggml_block has no component yet (gguf tranche).
+// ---------------------------------------------------------------------
+
+// duplicated-from: kernel/src/common/ai/gguf.rs (ggml_block)
+/// (elements per block, bytes per block) for the ggml types this reader
+/// knows. Returns None for types it does not know (IQ variants other
+/// than IQ4_NL, vendor types, ...).
+///
+/// Type ids are llama.cpp's ggml_type enum, WITH the removed types
+/// keeping their numbers (Q4_2=4, Q4_3=5 are reserved, support
+/// removed — "always add types at the end ... to keep backward
+/// compatibility"). M4, issue #87: the M3 table was off by one for
+/// everything from Q5_0 on (it read 11=Q4_K, 13=Q6_K, 29=BF16),
+/// which the toy writer copied, so M3 passed self-consistently —
+/// but the real Qwen file uses 12=Q4_K, 14=Q6_K (proven by the
+/// tensor-offset chain: 338/338 offsets chain exactly under this
+/// table and the total is byte-exact; under the M3 table it was
+/// 140/338). A real llama.cpp file was unreadable until this fix.
+pub fn ggml_block(ty: u32) -> Option<(u64, u64)>
+    ensures { (e : ℕ) (b : ℕ) → result ≡ Some (e, b) → 1 ≤ e ∧ e ≤ 256 ∧ 1 ≤ b ∧ b ≤ 292 }
+{
+    Some(match ty {
+        0 => (1, 4),      // F32
+        1 => (1, 2),      // F16
+        2 => (32, 18),    // Q4_0
+        3 => (32, 20),    // Q4_1
+        6 => (32, 22),    // Q5_0
+        7 => (32, 24),    // Q5_1
+        8 => (32, 34),    // Q8_0
+        9 => (32, 36),    // Q8_1
+        10 => (256, 84),  // Q2_K
+        11 => (256, 110), // Q3_K
+        12 => (256, 144), // Q4_K
+        13 => (256, 176), // Q5_K
+        14 => (256, 210), // Q6_K
+        15 => (256, 292), // Q8_K
+        16 => (256, 66),  // IQ2_XXS
+        17 => (256, 74),  // IQ2_XS
+        18 => (256, 98),  // IQ3_XXS
+        19 => (256, 50),  // IQ1_S
+        20 => (32, 18),   // IQ4_NL
+        21 => (256, 110), // IQ3_S
+        22 => (256, 82),  // IQ2_S
+        23 => (256, 136), // IQ4_XS
+        24 => (1, 1),     // I8
+        25 => (1, 2),     // I16
+        26 => (1, 4),     // I32
+        27 => (1, 8),     // I64
+        28 => (1, 8),     // F64
+        29 => (256, 56),  // IQ1_M
+        30 => (1, 2),     // BF16
+        _ => return None,
+    })
+}
+
+// duplicated-from: kernel/src/common/ai/math.rs via components/ai-math (f16_to_f32)
+/// subnormals, infinities and NaNs).
+pub fn f16_to_f32(h: u16) -> f32
+    ensures { h ≡ 0x3C00 → result ≡ 1.0 }
+    ensures { h ≡ 0x0000 → result ≡ 0.0 }
+{
+    let sign = ((h >> 15) & 1) as u32;
+    let exp = ((h >> 10) & 0x1F) as u32;
+    let mant = (h & 0x3FF) as u32;
+    let bits = if exp == 0 {
+        if mant == 0 {
+            sign << 31
+        } else {
+            // Subnormal: value = mant * 2^-24. Normalise: shift left
+            // `e` times until bit 10 is set, so the value is
+            // (1.frac) * 2^(-14-e) and the f32 exponent field is
+            // 127-14-e. (M4, issue #87: this was 127-15-e, one less,
+            // so every subnormal converted to exactly HALF its true
+            // value. Real Qwen2.5 Q4_K/Q6_K blocks routinely have
+            // subnormal `d` (~1e-5..5e-5, below the f16 normal floor
+            // 2^-14): attn_q row 0 read -11.42 instead of -0.09 and
+            // attn_v row 0 read exactly half, while token_embd row 0
+            // — normal `d` — passed, which hid it.)
+            let mut e = 0i32;
+            let mut m = mant;
+            while m & 0x400 == 0 {
+                m <<= 1;
+                e += 1;
+            }
+            m &= 0x3FF;
+            (sign << 31) | (((127 - 14 - e) as u32) << 23) | (m << 13)
+        }
+    } else if exp == 31 {
+        (sign << 31) | (0xFF << 23) | (mant << 13)
+    } else {
+        (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13)
+    };
+    f32::from_bits(bits)
+}
+
+// duplicated-from: kernel/src/common/ai/dequant.rs via components/dequant (whole body: row_bytes, scale_min_k4, block dequantisers, dequant_row, dequant_dot[_scalar|_xsums|_multiacc])
+/// Bytes of one row of `cols` elements of ggml type `ty`, or None for
+/// an unknown type / a column count that is not a whole number of
+/// blocks. (K-quant rows need `cols % 256 == 0`; Q4_0/Q8_0 need
+/// `cols % 32 == 0`.)
+pub fn row_bytes(ty: u32, cols: usize) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → n ≤ cols * 8 }
+{
+    let (block_elems, block_bytes) = ggml_block(ty)?;
+    if cols % block_elems as usize != 0 {
+        return None;
+    }
+    Some(cols / block_elems as usize * block_bytes as usize)
+}
+
+/// Unpack the 6-bit scale/min of group `j` (0..8) from a Q4_K/Q5_K
+/// `scales[12]` array. Direct transcription of
+/// `get_scale_min_k4` in ggml-quants.c.
+fn scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
+    if j < 4 {
+        (q[j] & 63, q[j + 4] & 63)
+    } else {
+        (
+            (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4),
+            (q[j + 4] >> 4) | ((q[j] >> 6) << 4),
+        )
+    }
+}
+
+/// Dequantise one 144-byte Q4_K block into 256 f32 values.
+pub fn dequant_q4k_block(block: &[u8], out: &mut [f32])
+    requires { length block.now ≡ 144 ∧ length out.now ≡ 256 }
+{
+    debug_assert_eq!(block.len(), 144);
+    debug_assert_eq!(out.len(), 256);
+    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    let dmin = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
+    let scales = &block[4..16];
+    let qs = &block[16..144];
+    let mut is = 0usize;
+    let mut qoff = 0usize;
+    let mut ooff = 0usize;
+    for _ in 0..4 {
+        let (sc0, m0) = scale_min_k4(is, scales);
+        let (sc1, m1) = scale_min_k4(is + 1, scales);
+        let d1 = d * sc0 as f32;
+        let m1f = dmin * m0 as f32;
+        let d2 = d * sc1 as f32;
+        let m2f = dmin * m1 as f32;
+        for l in 0..32 {
+            out[ooff + l] = d1 * (qs[qoff + l] & 0xF) as f32 - m1f;
+        }
+        for l in 0..32 {
+            out[ooff + 32 + l] = d2 * (qs[qoff + l] >> 4) as f32 - m2f;
+        }
+        qoff += 32;
+        ooff += 64;
+        is += 2;
+    }
+}
+
+/// Dequantise one 210-byte Q6_K block into 256 f32 values.
+/// Layout (llama.cpp `block_q6_K`): ql[128], qh[64], scales[16]
+/// (i8), d: f16 LAST — not first (M4 fix, issue #87).
+pub fn dequant_q6k_block(block: &[u8], out: &mut [f32])
+    requires { length block.now ≡ 210 ∧ length out.now ≡ 256 }
+{
+    debug_assert_eq!(block.len(), 210);
+    debug_assert_eq!(out.len(), 256);
+    let d = f16_to_f32(u16::from_le_bytes([block[208], block[209]]));
+    // ql[128] at 0..128, qh[64] at 128..192, scales[16] (i8) at 192..208.
+    let mut ql_off = 0usize;
+    let mut qh_off = 128usize;
+    let mut sc_off = 192usize;
+    let mut ooff = 0usize;
+    for _ in 0..2 {
+        for l in 0..32 {
+            let is = l / 16;
+            let q1 = ((block[ql_off + l] & 0xF) | (((block[qh_off + l] >> 0) & 3) << 4)) as i32
+                - 32;
+            let q2 = ((block[ql_off + l + 32] & 0xF)
+                | (((block[qh_off + l] >> 2) & 3) << 4)) as i32
+                - 32;
+            let q3 = ((block[ql_off + l] >> 4) | (((block[qh_off + l] >> 4) & 3) << 4)) as i32
+                - 32;
+            let q4 = ((block[ql_off + l + 32] >> 4)
+                | (((block[qh_off + l] >> 6) & 3) << 4)) as i32
+                - 32;
+            out[ooff + l] = d * block[sc_off + is] as i8 as f32 * q1 as f32;
+            out[ooff + l + 32] = d * block[sc_off + is + 2] as i8 as f32 * q2 as f32;
+            out[ooff + l + 64] = d * block[sc_off + is + 4] as i8 as f32 * q3 as f32;
+            out[ooff + l + 96] = d * block[sc_off + is + 6] as i8 as f32 * q4 as f32;
+        }
+        ooff += 128;
+        ql_off += 64;
+        qh_off += 32;
+        sc_off += 8;
+    }
+}
+
+/// Dequantise one 18-byte Q4_0 block into 32 f32 values.
+pub fn dequant_q4_0_block(block: &[u8], out: &mut [f32])
+    requires { length block.now ≡ 18 ∧ length out.now ≡ 32 }
+{
+    debug_assert_eq!(block.len(), 18);
+    debug_assert_eq!(out.len(), 32);
+    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    for l in 0..16 {
+        out[l] = d * (block[2 + l] & 0xF) as f32 - 8.0 * d;
+        out[16 + l] = d * (block[2 + l] >> 4) as f32 - 8.0 * d;
+    }
+}
+
+/// Dequantise one 34-byte Q8_0 block into 32 f32 values.
+pub fn dequant_q8_0_block(block: &[u8], out: &mut [f32])
+    requires { length block.now ≡ 34 ∧ length out.now ≡ 32 }
+{
+    debug_assert_eq!(block.len(), 34);
+    debug_assert_eq!(out.len(), 32);
+    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    for l in 0..32 {
+        out[l] = d * block[2 + l] as i8 as f32;
+    }
+}
+
+/// Dequantise a whole row (`data` is one row's bytes, `out.len()` is
+/// the element count) of any supported ggml type. Returns an error
+/// string for an unknown type or a length mismatch.
+pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static str>
+    ensures { specs.is_ok result → length out.new ≡ length out.now }
+{
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    let block_elems = block_elems as usize;
+    let block_bytes = block_bytes as usize;
+    if out.len() % block_elems != 0 {
+        return Err("row length is not a whole number of blocks");
+    }
+    if data.len() != out.len() / block_elems * block_bytes {
+        return Err("row byte length does not match element count");
+    }
+    match ty {
+        0 => {
+            // F32
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
+            }
+        }
+        1 | 30 => {
+            // F16 / BF16: BF16 is truncated f32, not f16 — only F16
+            // is decoded here; BF16 falls through to the same path
+            // only if the caller meant F16. (Real Qwen files do not
+            // use BF16 weights; this arm is F16.)
+            if ty == 30 {
+                return Err("BF16 weights not supported");
+            }
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = f16_to_f32(u16::from_le_bytes(
+                    data[i * 2..i * 2 + 2].try_into().unwrap(),
+                ));
+            }
+        }
+        2 => {
+            for b in 0..out.len() / 32 {
+                dequant_q4_0_block(&data[b * 18..(b + 1) * 18], &mut out[b * 32..(b + 1) * 32]);
+            }
+        }
+        3 | 6 | 7 => {
+            // Q4_1 (3): d,m f16 + qs[16], value d*nibble + m.
+            // Q5_0 (6): d f16 + qh u32 + qs[16], value
+            //   d*((qh_bit<<4)|nibble - 16). Qwen2.5-0.5B Q4_K_M is
+            //   mostly Q5_0 (small-model recipe) — Stage 67.
+            // Q5_1 (7): d,m f16 + qh u32 + qs[16], value
+            //   d*((qh_bit<<4)|nibble) + m.
+            let bb = block_bytes;
+            for b in 0..out.len() / 32 {
+                let blk = &data[b * bb..(b + 1) * bb];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
+                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
+                    _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
+                          u32::from_le_bytes(blk[4..8].try_into().unwrap()), 8),
+                };
+                for l in 0..16 {
+                    let lo = (blk[qs_off + l] & 0xF) as u32 | (((qh >> l) & 1) << 4);
+                    let hi = (blk[qs_off + l] >> 4) as u32 | (((qh >> (l + 16)) & 1) << 4);
+                    let base = if ty == 6 { -16.0 * d } else { m };
+                    out[b * 32 + l] = d * lo as f32 + base;
+                    out[b * 32 + 16 + l] = d * hi as f32 + base;
+                }
+            }
+        }
+        8 => {
+            // ggml type 8 = Q8_0 (7 is Q5_1) — Stage 67 fix: this
+            // arm was keyed 7, so real Q8_0 tensors (Qwen2.5-0.5B
+            // embeddings) failed as unknown type.
+            for b in 0..out.len() / 32 {
+                dequant_q8_0_block(&data[b * 34..(b + 1) * 34], &mut out[b * 32..(b + 1) * 32]);
+            }
+        }
+        12 => {
+            for b in 0..out.len() / 256 {
+                dequant_q4k_block(&data[b * 144..(b + 1) * 144], &mut out[b * 256..(b + 1) * 256]);
+            }
+        }
+        14 => {
+            for b in 0..out.len() / 256 {
+                dequant_q6k_block(&data[b * 210..(b + 1) * 210], &mut out[b * 256..(b + 1) * 256]);
+            }
+        }
+        _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    Ok(())
+}
+
+/// Fused dequantise-and-dot for one row (Stage 67): `sum(dequant(data) * x)`
+/// without materialising the f32 row. Same values as dequant_row + dot,
+/// one pass over the quantised bytes, no scratch traffic. Q4_K uses the
+/// group structure: per 32-group, d*sc*sum(q*x) - dmin*m*sum(x).
+pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
+    ensures { length x.now ≡ 0 ∧ (ty ≡ 0 ∨ ty ≡ 2 ∨ ty ≡ 12) → result ≡ Ok 0.0 }
+{
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    let (be, bb) = (block_elems as usize, block_bytes as usize);
+    if x.len() % be != 0 || data.len() != x.len() / be * bb {
+        return Err("row length mismatch");
+    }
+    let mut total = 0.0f32;
+    match ty {
+        0 => {
+            for (i, &xv) in x.iter().enumerate() {
+                total += f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap()) * xv;
+            }
+        }
+        1 => {
+            for (i, &xv) in x.iter().enumerate() {
+                total += f16_to_f32(u16::from_le_bytes(data[i * 2..i * 2 + 2].try_into().unwrap())) * xv;
+            }
+        }
+        2 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * 18..(b + 1) * 18];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let xb = &x[b * 32..(b + 1) * 32];
+                let mut s = 0.0f32;
+                for l in 0..16 {
+                    s += (blk[2 + l] & 0xF) as f32 * xb[l]
+                        + (blk[2 + l] >> 4) as f32 * xb[16 + l];
+                }
+                let xsum: f32 = xb.iter().sum();
+                total += d * (s - 8.0 * xsum);
+            }
+        }
+        3 | 6 | 7 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * bb..(b + 1) * bb];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
+                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
+                    _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
+                          u32::from_le_bytes(blk[4..8].try_into().unwrap()), 8),
+                };
+                let xb = &x[b * 32..(b + 1) * 32];
+                let base = if ty == 6 { -16.0 * d } else { m };
+                let mut s = 0.0f32;
+                let mut xsum = 0.0f32;
+                for l in 0..16 {
+                    let lo = (blk[qs_off + l] & 0xF) as u32 | (((qh >> l) & 1) << 4);
+                    let hi = (blk[qs_off + l] >> 4) as u32 | (((qh >> (l + 16)) & 1) << 4);
+                    s += lo as f32 * xb[l] + hi as f32 * xb[16 + l];
+                    xsum += xb[l] + xb[16 + l];
+                }
+                total += d * s + base * xsum;
+            }
+        }
+        8 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * 34..(b + 1) * 34];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let xb = &x[b * 32..(b + 1) * 32];
+                let mut s = 0.0f32;
+                for l in 0..32 {
+                    s += blk[2 + l] as i8 as f32 * xb[l];
+                }
+                total += d * s;
+            }
+        }
+        12 => {
+            for b in 0..x.len() / 256 {
+                let blk = &data[b * 144..(b + 1) * 144];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                let scales = &blk[4..16];
+                let qs = &blk[16..144];
+                let xb = &x[b * 256..(b + 1) * 256];
+                let mut is = 0usize;
+                for chunk in 0..4 {
+                    let (sc0, m0) = scale_min_k4(is, scales);
+                    let (sc1, m1) = scale_min_k4(is + 1, scales);
+                    let qoff = chunk * 32;
+                    let xoff = chunk * 64;
+                    let mut s0 = 0.0f32;
+                    let mut s1 = 0.0f32;
+                    let mut x0 = 0.0f32;
+                    let mut x1 = 0.0f32;
+                    for l in 0..32 {
+                        let byte = qs[qoff + l];
+                        s0 += (byte & 0xF) as f32 * xb[xoff + l];
+                        s1 += (byte >> 4) as f32 * xb[xoff + 32 + l];
+                        x0 += xb[xoff + l];
+                        x1 += xb[xoff + 32 + l];
+                    }
+                    total += d * sc0 as f32 * s0 - dmin * m0 as f32 * x0
+                        + d * sc1 as f32 * s1 - dmin * m1 as f32 * x1;
+                    is += 2;
+                }
+            }
+        }
+        14 => {
+            for b in 0..x.len() / 256 {
+                let blk = &data[b * 210..(b + 1) * 210];
+                let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
+                let xb = &x[b * 256..(b + 1) * 256];
+                let mut ql_off = 0usize;
+                let mut qh_off = 128usize;
+                let mut sc_off = 192usize;
+                let mut ooff = 0usize;
+                for _ in 0..2 {
+                    // Four 32-lanes, each split into two 16-groups by scale.
+                    let mut acc = [0.0f32; 8];
+                    for l in 0..32 {
+                        let g = l / 16;
+                        let q1 = ((blk[ql_off + l] & 0xF) | (((blk[qh_off + l] >> 0) & 3) << 4)) as i32 - 32;
+                        let q2 = ((blk[ql_off + l + 32] & 0xF) | (((blk[qh_off + l] >> 2) & 3) << 4)) as i32 - 32;
+                        let q3 = ((blk[ql_off + l] >> 4) | (((blk[qh_off + l] >> 4) & 3) << 4)) as i32 - 32;
+                        let q4 = ((blk[ql_off + l + 32] >> 4) | (((blk[qh_off + l] >> 6) & 3) << 4)) as i32 - 32;
+                        acc[g] += q1 as f32 * xb[ooff + l];
+                        acc[2 + g] += q2 as f32 * xb[ooff + 32 + l];
+                        acc[4 + g] += q3 as f32 * xb[ooff + 64 + l];
+                        acc[6 + g] += q4 as f32 * xb[ooff + 96 + l];
+                    }
+                    for g in 0..8 {
+                        total += d * blk[sc_off + g] as i8 as f32 * acc[g];
+                    }
+                    ooff += 128;
+                    ql_off += 64;
+                    qh_off += 32;
+                    sc_off += 8;
+                }
+            }
+        }
+        _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    Ok(total)
+}
+
+/// Fused dequantise-and-dot, Stage 72 fast path. Per-type
+/// dispatch chosen by `ai dotbench` measurement under QEMU TCG
+/// (two runs, 12 Dec 2026; native Pi/NEON may rank differently):
+/// * Q4_0, F32, F16: unpack block levels into a stack
+///   buffer, one SIMD `dot` (SSE2/NEON, see matmul), scale once.
+///   Q4_0 measured ~2x scalar.
+/// * Q5_0/Q4_1/Q5_1, Q6_K, Q4_K: fused multi-accumulator
+///   (`dequant_dot_multiacc`). Q4_K joined this group in Stage 74:
+///   it is most of Qwen2.5-1.5B, and `ai dotbench` measured the
+///   multiacc path at 47.0 Melem/s vs 43.0 for the buffer+SIMD
+///   dispatch (Stage 72 run) — the per-32-group horizontal sums in
+///   `dot` cost more than the 4-wide multiply-adds save. Q5_0
+///   (most of Qwen2.5-0.5B)
+///   measured 1.36x scalar; buffer+SIMD was 0.58-0.76x there —
+///   the stack-buffer stores and per-32 horizontal sums cost
+///   more under TCG than the 4-wide multiply-adds save.
+/// * Q8_0: plain scalar fused was fastest in both runs.
+/// The Stage 67 scalar version (`dequant_dot_scalar`) is kept as
+/// the reference. Same maths throughout, different summation
+/// order: agrees to float rounding (checked by `ai dotbench`).
+pub fn dequant_dot(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
+    ensures { length x.now ≡ 0 ∧ (ty ≡ 0 ∨ ty ≡ 2 ∨ ty ≡ 12) → result ≡ Ok 0.0 }
+{
+    // Types with a min/base term need sum(x) per 32-element
+    // block; computing it inside the row loop would re-sum x for
+    // every weight row. `gemv` precomputes it once per matrix
+    // via dequant_dot_xsums; this wrapper is for one-off calls.
+    if matches!(ty, 2 | 3 | 6 | 7 | 12) {
+        let xsums: std::vec::Vec<f32> =
+            x.chunks_exact(32).map(|c| sum_f32(c)).collect();
+        dequant_dot_xsums(ty, data, x, &xsums)
+    } else {
+        dequant_dot_xsums(ty, data, x, &[])
+    }
+}
+
+/// `dequant_dot` with per-32-block sums of x precomputed by the
+/// caller (`xsums[b] = sum(x[b*32..(b+1)*32])`; ignored for
+/// types without a min/base term).
+pub fn dequant_dot_xsums(
+    ty: u32,
+    data: &[u8],
+    x: &[f32],
+    xsums: &[f32],
+) -> Result<f32, &'static str>
+    requires { length xsums.now ≥ length x.now / 32 ∨ ¬ (ty ≡ 2 ∨ ty ≡ 3 ∨ ty ≡ 6 ∨ ty ≡ 7 ∨ ty ≡ 12) }
+{
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    let (be, bb) = (block_elems as usize, block_bytes as usize);
+    if x.len() % be != 0 || data.len() != x.len() / be * bb {
+        return Err("row length mismatch");
+    }
+    // Per-type dispatch (see doc comment above).
+    match ty {
+        3 | 6 | 7 | 12 | 14 => return dequant_dot_multiacc(ty, data, x, xsums),
+        8 => return dequant_dot_scalar(ty, data, x),
+        _ => {}
+    }
+    let mut total = 0.0f32;
+    match ty {
+        0 | 1 => {
+            // F32 / F16: convert in 128-element chunks, SIMD dot.
+            let mut q = [0.0f32; 128];
+            let mut i = 0usize;
+            while i < x.len() {
+                let n = (x.len() - i).min(128);
+                for j in 0..n {
+                    q[j] = if ty == 0 {
+                        f32::from_le_bytes(
+                            data[(i + j) * 4..(i + j) * 4 + 4].try_into().unwrap(),
+                        )
+                    } else {
+                        f16_to_f32(u16::from_le_bytes(
+                            data[(i + j) * 2..(i + j) * 2 + 2].try_into().unwrap(),
+                        ))
+                    };
+                }
+                total += dot(&q[..n], &x[i..i + n]);
+                i += n;
+            }
+        }
+        2 => {
+            // Q4_0: value d*(nibble-8).
+            let mut q = [0.0f32; 32];
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * 18..(b + 1) * 18];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                for l in 0..16 {
+                    q[l] = (blk[2 + l] & 0xF) as f32;
+                    q[16 + l] = (blk[2 + l] >> 4) as f32;
+                }
+                let xb = &x[b * 32..(b + 1) * 32];
+                total += d * (dot(&q, xb) - 8.0 * xsums[b]);
+            }
+        }
+        3 | 6 | 7 => {
+            // Q4_1 / Q5_0 / Q5_1 (Q5_0 is most of Qwen2.5-0.5B).
+            let mut q = [0.0f32; 32];
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * bb..(b + 1) * bb];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
+                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
+                    _ => (
+                        f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
+                        u32::from_le_bytes(blk[4..8].try_into().unwrap()),
+                        8,
+                    ),
+                };
+                for l in 0..16 {
+                    q[l] = ((blk[qs_off + l] & 0xF) as u32 | (((qh >> l) & 1) << 4)) as f32;
+                    q[16 + l] =
+                        ((blk[qs_off + l] >> 4) as u32 | (((qh >> (l + 16)) & 1) << 4)) as f32;
+                }
+                let xb = &x[b * 32..(b + 1) * 32];
+                let base = if ty == 6 { -16.0 * d } else { m };
+                total += d * dot(&q, xb) + base * xsums[b];
+            }
+        }
+        8 => {
+            // Q8_0: value d*i8.
+            let mut q = [0.0f32; 32];
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * 34..(b + 1) * 34];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                for l in 0..32 {
+                    q[l] = blk[2 + l] as i8 as f32;
+                }
+                total += d * dot(&q, &x[b * 32..(b + 1) * 32]);
+            }
+        }
+        12 => {
+            // Q4_K: eight 32-groups, value d*sc*q - dmin*m.
+            let mut q = [0.0f32; 32];
+            for b in 0..x.len() / 256 {
+                let blk = &data[b * 144..(b + 1) * 144];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                let scales = &blk[4..16];
+                let qs = &blk[16..144];
+                let xb = &x[b * 256..(b + 1) * 256];
+                let mut is = 0usize;
+                for chunk in 0..4 {
+                    let (sc0, m0) = scale_min_k4(is, scales);
+                    let (sc1, m1) = scale_min_k4(is + 1, scales);
+                    for l in 0..32 {
+                        q[l] = (qs[chunk * 32 + l] & 0xF) as f32;
+                    }
+                    let x0 = &xb[chunk * 64..chunk * 64 + 32];
+                    total += d * sc0 as f32 * dot(&q, x0) - dmin * m0 as f32 * xsums[b * 8 + chunk * 2];
+                    for l in 0..32 {
+                        q[l] = (qs[chunk * 32 + l] >> 4) as f32;
+                    }
+                    let x1 = &xb[chunk * 64 + 32..chunk * 64 + 64];
+                    total += d * sc1 as f32 * dot(&q, x1) - dmin * m1 as f32 * xsums[b * 8 + chunk * 2 + 1];
+                    is += 2;
+                }
+            }
+        }
+        14 => {
+            // Q6_K: value d*scale16*(q-32), scales per 16 elements.
+            let mut q = [0.0f32; 256];
+            for b in 0..x.len() / 256 {
+                let blk = &data[b * 210..(b + 1) * 210];
+                let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
+                let xb = &x[b * 256..(b + 1) * 256];
+                let mut ql_off = 0usize;
+                let mut qh_off = 128usize;
+                let mut ooff = 0usize;
+                for _ in 0..2 {
+                    for l in 0..32 {
+                        q[ooff + l] = (((blk[ql_off + l] & 0xF)
+                            | (((blk[qh_off + l] >> 0) & 3) << 4)) as i32
+                            - 32) as f32;
+                        q[ooff + 32 + l] = (((blk[ql_off + l + 32] & 0xF)
+                            | (((blk[qh_off + l] >> 2) & 3) << 4)) as i32
+                            - 32) as f32;
+                        q[ooff + 64 + l] = (((blk[ql_off + l] >> 4)
+                            | (((blk[qh_off + l] >> 4) & 3) << 4)) as i32
+                            - 32) as f32;
+                        q[ooff + 96 + l] = (((blk[ql_off + l + 32] >> 4)
+                            | (((blk[qh_off + l] >> 6) & 3) << 4)) as i32
+                            - 32) as f32;
+                    }
+                    ooff += 128;
+                    ql_off += 64;
+                    qh_off += 32;
+                }
+                for g in 0..16 {
+                    let scale = blk[192 + g] as i8 as f32;
+                    total += d * scale * dot(&q[g * 16..(g + 1) * 16], &xb[g * 16..(g + 1) * 16]);
+                }
+            }
+        }
+        _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    Ok(total)
+}
+
+/// Fused dequant-dot with 4 accumulators (Stage 72 bench
+/// variant): same unpack as `dequant_dot_scalar`, but the serial
+/// add chain is split 4 ways so the host CPU (native or TCG
+/// translation) can pipeline the multiply-adds. Only the types
+/// that dominate real models; other types return Err.
+pub fn dequant_dot_multiacc(
+    ty: u32,
+    data: &[u8],
+    x: &[f32],
+    xsums: &[f32],
+) -> Result<f32, &'static str>
+    requires { length xsums.now ≥ length x.now / 32 ∨ ¬ (ty ≡ 2 ∨ ty ≡ 3 ∨ ty ≡ 6 ∨ ty ≡ 7 ∨ ty ≡ 12) }
+{
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    let (be, bb) = (block_elems as usize, block_bytes as usize);
+    if x.len() % be != 0 || data.len() != x.len() / be * bb {
+        return Err("row length mismatch");
+    }
+    let mut total = 0.0f32;
+    match ty {
+        2 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * 18..(b + 1) * 18];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let xb = &x[b * 32..(b + 1) * 32];
+                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for l in (0..16).step_by(4) {
+                    macro_rules! term {
+                        ($j:expr, $acc:ident) => {
+                            $acc += (blk[2 + l + $j] & 0xF) as f32 * xb[l + $j]
+                                + (blk[2 + l + $j] >> 4) as f32 * xb[16 + l + $j]
+                        };
+                    }
+                    term!(0, s0);
+                    term!(1, s1);
+                    term!(2, s2);
+                    term!(3, s3);
+                }
+                total += d * (((s0 + s1) + (s2 + s3)) - 8.0 * xsums[b]);
+            }
+        }
+        3 | 6 | 7 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * bb..(b + 1) * bb];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
+                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
+                    _ => (
+                        f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
+                        u32::from_le_bytes(blk[4..8].try_into().unwrap()),
+                        8,
+                    ),
+                };
+                let xb = &x[b * 32..(b + 1) * 32];
+                let base = if ty == 6 { -16.0 * d } else { m };
+                // Named accumulators (array indexing by l&3
+                // measurably blocked pipelining/vectorisation).
+                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for l in (0..16).step_by(4) {
+                    macro_rules! term {
+                        ($j:expr, $acc:ident) => {{
+                            let lo = (blk[qs_off + l + $j] & 0xF) as u32
+                                | (((qh >> (l + $j)) & 1) << 4);
+                            let hi = (blk[qs_off + l + $j] >> 4) as u32
+                                | (((qh >> (l + $j + 16)) & 1) << 4);
+                            $acc += lo as f32 * xb[l + $j] + hi as f32 * xb[16 + l + $j];
+                        }};
+                    }
+                    term!(0, s0);
+                    term!(1, s1);
+                    term!(2, s2);
+                    term!(3, s3);
+                }
+                total += d * ((s0 + s1) + (s2 + s3)) + base * xsums[b];
+            }
+        }
+        8 => {
+            for b in 0..x.len() / 32 {
+                let blk = &data[b * 34..(b + 1) * 34];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let xb = &x[b * 32..(b + 1) * 32];
+                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for l in (0..32).step_by(4) {
+                    s0 += blk[2 + l] as i8 as f32 * xb[l];
+                    s1 += blk[3 + l] as i8 as f32 * xb[l + 1];
+                    s2 += blk[4 + l] as i8 as f32 * xb[l + 2];
+                    s3 += blk[5 + l] as i8 as f32 * xb[l + 3];
+                }
+                total += d * ((s0 + s1) + (s2 + s3));
+            }
+        }
+        12 => {
+            for b in 0..x.len() / 256 {
+                let blk = &data[b * 144..(b + 1) * 144];
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                let scales = &blk[4..16];
+                let qs = &blk[16..144];
+                let xb = &x[b * 256..(b + 1) * 256];
+                let mut is = 0usize;
+                for chunk in 0..4 {
+                    let (sc0, m0) = scale_min_k4(is, scales);
+                    let (sc1, m1) = scale_min_k4(is + 1, scales);
+                    let (mut a0, mut a1, mut a2, mut a3) =
+                        (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    let (mut c0, mut c1, mut c2, mut c3) =
+                        (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    for l in (0..32).step_by(4) {
+                        macro_rules! term {
+                            ($j:expr, $aa:ident, $cc:ident) => {{
+                                let byte = qs[chunk * 32 + l + $j];
+                                $aa += (byte & 0xF) as f32 * xb[chunk * 64 + l + $j];
+                                $cc += (byte >> 4) as f32 * xb[chunk * 64 + 32 + l + $j];
+                            }};
+                        }
+                        term!(0, a0, c0);
+                        term!(1, a1, c1);
+                        term!(2, a2, c2);
+                        term!(3, a3, c3);
+                    }
+                    total += d * sc0 as f32 * ((a0 + a1) + (a2 + a3))
+                        - dmin * m0 as f32 * xsums[b * 8 + chunk * 2]
+                        + d * sc1 as f32 * ((c0 + c1) + (c2 + c3))
+                        - dmin * m1 as f32 * xsums[b * 8 + chunk * 2 + 1];
+                    is += 2;
+                }
+            }
+        }
+        14 => {
+            for b in 0..x.len() / 256 {
+                let blk = &data[b * 210..(b + 1) * 210];
+                let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
+                let xb = &x[b * 256..(b + 1) * 256];
+                let mut ql_off = 0usize;
+                let mut qh_off = 128usize;
+                let mut sc_off = 192usize;
+                let mut ooff = 0usize;
+                for _ in 0..2 {
+                    let mut acc = [[0.0f32; 2]; 8];
+                    for l in 0..32 {
+                        let g = l / 16;
+                        let q1 = ((blk[ql_off + l] & 0xF)
+                            | (((blk[qh_off + l] >> 0) & 3) << 4)) as i32
+                            - 32;
+                        let q2 = ((blk[ql_off + l + 32] & 0xF)
+                            | (((blk[qh_off + l] >> 2) & 3) << 4)) as i32
+                            - 32;
+                        let q3 = ((blk[ql_off + l] >> 4)
+                            | (((blk[qh_off + l] >> 4) & 3) << 4)) as i32
+                            - 32;
+                        let q4 = ((blk[ql_off + l + 32] >> 4)
+                            | (((blk[qh_off + l] >> 6) & 3) << 4)) as i32
+                            - 32;
+                        acc[g][l & 1] += q1 as f32 * xb[ooff + l];
+                        acc[2 + g][l & 1] += q2 as f32 * xb[ooff + 32 + l];
+                        acc[4 + g][l & 1] += q3 as f32 * xb[ooff + 64 + l];
+                        acc[6 + g][l & 1] += q4 as f32 * xb[ooff + 96 + l];
+                    }
+                    for g in 0..8 {
+                        total += d * blk[sc_off + g] as i8 as f32 * (acc[g][0] + acc[g][1]);
+                    }
+                    ooff += 128;
+                    ql_off += 64;
+                    qh_off += 32;
+                    sc_off += 8;
+                }
+            }
+        }
+        _ => return Err("multiacc: type not implemented"),
+    }
+    Ok(total)
+}
