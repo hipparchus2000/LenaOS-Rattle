@@ -1,0 +1,378 @@
+//! Minimal big unsigned integers for RSA verification,
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are in the documented Rattle shape
+//! (`requires`/`ensures` over AnTT propositions, `result`,
+//! `self.old`/`self.new`, `length`), as in components/sha256
+//! and per docs/CONTRACT-FIXES.md; exact AnTT syntax to be
+//! confirmed against the real toolchain. Clauses here are
+//! deliberately length/field-level only: the arithmetic
+//! value relations (result = self + other, divmod identity,
+//! modpow congruence) need a specs vocabulary for the limb
+//! model that does not exist yet, so they are NOT claimed.
+//! The differential tests pin the values instead.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style:
+//! Linux is the substrate, LenaOS is cooperating userspace
+//! servers; see userspace/docs/USERSPACE.md). This is not a
+//! kernel component and makes no syscalls; a LenaOS server
+//! (e.g. the TLS/network server, via components/rsa) links
+//! it and owns all I/O. No derive(Drop): these are public
+//! numbers the source clones freely (RSA moduli/signatures,
+//! ECDSA field elements), so linearity would change the API.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/crypto/bignum.rs (255 lines)
+//! Converted: BigUint entire — zero/one/from_u32,
+//! from_be_bytes/to_be_bytes, is_zero/bit_len/bit,
+//! normalize, cmp_abs, add, sub, mul, the three in-place
+//! helpers, sub_assign, divmod, rem, modpow — verbatim
+//! bodies. `alloc::vec::Vec`/`alloc::vec!` become the
+//! userspace `Vec`/`vec!` (same operations).
+//! Stubbed/omitted: nothing; the source has no init() or
+//! cfg(test) module. Its one in-kernel test vector
+//! (2^10 mod 1000 = 24, testing/mod.rs) is in the
+//! differential tests.
+//!
+//! Quirks preserved, pinned in tests/differential.rs:
+//! * Representation invariant (no leading zero limbs, zero
+//!   is the empty Vec) is maintained by normalize() on
+//!   every constructor/operation; derived PartialEq relies
+//!   on it. `limbs` is private, so no caller can break it.
+//! * `sub`/`sub_assign`: self >= other is the caller's
+//!   guarantee, checked only by debug_assert. In a release
+//!   build a violation wraps modulo 2^(32*limbs(self)) and
+//!   limbs of `other` beyond self's length are ignored
+//!   entirely (the loop runs over self's limbs only):
+//!   sub(5, 2^32+3) = 2. The contract states only the
+//!   necessary length condition; the value relation needs
+//!   the specs vocabulary noted above.
+//! * `to_be_bytes(len)` silently truncates when len is too
+//!   small for the value (high bytes dropped, i.e. the
+//!   result is the value mod 256^len) and returns an empty
+//!   Vec for len = 0. No error is signalled.
+//! * `divmod`/`rem` panic on a zero divisor and `modpow`
+//!   panics on a zero modulus (assert!, both build modes);
+//!   the contracts exclude those domains. Modulus 1 gives
+//!   0 (even for exponent 0); 0^0 mod m = 1 for m > 1, as
+//!   the result accumulator starts at one.
+//! * No constant-time claims (source says so): binary long
+//!   division and square-and-multiply branch on bits. Fine
+//!   for the public RSA/ECDSA-verify inputs it is used on;
+//!   it must not be reused for secret exponents/scalars.
+//! * `add` is not used by RSA at all; its in-kernel caller
+//!   is ecdsa.rs, despite this file's header saying "only
+//!   the operations RSA verification needs".
+
+/// Big unsigned integer, little-endian u32 limbs, no leading zero limbs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BigUint {
+    limbs: Vec<u32>,
+}
+
+impl BigUint {
+    #[total]
+    pub fn zero() -> Self
+        ensures { length result.limbs ≡ 0 }
+    {
+        Self { limbs: Vec::new() }
+    }
+
+    #[total]
+    pub fn one() -> Self
+        ensures { length result.limbs ≡ 1 }
+    {
+        Self { limbs: vec![1] }
+    }
+
+    #[total]
+    pub fn from_u32(v: u32) -> Self
+        ensures { v ≡ 0 → length result.limbs ≡ 0 }
+        ensures { v ≢ 0 → length result.limbs ≡ 1 }
+    {
+        if v == 0 {
+            Self::zero()
+        } else {
+            Self { limbs: vec![v] }
+        }
+    }
+
+    /// Big-endian bytes (leading zero bytes tolerated).
+    #[total]
+    pub fn from_be_bytes(bytes: &[u8]) -> Self
+        ensures { length result.limbs * 4 ≤ length bytes + 3 }
+    {
+        let mut limbs = Vec::new();
+        let mut i = bytes.len();
+        while i > 0 {
+            let start = i.saturating_sub(4);
+            let mut limb: u32 = 0;
+            for &b in &bytes[start..i] {
+                limb = (limb << 8) | b as u32;
+            }
+            limbs.push(limb);
+            i = start;
+        }
+        let mut v = Self { limbs };
+        v.normalize();
+        v
+    }
+
+    /// Big-endian bytes, exactly `len` bytes (left-padded with zeros).
+    #[total]
+    pub fn to_be_bytes(&self, len: usize) -> Vec<u8>
+        ensures { length result ≡ len }
+    {
+        let mut out = vec![0u8; len];
+        for (i, &limb) in self.limbs.iter().enumerate() {
+            for b in 0..4 {
+                let pos = len as isize - 1 - (i * 4 + b) as isize;
+                if pos < 0 {
+                    break;
+                }
+                out[pos as usize] = (limb >> (8 * b)) as u8;
+            }
+        }
+        out
+    }
+
+    #[total]
+    pub fn is_zero(&self) -> bool
+        ensures { result ≡ true ↔ length self.limbs ≡ 0 }
+    {
+        self.limbs.is_empty()
+    }
+
+    /// Number of significant bits (0 for zero).
+    #[total]
+    pub fn bit_len(&self) -> usize
+        ensures { length self.limbs ≡ 0 → result ≡ 0 }
+        ensures { result ≤ length self.limbs * 32 }
+    {
+        match self.limbs.last() {
+            None => 0,
+            Some(&top) => (self.limbs.len() - 1) * 32 + (32 - top.leading_zeros() as usize),
+        }
+    }
+
+    #[total]
+    pub fn bit(&self, i: usize) -> bool
+        ensures { i ≥ length self.limbs * 32 → result ≡ false }
+    {
+        let limb = self.limbs.get(i / 32).copied().unwrap_or(0);
+        (limb >> (i % 32)) & 1 != 0
+    }
+
+    #[total]
+    fn normalize(&mut self)
+        ensures { length self.new.limbs ≤ length self.old.limbs }
+    {
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+    }
+
+    #[total]
+    pub fn cmp_abs(&self, other: &Self) -> core::cmp::Ordering
+    {
+        if self.limbs.len() != other.limbs.len() {
+            return self.limbs.len().cmp(&other.limbs.len());
+        }
+        for i in (0..self.limbs.len()).rev() {
+            if self.limbs[i] != other.limbs[i] {
+                return self.limbs[i].cmp(&other.limbs[i]);
+            }
+        }
+        core::cmp::Ordering::Equal
+    }
+
+    #[total]
+    pub fn add(&self, other: &Self) -> Self
+        ensures { length result.limbs ≤ length self.limbs + length other.limbs + 1 }
+    {
+        let n = self.limbs.len().max(other.limbs.len());
+        let mut out = Vec::with_capacity(n + 1);
+        let mut carry: u64 = 0;
+        for i in 0..n {
+            let a = self.limbs.get(i).copied().unwrap_or(0) as u64;
+            let b = other.limbs.get(i).copied().unwrap_or(0) as u64;
+            let cur = a + b + carry;
+            out.push(cur as u32);
+            carry = cur >> 32;
+        }
+        if carry != 0 { out.push(carry as u32); }
+        let mut v = Self { limbs: out };
+        v.normalize();
+        v
+    }
+
+    /// self - other; caller guarantees self >= other.
+    #[total]
+    pub fn sub(&self, other: &Self) -> Self
+        requires { length other.limbs ≤ length self.limbs }
+        ensures { length result.limbs ≤ length self.limbs }
+    {
+        let mut v = self.clone();
+        v.sub_assign(other);
+        v
+    }
+
+    /// self * other (schoolbook, u64 intermediates — cannot overflow).
+    #[total]
+    pub fn mul(&self, other: &Self) -> Self
+        ensures { length result.limbs ≤ length self.limbs + length other.limbs }
+    {
+        if self.is_zero() || other.is_zero() {
+            return Self::zero();
+        }
+        let mut out = vec![0u32; self.limbs.len() + other.limbs.len()];
+        for (i, &a) in self.limbs.iter().enumerate() {
+            let mut carry: u64 = 0;
+            for (j, &b) in other.limbs.iter().enumerate() {
+                let cur = out[i + j] as u64 + a as u64 * b as u64 + carry;
+                out[i + j] = cur as u32;
+                carry = cur >> 32;
+            }
+            let mut k = i + other.limbs.len();
+            while carry != 0 {
+                let cur = out[k] as u64 + carry;
+                out[k] = cur as u32;
+                carry = cur >> 32;
+                k += 1;
+            }
+        }
+        let mut v = Self { limbs: out };
+        v.normalize();
+        v
+    }
+
+    /// self <<= 1, in place.
+    #[total]
+    fn shl_one_in_place(&mut self)
+        ensures { length self.new.limbs ≤ length self.old.limbs + 1 }
+    {
+        let mut carry = 0u32;
+        for limb in self.limbs.iter_mut() {
+            let next = *limb >> 31;
+            *limb = (*limb << 1) | carry;
+            carry = next;
+        }
+        if carry != 0 {
+            self.limbs.push(carry);
+        }
+    }
+
+    /// self += 1, in place.
+    #[total]
+    fn inc_in_place(&mut self)
+        ensures { length self.new.limbs ≤ length self.old.limbs + 1 }
+    {
+        let mut carry: u64 = 1;
+        for limb in self.limbs.iter_mut() {
+            let s = *limb as u64 + carry;
+            *limb = s as u32;
+            carry = s >> 32;
+            if carry == 0 {
+                break;
+            }
+        }
+        if carry != 0 {
+            self.limbs.push(carry as u32);
+        }
+    }
+
+    /// Set bit i (growing the limbs if needed).
+    #[total]
+    fn set_bit(&mut self, i: usize)
+        ensures { length self.new.limbs ≥ length self.old.limbs }
+    {
+        let idx = i / 32;
+        if self.limbs.len() <= idx {
+            self.limbs.resize(idx + 1, 0);
+        }
+        self.limbs[idx] |= 1 << (i % 32);
+    }
+
+    /// self -= other, in place; caller must guarantee self >= other.
+    #[total]
+    fn sub_assign(&mut self, other: &Self)
+        requires { length other.limbs ≤ length self.limbs }
+        ensures { length self.new.limbs ≤ length self.old.limbs }
+    {
+        debug_assert!(self.cmp_abs(other) != core::cmp::Ordering::Less);
+        let mut borrow: i64 = 0;
+        for i in 0..self.limbs.len() {
+            let b = other.limbs.get(i).copied().unwrap_or(0) as i64;
+            let d = self.limbs[i] as i64 - b - borrow;
+            if d < 0 {
+                self.limbs[i] = (d + (1i64 << 32)) as u32;
+                borrow = 1;
+            } else {
+                self.limbs[i] = d as u32;
+                borrow = 0;
+            }
+        }
+        self.normalize();
+    }
+
+    /// (quotient, remainder) by binary long division. Panics on /0.
+    /// Allocation-light: the loop works in place on `rem`/`quo`
+    /// (the naive version allocated several Vecs per bit, which made
+    /// a 2048-bit RSA verify take minutes on the kernel heap).
+    #[total]
+    pub fn divmod(&self, divisor: &Self) -> (Self, Self)
+        requires { length divisor.limbs ≥ 1 }
+        ensures { length result.0.limbs ≤ length self.limbs }
+        ensures { length result.1.limbs ≤ length divisor.limbs }
+    {
+        assert!(!divisor.is_zero(), "bignum division by zero");
+        if self.cmp_abs(divisor) == core::cmp::Ordering::Less {
+            return (Self::zero(), self.clone());
+        }
+        let mut rem = Self::zero();
+        let mut quo = Self::zero();
+        let nbits = self.bit_len();
+        for i in (0..nbits).rev() {
+            rem.shl_one_in_place();
+            if self.bit(i) {
+                rem.inc_in_place();
+            }
+            if rem.cmp_abs(divisor) != core::cmp::Ordering::Less {
+                rem.sub_assign(divisor);
+                quo.set_bit(i);
+            }
+        }
+        (quo, rem)
+    }
+
+    #[total]
+    pub fn rem(&self, divisor: &Self) -> Self
+        requires { length divisor.limbs ≥ 1 }
+        ensures { length result.limbs ≤ length divisor.limbs }
+    {
+        self.divmod(divisor).1
+    }
+
+    /// self^exp mod modulus (square-and-multiply over the bits of exp).
+    #[total]
+    pub fn modpow(&self, exp: &Self, modulus: &Self) -> Self
+        requires { length modulus.limbs ≥ 1 }
+        ensures { length result.limbs ≤ length modulus.limbs }
+    {
+        assert!(!modulus.is_zero(), "modpow with zero modulus");
+        if modulus.cmp_abs(&Self::one()) == core::cmp::Ordering::Equal {
+            return Self::zero();
+        }
+        let mut result = Self::one();
+        let base = self.rem(modulus);
+        for i in (0..exp.bit_len()).rev() {
+            result = result.mul(&result).rem(modulus);
+            if exp.bit(i) {
+                result = result.mul(&base).rem(modulus);
+            }
+        }
+        result
+    }
+}

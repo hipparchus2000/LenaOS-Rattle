@@ -1,0 +1,344 @@
+//! RSA signature verification (PKCS#1 v1.5 and RSASSA-PSS),
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle (compiles/
+//! proves next VM session; offline conversion, no server).
+//! Contract clauses are in the documented Rattle shape
+//! (`requires`/`ensures` over AnTT propositions, `result`,
+//! `length`), as in components/sha256 and per
+//! docs/CONTRACT-FIXES.md; exact AnTT syntax to be confirmed
+//! against the real toolchain. Clauses claim only length
+//! facts: "verify returns true iff the signature is valid"
+//! needs a specs vocabulary for BigUint values and the EMSA
+//! encodings that does not exist yet, so it is NOT claimed.
+//! The differential tests pin the behaviour instead.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style:
+//! Linux is the substrate, LenaOS is cooperating userspace
+//! servers; see userspace/docs/USERSPACE.md). This is not a
+//! kernel component and makes no syscalls; a LenaOS server
+//! (e.g. the TLS/network server) links it, supplies public
+//! keys from certificates and owns all I/O. Verification
+//! only — nothing here signs, and no private key material
+//! exists in this component, hence no derive(Drop).
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
+//!   kernel/src/common/crypto/rsa.rs (212 lines)
+//!   kernel/src/common/crypto/mod.rs lines 43-54
+//!     (`constant_time_eq`, inlined verbatim as in
+//!     aes/chacha20-poly1305 so the component stands alone)
+//! Converted: RsaHash (digest_len/digest_info_prefix/hash),
+//! RsaPublicKey (from_be_bytes/key_len/raw_verify),
+//! pkcs1_v15_verify, mgf1, pss_verify — verbatim bodies.
+//! Stubbed/omitted: nothing; the source has no init() or
+//! cfg(test) module. Its in-kernel test vectors (1024-bit
+//! key, testing/mod.rs) are in the differential tests.
+//!
+//! Dependencies: conceptually on components/bignum
+//! (BigUint), components/sha256 and components/sha384
+//! (hash/hash512), exactly as the source depends on
+//! `crate::crypto::{bignum,sha256,sha384}`. The imports
+//! below keep the source's shape with the crate path
+//! shortened; how a sibling Rattle component is named and
+//! linked in the userspace build is a compile-later
+//! question (README checklist), not something to invent
+//! offline. `alloc::vec::Vec` becomes the userspace Vec.
+//!
+//! Findings and quirks preserved (honest list; all pinned
+//! in tests/differential.rs):
+//! * PSS IS BROKEN when the modulus bit length is 1 mod 8
+//!   (e.g. a 521- or 2049-bit modulus, or a nominal 2048-bit
+//!   key whose modulus has bit_len 2041). raw_verify always
+//!   returns k = ceil(modBits/8) bytes, but RFC 8017 emLen
+//!   is ceil((modBits-1)/8) = k-1 in that case, and
+//!   pss_verify slices maskedDB/H from the START of the
+//!   k-byte buffer instead of dropping its leading zero
+//!   byte. The guard `em.len() != em_len && em.len() != k`
+//!   can never fire (em.len() is always k), so the
+//!   misalignment is silent: a valid PSS signature is
+//!   REJECTED. Fail-closed, not a forgery hole, but an
+//!   interoperability bug. Reproduced offline 20 Dec 2026
+//!   with a real 521-bit key (Python EMSA-PSS encode +
+//!   sign, source algorithm simulated, then the stripped
+//!   translation run — see README).
+//! * PSS PANICS instead of returning false on some
+//!   parameter combinations: salt_len exactly equal to
+//!   masked_db_len makes ps_len underflow (the check is
+//!   `< salt_len`, RFC needs masked_db_len >= salt_len+1),
+//!   and a key too small for the hash (em_len < h_len+1,
+//!   e.g. 512-bit key with SHA-512) makes masked_db_len
+//!   itself underflow. In the kernel a panic on
+//!   attacker-supplied certificate parameters is a DoS;
+//!   the x509 caller passes salt_len from the certificate,
+//!   so this is reachable. Contracts do not exclude these
+//!   domains because the lengths that matter (key_len,
+//!   em_len) are not expressible without the specs
+//!   vocabulary; the panic domains are stated here and in
+//!   the README instead of being silently contracted away.
+//! * No public-key validation: e = 0, e = 1 (trivially
+//!   forgeable), even n, n = 1 are all accepted as keys;
+//!   raw_verify rejects only s >= n, wrong signature
+//!   length and n = 0. Validation is the caller's problem,
+//!   exactly as in the source.
+//! * key_len derives from the modulus VALUE (bit_len), so
+//!   a modulus encoding with leading zero bytes shrinks
+//!   the expected signature length below the certificate's
+//!   byte length. Interoperability quirk, fail-closed.
+//! * PKCS#1 v1.5 parsing is strict (exact PS length, all
+//!   0xFF, exact DigestInfo prefix, constant-time digest
+//!   compare) — no lax-parsing forgery surface. Structural
+//!   checks early-return, which is fine: the EM is public.
+//! * PSS assumes MGF1 uses the same hash as the signature
+//!   and, when salt_len is None, that the salt length
+//!   equals the hash length (the TLS 1.3 profile). Other
+//!   profiles verify only if the caller passes the true
+//!   salt length, as the x509 caller does.
+//! * The source header claims "ECDSA is NOT supported";
+//!   that is stale — crypto/ecdsa.rs exists and x509
+//!   dispatches to it. Not this component's problem, but
+//!   the header was not carried over as fact.
+
+use crate::bignum::BigUint;
+use crate::sha256;
+use crate::sha384;
+
+/// Which hash a signature uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RsaHash {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl RsaHash {
+    #[total]
+    pub fn digest_len(self) -> usize
+        ensures { result ≡ 32 ⊎ result ≡ 48 ⊎ result ≡ 64 }
+    {
+        match self {
+            RsaHash::Sha256 => 32,
+            RsaHash::Sha384 => 48,
+            RsaHash::Sha512 => 64,
+        }
+    }
+
+    /// DigestInfo prefix (RFC 8017 §9.2) for PKCS#1 v1.5.
+    #[total]
+    fn digest_info_prefix(self) -> &'static [u8]
+        ensures { length result ≡ 19 }
+    {
+        match self {
+            // SHA-256
+            RsaHash::Sha256 => &[
+                0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+                0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
+            ],
+            // SHA-384
+            RsaHash::Sha384 => &[
+                0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+                0x02, 0x02, 0x05, 0x00, 0x04, 0x30,
+            ],
+            // SHA-512
+            RsaHash::Sha512 => &[
+                0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+                0x02, 0x03, 0x05, 0x00, 0x04, 0x40,
+            ],
+        }
+    }
+
+    #[total]
+    pub fn hash(self, data: &[u8]) -> Vec<u8>
+        ensures { length result ≡ 32 ⊎ length result ≡ 48 ⊎ length result ≡ 64 }
+    {
+        match self {
+            RsaHash::Sha256 => sha256::hash(data).to_vec(),
+            RsaHash::Sha384 => sha384::hash(data).to_vec(),
+            RsaHash::Sha512 => sha384::hash512(data).to_vec(),
+        }
+    }
+}
+
+/// RSA public key (n, e).
+#[derive(Debug, Clone)]
+pub struct RsaPublicKey {
+    pub n: BigUint,
+    pub e: BigUint,
+}
+
+impl RsaPublicKey {
+    #[total]
+    pub fn from_be_bytes(n_bytes: &[u8], e_bytes: &[u8]) -> Self
+    {
+        Self {
+            n: BigUint::from_be_bytes(n_bytes),
+            e: BigUint::from_be_bytes(e_bytes),
+        }
+    }
+
+    /// Modulus length in bytes.
+    #[total]
+    pub fn key_len(&self) -> usize
+    {
+        (self.n.bit_len() + 7) / 8
+    }
+
+    /// Raw RSA operation: m = s^e mod n, as exactly key_len() bytes.
+    #[total]
+    pub fn raw_verify(&self, sig: &[u8]) -> Option<Vec<u8>>
+        ensures { (v : List ℕ) → result ≡ Some v → length v ≡ length sig }
+    {
+        let k = self.key_len();
+        if sig.len() != k || k == 0 {
+            return None;
+        }
+        let s = BigUint::from_be_bytes(sig);
+        if s.cmp_abs(&self.n) != core::cmp::Ordering::Less {
+            return None;
+        }
+        Some(s.modpow(&self.e, &self.n).to_be_bytes(k))
+    }
+}
+
+/// PKCS#1 v1.5 signature verification (RFC 8017 §8.2.2).
+/// `digest` is the hash of the signed message.
+#[total]
+pub fn pkcs1_v15_verify(
+    key: &RsaPublicKey,
+    hash: RsaHash,
+    digest: &[u8],
+    sig: &[u8],
+) -> bool
+    ensures { length digest ≢ 32 × length digest ≢ 48 × length digest ≢ 64 → result ≡ false }
+{
+    if digest.len() != hash.digest_len() {
+        return false;
+    }
+    let Some(em) = key.raw_verify(sig) else {
+        return false;
+    };
+    let k = em.len();
+    let prefix = hash.digest_info_prefix();
+    let t_len = prefix.len() + digest.len();
+    if k < t_len + 11 {
+        return false;
+    }
+    // EM = 0x00 || 0x01 || PS(0xFF) || 0x00 || T
+    if em[0] != 0x00 || em[1] != 0x01 {
+        return false;
+    }
+    let ps_len = k - t_len - 3;
+    if !em[2..2 + ps_len].iter().all(|&b| b == 0xFF) {
+        return false;
+    }
+    if em[2 + ps_len] != 0x00 {
+        return false;
+    }
+    let t_start = 3 + ps_len;
+    if em[t_start..t_start + prefix.len()] != *prefix {
+        return false;
+    }
+    constant_time_eq(&em[t_start + prefix.len()..], digest)
+}
+
+/// MGF1 mask generation (RFC 8017 §B.2.1) with the given hash.
+#[total]
+fn mgf1(hash: RsaHash, seed: &[u8], out_len: usize) -> Vec<u8>
+    ensures { length result ≡ out_len }
+{
+    let mut out = Vec::with_capacity(out_len);
+    let mut counter: u32 = 0;
+    while out.len() < out_len {
+        let mut data = Vec::with_capacity(seed.len() + 4);
+        data.extend_from_slice(seed);
+        data.extend_from_slice(&counter.to_be_bytes());
+        let h = hash.hash(&data);
+        let n = core::cmp::min(h.len(), out_len - out.len());
+        out.extend_from_slice(&h[..n]);
+        counter += 1;
+    }
+    out
+}
+
+/// RSASSA-PSS verification (RFC 8017 §8.1.2).
+/// `digest` is the hash of the signed message; `salt_len` is the
+/// expected salt length (None = hash length, the usual case).
+#[total]
+pub fn pss_verify(
+    key: &RsaPublicKey,
+    hash: RsaHash,
+    digest: &[u8],
+    sig: &[u8],
+    salt_len: Option<usize>,
+) -> bool
+    ensures { length digest ≢ 32 × length digest ≢ 48 × length digest ≢ 64 → result ≡ false }
+{
+    if digest.len() != hash.digest_len() {
+        return false;
+    }
+    let Some(em) = key.raw_verify(sig) else {
+        return false;
+    };
+    let h_len = hash.digest_len();
+    let k = em.len();
+    let salt_len = salt_len.unwrap_or(h_len);
+    // emLen = ceil((modBits - 1) / 8); the low (8*emLen - (modBits-1))
+    // bits of the first byte must be zero.
+    let mod_bits = key.n.bit_len();
+    let em_len = (mod_bits - 1 + 7) / 8;
+    if em.len() != em_len && em.len() != k {
+        return false;
+    }
+    if em[em.len() - 1] != 0xbc {
+        return false;
+    }
+    let masked_db_len = em_len - h_len - 1;
+    if masked_db_len < salt_len {
+        return false;
+    }
+    let masked_db = &em[..masked_db_len];
+    let h = &em[masked_db_len..masked_db_len + h_len];
+    // Top bits of the first byte must be zero.
+    let top_bits = 8 * em_len - (mod_bits - 1);
+    if top_bits > 0 && masked_db[0] >> (8 - top_bits) != 0 {
+        return false;
+    }
+    let db_mask = mgf1(hash, h, masked_db_len);
+    let mut db = Vec::with_capacity(masked_db_len);
+    for i in 0..masked_db_len {
+        db.push(masked_db[i] ^ db_mask[i]);
+    }
+    if top_bits > 0 {
+        db[0] &= 0xff >> top_bits;
+    }
+    // DB = PS(0x00) || 0x01 || salt
+    let ps_len = masked_db_len - salt_len - 1;
+    if !db[..ps_len].iter().all(|&b| b == 0) {
+        return false;
+    }
+    if db[ps_len] != 0x01 {
+        return false;
+    }
+    let salt = &db[ps_len + 1..];
+    // H' = Hash(0x00*8 || digest || salt)
+    let mut m_prime = Vec::with_capacity(8 + digest.len() + salt.len());
+    m_prime.extend_from_slice(&[0u8; 8]);
+    m_prime.extend_from_slice(digest);
+    m_prime.extend_from_slice(salt);
+    let h_prime = hash.hash(&m_prime);
+    constant_time_eq(h, &h_prime)
+}
+
+/// Inlined from crypto/mod.rs:43-54 (verbatim).
+#[total]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { length a ≢ length b → result ≡ false }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut result = 0u8;
+    for i in 0..a.len() {
+        result |= a[i] ^ b[i];
+    }
+    result == 0
+}

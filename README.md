@@ -129,3 +129,13 @@ sha384/sha512, hkdf and aes components added under `components/`
 Note: LenaOS `crypto/aes` is a labelled placeholder stub, not real
 AES-GCM — translated verbatim with warnings; a real AES-GCM is
 separate work to commission.
+
+20 Dec 2026 (offline): bignum, rsa, x25519 and ecdsa components
+added — completing the crypto tranche except TLS x509/server and
+shared types. All UNVERIFIED as Rattle; bodies verified by
+stripped-Rust differential tests (bignum 22/22, rsa 24/24).
+Findings pinned in component READMEs/tests: RSA-PSS rejects valid
+signatures when modulus bit length ≡ 1 (mod 8) and panics on
+oversized salt/small keys; ECDSA verify underflows on digests
+shorter than curve order (e.g. SHA-512 on P-521). Superseded
+old-layout files removed from the repo this push.
