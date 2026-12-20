@@ -113,7 +113,7 @@ pub const HCI_EVT_USER_PASSKEY_REQUEST: u8 = 0x34;
 pub const HCI_EVT_SIMPLE_PAIRING_COMPLETE: u8 = 0x36;
 pub const HCI_EVT_EXTENDED_INQUIRY_RESULT: u8 = 0x2F;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Drop)]
 pub enum BtEvent {
     CommandComplete { opcode: u16, status: u8, params: Vec<u8> },
     CommandStatus { opcode: u16, status: u8 },
@@ -327,6 +327,7 @@ pub fn parse_inquiry_results(packet: &[u8]) -> Vec<(BdAddr, u32)> {
 /// exists). Feed bytes as they arrive; complete packets are
 /// returned. Invalid type/length resynchronises by dropping
 /// one byte. Bounded: a packet over 4 KiB is dropped.
+#[derive(Drop)]
 pub struct H4Parser {
     buf: Vec<u8>,
 }
@@ -409,7 +410,7 @@ pub const L2CAP_DISCONN_RSP: u8 = 0x07;
 pub const L2CAP_INFO_REQ: u8 = 0x0A;
 pub const L2CAP_INFO_RSP: u8 = 0x0B;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Drop)]
 pub enum Sig {
     ConnReq { id: u8, psm: u16, scid: u16 },
     ConnRsp { id: u8, dcid: u16, scid: u16, result: u16, status: u16 },
@@ -536,7 +537,7 @@ pub fn sdp_search_audio_sink(tid: u16) -> Vec<u8> {
     out
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Drop)]
 pub struct SdpInfo {
     pub has_audio_sink: bool,
     pub has_avrcp_target: bool,
@@ -681,7 +682,7 @@ pub const AVDTP_SUSPEND: u8 = 0x09;
 pub const AVDTP_ABORT: u8 = 0x0A;
 pub const AVDTP_GET_ALL_CAPABILITIES: u8 = 0x0C;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Drop)]
 pub struct SbcCaps {
     /// Bitmask: 16k=0x8, 32k=0x4, 44.1k=0x2, 48k=0x1.
     pub freq_mask: u8,
@@ -803,7 +804,7 @@ impl SbcCaps {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Drop)]
 pub struct AvdtpMsg {
     pub transaction: u8,
     pub is_response: bool,
@@ -917,7 +918,7 @@ pub fn avrcp_passthrough(transaction: u8, op: u8, pressed: bool) -> Vec<u8> {
     ]
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Drop)]
 pub struct AvrcpResponse {
     pub transaction: u8,
     pub ctype: u8, // 0x09 accepted, 0x0A rejected, 0x0C implemented/stable
@@ -954,7 +955,7 @@ pub trait Transport {
     fn present(&self) -> bool;
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Drop)]
 pub enum DeviceState {
     Discovered,
     Pairing,
@@ -964,7 +965,7 @@ pub enum DeviceState {
     Failed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Device {
     pub addr: BdAddr,
     pub name: String,
@@ -992,7 +993,7 @@ impl Device {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Drop)]
 struct Channel {
     psm: u16,
     local_cid: u16,
@@ -1000,6 +1001,7 @@ struct Channel {
     configured: bool,
 }
 
+#[derive(Drop)]
 pub struct BtStack {
     pub local_addr: Option<BdAddr>,
     pub devices: Vec<Device>,
@@ -1875,6 +1877,7 @@ pub fn with_stack<R>(f: impl FnOnce(&mut BtStack) -> R) -> R {
 /// sequence (init, scan, pair, SDP, AVDTP, media, AVRCP)
 /// at packet level. This is NOT over-air verification: no
 /// radio, no real speaker. QEMU has no BT dongle model.
+#[derive(Drop)]
 pub struct FakePeer {
     events: Vec<Vec<u8>>,
     acl_in: Vec<Vec<u8>>,
@@ -2123,6 +2126,7 @@ impl Transport for FakePeer {
     }
 }
 
+#[derive(Drop)]
 struct NoController;
 impl Transport for NoController {
     fn present(&self) -> bool {
@@ -2282,21 +2286,21 @@ pub fn selftest() -> (u32, u32) {
 /// USB HCI transport adapter: xHCI on x86, DWC2 on Pi.
 /// (Pi onboard UART Bluetooth is not wired yet — see the
 /// module docs; a USB dongle is the supported path today.)
+#[derive(Drop)]
 pub struct UsbTransport;
 
 impl Transport for UsbTransport {
     fn present(&self) -> bool {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(test)]
         {
             host::usb::bt::present() || host::drivers::usb::xhci::bt_present()
         }
-        #[cfg(not(target_arch = "aarch64"))]
         {
             host::drivers::usb::xhci::bt_present()
         }
     }
     fn send_command(&mut self, h4: &[u8]) -> Result<(), &'static str> {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(test)]
         {
             if host::usb::bt::present() {
                 return host::usb::bt::send_command(h4)
@@ -2306,7 +2310,7 @@ impl Transport for UsbTransport {
         host::drivers::usb::xhci::bt_send_command(h4)
     }
     fn next_event(&mut self, timeout_ms: u64) -> Option<Vec<u8>> {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(test)]
         {
             if host::usb::bt::present() {
                 return host::usb::bt::next_event(timeout_ms);
@@ -2315,7 +2319,7 @@ impl Transport for UsbTransport {
         host::drivers::usb::xhci::bt_next_event(timeout_ms)
     }
     fn acl_send(&mut self, h4: &[u8]) -> Result<(), &'static str> {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(test)]
         {
             if host::usb::bt::present() {
                 return host::usb::bt::acl_send(h4)
@@ -2326,7 +2330,7 @@ impl Transport for UsbTransport {
         host::drivers::usb::xhci::bt_acl_send(h4)
     }
     fn acl_recv(&mut self) -> Result<Vec<u8>, &'static str> {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(test)]
         {
             if host::usb::bt::present() {
                 return host::usb::bt::acl_recv()
@@ -2496,10 +2500,11 @@ fn sin_approx(x: f32) -> f32 {
 pub mod host {
 // ---- shared host-boundary snippets (appended per component) ----
 pub mod spin {
+    #[derive(Drop)]
     pub struct Mutex<T>(std::sync::Mutex<T>);
     impl<T> Mutex<T> {
         pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
     }
 }
 pub const HCI_CMD_RESET: u16 = 0x0C03;
@@ -2533,12 +2538,12 @@ pub fn l2cap_parse(packet: &[u8]) -> Result<(u16, u16, Vec<u8>), &'static str> {
     Ok((handle, cid, packet[9..9 + l2_len].to_vec()))
 }
 pub mod sbc {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
     pub enum ChannelMode { Mono, Stereo }
     impl ChannelMode { pub fn count(self) -> usize { match self { ChannelMode::Mono => 1, ChannelMode::Stereo => 2 } } }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
     pub enum AllocMethod { Snr, Loudness }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
     pub struct SbcConfig {
         pub sample_rate: u32,
         pub channels: ChannelMode,
@@ -2555,6 +2560,7 @@ pub mod sbc {
                 + (self.blocks as usize * self.channels.count() * self.bitpool as usize).div_ceil(8)
         }
     }
+    #[derive(Drop)]
     pub struct SbcEncoder { config: SbcConfig, buffered: usize }
     impl SbcEncoder {
         pub fn new(config: SbcConfig) -> Self { Self { config, buffered: 0 } }
@@ -2592,7 +2598,7 @@ pub mod drivers {
     pub mod timer {
         use std::sync::Mutex;
         static TICKS: Mutex<u64> = Mutex::new(0);
-        pub fn ticks() -> u64 { let mut t = TICKS.lock().unwrap(); *t += 100; *t }
+        pub fn ticks() -> u64 { let mut t = TICKS.lock(); *t += 100; *t }
     }
 }
 }

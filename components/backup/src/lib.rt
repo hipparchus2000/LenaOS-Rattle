@@ -221,6 +221,7 @@ pub fn status_summary() -> Vec<String>
     out
 }
 
+#[derive(Drop)]
 struct CreateOpts {
     destination: String,
     include_secrets: bool,
@@ -746,10 +747,11 @@ pub fn handle_command(rest: &str) {
 pub mod host {
 // ---- shared host-boundary snippets (appended per component) ----
 pub mod spin {
+    #[derive(Drop)]
     pub struct Mutex<T>(std::sync::Mutex<T>);
     impl<T> Mutex<T> {
         pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
     }
 }
 pub mod crypto {
@@ -763,6 +765,7 @@ pub mod crypto {
             0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
             0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
             0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+        #[derive(Drop)]
         pub struct Sha256 { buf: Vec<u8> }
         impl Sha256 {
             pub fn new() -> Self { Self { buf: Vec::new() } }
@@ -957,6 +960,7 @@ pub mod crypto {
             mac_data.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
             poly1305(&mac_data, &poly_key)
         }
+        #[derive(Drop)]
         pub struct ChaCha20Poly1305;
         impl ChaCha20Poly1305 {
             pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
@@ -973,29 +977,29 @@ pub mod crypto {
 
     pub mod ecdsa {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum Curve { P256, P384, P521 }
         static VERDICT: Mutex<bool> = Mutex::new(false);
         static CALLS: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
         pub fn verify(_curve: Curve, qx: &[u8], _qy: &[u8], digest: &[u8], _r: &[u8], _s: &[u8]) -> bool {
-            CALLS.lock().unwrap().push((qx.to_vec(), digest.to_vec()));
-            *VERDICT.lock().unwrap()
+            CALLS.lock().push((qx.to_vec(), digest.to_vec()));
+            *VERDICT.lock()
         }
-        pub fn set_verdict(v: bool) { *VERDICT.lock().unwrap() = v; }
-        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { set_verdict(false); CALLS.lock().unwrap().clear(); }
+        pub fn set_verdict(v: bool) { *VERDICT.lock() = v; }
+        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().clone() }
+        pub fn reset() { set_verdict(false); CALLS.lock().clear(); }
     }
     pub mod rng {
         use std::sync::Mutex;
         static STATE: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
         pub fn fill_bytes(out: &mut [u8]) {
-            let mut s = STATE.lock().unwrap();
+            let mut s = STATE.lock();
             for b in out.iter_mut() {
                 *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
                 *b = (*s >> 32) as u8;
             }
         }
-        pub fn set_seed(seed: u64) { *STATE.lock().unwrap() = if seed == 0 { 1 } else { seed }; }
+        pub fn set_seed(seed: u64) { *STATE.lock() = if seed == 0 { 1 } else { seed }; }
     }
 }
 pub mod fs {
@@ -1007,40 +1011,41 @@ pub mod fs {
         static DIRS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
         static FAIL_WRITE: Mutex<Option<String>> = Mutex::new(None);
         fn key(p: &str) -> String { p.to_ascii_uppercase() }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum WriteCaller { System, App, User }
+        #[derive(Drop)]
         pub struct CallerGuard;
         pub fn as_caller(_c: WriteCaller) -> CallerGuard { CallerGuard }
-        pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().unwrap().get(&key(path)).cloned() }
+        pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().get(&key(path)).cloned() }
         pub fn write_file(path: &str, data: &[u8]) -> bool {
             {
-                let mut f = FAIL_WRITE.lock().unwrap();
+                let mut f = FAIL_WRITE.lock();
                 if let Some(pat) = f.clone() {
                     if key(path).contains(&pat) { *f = None; return false; }
                 }
             }
-            FILES.lock().unwrap().insert(key(path), data.to_vec());
+            FILES.lock().insert(key(path), data.to_vec());
             true
         }
-        pub fn delete_file(path: &str) -> bool { FILES.lock().unwrap().remove(&key(path)).is_some() }
-        pub fn create_dir(path: &str) -> bool { DIRS.lock().unwrap().insert(key(path)) }
-        pub fn is_file(path: &str) -> bool { FILES.lock().unwrap().contains_key(&key(path)) }
+        pub fn delete_file(path: &str) -> bool { FILES.lock().remove(&key(path)).is_some() }
+        pub fn create_dir(path: &str) -> bool { DIRS.lock().insert(key(path)) }
+        pub fn is_file(path: &str) -> bool { FILES.lock().contains_key(&key(path)) }
         pub fn is_dir(path: &str) -> bool {
             let k = key(path);
-            if DIRS.lock().unwrap().contains(&k) { return true; }
+            if DIRS.lock().contains(&k) { return true; }
             let prefix = format!("{}/", k.trim_end_matches('/'));
-            FILES.lock().unwrap().keys().any(|f| f.starts_with(&prefix))
+            FILES.lock().keys().any(|f| f.starts_with(&prefix))
         }
         pub fn list_dir(path: &str) -> Option<Vec<String>> {
             let prefix = format!("{}/", key(path).trim_end_matches('/'));
             let mut names: Vec<String> = Vec::new();
-            for f in FILES.lock().unwrap().keys() {
+            for f in FILES.lock().keys() {
                 if let Some(rest) = f.strip_prefix(&prefix) {
                     let name = rest.split('/').next().unwrap_or("").to_string();
                     if !name.is_empty() && !names.contains(&name) { names.push(name); }
                 }
             }
-            for d in DIRS.lock().unwrap().iter() {
+            for d in DIRS.lock().iter() {
                 if let Some(rest) = d.strip_prefix(&prefix) {
                     let name = rest.split('/').next().unwrap_or("").to_string();
                     if !name.is_empty() && !names.contains(&name) { names.push(name); }
@@ -1049,15 +1054,15 @@ pub mod fs {
             if names.is_empty() && !is_dir(path) { None } else { Some(names) }
         }
         pub fn rename_file(from: &str, to: &str) -> Result<(), String> {
-            let data = FILES.lock().unwrap().remove(&key(from)).ok_or_else(|| "rename: no source".to_string())?;
-            FILES.lock().unwrap().insert(key(to), data);
+            let data = FILES.lock().remove(&key(from)).ok_or_else(|| "rename: no source".to_string())?;
+            FILES.lock().insert(key(to), data);
             Ok(())
         }
         // test helpers
-        pub fn reset() { FILES.lock().unwrap().clear(); DIRS.lock().unwrap().clear(); *FAIL_WRITE.lock().unwrap() = None; }
-        pub fn put(path: &str, data: &[u8]) { FILES.lock().unwrap().insert(key(path), data.to_vec()); }
-        pub fn fail_next_write_containing(pat: &str) { *FAIL_WRITE.lock().unwrap() = Some(pat.to_ascii_uppercase()); }
-        pub fn paths() -> Vec<String> { FILES.lock().unwrap().keys().cloned().collect() }
+        pub fn reset() { FILES.lock().clear(); DIRS.lock().clear(); *FAIL_WRITE.lock() = None; }
+        pub fn put(path: &str, data: &[u8]) { FILES.lock().insert(key(path), data.to_vec()); }
+        pub fn fail_next_write_containing(pat: &str) { *FAIL_WRITE.lock() = Some(pat.to_ascii_uppercase()); }
+        pub fn paths() -> Vec<String> { FILES.lock().keys().cloned().collect() }
     }
 }
 pub mod bundle1 {
@@ -1127,29 +1132,29 @@ pub mod permissions {
     static IMPORTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static WRAP_KEY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
     static INVALIDATIONS: Mutex<u32> = Mutex::new(0);
-    pub fn export_grants() -> String { GRANTS.lock().unwrap().clone() }
+    pub fn export_grants() -> String { GRANTS.lock().clone() }
     pub fn import_grants(text: &str) -> (usize, usize) {
-        IMPORTED.lock().unwrap().push(text.to_string());
+        IMPORTED.lock().push(text.to_string());
         let n = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count();
         (n, 0)
     }
-    pub fn backup_wrap_key() -> Option<Vec<u8>> { WRAP_KEY.lock().unwrap().clone() }
-    pub fn invalidate_grant_cache() { *INVALIDATIONS.lock().unwrap() += 1; }
-    pub fn set_grants(g: &str) { *GRANTS.lock().unwrap() = g.to_string(); }
-    pub fn set_wrap_key(k: Option<Vec<u8>>) { *WRAP_KEY.lock().unwrap() = k; }
-    pub fn imported() -> Vec<String> { IMPORTED.lock().unwrap().clone() }
-    pub fn invalidations() -> u32 { *INVALIDATIONS.lock().unwrap() }
-    pub fn reset() { GRANTS.lock().unwrap().clear(); IMPORTED.lock().unwrap().clear(); *WRAP_KEY.lock().unwrap() = None; *INVALIDATIONS.lock().unwrap() = 0; }
+    pub fn backup_wrap_key() -> Option<Vec<u8>> { WRAP_KEY.lock().clone() }
+    pub fn invalidate_grant_cache() { *INVALIDATIONS.lock() += 1; }
+    pub fn set_grants(g: &str) { *GRANTS.lock() = g.to_string(); }
+    pub fn set_wrap_key(k: Option<Vec<u8>>) { *WRAP_KEY.lock() = k; }
+    pub fn imported() -> Vec<String> { IMPORTED.lock().clone() }
+    pub fn invalidations() -> u32 { *INVALIDATIONS.lock() }
+    pub fn reset() { GRANTS.lock().clear(); IMPORTED.lock().clear(); *WRAP_KEY.lock() = None; *INVALIDATIONS.lock() = 0; }
 }
 pub mod drivers {
     pub mod timer {
         use std::sync::Mutex;
         static WALL: Mutex<Option<u64>> = Mutex::new(None);
         static ELAPSED: Mutex<u64> = Mutex::new(0);
-        pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
-        pub fn elapsed_sec() -> u64 { *ELAPSED.lock().unwrap() }
-        pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
-        pub fn set_elapsed(v: u64) { *ELAPSED.lock().unwrap() = v; }
+        pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
+        pub fn elapsed_sec() -> u64 { *ELAPSED.lock() }
+        pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
+        pub fn set_elapsed(v: u64) { *ELAPSED.lock() = v; }
     }
 }
 pub mod scheduler {
@@ -1174,11 +1179,11 @@ pub mod scheduler {
         let (y, mo, d, hh, mm) = civil(unix);
         format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mo, d, hh, mm)
     }
-    pub fn reload_after_restore() { *RELOADS.lock().unwrap() += 1; }
-    pub fn reloads() -> u32 { *RELOADS.lock().unwrap() }
-    pub fn reset() { *RELOADS.lock().unwrap() = 0; }
+    pub fn reload_after_restore() { *RELOADS.lock() += 1; }
+    pub fn reloads() -> u32 { *RELOADS.lock() }
+    pub fn reset() { *RELOADS.lock() = 0; }
 }
 static LOAD_SETTINGS_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-pub fn load_settings() { *LOAD_SETTINGS_CALLS.lock().unwrap() += 1; }
-pub fn load_settings_calls() -> u32 { *LOAD_SETTINGS_CALLS.lock().unwrap() }
+pub fn load_settings() { *LOAD_SETTINGS_CALLS.lock() += 1; }
+pub fn load_settings_calls() -> u32 { *LOAD_SETTINGS_CALLS.lock() }
 }

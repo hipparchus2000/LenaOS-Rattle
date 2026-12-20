@@ -97,6 +97,7 @@ pub use host::video; // D2 sibling boundary (was pub mod video;)
 // (host logging edge: std println!)
 
 /// Browser configuration
+#[derive(Drop)]
 pub struct BrowserConfig {
     /// User agent string
     pub user_agent: String,
@@ -135,6 +136,7 @@ impl BrowserConfig {
 /// page. Frames are pre-composited by image::decode_animation;
 /// poll_timers swaps the element's image when a frame comes
 /// due and re-renders.
+#[derive(Drop)]
 pub struct AnimState {
     /// DOM path of the <img> element.
     path: String,
@@ -155,6 +157,7 @@ pub struct AnimState {
 /// The player's current key frame is mirrored into the
 /// element's `image` slot, so layout/render treat it like
 /// any replaced element; poll_timers advances playback.
+#[derive(Drop)]
 pub struct VideoState {
     path: String,
     src: String,
@@ -163,6 +166,7 @@ pub struct VideoState {
 }
 
 /// Browser instance
+#[derive(Drop)]
 pub struct Browser {
     /// Browser configuration
     pub config: BrowserConfig,
@@ -272,7 +276,7 @@ pub struct Browser {
 
 /// One screen-reader stop on the page (Stage 76): role + spoken
 /// text + DOM path (for the focus outline / Enter activation).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct A11yItem {
     pub role: &'static str,
     pub text: String,
@@ -2271,6 +2275,7 @@ fn normalize_url(url: &str) -> String {
 }
 
 /// URL structure
+#[derive(Drop)]
 pub struct Url {
     pub scheme: String,
     pub host: String,
@@ -2358,7 +2363,7 @@ impl Url {
 }
 
 /// Content types
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum ContentType {
     Html,
     Css,
@@ -2371,7 +2376,7 @@ pub enum ContentType {
 }
 
 /// Browser error
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BrowserError {
     Success = 0,
     InvalidUrl = 1,
@@ -2784,14 +2789,14 @@ pub const MOD_ALT: u8 = 0x04;
 pub const MOD_META: u8 = 0x08;
 
 /// Outcome of one dispatched event.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Drop)]
 pub struct EventResult {
     pub handled: bool,
     pub default_prevented: bool,
     pub target: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Drop)]
 enum Target {
     Element(String),
     Document,
@@ -5647,6 +5652,7 @@ pub fn take_page_dirty() -> bool {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> std::fmt::Debug for Mutex<T> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -5655,8 +5661,9 @@ pub mod host {
         }
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> { init: fn() -> T, cell: std::sync::OnceLock<Mutex<T>> }
         impl<T> LazyMutex<T> {
             pub const fn new(init: fn() -> T) -> Self { Self { init, cell: std::sync::OnceLock::new() } }
@@ -5666,7 +5673,7 @@ pub mod host {
         }
     }
     pub mod image {
-        #[derive(Clone)]
+        #[derive(Clone, Drop)]
         pub struct Image { pub width: u32, pub height: u32, pub pixels: Vec<u32> }
         impl std::fmt::Debug for Image {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -5678,6 +5685,7 @@ pub mod host {
                 Self { width, height, pixels: vec![color; (width * height) as usize] }
             }
         }
+        #[derive(Drop)]
         pub struct AnimFrame { pub duration_ms: u32, pub image: Image }
         pub struct Animation { pub width: u32, pub height: u32,
             pub frames: Vec<AnimFrame>, pub loop_count: u32 }
@@ -5707,9 +5715,9 @@ pub mod host {
     }
     pub mod html {
         use std::sync::Arc;
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub enum Node { Element(Element), Text(String) }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct Element {
             pub tag: String,
             pub attributes: Vec<(String, String)>,
@@ -5727,11 +5735,11 @@ pub mod host {
                 self.attributes.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
             }
         }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct Script { pub src: Option<String>, pub content: Vec<u8>, pub is_module: bool }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct Stylesheet { pub href: Option<String>, pub content: String }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct Document {
             pub root: Element,
             pub scripts: Vec<Script>,
@@ -5748,9 +5756,9 @@ pub mod host {
             }
         }
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-        pub fn init() { *INITS.lock().unwrap() += 1; }
-        pub fn inits() -> usize { *INITS.lock().unwrap() }
-        pub fn reset() { *INITS.lock().unwrap() = 0; }
+        pub fn init() { *INITS.lock() += 1; }
+        pub fn inits() -> usize { *INITS.lock() }
+        pub fn reset() { *INITS.lock() = 0; }
         // Minimal scripted parser (boundary simplification; the
         // real parser is components/html): tags/attrs/text,
         // void elements, script/style/title capture. No entity
@@ -5967,13 +5975,13 @@ pub mod host {
     pub mod css {
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         static FAIL: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
-        pub fn init() { *INITS.lock().unwrap() += 1; }
-        pub fn inits() -> usize { *INITS.lock().unwrap() }
-        pub fn set_fail(v: bool) { *FAIL.lock().unwrap() = v; }
-        pub fn reset() { *INITS.lock().unwrap() = 0; set_fail(false); }
+        pub fn init() { *INITS.lock() += 1; }
+        pub fn inits() -> usize { *INITS.lock() }
+        pub fn set_fail(v: bool) { *FAIL.lock() = v; }
+        pub fn reset() { *INITS.lock() = 0; set_fail(false); }
         pub fn apply_styles(_doc: &mut super::html::Document)
             -> Result<(), super::super::BrowserError> {
-            if *FAIL.lock().unwrap() {
+            if *FAIL.lock() {
                 Err(super::super::BrowserError::ParseError)
             } else { Ok(()) }
         }
@@ -5984,9 +5992,9 @@ pub mod host {
     pub mod js {
         use std::collections::BTreeMap;
         use std::sync::Arc;
-        #[derive(Clone, Debug, PartialEq)]
+        #[derive(Clone, Debug, PartialEq, Drop)]
         pub enum DomRef { Element(String), Document, Window }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct JsObject {
             pub props: BTreeMap<String, Value>,
             pub dom: Option<DomRef>,
@@ -6003,7 +6011,7 @@ pub mod host {
                 self.props.insert(name.to_string(), v);
             }
         }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub enum Value {
             Undefined,
             Null,
@@ -6061,16 +6069,16 @@ pub mod host {
             }
             out
         }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct CanvasOp { pub kind: String, pub args: Vec<f64> }
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         static EXECUTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        pub fn init() { *INITS.lock().unwrap() += 1; }
-        pub fn inits() -> usize { *INITS.lock().unwrap() }
-        pub fn executed() -> Vec<String> { EXECUTED.lock().unwrap().clone() }
-        pub fn reset() { *INITS.lock().unwrap() = 0; EXECUTED.lock().unwrap().clear(); }
+        pub fn init() { *INITS.lock() += 1; }
+        pub fn inits() -> usize { *INITS.lock() }
+        pub fn executed() -> Vec<String> { EXECUTED.lock().clone() }
+        pub fn reset() { *INITS.lock() = 0; EXECUTED.lock().clear(); }
         pub fn execute(code: &[u8]) -> Result<(), super::super::BrowserError> {
-            EXECUTED.lock().unwrap().push(String::from_utf8_lossy(code).into_owned());
+            EXECUTED.lock().push(String::from_utf8_lossy(code).into_owned());
             Ok(())
         }
         pub fn iframe_document(_path: &str) -> Option<String> { None }
@@ -6085,6 +6093,7 @@ pub mod host {
         // a Function value named "preventDefault" prevents,
         // any other function counts as handled. Tests script
         // handlers by setting wrapper props directly.
+        #[derive(Drop)]
         pub struct JsContext {
             pub needs_rerender: bool,
             pub viewport_width: f64,
@@ -6323,13 +6332,13 @@ pub mod host {
         }
     }
     pub mod layout {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum BoxType { Block, Inline, InlineBlock, Flex, Grid, None }
-        #[derive(Debug, Clone, Copy)]
+        #[derive(Debug, Clone, Copy, Drop)]
         pub struct Edge { pub top: f32, pub right: f32, pub bottom: f32, pub left: f32 }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct LayoutStyles { pub font_size: f32 }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct LayoutBox {
             pub x: f32, pub y: f32, pub width: f32, pub height: f32,
             pub box_type: BoxType,
@@ -6348,26 +6357,27 @@ pub mod host {
                     styles: LayoutStyles { font_size: 16.0 }, tag: tag.to_string() }
             }
         }
+        #[derive(Drop)]
         pub struct LayoutTree { pub root: LayoutBox }
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         static BG: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
         static HEIGHT: std::sync::Mutex<Option<f32>> = std::sync::Mutex::new(None);
-        pub fn init() { *INITS.lock().unwrap() += 1; }
-        pub fn inits() -> usize { *INITS.lock().unwrap() }
-        pub fn script_height(v: Option<f32>) { *HEIGHT.lock().unwrap() = v; }
-        pub fn bg_registered() -> Vec<(String, bool)> { BG.lock().unwrap().clone() }
+        pub fn init() { *INITS.lock() += 1; }
+        pub fn inits() -> usize { *INITS.lock() }
+        pub fn script_height(v: Option<f32>) { *HEIGHT.lock() = v; }
+        pub fn bg_registered() -> Vec<(String, bool)> { BG.lock().clone() }
         pub fn reset() {
-            *INITS.lock().unwrap() = 0;
-            BG.lock().unwrap().clear();
+            *INITS.lock() = 0;
+            BG.lock().clear();
             script_height(None);
         }
-        pub fn clear_background_images() { BG.lock().unwrap().clear(); }
+        pub fn clear_background_images() { BG.lock().clear(); }
         pub fn background_image_attempted(url: &str) -> bool {
-            BG.lock().unwrap().iter().any(|(u, _)| u == url)
+            BG.lock().iter().any(|(u, _)| u == url)
         }
         pub fn register_background_image(url: &str,
             image: Option<std::sync::Arc<super::image::Image>>) {
-            BG.lock().unwrap().push((url.to_string(), image.is_some()));
+            BG.lock().push((url.to_string(), image.is_some()));
         }
         pub fn extract_css_urls(css: &str) -> Vec<String> {
             let mut out = Vec::new();
@@ -6410,13 +6420,13 @@ pub mod host {
                 (b, cy)
             }
             let (mut root, _) = build(&doc.root, "", vw as f32, 0.0);
-            if let Some(h) = *HEIGHT.lock().unwrap() { root.height = h; }
+            if let Some(h) = *HEIGHT.lock() { root.height = h; }
             Ok(LayoutTree { root })
         }
     }
     pub mod render {
         use std::collections::BTreeMap;
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct Framebuffer { pub width: u32, pub height: u32, pub data: Vec<u32> }
         impl Framebuffer {
             pub fn new(width: u32, height: u32) -> Self {
@@ -6435,6 +6445,7 @@ pub mod host {
                 }
             }
         }
+        #[derive(Drop)]
         pub struct RenderContext {
             pub framebuffer: Option<Framebuffer>,
             pub layout_tree: Option<super::layout::LayoutTree>,
@@ -6456,7 +6467,7 @@ pub mod host {
                 }
             }
         }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct VideoOverlay {
             pub paused: bool,
             pub seek_fraction: f32,
@@ -6467,33 +6478,33 @@ pub mod host {
         static OVERLAYS: std::sync::Mutex<BTreeMap<String, VideoOverlay>> =
             std::sync::Mutex::new(BTreeMap::new());
         static RENDERS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-        pub fn init() { *INITS.lock().unwrap() += 1; }
-        pub fn inits() -> usize { *INITS.lock().unwrap() }
-        pub fn renders() -> usize { *RENDERS.lock().unwrap() }
+        pub fn init() { *INITS.lock() += 1; }
+        pub fn inits() -> usize { *INITS.lock() }
+        pub fn renders() -> usize { *RENDERS.lock() }
         pub fn overlays() -> BTreeMap<String, VideoOverlay> {
-            OVERLAYS.lock().unwrap().clone()
+            OVERLAYS.lock().clone()
         }
         pub fn reset() {
-            *INITS.lock().unwrap() = 0;
-            *RENDERS.lock().unwrap() = 0;
-            OVERLAYS.lock().unwrap().clear();
+            *INITS.lock() = 0;
+            *RENDERS.lock() = 0;
+            OVERLAYS.lock().clear();
         }
         pub fn set_video_overlays(o: BTreeMap<String, VideoOverlay>) {
-            *OVERLAYS.lock().unwrap() = o;
+            *OVERLAYS.lock() = o;
         }
         pub fn render_focus(_tree: &super::layout::LayoutTree, fb: &mut Framebuffer,
             _scroll_y: f32, _focus: Option<&str>,
             _canvas: &BTreeMap<String, Vec<super::js::CanvasOp>>)
             -> Result<(), super::super::BrowserError> {
-            *RENDERS.lock().unwrap() += 1;
+            *RENDERS.lock() += 1;
             if !fb.data.is_empty() { fb.data[0] = 0xFF000000; }
             Ok(())
         }
     }
     pub mod video {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum PlayState { Paused, Playing, Ended }
-        #[derive(Debug, Clone, Copy, PartialEq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Drop)]
         pub enum ControlHit { PlayPause, Seek(f32), None }
         pub fn seek_fraction(pos_ms: i64, dur_ms: i64) -> f32 {
             if dur_ms <= 0 { 0.0 } else { pos_ms as f32 / dur_ms as f32 }
@@ -6506,6 +6517,7 @@ pub mod host {
         }
         // Scripted player: "VID" + dur_s byte; position only
         // moves via seek/poll script.
+        #[derive(Drop)]
         pub struct VideoPlayer {
             pub loop_playback: bool,
             pub muted: bool,
@@ -6567,12 +6579,12 @@ pub mod host {
     pub mod wasm {
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         static LOADED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-        pub fn init() { *INITS.lock().unwrap() += 1; }
-        pub fn inits() -> usize { *INITS.lock().unwrap() }
-        pub fn loaded() -> Vec<usize> { LOADED.lock().unwrap().clone() }
-        pub fn reset() { *INITS.lock().unwrap() = 0; LOADED.lock().unwrap().clear(); }
+        pub fn init() { *INITS.lock() += 1; }
+        pub fn inits() -> usize { *INITS.lock() }
+        pub fn loaded() -> Vec<usize> { LOADED.lock().clone() }
+        pub fn reset() { *INITS.lock() = 0; LOADED.lock().clear(); }
         pub fn load(bytes: &[u8]) -> Result<(), super::super::BrowserError> {
-            LOADED.lock().unwrap().push(bytes.len());
+            LOADED.lock().push(bytes.len());
             Ok(())
         }
     }
@@ -6595,13 +6607,13 @@ pub mod host {
         pub mod timer {
             static NOW: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
             static KICKS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-            pub fn elapsed_ms() -> u64 { *NOW.lock().unwrap() }
-            pub fn ticks() -> u64 { *NOW.lock().unwrap() }
-            pub fn set_now(v: u64) { *NOW.lock().unwrap() = v; }
-            pub fn advance(v: u64) { *NOW.lock().unwrap() += v; }
-            pub fn watchdog_kick() { *KICKS.lock().unwrap() += 1; }
-            pub fn kicks() -> usize { *KICKS.lock().unwrap() }
-            pub fn reset() { set_now(0); *KICKS.lock().unwrap() = 0; }
+            pub fn elapsed_ms() -> u64 { *NOW.lock() }
+            pub fn ticks() -> u64 { *NOW.lock() }
+            pub fn set_now(v: u64) { *NOW.lock() = v; }
+            pub fn advance(v: u64) { *NOW.lock() += v; }
+            pub fn watchdog_kick() { *KICKS.lock() += 1; }
+            pub fn kicks() -> usize { *KICKS.lock() }
+            pub fn reset() { set_now(0); *KICKS.lock() = 0; }
         }
         pub mod audio {
             static ACTIVE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
@@ -6609,26 +6621,26 @@ pub mod host {
             static STOPS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
             static FAIL: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
             pub fn stream_start() -> Result<&'static str, String> {
-                if *FAIL.lock().unwrap() { return Err("no sink".into()); }
-                *ACTIVE.lock().unwrap() = true;
-                *STARTS.lock().unwrap() += 1;
+                if *FAIL.lock() { return Err("no sink".into()); }
+                *ACTIVE.lock() = true;
+                *STARTS.lock() += 1;
                 Ok("host")
             }
             pub fn stream_stop() {
-                *ACTIVE.lock().unwrap() = false;
-                *STOPS.lock().unwrap() += 1;
+                *ACTIVE.lock() = false;
+                *STOPS.lock() += 1;
             }
-            pub fn stream_active() -> bool { *ACTIVE.lock().unwrap() }
+            pub fn stream_active() -> bool { *ACTIVE.lock() }
             pub fn stream_write(samples: &[i16]) -> usize { samples.len() / 2 }
             pub fn stream_buffered_frames() -> usize { 0 }
             pub fn stream_played_frames() -> usize { 0 }
-            pub fn starts() -> usize { *STARTS.lock().unwrap() }
-            pub fn stops() -> usize { *STOPS.lock().unwrap() }
-            pub fn set_fail(v: bool) { *FAIL.lock().unwrap() = v; }
+            pub fn starts() -> usize { *STARTS.lock() }
+            pub fn stops() -> usize { *STOPS.lock() }
+            pub fn set_fail(v: bool) { *FAIL.lock() = v; }
             pub fn reset() {
-                *ACTIVE.lock().unwrap() = false;
-                *STARTS.lock().unwrap() = 0;
-                *STOPS.lock().unwrap() = 0;
+                *ACTIVE.lock() = false;
+                *STARTS.lock() = 0;
+                *STOPS.lock() = 0;
                 set_fail(false);
             }
         }
@@ -6638,36 +6650,36 @@ pub mod host {
         static EVENTS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
         static CURRENT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
         pub fn phase(name: &str) {
-            PHASES.lock().unwrap().push(name.to_string());
-            *CURRENT.lock().unwrap() = name.to_string();
+            PHASES.lock().push(name.to_string());
+            *CURRENT.lock() = name.to_string();
         }
         pub fn event(name: &str, detail: &str) {
-            EVENTS.lock().unwrap().push((name.to_string(), detail.to_string()));
+            EVENTS.lock().push((name.to_string(), detail.to_string()));
         }
-        pub fn phase_done() { CURRENT.lock().unwrap().clear(); }
-        pub fn current_phase() -> String { CURRENT.lock().unwrap().clone() }
+        pub fn phase_done() { CURRENT.lock().clear(); }
+        pub fn current_phase() -> String { CURRENT.lock().clone() }
         pub fn phase_start_ms() -> u64 { super::drivers::timer::elapsed_ms() }
         pub fn phase_restore(name: String, _start: u64) {
-            *CURRENT.lock().unwrap() = name;
+            *CURRENT.lock() = name;
         }
-        pub fn phases() -> Vec<String> { PHASES.lock().unwrap().clone() }
-        pub fn events() -> Vec<(String, String)> { EVENTS.lock().unwrap().clone() }
+        pub fn phases() -> Vec<String> { PHASES.lock().clone() }
+        pub fn events() -> Vec<(String, String)> { EVENTS.lock().clone() }
         pub fn reset() {
-            PHASES.lock().unwrap().clear();
-            EVENTS.lock().unwrap().clear();
-            CURRENT.lock().unwrap().clear();
+            PHASES.lock().clear();
+            EVENTS.lock().clear();
+            CURRENT.lock().clear();
         }
     }
     pub mod mm {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum HeapPressure { Ok, Warn, Refuse }
         static P: std::sync::Mutex<HeapPressure> = std::sync::Mutex::new(HeapPressure::Ok);
         static RESERVES: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-        pub fn heap_pressure() -> HeapPressure { *P.lock().unwrap() }
-        pub fn set_heap_pressure(v: HeapPressure) { *P.lock().unwrap() = v; }
-        pub fn ensure_emergency_reserve() { *RESERVES.lock().unwrap() += 1; }
-        pub fn reserves() -> usize { *RESERVES.lock().unwrap() }
-        pub fn reset() { set_heap_pressure(HeapPressure::Ok); *RESERVES.lock().unwrap() = 0; }
+        pub fn heap_pressure() -> HeapPressure { *P.lock() }
+        pub fn set_heap_pressure(v: HeapPressure) { *P.lock() = v; }
+        pub fn ensure_emergency_reserve() { *RESERVES.lock() += 1; }
+        pub fn reserves() -> usize { *RESERVES.lock() }
+        pub fn reset() { set_heap_pressure(HeapPressure::Ok); *RESERVES.lock() = 0; }
         pub mod allocator {
             pub fn free_heap() -> usize { 8 * 1024 * 1024 }
             pub fn largest_free_block() -> usize { 4 * 1024 * 1024 }
@@ -6679,13 +6691,13 @@ pub mod host {
             static POSTS: std::sync::Mutex<Vec<(String, String, String)>> =
                 std::sync::Mutex::new(Vec::new());
             pub fn post(app: &str, title: &str, body: &str) {
-                POSTS.lock().unwrap().push((
+                POSTS.lock().push((
                     app.to_string(), title.to_string(), body.to_string()));
             }
             pub fn posts() -> Vec<(String, String, String)> {
-                POSTS.lock().unwrap().clone()
+                POSTS.lock().clone()
             }
-            pub fn reset() { POSTS.lock().unwrap().clear(); }
+            pub fn reset() { POSTS.lock().clear(); }
         }
     }
     pub mod crypto {
@@ -6706,7 +6718,7 @@ pub mod host {
     }
     pub mod platform {
         pub mod permissions {
-            #[derive(Clone, Debug, Default, PartialEq, Eq)]
+            #[derive(Clone, Debug, Default, PartialEq, Eq, Drop)]
             pub struct Principal { pub origin: String, pub hash: String }
             static DENY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
             pub fn principal_for_url(url: &str) -> Principal {
@@ -6716,44 +6728,44 @@ pub mod host {
                 Principal { origin: url.to_string(), hash: hash.to_string() }
             }
             pub fn check_file_read(_p: &Principal, path: &str) -> Result<(), String> {
-                if DENY.lock().unwrap().iter().any(|d| path.starts_with(d)) {
+                if DENY.lock().iter().any(|d| path.starts_with(d)) {
                     Err(format!("denied {}", path))
                 } else { Ok(()) }
             }
-            pub fn deny_prefix(p: &str) { DENY.lock().unwrap().push(p.to_string()); }
-            pub fn reset() { DENY.lock().unwrap().clear(); }
+            pub fn deny_prefix(p: &str) { DENY.lock().push(p.to_string()); }
+            pub fn reset() { DENY.lock().clear(); }
         }
         static CLIP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
         static SCALE: std::sync::Mutex<f32> = std::sync::Mutex::new(1.0);
-        pub fn clipboard_set(text: &str) { *CLIP.lock().unwrap() = text.to_string(); }
-        pub fn clipboard_get() -> String { CLIP.lock().unwrap().clone() }
-        pub fn text_scale() -> f32 { *SCALE.lock().unwrap() }
-        pub fn set_text_scale(v: f32) { *SCALE.lock().unwrap() = v; }
-        pub fn reset() { CLIP.lock().unwrap().clear(); set_text_scale(1.0); }
+        pub fn clipboard_set(text: &str) { *CLIP.lock() = text.to_string(); }
+        pub fn clipboard_get() -> String { CLIP.lock().clone() }
+        pub fn text_scale() -> f32 { *SCALE.lock() }
+        pub fn set_text_scale(v: f32) { *SCALE.lock() = v; }
+        pub fn reset() { CLIP.lock().clear(); set_text_scale(1.0); }
     }
     pub mod net {
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, Drop)]
         pub struct Config { configured: bool }
         impl Config { pub fn is_configured(&self) -> bool { self.configured } }
         static CONFIGURED: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
-        pub fn get_config() -> Config { Config { configured: *CONFIGURED.lock().unwrap() } }
-        pub fn set_configured(v: bool) { *CONFIGURED.lock().unwrap() = v; }
+        pub fn get_config() -> Config { Config { configured: *CONFIGURED.lock() } }
+        pub fn set_configured(v: bool) { *CONFIGURED.lock() = v; }
         pub fn reset() { set_configured(true); dhcp::reset(); http::reset(); }
         pub mod dhcp {
             static OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
             static CALLS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
             pub fn start_dhcp() -> bool {
-                *CALLS.lock().unwrap() += 1;
-                let ok = *OK.lock().unwrap();
+                *CALLS.lock() += 1;
+                let ok = *OK.lock();
                 if ok { super::set_configured(true); }
                 ok
             }
-            pub fn set_ok(v: bool) { *OK.lock().unwrap() = v; }
-            pub fn calls() -> usize { *CALLS.lock().unwrap() }
-            pub fn reset() { set_ok(true); *CALLS.lock().unwrap() = 0; }
+            pub fn set_ok(v: bool) { *OK.lock() = v; }
+            pub fn calls() -> usize { *CALLS.lock() }
+            pub fn reset() { set_ok(true); *CALLS.lock() = 0; }
         }
         pub mod http {
-            #[derive(Clone, Debug)]
+            #[derive(Clone, Debug, Drop)]
             pub struct Request {
                 pub url: String,
                 pub initiator: Option<String>,
@@ -6768,21 +6780,22 @@ pub mod host {
                         top_level: false, principal: None, user_navigation: false }) }
                 }
             }
+            #[derive(Drop)]
             pub struct Response { pub status: u16, pub body: Vec<u8> }
             static RESPONSES: std::sync::Mutex<Vec<(String, u16, Vec<u8>)>> =
                 std::sync::Mutex::new(Vec::new());
             static REQUESTS: std::sync::Mutex<Vec<Request>> = std::sync::Mutex::new(Vec::new());
             pub fn script(url: &str, status: u16, body: &[u8]) {
-                RESPONSES.lock().unwrap().push((url.to_string(), status, body.to_vec()));
+                RESPONSES.lock().push((url.to_string(), status, body.to_vec()));
             }
-            pub fn requests() -> Vec<Request> { REQUESTS.lock().unwrap().clone() }
+            pub fn requests() -> Vec<Request> { REQUESTS.lock().clone() }
             pub fn reset() {
-                RESPONSES.lock().unwrap().clear();
-                REQUESTS.lock().unwrap().clear();
+                RESPONSES.lock().clear();
+                REQUESTS.lock().clear();
             }
             pub fn request(req: &Request) -> Result<Response, String> {
-                REQUESTS.lock().unwrap().push(req.clone());
-                let rs = RESPONSES.lock().unwrap();
+                REQUESTS.lock().push(req.clone());
+                let rs = RESPONSES.lock();
                 for (u, status, body) in rs.iter().rev() {
                     if *u == req.url {
                         return Ok(Response { status: *status, body: body.clone() });
@@ -6799,18 +6812,18 @@ pub mod host {
                 std::sync::Mutex::new(BTreeMap::new());
             static WRITE_FAIL: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
             pub fn read_file(path: &str) -> Option<Vec<u8>> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
             }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
-                if *WRITE_FAIL.lock().unwrap() { return false; }
-                FILES.lock().unwrap().insert(path.to_string(), data.to_vec());
+                if *WRITE_FAIL.lock() { return false; }
+                FILES.lock().insert(path.to_string(), data.to_vec());
                 true
             }
             pub fn seed(path: &str, data: &[u8]) {
-                FILES.lock().unwrap().insert(path.into(), data.to_vec());
+                FILES.lock().insert(path.into(), data.to_vec());
             }
-            pub fn set_write_fail(v: bool) { *WRITE_FAIL.lock().unwrap() = v; }
-            pub fn reset() { FILES.lock().unwrap().clear(); set_write_fail(false); }
+            pub fn set_write_fail(v: bool) { *WRITE_FAIL.lock() = v; }
+            pub fn reset() { FILES.lock().clear(); set_write_fail(false); }
         }
     }
     pub fn reset_all() {

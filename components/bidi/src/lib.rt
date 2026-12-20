@@ -95,7 +95,7 @@ use std::vec::Vec;
 // duplicated verbatim at the end of this file
 // (generated table, 41 lines); see header.
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 enum Class {
     L,
     R,
@@ -197,7 +197,7 @@ pub fn has_rtl(text: &str) -> bool {
 
 // ---------------- Arabic shaping ----------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
 enum Join {
     /// Dual-joining (joins both sides).
     D,
@@ -322,6 +322,7 @@ pub fn shape_arabic(text: &str) -> String {
 
 // ---------------- UAX #9 core ----------------
 
+#[derive(Drop)]
 struct Item {
     ch: char,
     class: Class,

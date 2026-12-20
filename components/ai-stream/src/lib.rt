@@ -51,7 +51,7 @@ pub const STREAM_PAGE: usize = 4096;
 
 /// Errors from streaming GGUF access. Kept small and printable on
 /// the serial console; no allocation in the error path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum StreamError {
     /// The file could not be opened (not found / not mounted).
     NotFound,
@@ -151,6 +151,7 @@ fn fold(data: &[u8], sum: &mut u64, xor: &mut u64) {
 
 /// An open GGUF file: parsed header plus the paged file cursor the
 /// tensor data is read through. The file itself is never in memory.
+#[derive(Drop)]
 pub struct GgufStream {
     file: PagedFile,
     /// Whole-file RAM cache (Stage 67), loaded by `load_cache` when
@@ -344,10 +345,10 @@ impl GgufStream {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod fs {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum FsError { NotFound, Io, Invalid }
         pub mod fat32 {
-            #[derive(Clone)]
+            #[derive(Clone, Drop)]
             pub struct PagedFile { data: Vec<u8>, pos: u64 }
             impl PagedFile {
                 pub fn new(data: Vec<u8>) -> Self { Self { data, pos: 0 } }
@@ -383,18 +384,18 @@ pub mod host {
             use std::sync::Mutex;
             static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
             pub fn open_paged(path: &str) -> Option<super::fat32::PagedFile> {
-                FILES.lock().unwrap().get(path).cloned().map(super::fat32::PagedFile::new)
+                FILES.lock().get(path).cloned().map(super::fat32::PagedFile::new)
             }
-            pub fn seed(path: &str, data: &[u8]) { FILES.lock().unwrap().insert(path.into(), data.to_vec()); }
-            pub fn reset() { FILES.lock().unwrap().clear(); }
+            pub fn seed(path: &str, data: &[u8]) { FILES.lock().insert(path.into(), data.to_vec()); }
+            pub fn reset() { FILES.lock().clear(); }
         }
     }
     pub mod mm {
         pub mod allocator {
             use std::sync::Mutex;
             static FREE: Mutex<u64> = Mutex::new(64 * 1024 * 1024);
-            pub fn free_heap() -> u64 { *FREE.lock().unwrap() }
-            pub fn set_free_heap(v: u64) { *FREE.lock().unwrap() = v; }
+            pub fn free_heap() -> u64 { *FREE.lock() }
+            pub fn set_free_heap(v: u64) { *FREE.lock() = v; }
             pub fn reset() { set_free_heap(64 * 1024 * 1024); }
         }
     }
@@ -402,9 +403,9 @@ pub mod host {
         pub mod timer {
             use std::sync::Mutex;
             static KICKS: Mutex<usize> = Mutex::new(0);
-            pub fn watchdog_kick() { *KICKS.lock().unwrap() += 1; }
-            pub fn kicks() -> usize { *KICKS.lock().unwrap() }
-            pub fn reset() { *KICKS.lock().unwrap() = 0; }
+            pub fn watchdog_kick() { *KICKS.lock() += 1; }
+            pub fn kicks() -> usize { *KICKS.lock() }
+            pub fn reset() { *KICKS.lock() = 0; }
         }
     }
     pub mod gguf {
@@ -412,7 +413,7 @@ pub mod host {
         // the real header parser lives there. parse_from_opts
         // returns the scripted parsed header (set_parsed).
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum GgufError { Truncated, BadMagic, UnsupportedVersion, BadValueType, BadUtf8, CountTooLarge }
         impl std::fmt::Display for GgufError {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -426,10 +427,10 @@ pub mod host {
                 })
             }
         }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub enum MetaValue { Uint(u64), Int(i64), Float(f64), Bool(bool), Str(String),
             Array { elem_type: u32, len: u64 }, StrArray(Vec<String>), IntArray(Vec<i64>) }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct TensorInfo { pub name: String, pub dims: Vec<u64>, pub ty: u32, pub offset: u64 }
         impl TensorInfo {
             pub fn n_elements(&self) -> u64 {
@@ -454,7 +455,7 @@ pub mod host {
                 _ => return None,
             })
         }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct GgufFile {
             pub version: u32,
             pub metadata: Vec<(String, MetaValue)>,
@@ -479,17 +480,17 @@ pub mod host {
         }
         static PARSED: Mutex<Option<GgufFile>> = Mutex::new(None);
         static CAPTURE: Mutex<Vec<bool>> = Mutex::new(Vec::new());
-        pub fn set_parsed(p: Option<GgufFile>) { *PARSED.lock().unwrap() = p; }
-        pub fn captures() -> Vec<bool> { CAPTURE.lock().unwrap().clone() }
+        pub fn set_parsed(p: Option<GgufFile>) { *PARSED.lock() = p; }
+        pub fn captures() -> Vec<bool> { CAPTURE.lock().clone() }
         pub fn parse_from_opts<S: ByteSource>(_src: &mut S, capture_arrays: bool)
             -> Result<GgufFile, GgufError> {
-            CAPTURE.lock().unwrap().push(capture_arrays);
-            PARSED.lock().unwrap().clone().ok_or(GgufError::BadMagic)
+            CAPTURE.lock().push(capture_arrays);
+            PARSED.lock().clone().ok_or(GgufError::BadMagic)
         }
         pub fn parse(data: &[u8]) -> Result<GgufFile, GgufError> {
             let _ = data;
-            PARSED.lock().unwrap().clone().ok_or(GgufError::BadMagic)
+            PARSED.lock().clone().ok_or(GgufError::BadMagic)
         }
-        pub fn reset() { set_parsed(None); CAPTURE.lock().unwrap().clear(); }
+        pub fn reset() { set_parsed(None); CAPTURE.lock().clear(); }
     }
 }

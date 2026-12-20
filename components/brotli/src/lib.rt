@@ -169,6 +169,7 @@ fn literal_context(mode: u32, p1: u8, p2: u8) -> usize {
 }
 
 /// LSB-first bit reader over the compressed stream.
+#[derive(Drop)]
 struct BitReader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -246,6 +247,7 @@ impl<'a> BitReader<'a> {
 /// A canonical prefix code, decoded bit by bit. Brotli codes
 /// are complete, except a single-symbol code which consumes
 /// no bits at all.
+#[derive(Drop)]
 struct PrefixCode {
     counts: [u16; 16],
     symbols: Vec<u16>,
@@ -497,6 +499,7 @@ fn read_context_map(
 
 /// Block-type switching state for one category (literals,
 /// commands or distances) within a meta-block (Section 6).
+#[derive(Drop)]
 struct BlockState {
     n: usize,
     cur: usize,

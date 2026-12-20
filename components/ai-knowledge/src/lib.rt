@@ -75,7 +75,7 @@ pub fn set_threshold(nats: f32) {
 }
 
 /// Entropy statistics for one generation.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Drop)]
 pub struct EntropyStats {
     pub tokens: usize,
     pub mean_entropy: f32,
@@ -126,7 +126,7 @@ pub fn entropy_of_logits(logits: &[f32]) -> (f32, f32) {
 }
 
 /// Accumulates per-token entropy during generation.
-#[derive(Default)]
+#[derive(Default, Drop)]
 pub struct EntropyAcc {
     tokens: usize,
     sum_h: f32,
@@ -318,7 +318,7 @@ text and cite it.
 const MAX_PASSAGE_CHARS: usize = 1200;
 const MAX_ARTICLE_BYTES: usize = 16384;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Drop)]
 pub struct Passage {
     pub title: String,
     pub source: String,
@@ -754,7 +754,7 @@ pub fn grounding_feedback(p: &Passage) -> String {
 
 
 /// Where a passage came from, for honest citation/reporting.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Drop)]
 pub enum LookupSource {
     Local,
     Online,
@@ -936,10 +936,10 @@ pub mod host {
         pub fn ln_f32(x: f32) -> f32 { x.ln() }
     }
     pub mod fs {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum FsError { NotFound, Io }
         pub mod fat32 {
-            #[derive(Clone)]
+            #[derive(Clone, Drop)]
             pub struct PagedFile { data: Vec<u8>, pos: u64 }
             impl PagedFile {
                 pub fn new(data: Vec<u8>) -> Self { Self { data, pos: 0 } }
@@ -974,13 +974,13 @@ pub mod host {
             use std::collections::BTreeMap;
             use std::sync::Mutex;
             static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
-            pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().unwrap().get(path).cloned() }
+            pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().get(path).cloned() }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
-                FILES.lock().unwrap().insert(path.into(), data.to_vec()); true
+                FILES.lock().insert(path.into(), data.to_vec()); true
             }
             pub fn list_dir(path: &str) -> Option<Vec<String>> {
                 let prefix = format!("{}/", path.trim_end_matches('/'));
-                let files = FILES.lock().unwrap();
+                let files = FILES.lock();
                 let out: Vec<String> = files.keys()
                     .filter_map(|k| k.strip_prefix(&prefix))
                     .filter(|r| !r.contains('/'))
@@ -990,34 +990,35 @@ pub mod host {
             pub fn open_paged(path: &str) -> Option<super::fat32::PagedFile> {
                 read_file(path).map(super::fat32::PagedFile::new)
             }
-            pub fn seed(path: &str, data: &[u8]) { FILES.lock().unwrap().insert(path.into(), data.to_vec()); }
-            pub fn reset() { FILES.lock().unwrap().clear(); }
+            pub fn seed(path: &str, data: &[u8]) { FILES.lock().insert(path.into(), data.to_vec()); }
+            pub fn reset() { FILES.lock().clear(); }
         }
     }
     pub mod net {
         use std::sync::Mutex;
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, Drop)]
         pub struct Config { configured: bool }
         impl Config { pub fn is_configured(&self) -> bool { self.configured } }
         static CONFIGURED: Mutex<bool> = Mutex::new(false);
         static RESPONSES: Mutex<Vec<(u16, Vec<u8>)>> = Mutex::new(Vec::new());
         static URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        pub fn get_config() -> Config { Config { configured: *CONFIGURED.lock().unwrap() } }
-        pub fn set_configured(v: bool) { *CONFIGURED.lock().unwrap() = v; }
+        pub fn get_config() -> Config { Config { configured: *CONFIGURED.lock() } }
+        pub fn set_configured(v: bool) { *CONFIGURED.lock() = v; }
         pub fn queue_response(status: u16, body: &[u8]) {
-            RESPONSES.lock().unwrap().push((status, body.to_vec()));
+            RESPONSES.lock().push((status, body.to_vec()));
         }
-        pub fn urls() -> Vec<String> { URLS.lock().unwrap().clone() }
+        pub fn urls() -> Vec<String> { URLS.lock().clone() }
         pub fn reset() {
             set_configured(false);
-            RESPONSES.lock().unwrap().clear();
-            URLS.lock().unwrap().clear();
+            RESPONSES.lock().clear();
+            URLS.lock().clear();
         }
         pub mod http {
+            #[derive(Drop)]
             pub struct Response { pub status: u16, pub body: Vec<u8> }
             pub fn get(url: &str) -> Result<Response, String> {
-                super::URLS.lock().unwrap().push(url.to_string());
-                let mut r = super::RESPONSES.lock().unwrap();
+                super::URLS.lock().push(url.to_string());
+                let mut r = super::RESPONSES.lock();
                 if r.is_empty() { return Err("no scripted response".into()); }
                 let (status, body) = r.remove(0);
                 Ok(Response { status, body })
@@ -1027,8 +1028,8 @@ pub mod host {
     pub mod platform {
         use std::sync::Mutex;
         static SAVES: Mutex<usize> = Mutex::new(0);
-        pub fn save_settings() { *SAVES.lock().unwrap() += 1; }
-        pub fn saves() -> usize { *SAVES.lock().unwrap() }
-        pub fn reset() { *SAVES.lock().unwrap() = 0; }
+        pub fn save_settings() { *SAVES.lock() += 1; }
+        pub fn saves() -> usize { *SAVES.lock() }
+        pub fn reset() { *SAVES.lock() = 0; }
     }
 }

@@ -59,7 +59,7 @@ const MAX_RESULT_CHARS: usize = 2000;
 pub const TOOLS_SYSTEM: &str = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"list_todo\", \"description\": \"List the current todo items\", \"parameters\": {\"type\": \"object\", \"properties\": {}, \"required\": []}}}\n{\"type\": \"function\", \"function\": {\"name\": \"add_todo\", \"description\": \"Add an item to the todo list\", \"parameters\": {\"type\": \"object\", \"properties\": {\"item\": {\"type\": \"string\", \"description\": \"The todo item text\"}}, \"required\": [\"item\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"remove_todo\", \"description\": \"Remove a todo item by number or matching text\", \"parameters\": {\"type\": \"object\", \"properties\": {\"item\": {\"type\": \"string\", \"description\": \"Item number or text to match\"}}, \"required\": [\"item\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>";
 
 /// One parsed tool call.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct ToolCall {
     pub name: String,
     /// Raw arguments object text (between the outer braces).
@@ -395,6 +395,7 @@ pub fn todo_snapshot_for_prompt() -> String {
 /// truth for the allowlist, the mutation flags the consent gate
 /// and the templated-confirmation path consult, and (checked by
 /// the asktoy registry leg) the terse prompt's advertised set.
+#[derive(Drop)]
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,
@@ -597,22 +598,22 @@ pub mod host {
             static DIRS: Mutex<Vec<String>> = Mutex::new(Vec::new());
             static WRITE_FAIL: Mutex<bool> = Mutex::new(false);
             pub fn read_file(path: &str) -> Option<Vec<u8>> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
             }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
-                if *WRITE_FAIL.lock().unwrap() { return false; }
-                FILES.lock().unwrap().insert(path.to_string(), data.to_vec());
+                if *WRITE_FAIL.lock() { return false; }
+                FILES.lock().insert(path.to_string(), data.to_vec());
                 true
             }
             pub fn create_dir(path: &str) -> bool {
-                let mut d = DIRS.lock().unwrap();
+                let mut d = DIRS.lock();
                 if !d.iter().any(|x| x == path) { d.push(path.to_string()); }
                 true
             }
             pub fn list_dir(path: &str) -> Option<Vec<String>> {
                 let prefix = if path.ends_with('/') { path.to_string() } else { format!("{}/", path) };
-                let files = FILES.lock().unwrap();
-                let dirs = DIRS.lock().unwrap();
+                let files = FILES.lock();
+                let dirs = DIRS.lock();
                 if path != "/HOME" && !dirs.iter().any(|d| d == path)
                     && !files.keys().any(|k| k.starts_with(&prefix)) {
                     return None;
@@ -632,18 +633,18 @@ pub mod host {
                 }
                 Some(out)
             }
-            pub fn seed(path: &str, data: &[u8]) { FILES.lock().unwrap().insert(path.into(), data.to_vec()); }
-            pub fn set_write_fail(v: bool) { *WRITE_FAIL.lock().unwrap() = v; }
-            pub fn dirs() -> Vec<String> { DIRS.lock().unwrap().clone() }
-            pub fn reset() { FILES.lock().unwrap().clear(); DIRS.lock().unwrap().clear(); set_write_fail(false); }
+            pub fn seed(path: &str, data: &[u8]) { FILES.lock().insert(path.into(), data.to_vec()); }
+            pub fn set_write_fail(v: bool) { *WRITE_FAIL.lock() = v; }
+            pub fn dirs() -> Vec<String> { DIRS.lock().clone() }
+            pub fn reset() { FILES.lock().clear(); DIRS.lock().clear(); set_write_fail(false); }
         }
     }
     pub mod drivers {
         pub mod timer {
             use std::sync::Mutex;
             static WALL: Mutex<Option<u64>> = Mutex::new(Some(1_767_225_600));
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
-            pub fn set_wall_clock_unix(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
+            pub fn set_wall_clock_unix(v: Option<u64>) { *WALL.lock() = v; }
             pub fn reset() { set_wall_clock_unix(Some(1_767_225_600)); }
         }
     }
@@ -652,28 +653,28 @@ pub mod host {
     }
     pub mod mm {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum HeapPressure { Ok, Warn, Refuse }
         static P: Mutex<HeapPressure> = Mutex::new(HeapPressure::Ok);
-        pub fn heap_pressure() -> HeapPressure { *P.lock().unwrap() }
-        pub fn set_heap_pressure(v: HeapPressure) { *P.lock().unwrap() = v; }
+        pub fn heap_pressure() -> HeapPressure { *P.lock() }
+        pub fn set_heap_pressure(v: HeapPressure) { *P.lock() = v; }
         pub fn reset() { set_heap_pressure(HeapPressure::Ok); }
     }
     pub mod knowledge {
         use std::sync::Mutex;
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct Passage { pub title: String, pub source: String, pub text: String, pub score: usize }
         static HIT: Mutex<Option<Passage>> = Mutex::new(None);
         static ONLINE: Mutex<bool> = Mutex::new(false);
         static QUERIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
         pub fn lookup(query: &str) -> Option<Passage> {
-            QUERIES.lock().unwrap().push(query.to_string());
-            HIT.lock().unwrap().clone()
+            QUERIES.lock().push(query.to_string());
+            HIT.lock().clone()
         }
-        pub fn online_enabled() -> bool { *ONLINE.lock().unwrap() }
-        pub fn set_hit(p: Option<Passage>) { *HIT.lock().unwrap() = p; }
-        pub fn set_online(v: bool) { *ONLINE.lock().unwrap() = v; }
-        pub fn queries() -> Vec<String> { QUERIES.lock().unwrap().clone() }
-        pub fn reset() { set_hit(None); set_online(false); QUERIES.lock().unwrap().clear(); }
+        pub fn online_enabled() -> bool { *ONLINE.lock() }
+        pub fn set_hit(p: Option<Passage>) { *HIT.lock() = p; }
+        pub fn set_online(v: bool) { *ONLINE.lock() = v; }
+        pub fn queries() -> Vec<String> { QUERIES.lock().clone() }
+        pub fn reset() { set_hit(None); set_online(false); QUERIES.lock().clear(); }
     }
 }

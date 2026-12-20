@@ -66,6 +66,7 @@ fn ticks() -> u64 {
 }
 
 /// Outcome + counters of one tool-loop turn.
+#[derive(Drop)]
 pub struct LoopOutcome {
     pub answer: String,
     pub generations: usize,
@@ -80,6 +81,7 @@ pub struct LoopOutcome {
 }
 
 /// One generation: text plus its token-entropy statistics.
+#[derive(Drop)]
 pub struct GenOutput {
     pub text: String,
     pub entropy: EntropyStats,
@@ -342,6 +344,7 @@ pub fn prefill_ids(
     Ok(pos)
 }
 
+#[derive(Drop)]
 struct Session {
     model_path: String,
     table_path: String,
@@ -1363,11 +1366,13 @@ fn dotbench_batch(model_path: &str) {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> { init: fn() -> T, cell: std::sync::OnceLock<Mutex<T>> }
         impl<T> LazyMutex<T> {
             pub const fn new(init: fn() -> T) -> Self { Self { init, cell: std::sync::OnceLock::new() } }
@@ -1378,13 +1383,13 @@ pub mod host {
     }
     pub mod knowledge {
         use std::sync::Mutex;
-        #[derive(Clone, Copy, Debug, Default)]
+        #[derive(Clone, Copy, Debug, Default, Drop)]
         pub struct EntropyStats { pub tokens: usize, pub mean_entropy: f32,
             pub max_entropy: f32, pub mean_top_prob: f32 }
         impl EntropyStats {
             pub fn is_high(&self) -> bool { self.tokens > 0 && self.mean_entropy > threshold() }
         }
-        #[derive(Default)]
+        #[derive(Default, Drop)]
         pub struct EntropyAcc { tokens: usize, sum_h: f32, max_h: f32, sum_top: f32 }
         impl EntropyAcc {
             pub fn new() -> Self { Self::default() }
@@ -1412,18 +1417,18 @@ pub mod host {
             let h = sum.ln() - weighted / sum;
             (if h < 0.0 { 0.0 } else { h }, 1.0 / sum)
         }
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct Passage { pub title: String, pub source: String, pub text: String, pub score: usize }
-        #[derive(Clone, Copy, Debug, PartialEq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Drop)]
         pub enum LookupSource { Local, Online }
         static THRESHOLD: Mutex<f32> = Mutex::new(1.0);
         static HIT: Mutex<Option<(Passage, LookupSource)>> = Mutex::new(None);
         static QUERIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        pub fn threshold() -> f32 { *THRESHOLD.lock().unwrap() }
-        pub fn set_threshold(v: f32) { *THRESHOLD.lock().unwrap() = v; }
+        pub fn threshold() -> f32 { *THRESHOLD.lock() }
+        pub fn set_threshold(v: f32) { *THRESHOLD.lock() = v; }
         pub fn lookup_chain(query: &str) -> Option<(Passage, LookupSource)> {
-            QUERIES.lock().unwrap().push(query.to_string());
-            if let Some(h) = HIT.lock().unwrap().clone() { return Some(h); }
+            QUERIES.lock().push(query.to_string());
+            if let Some(h) = HIT.lock().clone() { return Some(h); }
             if query.to_lowercase().contains("cliff railway") {
                 return Some((Passage { title: "Aberystwyth cliff railway".into(),
                     source: "seed".into(),
@@ -1436,14 +1441,14 @@ pub mod host {
             format!("Local knowledge lookup result. Answer the question using only this passage, and cite it as [{}]. If the passage does not answer it, say so.\n\n[{}] (source: {})\n{}",
                 p.title, p.title, p.source, p.text)
         }
-        pub fn set_hit(h: Option<(Passage, LookupSource)>) { *HIT.lock().unwrap() = h; }
-        pub fn queries() -> Vec<String> { QUERIES.lock().unwrap().clone() }
-        pub fn reset() { set_threshold(1.0); set_hit(None); QUERIES.lock().unwrap().clear(); }
+        pub fn set_hit(h: Option<(Passage, LookupSource)>) { *HIT.lock() = h; }
+        pub fn queries() -> Vec<String> { QUERIES.lock().clone() }
+        pub fn reset() { set_threshold(1.0); set_hit(None); QUERIES.lock().clear(); }
     }
     pub mod gguf {
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct TensorInfo { pub name: String, pub dims: Vec<u64>, pub ty: u32, pub offset: u64 }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct GgufFile { pub version: u32, pub metadata: Vec<(String, String)>,
             pub tensors: Vec<TensorInfo>, pub alignment: u64, pub data_offset: u64 }
         impl Default for GgufFile {
@@ -1453,6 +1458,7 @@ pub mod host {
     }
     pub mod stream {
         use std::sync::Mutex;
+        #[derive(Drop)]
         pub struct GgufStream { pub parsed: super::gguf::GgufFile, pub file_size: u64,
             cached: bool, cache_bytes: u64 }
         static OPEN_OK: Mutex<bool> = Mutex::new(true);
@@ -1462,10 +1468,10 @@ pub mod host {
         static OPENS: Mutex<Vec<String>> = Mutex::new(Vec::new());
         impl GgufStream {
             pub fn open(path: &str) -> Result<Self, String> {
-                OPENS.lock().unwrap().push(path.to_string());
-                if !*OPEN_OK.lock().unwrap() { return Err("cannot open file".into()); }
-                let cached = *CACHED.lock().unwrap();
-                let file_size = *FILE_SIZE.lock().unwrap();
+                OPENS.lock().push(path.to_string());
+                if !*OPEN_OK.lock() { return Err("cannot open file".into()); }
+                let cached = *CACHED.lock();
+                let file_size = *FILE_SIZE.lock();
                 Ok(Self { parsed: super::gguf::GgufFile::default(),
                     file_size, cached,
                     cache_bytes: if cached { file_size } else { 0 } })
@@ -1478,16 +1484,17 @@ pub mod host {
             pub fn is_cached(&self) -> bool { self.cached }
             pub fn cache_bytes(&self) -> u64 { self.cache_bytes }
         }
-        pub fn heap_free() -> u64 { *HEAP_FREE.lock().unwrap() }
-        pub fn set_open_ok(v: bool) { *OPEN_OK.lock().unwrap() = v; }
-        pub fn set_cached(v: bool) { *CACHED.lock().unwrap() = v; }
-        pub fn set_file_size(v: u64) { *FILE_SIZE.lock().unwrap() = v; }
-        pub fn set_heap_free(v: u64) { *HEAP_FREE.lock().unwrap() = v; }
-        pub fn opens() -> Vec<String> { OPENS.lock().unwrap().clone() }
+        pub fn heap_free() -> u64 { *HEAP_FREE.lock() }
+        pub fn set_open_ok(v: bool) { *OPEN_OK.lock() = v; }
+        pub fn set_cached(v: bool) { *CACHED.lock() = v; }
+        pub fn set_file_size(v: u64) { *FILE_SIZE.lock() = v; }
+        pub fn set_heap_free(v: u64) { *HEAP_FREE.lock() = v; }
+        pub fn opens() -> Vec<String> { OPENS.lock().clone() }
         pub fn reset() { set_open_ok(true); set_cached(false); set_file_size(1_000_000);
-            set_heap_free(256 * 1024 * 1024); OPENS.lock().unwrap().clear(); }
+            set_heap_free(256 * 1024 * 1024); OPENS.lock().clear(); }
     }
     pub mod tokenizer {
+        #[derive(Drop)]
         pub struct Tokenizer { pub tokens: Vec<Vec<u8>> }
         impl Tokenizer {
             pub fn load(data: &[u8]) -> Result<Tokenizer, &'static str> {
@@ -1516,8 +1523,9 @@ pub mod host {
     }
     pub mod tools {
         use std::sync::Mutex;
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct ToolCall { pub name: String, pub arguments: String }
+        #[derive(Drop)]
         pub struct ToolSpec { pub name: &'static str, pub description: &'static str,
             pub args: &'static str, pub mutation: bool }
         pub const TOOLS: &[ToolSpec] = &[
@@ -1599,9 +1607,9 @@ pub mod host {
         static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
         static SNAPSHOT: Mutex<String> = Mutex::new(String::new());
         pub fn todo_snapshot_for_prompt() -> String {
-            let s = SNAPSHOT.lock().unwrap().clone();
+            let s = SNAPSHOT.lock().clone();
             if !s.is_empty() { return s; }
-            let items = TODO.lock().unwrap();
+            let items = TODO.lock();
             if items.is_empty() { return "(todo list is empty)".into(); }
             let mut out = String::from("Current todo list:\n");
             for (i, it) in items.iter().enumerate() {
@@ -1609,10 +1617,10 @@ pub mod host {
             }
             out
         }
-        pub fn set_snapshot(s: &str) { *SNAPSHOT.lock().unwrap() = s.to_string(); }
-        pub fn calls() -> Vec<String> { CALLS.lock().unwrap().clone() }
+        pub fn set_snapshot(s: &str) { *SNAPSHOT.lock() = s.to_string(); }
+        pub fn calls() -> Vec<String> { CALLS.lock().clone() }
         pub fn dispatch_with_consent<F: FnMut(&str, &str) -> bool>(call: &ToolCall, mut consent: F) -> String {
-            CALLS.lock().unwrap().push(call.name.clone());
+            CALLS.lock().push(call.name.clone());
             let Some(spec) = tool_spec(&call.name) else {
                 return format!("error: unknown tool \"{}\"", call.name);
             };
@@ -1622,18 +1630,18 @@ pub mod host {
             match call.name.as_str() {
                 "add_todo" => {
                     let item = field(&call.arguments, "item").unwrap_or_default();
-                    TODO.lock().unwrap().push(item.clone());
+                    TODO.lock().push(item.clone());
                     format!("Added: {}", item)
                 }
                 "remove_todo" => {
                     let what = field(&call.arguments, "item").unwrap_or_default();
-                    let mut items = TODO.lock().unwrap();
+                    let mut items = TODO.lock();
                     if let Some(i) = items.iter().position(|it| it.to_lowercase().contains(&what.to_lowercase())) {
                         format!("Removed: {}", items.remove(i))
                     } else { format!("error: no todo item matches \"{}\"", what) }
                 }
                 "list_todo" => {
-                    let items = TODO.lock().unwrap();
+                    let items = TODO.lock();
                     if items.is_empty() { "The todo list is empty.".into() }
                     else { items.iter().enumerate().map(|(i, it)| format!("{}. {}", i + 1, it))
                         .collect::<Vec<_>>().join("\n") }
@@ -1675,11 +1683,12 @@ pub mod host {
         pub fn dispatch(call: &ToolCall) -> String {
             dispatch_with_consent(call, |name, _| matches!(name, "add_todo" | "remove_todo"))
         }
-        pub fn reset() { TODO.lock().unwrap().clear(); CALLS.lock().unwrap().clear();
-            SNAPSHOT.lock().unwrap().clear(); }
+        pub fn reset() { TODO.lock().clear(); CALLS.lock().clear();
+            SNAPSHOT.lock().clear(); }
     }
     pub mod transformer {
         use std::sync::Mutex;
+        #[derive(Drop)]
         pub struct Model { pub n_embd: usize, pub n_layer: usize, pub n_head: usize,
             pub n_kv: usize, pub n_ff: usize, pub vocab: usize, pub rope_base: f32,
             pub output: Option<usize>, pub max_pos: usize }
@@ -1687,13 +1696,14 @@ pub mod host {
         static VOCAB: Mutex<usize> = Mutex::new(256);
         impl Model {
             pub fn from_parsed(_p: &super::gguf::GgufFile, max_pos: usize) -> Result<Model, String> {
-                if !*MODEL_OK.lock().unwrap() { return Err("bad model".into()); }
+                if !*MODEL_OK.lock() { return Err("bad model".into()); }
                 Ok(Model { n_embd: 64, n_layer: 2, n_head: 4, n_kv: 2, n_ff: 128,
-                    vocab: *VOCAB.lock().unwrap(), rope_base: 10000.0,
+                    vocab: *VOCAB.lock(), rope_base: 10000.0,
                     output: None, max_pos })
             }
             pub fn kv_bytes(&self) -> usize { self.max_pos * self.n_layer * self.n_kv * 64 * 4 }
         }
+        #[derive(Drop)]
         pub struct RunState { pub logits: Vec<f32> }
         impl RunState {
             pub fn new(model: &Model) -> Self { Self { logits: vec![0.0; model.vocab] } }
@@ -1709,7 +1719,7 @@ pub mod host {
         static FAIL: Mutex<bool> = Mutex::new(false);
         fn set_logits(st: &mut RunState) {
             for v in st.logits.iter_mut() { *v = -20.0; }
-            let mut q = NEXT.lock().unwrap();
+            let mut q = NEXT.lock();
             if !q.is_empty() {
                 let tok = q.remove(0) as usize;
                 if tok >= st.logits.len() { st.logits.resize(tok + 1, -20.0); }
@@ -1718,15 +1728,15 @@ pub mod host {
         }
         pub fn forward_logits(_s: &mut super::stream::GgufStream, _m: &Model,
             st: &mut RunState, token: usize, pos: usize, last: bool) -> Result<(), String> {
-            FORWARDS.lock().unwrap().push((token, pos, last));
-            if *FAIL.lock().unwrap() { return Err("forward boom".into()); }
+            FORWARDS.lock().push((token, pos, last));
+            if *FAIL.lock() { return Err("forward boom".into()); }
             if last { set_logits(st); }
             Ok(())
         }
         pub fn forward_batch(_s: &mut super::stream::GgufStream, _m: &Model,
             st: &mut RunState, tokens: &[usize], pos: usize, last: bool) -> Result<(), String> {
-            BATCHES.lock().unwrap().push((tokens.to_vec(), pos, last));
-            if *FAIL.lock().unwrap() { return Err("batch boom".into()); }
+            BATCHES.lock().push((tokens.to_vec(), pos, last));
+            if *FAIL.lock() { return Err("batch boom".into()); }
             if last { set_logits(st); }
             Ok(())
         }
@@ -1735,14 +1745,14 @@ pub mod host {
             x ^= x << 13; x ^= x >> 7; x ^= x << 17;
             *state = x; x
         }
-        pub fn queue_next(tokens: &[u32]) { *NEXT.lock().unwrap() = tokens.to_vec(); }
-        pub fn forwards() -> Vec<(usize, usize, bool)> { FORWARDS.lock().unwrap().clone() }
-        pub fn batches() -> Vec<(Vec<usize>, usize, bool)> { BATCHES.lock().unwrap().clone() }
-        pub fn set_model_ok(v: bool) { *MODEL_OK.lock().unwrap() = v; }
-        pub fn set_vocab(v: usize) { *VOCAB.lock().unwrap() = v; }
-        pub fn set_fail(v: bool) { *FAIL.lock().unwrap() = v; }
-        pub fn reset() { NEXT.lock().unwrap().clear(); FORWARDS.lock().unwrap().clear();
-            BATCHES.lock().unwrap().clear(); set_model_ok(true); set_vocab(256); set_fail(false); }
+        pub fn queue_next(tokens: &[u32]) { *NEXT.lock() = tokens.to_vec(); }
+        pub fn forwards() -> Vec<(usize, usize, bool)> { FORWARDS.lock().clone() }
+        pub fn batches() -> Vec<(Vec<usize>, usize, bool)> { BATCHES.lock().clone() }
+        pub fn set_model_ok(v: bool) { *MODEL_OK.lock() = v; }
+        pub fn set_vocab(v: usize) { *VOCAB.lock() = v; }
+        pub fn set_fail(v: bool) { *FAIL.lock() = v; }
+        pub fn reset() { NEXT.lock().clear(); FORWARDS.lock().clear();
+            BATCHES.lock().clear(); set_model_ok(true); set_vocab(256); set_fail(false); }
     }
     pub mod dequant {
         pub fn dequant_dot_scalar(_ty: u32, _data: &[u8], _x: &[f32]) -> Result<f32, String> { Ok(1.0) }
@@ -1757,31 +1767,31 @@ pub mod host {
     pub mod piper {
         use std::sync::Mutex;
         static SPOKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        pub fn speak_reply_if_enabled(text: &str) { SPOKEN.lock().unwrap().push(text.to_string()); }
-        pub fn spoken() -> Vec<String> { SPOKEN.lock().unwrap().clone() }
-        pub fn reset() { SPOKEN.lock().unwrap().clear(); }
+        pub fn speak_reply_if_enabled(text: &str) { SPOKEN.lock().push(text.to_string()); }
+        pub fn spoken() -> Vec<String> { SPOKEN.lock().clone() }
+        pub fn reset() { SPOKEN.lock().clear(); }
     }
     pub mod console {
         use std::sync::Mutex;
         static KEYS: Mutex<Vec<Option<u8>>> = Mutex::new(Vec::new());
         pub fn getchar() -> Option<u8> {
-            let mut k = KEYS.lock().unwrap();
+            let mut k = KEYS.lock();
             if k.is_empty() { None } else { k.remove(0) }
         }
-        pub fn queue_keys(keys: &[Option<u8>]) { *KEYS.lock().unwrap() = keys.to_vec(); }
-        pub fn reset() { KEYS.lock().unwrap().clear(); }
+        pub fn queue_keys(keys: &[Option<u8>]) { *KEYS.lock() = keys.to_vec(); }
+        pub fn reset() { KEYS.lock().clear(); }
     }
     pub mod drivers {
         pub mod timer {
             use std::sync::Mutex;
             static MS: Mutex<u64> = Mutex::new(0);
             static KICKS: Mutex<usize> = Mutex::new(0);
-            pub fn ticks() -> u64 { let mut t = MS.lock().unwrap(); *t += 1; *t }
-            pub fn elapsed_ms() -> u64 { *MS.lock().unwrap() }
-            pub fn set_elapsed_ms(v: u64) { *MS.lock().unwrap() = v; }
-            pub fn watchdog_kick() { *KICKS.lock().unwrap() += 1; }
-            pub fn kicks() -> usize { *KICKS.lock().unwrap() }
-            pub fn reset() { set_elapsed_ms(0); *KICKS.lock().unwrap() = 0; }
+            pub fn ticks() -> u64 { let mut t = MS.lock(); *t += 1; *t }
+            pub fn elapsed_ms() -> u64 { *MS.lock() }
+            pub fn set_elapsed_ms(v: u64) { *MS.lock() = v; }
+            pub fn watchdog_kick() { *KICKS.lock() += 1; }
+            pub fn kicks() -> usize { *KICKS.lock() }
+            pub fn reset() { set_elapsed_ms(0); *KICKS.lock() = 0; }
         }
     }
     pub mod fs {
@@ -1789,14 +1799,14 @@ pub mod host {
             use std::collections::BTreeMap;
             use std::sync::Mutex;
             static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
-            pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().unwrap().get(path).cloned() }
+            pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().get(path).cloned() }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
-                FILES.lock().unwrap().insert(path.into(), data.to_vec()); true
+                FILES.lock().insert(path.into(), data.to_vec()); true
             }
             pub fn create_dir(_path: &str) -> bool { true }
-            pub fn delete_file(path: &str) -> bool { FILES.lock().unwrap().remove(path).is_some() }
-            pub fn seed(path: &str, data: &[u8]) { FILES.lock().unwrap().insert(path.into(), data.to_vec()); }
-            pub fn reset() { FILES.lock().unwrap().clear(); }
+            pub fn delete_file(path: &str) -> bool { FILES.lock().remove(path).is_some() }
+            pub fn seed(path: &str, data: &[u8]) { FILES.lock().insert(path.into(), data.to_vec()); }
+            pub fn reset() { FILES.lock().clear(); }
         }
     }
 }

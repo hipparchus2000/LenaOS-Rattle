@@ -798,9 +798,9 @@ pub mod host {
                 _ => format!("UNKNOWN({})", ty),
             }
         }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct TensorInfo { pub name: String, pub dims: Vec<u64>, pub ty: u32, pub offset: u64 }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct GgufFile { pub version: u32, pub metadata: Vec<(String, String)>,
             pub tensors: Vec<TensorInfo>, pub alignment: u64, pub data_offset: u64 }
         impl Default for GgufFile {
@@ -817,6 +817,7 @@ pub mod host {
     }
     pub mod stream {
         use std::sync::Mutex;
+        #[derive(Drop)]
         pub struct GgufStream { pub parsed: super::gguf::GgufFile, pub file_size: u64, cached: bool }
         static OPEN_OK: Mutex<bool> = Mutex::new(true);
         static OPENS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -824,13 +825,13 @@ pub mod host {
         static HEAP_FREE: Mutex<u64> = Mutex::new(256 * 1024 * 1024);
         impl GgufStream {
             pub fn open(path: &str) -> Result<Self, String> {
-                OPENS.lock().unwrap().push(path.to_string());
-                if !*OPEN_OK.lock().unwrap() { return Err("cannot open file".into()); }
+                OPENS.lock().push(path.to_string());
+                if !*OPEN_OK.lock() { return Err("cannot open file".into()); }
                 Ok(Self { parsed: super::gguf::GgufFile::default(), file_size: 2_000_000, cached: false })
             }
             pub fn read_tensor(&mut self, index: usize, offset: u64, buf: &mut [u8])
                 -> Result<usize, String> {
-                READS.lock().unwrap().push((index, offset, buf.len()));
+                READS.lock().push((index, offset, buf.len()));
                 for (i, b) in buf.iter_mut().enumerate() { *b = (i % 251) as u8; }
                 Ok(buf.len())
             }
@@ -841,15 +842,16 @@ pub mod host {
             pub fn is_cached(&self) -> bool { self.cached }
             pub fn cache_bytes(&self) -> u64 { if self.cached { self.file_size } else { 0 } }
         }
-        pub fn heap_free() -> u64 { *HEAP_FREE.lock().unwrap() }
-        pub fn set_open_ok(v: bool) { *OPEN_OK.lock().unwrap() = v; }
-        pub fn set_heap_free(v: u64) { *HEAP_FREE.lock().unwrap() = v; }
-        pub fn opens() -> Vec<String> { OPENS.lock().unwrap().clone() }
-        pub fn reads() -> Vec<(usize, u64, usize)> { READS.lock().unwrap().clone() }
+        pub fn heap_free() -> u64 { *HEAP_FREE.lock() }
+        pub fn set_open_ok(v: bool) { *OPEN_OK.lock() = v; }
+        pub fn set_heap_free(v: u64) { *HEAP_FREE.lock() = v; }
+        pub fn opens() -> Vec<String> { OPENS.lock().clone() }
+        pub fn reads() -> Vec<(usize, u64, usize)> { READS.lock().clone() }
         pub fn reset() { set_open_ok(true); set_heap_free(256 * 1024 * 1024);
-            OPENS.lock().unwrap().clear(); READS.lock().unwrap().clear(); }
+            OPENS.lock().clear(); READS.lock().clear(); }
     }
     pub mod tokenizer {
+        #[derive(Drop)]
         pub struct Tokenizer { pub tokens: Vec<Vec<u8>> }
         impl Tokenizer {
             pub fn load(data: &[u8]) -> Result<Tokenizer, &'static str> {
@@ -874,18 +876,20 @@ pub mod host {
     }
     pub mod transformer {
         use std::sync::Mutex;
+        #[derive(Drop)]
         pub struct Model { pub n_embd: usize, pub n_layer: usize, pub n_head: usize,
             pub n_kv: usize, pub n_ff: usize, pub vocab: usize, pub rope_base: f32,
             pub output: Option<usize>, pub max_pos: usize }
         static MODEL_OK: Mutex<bool> = Mutex::new(true);
         impl Model {
             pub fn from_parsed(_p: &super::gguf::GgufFile, max_pos: usize) -> Result<Model, String> {
-                if !*MODEL_OK.lock().unwrap() { return Err("bad model".into()); }
+                if !*MODEL_OK.lock() { return Err("bad model".into()); }
                 Ok(Model { n_embd: 64, n_layer: 2, n_head: 4, n_kv: 2, n_ff: 128,
                     vocab: 256, rope_base: 10000.0, output: None, max_pos })
             }
             pub fn kv_bytes(&self) -> usize { self.max_pos * 1024 }
         }
+        #[derive(Drop)]
         pub struct RunState { pub logits: Vec<f32> }
         impl RunState {
             pub fn new(model: &Model) -> Self { Self { logits: vec![0.0; model.vocab] } }
@@ -900,10 +904,10 @@ pub mod host {
         static FAIL: Mutex<bool> = Mutex::new(false);
         pub fn forward(_s: &mut super::stream::GgufStream, _m: &Model,
             st: &mut RunState, token: usize, pos: usize) -> Result<(), String> {
-            FORWARDS.lock().unwrap().push((token, pos));
-            if *FAIL.lock().unwrap() { return Err("forward boom".into()); }
+            FORWARDS.lock().push((token, pos));
+            if *FAIL.lock() { return Err("forward boom".into()); }
             for v in st.logits.iter_mut() { *v = 0.0; }
-            let mut q = NEXT.lock().unwrap();
+            let mut q = NEXT.lock();
             if !q.is_empty() {
                 let tok = q.remove(0) as usize;
                 if tok >= st.logits.len() { st.logits.resize(tok + 1, 0.0); }
@@ -916,23 +920,23 @@ pub mod host {
             if temp <= 0.0 { return argmax(logits); }
             argmax(logits)
         }
-        pub fn queue_next(tokens: &[u32]) { *NEXT.lock().unwrap() = tokens.to_vec(); }
-        pub fn forwards() -> Vec<(usize, usize)> { FORWARDS.lock().unwrap().clone() }
-        pub fn set_model_ok(v: bool) { *MODEL_OK.lock().unwrap() = v; }
-        pub fn set_fail(v: bool) { *FAIL.lock().unwrap() = v; }
-        pub fn reset() { NEXT.lock().unwrap().clear(); FORWARDS.lock().unwrap().clear();
+        pub fn queue_next(tokens: &[u32]) { *NEXT.lock() = tokens.to_vec(); }
+        pub fn forwards() -> Vec<(usize, usize)> { FORWARDS.lock().clone() }
+        pub fn set_model_ok(v: bool) { *MODEL_OK.lock() = v; }
+        pub fn set_fail(v: bool) { *FAIL.lock() = v; }
+        pub fn reset() { NEXT.lock().clear(); FORWARDS.lock().clear();
             set_model_ok(true); set_fail(false); }
     }
     pub mod dequant {
         use std::sync::Mutex;
         static CALLS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
         pub fn dequant_row(ty: u32, _buf: &[u8], out: &mut [f32]) -> Result<(), String> {
-            CALLS.lock().unwrap().push(ty);
+            CALLS.lock().push(ty);
             for v in out.iter_mut() { *v = 0.5; }
             Ok(())
         }
-        pub fn calls() -> Vec<u32> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { CALLS.lock().unwrap().clear(); }
+        pub fn calls() -> Vec<u32> { CALLS.lock().clone() }
+        pub fn reset() { CALLS.lock().clear(); }
     }
     pub mod matmul {
         use std::sync::Mutex;
@@ -941,23 +945,23 @@ pub mod host {
         pub fn dot(a: &[f32], b: &[f32]) -> f32 { a.iter().zip(b).map(|(x, y)| x * y).sum() }
         pub fn read_dequant_row(_s: &mut super::stream::GgufStream, idx: usize, row: usize,
             out: &mut [f32], _buf: &mut Vec<u8>) -> Result<(), String> {
-            ROW_CALLS.lock().unwrap().push((idx, row));
+            ROW_CALLS.lock().push((idx, row));
             for (i, v) in out.iter_mut().enumerate() { *v = i as f32; }
             Ok(())
         }
         pub fn read_f32_tensor(_s: &mut super::stream::GgufStream, idx: usize,
             out: &mut [f32]) -> Result<(), String> {
-            TENSOR_CALLS.lock().unwrap().push(idx);
+            TENSOR_CALLS.lock().push(idx);
             for v in out.iter_mut() { *v = 2.0; }
             Ok(())
         }
-        pub fn row_calls() -> Vec<(usize, usize)> { ROW_CALLS.lock().unwrap().clone() }
-        pub fn tensor_calls() -> Vec<usize> { TENSOR_CALLS.lock().unwrap().clone() }
-        pub fn reset() { ROW_CALLS.lock().unwrap().clear(); TENSOR_CALLS.lock().unwrap().clear(); }
+        pub fn row_calls() -> Vec<(usize, usize)> { ROW_CALLS.lock().clone() }
+        pub fn tensor_calls() -> Vec<usize> { TENSOR_CALLS.lock().clone() }
+        pub fn reset() { ROW_CALLS.lock().clear(); TENSOR_CALLS.lock().clear(); }
     }
     pub mod tools {
         use std::sync::Mutex;
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct ToolCall { pub name: String, pub arguments: String }
         static DISPATCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
         pub fn parse_tool_call(text: &str) -> Option<ToolCall> {
@@ -972,18 +976,18 @@ pub mod host {
             Some(ToolCall { name: rest[q1..q2].to_string(), arguments: "{}".into() })
         }
         pub fn dispatch(call: &ToolCall) -> String {
-            DISPATCHED.lock().unwrap().push(call.name.clone());
+            DISPATCHED.lock().push(call.name.clone());
             format!("did {}", call.name)
         }
-        pub fn dispatched() -> Vec<String> { DISPATCHED.lock().unwrap().clone() }
-        pub fn reset() { DISPATCHED.lock().unwrap().clear(); }
+        pub fn dispatched() -> Vec<String> { DISPATCHED.lock().clone() }
+        pub fn reset() { DISPATCHED.lock().clear(); }
     }
     // Recording dispatch targets.
     pub mod ask {
         use std::sync::Mutex;
         static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
         static PREFILL_FAIL: Mutex<bool> = Mutex::new(false);
-        fn rec(s: String) { CALLS.lock().unwrap().push(s); }
+        fn rec(s: String) { CALLS.lock().push(s); }
         pub fn cmd_ask(rest: &str) { rec(format!("ask:{}", rest)); }
         pub fn cmd_asktoy() { rec("asktoy".into()); }
         pub fn cmd_askreset() { rec("askreset".into()); }
@@ -992,7 +996,7 @@ pub mod host {
             st: &mut super::transformer::RunState, ids: &[u32], pos0: usize)
             -> Result<usize, String> {
             rec(format!("prefill:{}@{}", ids.len(), pos0));
-            if *PREFILL_FAIL.lock().unwrap() { return Err("prefill boom".into()); }
+            if *PREFILL_FAIL.lock() { return Err("prefill boom".into()); }
             // Leave argmax at the scripted next token via forward queue:
             // cmd_run reads st.logits first, so seed from queue by a
             // zero-token forward is not available; use NEXT through
@@ -1003,62 +1007,62 @@ pub mod host {
             if st.logits.len() > 65 { st.logits[65] = 10.0; }
             Ok(pos0 + ids.len())
         }
-        pub fn set_prefill_fail(v: bool) { *PREFILL_FAIL.lock().unwrap() = v; }
-        pub fn calls() -> Vec<String> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { CALLS.lock().unwrap().clear(); set_prefill_fail(false); }
+        pub fn set_prefill_fail(v: bool) { *PREFILL_FAIL.lock() = v; }
+        pub fn calls() -> Vec<String> { CALLS.lock().clone() }
+        pub fn reset() { CALLS.lock().clear(); set_prefill_fail(false); }
     }
     pub mod knowledge {
         use std::sync::Mutex;
         static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        pub fn cmd_entropy(rest: &str) { CALLS.lock().unwrap().push(format!("entropy:{}", rest)); }
-        pub fn cmd_know(rest: &str) { CALLS.lock().unwrap().push(format!("know:{}", rest)); }
-        pub fn calls() -> Vec<String> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { CALLS.lock().unwrap().clear(); }
+        pub fn cmd_entropy(rest: &str) { CALLS.lock().push(format!("entropy:{}", rest)); }
+        pub fn cmd_know(rest: &str) { CALLS.lock().push(format!("know:{}", rest)); }
+        pub fn calls() -> Vec<String> { CALLS.lock().clone() }
+        pub fn reset() { CALLS.lock().clear(); }
     }
     pub mod eval {
         use std::sync::Mutex;
         static CALLS: Mutex<usize> = Mutex::new(0);
-        pub fn cmd_eval() { *CALLS.lock().unwrap() += 1; }
-        pub fn calls() -> usize { *CALLS.lock().unwrap() }
-        pub fn reset() { *CALLS.lock().unwrap() = 0; }
+        pub fn cmd_eval() { *CALLS.lock() += 1; }
+        pub fn calls() -> usize { *CALLS.lock() }
+        pub fn reset() { *CALLS.lock() = 0; }
     }
     pub mod whisper {
         use std::sync::Mutex;
         static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        fn rec(s: String) { CALLS.lock().unwrap().push(s); }
+        fn rec(s: String) { CALLS.lock().push(s); }
         pub fn cmd_transcribe(rest: &str) { rec(format!("transcribe:{}", rest)); }
         pub fn cmd_listen(rest: &str) { rec(format!("listen:{}", rest)); }
         pub fn cmd_voiceask(rest: &str) { rec(format!("voiceask:{}", rest)); }
         pub fn cmd_whispertest() { rec("whispertest".into()); }
-        pub fn calls() -> Vec<String> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { CALLS.lock().unwrap().clear(); }
+        pub fn calls() -> Vec<String> { CALLS.lock().clone() }
+        pub fn reset() { CALLS.lock().clear(); }
     }
     pub mod piper {
         use std::sync::Mutex;
         static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        fn rec(s: String) { CALLS.lock().unwrap().push(s); }
+        fn rec(s: String) { CALLS.lock().push(s); }
         pub fn cmd_piper(rest: &str) { rec(format!("piper:{}", rest)); }
         pub fn cmd_pipervoice(rest: &str) { rec(format!("pipervoice:{}", rest)); }
         pub fn cmd_pipertest() { rec("pipertest".into()); }
-        pub fn calls() -> Vec<String> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { CALLS.lock().unwrap().clear(); }
+        pub fn calls() -> Vec<String> { CALLS.lock().clone() }
+        pub fn reset() { CALLS.lock().clear(); }
     }
     pub mod fs {
         pub mod boot_disk {
             use std::collections::BTreeMap;
             use std::sync::Mutex;
             static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
-            pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().unwrap().get(path).cloned() }
-            pub fn seed(path: &str, data: &[u8]) { FILES.lock().unwrap().insert(path.into(), data.to_vec()); }
-            pub fn reset() { FILES.lock().unwrap().clear(); }
+            pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().get(path).cloned() }
+            pub fn seed(path: &str, data: &[u8]) { FILES.lock().insert(path.into(), data.to_vec()); }
+            pub fn reset() { FILES.lock().clear(); }
         }
     }
     pub mod drivers {
         pub mod timer {
             use std::sync::Mutex;
             static MS: Mutex<u64> = Mutex::new(0);
-            pub fn ticks() -> u64 { let mut t = MS.lock().unwrap(); *t += 1; *t }
-            pub fn reset() { *MS.lock().unwrap() = 0; }
+            pub fn ticks() -> u64 { let mut t = MS.lock(); *t += 1; *t }
+            pub fn reset() { *MS.lock() = 0; }
         }
     }
 }

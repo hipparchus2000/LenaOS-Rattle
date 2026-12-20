@@ -103,6 +103,7 @@ const GATE_HALLUCINATION: f32 = 1.00;
 const GATE_CITATION: f32 = 1.00;
 const GATE_GROUNDING: f32 = 0.50;
 
+#[derive(Drop)]
 struct Case {
     id: String,
     category: String,
@@ -363,17 +364,17 @@ pub fn cmd_eval() {
 pub mod host {
     pub mod knowledge {
         use std::sync::Mutex;
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct Passage { pub title: String, pub source: String, pub text: String, pub score: usize }
         static THRESHOLD: Mutex<f32> = Mutex::new(1.0);
         static ONLINE: Mutex<bool> = Mutex::new(false);
         // (query substring, title, text) scripted hits, first match wins.
         static HITS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
         static CALLS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
-        pub fn threshold() -> f32 { *THRESHOLD.lock().unwrap() }
-        pub fn set_threshold(v: f32) { *THRESHOLD.lock().unwrap() = v; }
-        pub fn online_enabled() -> bool { *ONLINE.lock().unwrap() }
-        pub fn set_online_enabled(v: bool) { *ONLINE.lock().unwrap() = v; }
+        pub fn threshold() -> f32 { *THRESHOLD.lock() }
+        pub fn set_threshold(v: f32) { *THRESHOLD.lock() = v; }
+        pub fn online_enabled() -> bool { *ONLINE.lock() }
+        pub fn set_online_enabled(v: bool) { *ONLINE.lock() = v; }
         pub fn query_terms(query: &str) -> Vec<String> {
             // Boundary simplification of knowledge::query_terms
             // (no stopword list): lowercase alnum terms, len>=3,
@@ -387,8 +388,8 @@ pub mod host {
             out
         }
         pub fn lookup(query: &str) -> Option<Passage> {
-            CALLS.lock().unwrap().push((query.to_string(), online_enabled()));
-            let hits = HITS.lock().unwrap();
+            CALLS.lock().push((query.to_string(), online_enabled()));
+            let hits = HITS.lock();
             hits.iter().find(|(sub, _, _)| query.contains(sub.as_str()))
                 .map(|(_, title, text)| Passage {
                     title: title.clone(), source: "host".into(),
@@ -396,12 +397,12 @@ pub mod host {
                 })
         }
         pub fn add_hit(sub: &str, title: &str, text: &str) {
-            HITS.lock().unwrap().push((sub.into(), title.into(), text.into()));
+            HITS.lock().push((sub.into(), title.into(), text.into()));
         }
-        pub fn calls() -> Vec<(String, bool)> { CALLS.lock().unwrap().clone() }
+        pub fn calls() -> Vec<(String, bool)> { CALLS.lock().clone() }
         pub fn reset() {
             set_threshold(1.0); set_online_enabled(false);
-            HITS.lock().unwrap().clear(); CALLS.lock().unwrap().clear();
+            HITS.lock().clear(); CALLS.lock().clear();
         }
     }
     pub mod drivers {
@@ -409,11 +410,11 @@ pub mod host {
             use std::sync::Mutex;
             static TICKS: Mutex<u64> = Mutex::new(0);
             pub fn ticks() -> u64 {
-                let mut t = TICKS.lock().unwrap();
+                let mut t = TICKS.lock();
                 *t += 1;
                 *t
             }
-            pub fn reset() { *TICKS.lock().unwrap() = 0; }
+            pub fn reset() { *TICKS.lock() = 0; }
         }
     }
 }

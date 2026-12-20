@@ -59,6 +59,7 @@ use host::browser::BrowserError;
 // (host logging edge: std println!)
 
 /// Framebuffer for rendering
+#[derive(Drop)]
 pub struct Framebuffer {
     pub width: u32,
     pub height: u32,
@@ -193,6 +194,7 @@ impl Framebuffer {
 }
 
 /// Render context
+#[derive(Drop)]
 pub struct RenderContext {
     pub framebuffer: Option<Framebuffer>,
     pub layout_tree: Option<LayoutTree>,
@@ -240,7 +242,7 @@ impl RenderContext {
 /// map is the simplest honest channel, same pattern as the
 /// canvas-ops map but without threading it through every
 /// render_box signature).
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct VideoOverlay {
     pub paused: bool,
     pub seek_fraction: f32,
@@ -256,7 +258,7 @@ pub fn set_video_overlays(map: BTreeMap<String, VideoOverlay>) {
 }
 
 /// Clip rectangle (x0, y0, x1, y1), exclusive end.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct Clip {
     x0: i32,
     y0: i32,
@@ -288,7 +290,7 @@ impl Clip {
 /// (or transformed) ancestor, `fixed` reset at each transformed
 /// ancestor. `viewport` is the unclipped framebuffer rect, the
 /// base a reset starts from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct Clips {
     flow: Clip,
     abs: Clip,
@@ -326,6 +328,7 @@ impl Clips {
 /// context, above earlier abspos siblings of its container.
 /// Entries carry their accumulated offset/clips/alpha/scale
 /// and tree path (lexicographic path order is tree order).
+#[derive(Drop)]
 struct Deferred<'a> {
     b: &'a LayoutBox,
     offset_x: f32,
@@ -2005,6 +2008,7 @@ fn paint_bg_layer(
 
     // Pre-resolve gradient stops / geometry outside the
     // per-pixel closure.
+    #[derive(Drop)]
     enum Paint {
         Linear { stops: Vec<(f32, Color)>, repeating: bool, dx: f32, dy: f32, len: f32 },
         Radial { stops: Vec<(f32, Color)>, repeating: bool, cx: f32, cy: f32, rx: f32, ry: f32 },
@@ -3297,6 +3301,7 @@ fn blit_image(
 // Canvas 2D painting (replay of js::CanvasOp)
 // ---------------------------------------------------------------------
 
+#[derive(Drop)]
 enum CanvasPaint {
     Solid(u32),
     Gradient {
@@ -3977,7 +3982,7 @@ fn paint_canvas(
 // ---------------------------------------------------------------------
 
 /// Affine matrix [a c e; b d f].
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct Mat {
     a: f32,
     b: f32,
@@ -4009,7 +4014,7 @@ impl Mat {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct SvgStyle {
     fill: Option<Color>,
     stroke: Option<Color>,
@@ -4576,7 +4581,7 @@ fn fill_polygon(
 /// Supports M/L/H/V/C/S/Q/T/A/Z, absolute and relative; curves and
 /// arcs are flattened to line segments.
 fn parse_path(d: &str) -> Vec<(Vec<(f32, f32)>, bool)> {
-    #[derive(Clone, Copy, PartialEq)]
+    #[derive(Clone, Copy, PartialEq, Drop)]
     enum Tok {
         Cmd(char),
         Num(f32),
@@ -4932,11 +4937,13 @@ pub fn test_pattern(framebuffer: &mut Framebuffer) {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
-            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock() }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> { init: fn() -> T, cell: std::sync::OnceLock<Mutex<T>> }
         impl<T> LazyMutex<T> {
             pub const fn new(init: fn() -> T) -> Self { Self { init, cell: std::sync::OnceLock::new() } }
@@ -4948,7 +4955,7 @@ pub mod host {
     pub mod browser {
         // BrowserError duplicated from browser/mod.rs (sibling
         // component browser-session owns the real definition).
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum BrowserError {
             Success = 0, InvalidUrl = 1, NetworkError = 2,
             ParseError = 3, UnsupportedProtocol = 4,
@@ -4959,6 +4966,7 @@ pub mod host {
         pub mod image {
             #[derive(Clone)]
             // Debug manual below (pixels omitted)
+            #[derive(Drop)]
             pub struct Image {
                 pub width: u32,
                 pub height: u32,
@@ -4983,7 +4991,7 @@ pub mod host {
             }
         }
         pub mod js {
-            #[derive(Clone)]
+            #[derive(Clone, Drop)]
             pub struct CanvasOp {
                 pub kind: String,
                 pub args: Vec<f64>,
@@ -5006,6 +5014,7 @@ pub mod host {
             }
         }
         pub mod css {
+            #[derive(Drop)]
             pub struct LengthCtx {
                 pub percent_basis: f32,
                 pub font_size: f32,
@@ -5045,7 +5054,7 @@ pub mod host {
             // Trimmed duplicated-from layout types: only the
             // fields/methods render.rs reads. Defaults mirror
             // LayoutStyles::default / LayoutBox::new.
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
             impl Color {
                 pub fn black() -> Self { Self { r: 0, g: 0, b: 0, a: 255 } }
@@ -5092,24 +5101,24 @@ pub mod host {
                 }
                 None
             }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum BoxType { Block, Inline, InlineBlock, Flex, InlineFlex,
                 Grid, InlineGrid, Table, InlineTable, None }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum Position { Static, Relative, Absolute, Fixed, Sticky }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum Overflow { Visible, Hidden, Scroll, Auto, Clip }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum WritingMode { HorizontalTb, VerticalRl, VerticalLr, SidewaysRl, SidewaysLr }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum Float { None, Left, Right }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum FontWeight { Normal, Bold }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum TextAlign { Left, Center, Right, Justify, Start, End }
-            #[derive(Debug, Clone, PartialEq, Eq)]
+            #[derive(Debug, Clone, PartialEq, Eq, Drop)]
             pub enum ListMarker { Bullet, Number(u32), Text(String, Option<Color>) }
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, Drop)]
             pub struct Edge { pub top: f32, pub right: f32, pub bottom: f32, pub left: f32 }
             impl Edge {
                 pub fn new() -> Self { Self { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 } }
@@ -5118,32 +5127,32 @@ pub mod host {
                 pub fn vertical(&self) -> f32 { self.top + self.bottom }
             }
             impl Default for Edge { fn default() -> Self { Self::new() } }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct GradStop { pub color: Color, pub pos: Option<GradPos> }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub enum GradPos { Fraction(f32), Length(String) }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct Gradient { pub from: Color, pub to: Color, pub angle: f32,
                 pub stops: Vec<GradStop>, pub repeating: bool,
                 pub corner: Option<(f32, f32)> }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum RadialSize { ClosestSide, FarthestSide, ClosestCorner, FarthestCorner }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct RadialGradient { pub stops: Vec<GradStop>, pub repeating: bool,
                 pub circle: bool, pub size: RadialSize,
                 pub radii: Option<(String, Option<String>)>, pub pos: (BgPos, BgPos) }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct ConicGradient { pub stops: Vec<GradStop>, pub repeating: bool,
                 pub from_angle: f32, pub pos: (BgPos, BgPos) }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub enum BgPos { Fraction(f32), Length(String), FromEnd(String) }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum BgRepeat { Repeat, NoRepeat, Space, Round }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum BgBox { Border, Padding, Content, Text }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub enum BgSize { Auto, Cover, Contain, Explicit(Option<String>, Option<String>) }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub enum BgImage {
                 None,
                 Linear(Gradient),
@@ -5151,7 +5160,7 @@ pub mod host {
                 Conic(ConicGradient),
                 Url(Option<std::sync::Arc<super::image::Image>>, Option<String>),
             }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct BgLayer { pub image: BgImage, pub size: BgSize,
                 pub position: (BgPos, BgPos), pub repeat: (BgRepeat, BgRepeat),
                 pub clip: BgBox, pub origin: BgBox }
@@ -5164,10 +5173,10 @@ pub mod host {
                 }
                 pub fn has_image(&self) -> bool { !matches!(self.image, BgImage::None) }
             }
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, Drop)]
             pub struct Shadow { pub dx: f32, pub dy: f32, pub blur: f32,
                 pub color: Color, pub inset: bool }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct Transform { pub tx: Option<String>, pub ty: Option<String>,
                 pub sx: f32, pub sy: f32, pub rotate: f32,
                 pub origin_x: f32, pub origin_y: f32 }
@@ -5182,7 +5191,7 @@ pub mod host {
                 }
             }
             impl Default for Transform { fn default() -> Self { Self::identity() } }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct LayoutStyles {
                 pub display: BoxType,
                 pub position: Position,
@@ -5276,11 +5285,11 @@ pub mod host {
                 }
             }
             impl Default for LayoutStyles { fn default() -> Self { Self::default() } }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct Control { pub kind: String, pub value: String,
                 pub placeholder: String, pub checked: bool, pub disabled: bool,
                 pub options: Vec<String> }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct SvgNode { pub tag: String, pub attrs: Vec<(String, String)>,
                 pub children: Vec<SvgNode>, pub text: String,
                 pub styles: Vec<(String, String)> }
@@ -5294,13 +5303,13 @@ pub mod host {
                         .map(|(_, v)| v.as_str()).or_else(|| self.attr(name))
                 }
             }
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, Drop)]
             pub struct InlineFragment { pub x: f32, pub y: f32, pub w: f32,
                 pub h: f32, pub sides: [bool; 4] }
-            #[derive(Debug, Clone)]
+            #[derive(Debug, Clone, Drop)]
             pub struct CollapsedBorder { pub x: f32, pub y: f32, pub w: f32,
                 pub h: f32, pub color: Option<Color>, pub style: String }
-            #[derive(Debug)]
+            #[derive(Debug, Drop)]
             pub struct LayoutBox {
                 pub x: f32, pub y: f32, pub width: f32, pub height: f32,
                 pub padding: Edge, pub border: Edge, pub margin: Edge,
@@ -5351,6 +5360,7 @@ pub mod host {
             impl Default for LayoutBox {
                 fn default() -> Self { Self::new("", 0.0, 0.0) }
             }
+            #[derive(Drop)]
             pub struct LayoutTree { pub root: LayoutBox,
                 pub viewport_width: f32, pub viewport_height: f32 }
             pub fn trunc_f32(x: f32) -> f32 { x.trunc() }
@@ -5382,14 +5392,14 @@ pub mod host {
             pub fn glyph_ink_bounds(ch: char) -> (u32, u32) {
                 if ch == ' ' { (0, 0) } else { (1, 6) }
             }
-            #[derive(Clone, Copy)]
+            #[derive(Clone, Copy, Drop)]
             pub struct AaGlyph { pub adv4: u32, pub left: f32, pub top: f32,
                 pub w: f32, pub h: f32 }
             pub mod font_aa {
                 pub fn aa_glyph(_ch: char) -> Option<super::AaGlyph> { None }
                 pub fn aa_sample(_g: super::AaGlyph, _u: f32, _v: f32) -> u32 { 0 }
             }
-            #[derive(Clone)]
+            #[derive(Clone, Drop)]
             pub struct CachedGlyph { pub w: u32, pub h: u32, pub left: i32,
                 pub top: i32, pub alpha: Vec<u8> }
             pub fn cached_glyph(_ch: char, _font_size: f32) -> Option<CachedGlyph> { None }

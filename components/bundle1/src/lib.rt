@@ -188,7 +188,7 @@ pub fn privacy_report() -> String {
 // 1. WiFi BCM43455 proving assessment (pure logic)
 // =====================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum WifiChip {
     Bcm43430, // Pi 3 (43438 module, 43430 die id)
     Bcm43455, // Pi 4 / Pi 5
@@ -407,7 +407,7 @@ pub fn xml_unescape(s: &str) -> String {
 pub const SYNC_MAX_ITEMS: usize = 512;
 pub const SYNC_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 pub struct CalEvent {
     pub uid: String,
     pub summary: String,
@@ -686,7 +686,7 @@ pub fn cal_index_parse(text: &str) -> Vec<CalEvent> {
 // 3b. IMAP local sync
 // =====================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 pub struct MailHeader {
     pub uid: u32,
     pub flags: String,
@@ -953,6 +953,7 @@ pub fn tile_nw_corner(x: u32, y: u32, zoom: u8) -> (f32, f32) {
 ///   tile bytes (PNG) at the indexed offsets
 /// Lookup verifies the tile hash before returning it, so a
 /// corrupt pack fails closed per-tile.
+#[derive(Drop)]
 pub struct MapPack {
     pub attribution: String,
     entries: Vec<(u8, u32, u32, u64, u32, [u8; 32])>,
@@ -1274,7 +1275,7 @@ pub fn backup_open(passphrase: &str, data: &[u8]) -> Result<Vec<(String, Vec<u8>
 // 7. USB webcam (UVC) pure logic
 // =====================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct UvcFrameDesc {
     pub format_index: u8,
     pub frame_index: u8,
@@ -1284,7 +1285,7 @@ pub struct UvcFrameDesc {
     pub default_interval_100ns: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Drop)]
 pub struct UvcFormats {
     /// MJPEG frames only — the format LenaOS can decode with
     /// its in-tree JPEG decoder. Uncompressed (YUY2) and
@@ -1361,7 +1362,7 @@ pub fn parse_uvc_descriptors(config: &[u8]) -> UvcFormats {
 /// (UVC 1.1, 26 bytes; 1.5 appends fields we leave zero —
 /// devices accept the shorter form for GET, and for SET we
 /// echo back exactly what GET_CUR returned, patched).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct UvcProbeCommit {
     pub format_index: u8,
     pub frame_index: u8,
@@ -1405,6 +1406,7 @@ impl UvcProbeCommit {
 /// error-flagged payloads poison the current frame (dropped,
 /// counted — never handed up as a good image). Completed
 /// frames must start/end with JPEG SOI/EOI markers.
+#[derive(Drop)]
 pub struct UvcAssembler {
     cur: Vec<u8>,
     cur_fid: Option<bool>,
@@ -1491,7 +1493,7 @@ impl UvcAssembler {
 // 8. Power / thermal policy
 // =====================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum ThermalState {
     Unknown,
     Normal,
@@ -1500,7 +1502,7 @@ pub enum ThermalState {
     Critical,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct PowerAdvice {
     pub state: ThermalState,
     /// Suggested inference concurrency cap (the scheduler's
@@ -2296,6 +2298,7 @@ pub mod crypto {
             0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
             0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
             0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+        #[derive(Drop)]
         pub struct Sha256 { buf: Vec<u8> }
         impl Sha256 {
             pub fn new() -> Self { Self { buf: Vec::new() } }
@@ -2490,6 +2493,7 @@ pub mod crypto {
             mac_data.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
             poly1305(&mac_data, &poly_key)
         }
+        #[derive(Drop)]
         pub struct ChaCha20Poly1305;
         impl ChaCha20Poly1305 {
             pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
@@ -2506,29 +2510,29 @@ pub mod crypto {
 
     pub mod ecdsa {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum Curve { P256, P384, P521 }
         static VERDICT: Mutex<bool> = Mutex::new(false);
         static CALLS: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
         pub fn verify(_curve: Curve, qx: &[u8], _qy: &[u8], digest: &[u8], _r: &[u8], _s: &[u8]) -> bool {
-            CALLS.lock().unwrap().push((qx.to_vec(), digest.to_vec()));
-            *VERDICT.lock().unwrap()
+            CALLS.lock().push((qx.to_vec(), digest.to_vec()));
+            *VERDICT.lock()
         }
-        pub fn set_verdict(v: bool) { *VERDICT.lock().unwrap() = v; }
-        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { set_verdict(false); CALLS.lock().unwrap().clear(); }
+        pub fn set_verdict(v: bool) { *VERDICT.lock() = v; }
+        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().clone() }
+        pub fn reset() { set_verdict(false); CALLS.lock().clear(); }
     }
     pub mod rng {
         use std::sync::Mutex;
         static STATE: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
         pub fn fill_bytes(out: &mut [u8]) {
-            let mut s = STATE.lock().unwrap();
+            let mut s = STATE.lock();
             for b in out.iter_mut() {
                 *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
                 *b = (*s >> 32) as u8;
             }
         }
-        pub fn set_seed(seed: u64) { *STATE.lock().unwrap() = if seed == 0 { 1 } else { seed }; }
+        pub fn set_seed(seed: u64) { *STATE.lock() = if seed == 0 { 1 } else { seed }; }
     }
 }
 pub mod fs {
@@ -2540,40 +2544,41 @@ pub mod fs {
         static DIRS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
         static FAIL_WRITE: Mutex<Option<String>> = Mutex::new(None);
         fn key(p: &str) -> String { p.to_ascii_uppercase() }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum WriteCaller { System, App, User }
+        #[derive(Drop)]
         pub struct CallerGuard;
         pub fn as_caller(_c: WriteCaller) -> CallerGuard { CallerGuard }
-        pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().unwrap().get(&key(path)).cloned() }
+        pub fn read_file(path: &str) -> Option<Vec<u8>> { FILES.lock().get(&key(path)).cloned() }
         pub fn write_file(path: &str, data: &[u8]) -> bool {
             {
-                let mut f = FAIL_WRITE.lock().unwrap();
+                let mut f = FAIL_WRITE.lock();
                 if let Some(pat) = f.clone() {
                     if key(path).contains(&pat) { *f = None; return false; }
                 }
             }
-            FILES.lock().unwrap().insert(key(path), data.to_vec());
+            FILES.lock().insert(key(path), data.to_vec());
             true
         }
-        pub fn delete_file(path: &str) -> bool { FILES.lock().unwrap().remove(&key(path)).is_some() }
-        pub fn create_dir(path: &str) -> bool { DIRS.lock().unwrap().insert(key(path)) }
-        pub fn is_file(path: &str) -> bool { FILES.lock().unwrap().contains_key(&key(path)) }
+        pub fn delete_file(path: &str) -> bool { FILES.lock().remove(&key(path)).is_some() }
+        pub fn create_dir(path: &str) -> bool { DIRS.lock().insert(key(path)) }
+        pub fn is_file(path: &str) -> bool { FILES.lock().contains_key(&key(path)) }
         pub fn is_dir(path: &str) -> bool {
             let k = key(path);
-            if DIRS.lock().unwrap().contains(&k) { return true; }
+            if DIRS.lock().contains(&k) { return true; }
             let prefix = format!("{}/", k.trim_end_matches('/'));
-            FILES.lock().unwrap().keys().any(|f| f.starts_with(&prefix))
+            FILES.lock().keys().any(|f| f.starts_with(&prefix))
         }
         pub fn list_dir(path: &str) -> Option<Vec<String>> {
             let prefix = format!("{}/", key(path).trim_end_matches('/'));
             let mut names: Vec<String> = Vec::new();
-            for f in FILES.lock().unwrap().keys() {
+            for f in FILES.lock().keys() {
                 if let Some(rest) = f.strip_prefix(&prefix) {
                     let name = rest.split('/').next().unwrap_or("").to_string();
                     if !name.is_empty() && !names.contains(&name) { names.push(name); }
                 }
             }
-            for d in DIRS.lock().unwrap().iter() {
+            for d in DIRS.lock().iter() {
                 if let Some(rest) = d.strip_prefix(&prefix) {
                     let name = rest.split('/').next().unwrap_or("").to_string();
                     if !name.is_empty() && !names.contains(&name) { names.push(name); }
@@ -2582,34 +2587,34 @@ pub mod fs {
             if names.is_empty() && !is_dir(path) { None } else { Some(names) }
         }
         pub fn rename_file(from: &str, to: &str) -> Result<(), String> {
-            let data = FILES.lock().unwrap().remove(&key(from)).ok_or_else(|| "rename: no source".to_string())?;
-            FILES.lock().unwrap().insert(key(to), data);
+            let data = FILES.lock().remove(&key(from)).ok_or_else(|| "rename: no source".to_string())?;
+            FILES.lock().insert(key(to), data);
             Ok(())
         }
         // test helpers
-        pub fn reset() { FILES.lock().unwrap().clear(); DIRS.lock().unwrap().clear(); *FAIL_WRITE.lock().unwrap() = None; }
-        pub fn put(path: &str, data: &[u8]) { FILES.lock().unwrap().insert(key(path), data.to_vec()); }
-        pub fn fail_next_write_containing(pat: &str) { *FAIL_WRITE.lock().unwrap() = Some(pat.to_ascii_uppercase()); }
-        pub fn paths() -> Vec<String> { FILES.lock().unwrap().keys().cloned().collect() }
+        pub fn reset() { FILES.lock().clear(); DIRS.lock().clear(); *FAIL_WRITE.lock() = None; }
+        pub fn put(path: &str, data: &[u8]) { FILES.lock().insert(key(path), data.to_vec()); }
+        pub fn fail_next_write_containing(pat: &str) { *FAIL_WRITE.lock() = Some(pat.to_ascii_uppercase()); }
+        pub fn paths() -> Vec<String> { FILES.lock().keys().cloned().collect() }
     }
 }
 static SAVE_SETTINGS_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-pub fn save_settings() { *SAVE_SETTINGS_CALLS.lock().unwrap() += 1; }
-pub fn save_settings_calls() -> u32 { *SAVE_SETTINGS_CALLS.lock().unwrap() }
+pub fn save_settings() { *SAVE_SETTINGS_CALLS.lock() += 1; }
+pub fn save_settings_calls() -> u32 { *SAVE_SETTINGS_CALLS.lock() }
 pub mod accessibility {
     use std::sync::Mutex;
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
     pub enum ListenMode { Off, PushToTalk, WakeWord }
     static MODE: Mutex<ListenMode> = Mutex::new(ListenMode::Off);
     static FAIL: Mutex<bool> = Mutex::new(false);
-    pub fn listen_mode() -> ListenMode { *MODE.lock().unwrap() }
+    pub fn listen_mode() -> ListenMode { *MODE.lock() }
     pub fn set_listen_mode(m: ListenMode) -> Result<(), &'static str> {
-        if *FAIL.lock().unwrap() { return Err("listen mode refused"); }
-        *MODE.lock().unwrap() = m;
+        if *FAIL.lock() { return Err("listen mode refused"); }
+        *MODE.lock() = m;
         Ok(())
     }
-    pub fn set_fail(v: bool) { *FAIL.lock().unwrap() = v; }
-    pub fn reset() { *MODE.lock().unwrap() = ListenMode::Off; *FAIL.lock().unwrap() = false; }
+    pub fn set_fail(v: bool) { *FAIL.lock() = v; }
+    pub fn reset() { *MODE.lock() = ListenMode::Off; *FAIL.lock() = false; }
 }
 pub mod backup {
     // Category logic copied at the boundary (backup.rs owns it;
@@ -2697,9 +2702,9 @@ pub mod ai {
 pub mod net {
     pub mod http {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum Method { Get, Post, Report }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct Url { pub host: String, pub https: bool }
         impl Url {
             pub fn parse(url: &str) -> Result<Url, &'static str> {
@@ -2713,7 +2718,7 @@ pub mod net {
             }
             pub fn is_https(&self) -> bool { self.https }
         }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct Request {
             pub method: Method,
             pub url: String,
@@ -2729,34 +2734,35 @@ pub mod net {
             }
             pub fn header(&mut self, name: &str, value: &str) { self.headers.push((name.to_string(), value.to_string())); }
         }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct Response { pub status: u16, pub body: Vec<u8> }
         static NEXT: Mutex<Option<Response>> = Mutex::new(None);
         static LAST: Mutex<Option<Request>> = Mutex::new(None);
         pub fn request(req: &Request) -> Result<Response, &'static str> {
-            *LAST.lock().unwrap() = Some(req.clone());
-            NEXT.lock().unwrap().take().ok_or("no host response queued")
+            *LAST.lock() = Some(req.clone());
+            NEXT.lock().take().ok_or("no host response queued")
         }
-        pub fn set_response(status: u16, body: Vec<u8>) { *NEXT.lock().unwrap() = Some(Response { status, body }); }
-        pub fn last_request() -> Option<Request> { LAST.lock().unwrap().clone() }
-        pub fn reset() { *NEXT.lock().unwrap() = None; *LAST.lock().unwrap() = None; }
+        pub fn set_response(status: u16, body: Vec<u8>) { *NEXT.lock() = Some(Response { status, body }); }
+        pub fn last_request() -> Option<Request> { LAST.lock().clone() }
+        pub fn reset() { *NEXT.lock() = None; *LAST.lock() = None; }
     }
     pub mod dns {
         use std::sync::Mutex;
         static RESULT: Mutex<Option<[u8; 4]>> = Mutex::new(None);
-        pub fn resolve(_host: &str) -> Option<[u8; 4]> { *RESULT.lock().unwrap() }
-        pub fn set_result(v: Option<[u8; 4]>) { *RESULT.lock().unwrap() = v; }
+        pub fn resolve(_host: &str) -> Option<[u8; 4]> { *RESULT.lock() }
+        pub fn set_result(v: Option<[u8; 4]>) { *RESULT.lock() = v; }
     }
 }
 pub mod tls {
     use std::sync::Mutex;
     static READS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
     static WRITES: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    #[derive(Drop)]
     pub struct TlsStream;
     impl TlsStream {
         pub fn connect(_host: &str, _ip: [u8; 4], _port: u16) -> Result<TlsStream, &'static str> { Ok(TlsStream) }
         pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, &'static str> {
-            let mut q = READS.lock().unwrap();
+            let mut q = READS.lock();
             if q.is_empty() { return Ok(0); }
             let chunk = q.remove(0);
             let n = chunk.len().min(buf.len());
@@ -2765,13 +2771,13 @@ pub mod tls {
             Ok(n)
         }
         pub fn write_all(&mut self, data: &[u8]) -> Result<(), &'static str> {
-            WRITES.lock().unwrap().extend_from_slice(data);
+            WRITES.lock().extend_from_slice(data);
             Ok(())
         }
         pub fn close(&mut self) {}
     }
-    pub fn queue_reads(chunks: Vec<Vec<u8>>) { *READS.lock().unwrap() = chunks; }
-    pub fn writes() -> Vec<u8> { WRITES.lock().unwrap().clone() }
-    pub fn reset() { READS.lock().unwrap().clear(); WRITES.lock().unwrap().clear(); }
+    pub fn queue_reads(chunks: Vec<Vec<u8>>) { *READS.lock() = chunks; }
+    pub fn writes() -> Vec<u8> { WRITES.lock().clone() }
+    pub fn reset() { READS.lock().clear(); WRITES.lock().clear(); }
 }
 }

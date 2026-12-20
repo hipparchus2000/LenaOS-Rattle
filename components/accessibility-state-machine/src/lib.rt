@@ -66,7 +66,7 @@
 
 // ============================ listen mode ============================
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 pub enum ListenMode {
     /// Microphone gate closed for background capture; explicit
     /// commands (`ai listen`) still work unless muted. Default.
@@ -122,7 +122,7 @@ impl ListenMode {
 /// the desktop; here the exact text state. Priority in the
 /// Rust `listen_indicator`: muted beats capturing-now beats
 /// the mode label.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 pub enum Indicator {
     MicMuted,      // "MIC MUTED"
     ListeningNow,  // "LISTENING NOW"
@@ -133,7 +133,7 @@ pub enum Indicator {
 
 /// Wake-desktop poll decision (`ai::wake::poll_desktop` gate
 /// half; scoring/capture are the host's).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 pub enum PollDecision {
     NotWakeMode,
     Muted,
@@ -145,7 +145,7 @@ pub enum PollDecision {
 
 /// GGUF autoload plan: which models the host should preload.
 /// File-presence inputs are the host's `is_file` answers.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Drop)]
 pub struct AutoloadPlan {
     pub load_llm: bool,     // /QWEN.GGUF + /TOKENS.BIN
     pub load_whisper: bool, // /WHISPER.GGUF, only when listening
@@ -153,7 +153,7 @@ pub struct AutoloadPlan {
 }
 
 /// Idle-unload plan: which resident models the host drops.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Drop)]
 pub struct EvictPlan {
     pub evict_whisper: bool,
     pub evict_piper: bool,
@@ -179,7 +179,7 @@ pub const DEFAULT_IDLE_UNLOAD_MIN: u32 = 5;
 /// MIC_MUTED, WAKE_ARMED, CAPTURE_ACTIVE,
 /// CAPTURES_{STARTED,REFUSED}, GGUF_AUTOLOAD,
 /// IDLE_UNLOAD_MIN.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 pub struct ListenState {
     pub mode: ListenMode,
     pub mic_muted: bool,

@@ -89,6 +89,7 @@ pub struct AesGcm {
 }
 
 /// AES state (dead in the source: never constructed or read)
+#[derive(Drop)]
 struct AesState {
     state: [[u8; 4]; 4],
 }
@@ -174,7 +175,7 @@ impl AesGcm {
         ensures { length ciphertext.new ≡ length ciphertext.old }
     {
         // Make a copy for tag verification
-        let ciphertext_copy: alloc::vec::Vec<u8> = ciphertext.iter().copied().collect();
+        let ciphertext_copy: Vec<u8> = ciphertext.iter().copied().collect();
         let expected_tag = self.encrypt_in_place(nonce, aad, &mut ciphertext_copy.clone());
 
         if !constant_time_eq(tag, &expected_tag) {

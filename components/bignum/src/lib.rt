@@ -30,7 +30,7 @@
 //! from_be_bytes/to_be_bytes, is_zero/bit_len/bit,
 //! normalize, cmp_abs, add, sub, mul, the three in-place
 //! helpers, sub_assign, divmod, rem, modpow — verbatim
-//! bodies. `alloc::vec::Vec`/`alloc::vec!` become the
+//! bodies. `Vec`/`alloc::vec!` become the
 //! userspace `Vec`/`vec!` (same operations).
 //! Stubbed/omitted: nothing; the source has no init() or
 //! cfg(test) module. Its one in-kernel test vector
@@ -68,7 +68,7 @@
 //!   the operations RSA verification needs".
 
 /// Big unsigned integer, little-endian u32 limbs, no leading zero limbs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 pub struct BigUint {
     limbs: Vec<u32>,
 }
