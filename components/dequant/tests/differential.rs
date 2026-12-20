@@ -1,0 +1,485 @@
+// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
+// expected values are hand/Python-computed from the GGML
+// block layouts in the source header (llama.cpp ggml-quants
+// transcription) and from an independent per-element
+// reference implementation below, not from the component.
+// Run against contract-stripped Rust:
+//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
+//     src/lib.rt > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O \
+//     tests/differential.rs -o /tmp/diff-dequant \
+//     && /tmp/diff-dequant
+// (Delete tests/lib.rs afterwards; it is generated.)
+// Panic pins assume a release build (debug_assert off), as
+// in the recipe: short blocks / short xsums panic on
+// indexing rather than returning Err -- as-is behaviour.
+#[path = "lib.rs"]
+mod lib;
+use lib::*;
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1e-3 + 1e-5 * b.abs()
+}
+fn panics<F: FnOnce()>(f: F) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err()
+}
+// Deterministic pseudo-random bytes / activations.
+fn lcg_bytes(n: usize, seed: u32) -> Vec<u8> {
+    let mut s = seed;
+    (0..n)
+        .map(|_| {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            (s >> 24) as u8
+        })
+        .collect()
+}
+fn lcg_x(n: usize, seed: u32) -> Vec<f32> {
+    lcg_bytes(n, seed)
+        .iter()
+        .map(|&b| (b as f32 - 128.0) / 128.0)
+        .collect()
+}
+fn f16b(v: u16) -> [u8; 2] {
+    v.to_le_bytes()
+}
+// Independent reference: value of element i of a row, written
+// per-element from the layout spec (no block loops shared
+// with lib.rt). Only the types the component implements.
+fn ref_elem(ty: u32, data: &[u8], i: usize) -> f32 {
+    let rd16 = |o: usize| f16_to_f32(u16::from_le_bytes([data[o], data[o + 1]]));
+    match ty {
+        0 => f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap()),
+        1 => rd16(i * 2),
+        2 => {
+            let (b, l) = (i / 32, i % 32);
+            let nib = if l < 16 {
+                data[b * 18 + 2 + l] & 0xF
+            } else {
+                data[b * 18 + 2 + l - 16] >> 4
+            };
+            rd16(b * 18) * (nib as f32 - 8.0)
+        }
+        3 | 6 | 7 => {
+            let (b, l) = (i / 32, i % 32);
+            let (bb, qs_off) = match ty {
+                3 => (20, 4),
+                6 => (22, 6),
+                _ => (24, 8),
+            };
+            let blk = b * bb;
+            let d = rd16(blk);
+            let m = if ty == 6 { 0.0 } else { rd16(blk + 2) };
+            let qh = if ty == 3 {
+                0
+            } else {
+                let o = if ty == 6 { blk + 2 } else { blk + 4 };
+                u32::from_le_bytes(data[o..o + 4].try_into().unwrap())
+            };
+            let byte = data[blk + qs_off + (l % 16)];
+            let nib = if l < 16 { byte & 0xF } else { byte >> 4 } as u32;
+            let q = nib | (((qh >> l) & 1) << 4);
+            if ty == 6 {
+                d * (q as f32 - 16.0)
+            } else {
+                d * q as f32 + m
+            }
+        }
+        8 => {
+            let (b, l) = (i / 32, i % 32);
+            rd16(b * 34) * data[b * 34 + 2 + l] as i8 as f32
+        }
+        12 => {
+            let (b, l) = (i / 256, i % 256);
+            let blk = b * 144;
+            let (d, dmin) = (rd16(blk), rd16(blk + 2));
+            let q = &data[blk + 4..blk + 16];
+            let j = l / 32;
+            let (sc, m) = if j < 4 {
+                (q[j] & 63, q[j + 4] & 63)
+            } else {
+                (
+                    (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4),
+                    (q[j + 4] >> 4) | ((q[j] >> 6) << 4),
+                )
+            };
+            let byte = data[blk + 16 + (l / 64) * 32 + (l % 32)];
+            let nib = if (l % 64) < 32 { byte & 0xF } else { byte >> 4 };
+            d * sc as f32 * nib as f32 - dmin * m as f32
+        }
+        14 => {
+            let (b, l) = (i / 256, i % 256);
+            let blk = b * 210;
+            let d = rd16(blk + 208);
+            let (half, r) = (l / 128, l % 128);
+            let (lane, ll) = (r / 32, r % 32);
+            let ql = data[blk + half * 64 + (lane % 2) * 32 + ll];
+            let qh = data[blk + 128 + half * 32 + ll];
+            let lo = if lane < 2 { ql & 0xF } else { ql >> 4 };
+            let hi = (qh >> (lane * 2)) & 3;
+            let q = (lo | (hi << 4)) as i32 - 32;
+            let scale = data[blk + 192 + half * 8 + lane * 2 + ll / 16] as i8;
+            d * scale as f32 * q as f32
+        }
+        _ => panic!("ref_elem ty {ty}"),
+    }
+}
+fn ref_row(ty: u32, data: &[u8], n: usize) -> Vec<f32> {
+    (0..n).map(|i| ref_elem(ty, data, i)).collect()
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut pass = 0;
+    let mut check = |name: &str, ok: bool| {
+        if !ok { println!("FAIL {name}"); }
+        assert!(ok, "FAIL {name}");
+        pass += 1;
+        println!("PASS {name}");
+    };
+
+    // row_bytes: full ggml_block table as transcribed, plus
+    // unknown / non-multiple / zero.
+    check("row-bytes-table", row_bytes(0, 10) == Some(40)
+        && row_bytes(1, 10) == Some(20) && row_bytes(2, 64) == Some(36)
+        && row_bytes(3, 32) == Some(20) && row_bytes(6, 32) == Some(22)
+        && row_bytes(7, 32) == Some(24) && row_bytes(8, 32) == Some(34)
+        && row_bytes(9, 32) == Some(36) && row_bytes(12, 512) == Some(288)
+        && row_bytes(14, 256) == Some(210) && row_bytes(30, 7) == Some(14)
+        && row_bytes(27, 3) == Some(24));
+    check("row-bytes-none", row_bytes(31, 32).is_none()
+        && row_bytes(999, 32).is_none() && row_bytes(12, 255).is_none()
+        && row_bytes(2, 33).is_none() && row_bytes(12, 0) == Some(0)
+        && row_bytes(0, 0) == Some(0));
+
+    // Q4_0 exact: d=0.5, byte l = ((15-l)<<4)|l.
+    let mut blk = vec![0u8; 18];
+    blk[0..2].copy_from_slice(&f16b(0x3800));
+    for l in 0..16 {
+        blk[2 + l] = (((15 - l) as u8) << 4) | l as u8;
+    }
+    let mut out = [0.0f32; 32];
+    dequant_q4_0_block(&blk, &mut out);
+    check("q4_0-exact", (0..16).all(|l| out[l] == 0.5 * (l as f32 - 8.0)
+        && out[16 + l] == 0.5 * (7.0 - l as f32)));
+
+    // Q8_0 exact: d=0.25, qs = -128, 127, then l-16.
+    let mut blk = vec![0u8; 34];
+    blk[0..2].copy_from_slice(&f16b(0x3400));
+    blk[2] = (-128i8) as u8;
+    blk[3] = 127;
+    for l in 2..32 {
+        blk[2 + l] = (l as i8 - 16) as u8;
+    }
+    let mut out = [0.0f32; 32];
+    dequant_q8_0_block(&blk, &mut out);
+    check("q8_0-exact", out[0] == -32.0 && out[1] == 31.75
+        && (2..32).all(|l| out[l] == 0.25 * (l as f32 - 16.0)));
+
+    // Q4_1 exact: d=0.5, m=1.0, nibbles as Q4_0 above.
+    let mut blk = vec![0u8; 20];
+    blk[0..2].copy_from_slice(&f16b(0x3800));
+    blk[2..4].copy_from_slice(&f16b(0x3c00));
+    for l in 0..16 {
+        blk[4 + l] = (((15 - l) as u8) << 4) | l as u8;
+    }
+    let mut out = [0.0f32; 32];
+    dequant_row(3, &blk, &mut out).unwrap();
+    check("q4_1-exact", (0..16).all(|l| out[l] == 0.5 * l as f32 + 1.0
+        && out[16 + l] == 0.5 * (15 - l) as f32 + 1.0));
+
+    // Q5_0 exact: d=0.5, qs zero, qh bits 0 and 31 set:
+    // out[0] and out[31] get the +16, value 0; rest -8.
+    let mut blk = vec![0u8; 22];
+    blk[0..2].copy_from_slice(&f16b(0x3800));
+    blk[2..6].copy_from_slice(&0x8000_0001u32.to_le_bytes());
+    let mut out = [0.0f32; 32];
+    dequant_row(6, &blk, &mut out).unwrap();
+    check("q5_0-exact", out[0] == 0.0 && out[31] == 0.0
+        && out.iter().enumerate().all(|(i, &v)| i == 0 || i == 31 || v == -8.0));
+
+    // Q5_1 exact: d=0.5, m=-1.0, qs zero, qh bits 0 and 16.
+    let mut blk = vec![0u8; 24];
+    blk[0..2].copy_from_slice(&f16b(0x3800));
+    blk[2..4].copy_from_slice(&f16b(0xbc00));
+    blk[4..8].copy_from_slice(&0x0001_0001u32.to_le_bytes());
+    let mut out = [0.0f32; 32];
+    dequant_row(7, &blk, &mut out).unwrap();
+    check("q5_1-exact", out[0] == 7.0 && out[16] == 7.0
+        && out.iter().enumerate().all(|(i, &v)| i == 0 || i == 16 || v == -1.0));
+
+    // Q4_K crafted: d=1, dmin=0.5, sc=[1,2,3,4,17,34,51,63],
+    // m=[8,7,6,5,20,40,60,63] packed per get_scale_min_k4
+    // (Python-packed scales bytes below), qs[i]=((i%16)<<4)
+    // |((i*7)%16). Spot values Python-computed, exact.
+    let mut blk = vec![0u8; 144];
+    blk[0..2].copy_from_slice(&f16b(0x3c00));
+    blk[2..4].copy_from_slice(&f16b(0x3800));
+    blk[4..16].copy_from_slice(&[65, 130, 195, 196, 72, 135, 198, 197, 65, 130, 195, 255]);
+    for i in 0..128 {
+        blk[16 + i] = (((i % 16) as u8) << 4) | ((i * 7) % 16) as u8;
+    }
+    let mut out = [0.0f32; 256];
+    dequant_q4k_block(&blk, &mut out);
+    let spots = [(0, -4.0), (1, 3.0), (31, 5.0), (32, -3.5), (33, -1.5),
+        (63, 26.5), (64, -3.0), (96, -2.5), (128, -10.0), (160, -20.0),
+        (192, -30.0), (224, -31.5), (255, 913.5)];
+    check("q4k-crafted-spots", spots.iter().all(|&(i, v)| out[i] == v));
+    check("q4k-crafted-sum", out.iter().sum::<f32>() == 38656.0);
+    check("q4k-vs-ref", out == ref_row(12, &blk, 256).as_slice());
+
+    // Q6_K: d=0.5 (LAST two bytes), scales[g]=g-4 (incl.
+    // negative), ql=qh=0 -> q=-32, out = -16*scale per 16.
+    let mut blk = vec![0u8; 210];
+    for g in 0..16 {
+        blk[192 + g] = (g as i8 - 4) as u8;
+    }
+    blk[208..210].copy_from_slice(&f16b(0x3800));
+    let mut out = [0.0f32; 256];
+    dequant_q6k_block(&blk, &mut out);
+    check("q6k-zero-q", (0..16).all(|g| (0..16).all(|l|
+        out[g * 16 + l] == -16.0 * (g as f32 - 4.0))));
+    // ql=qh=0xFF -> q=31, out = 15.5*scale.
+    for b in blk[0..192].iter_mut() {
+        *b = 0xFF;
+    }
+    dequant_q6k_block(&blk, &mut out);
+    check("q6k-max-q", (0..16).all(|g| (0..16).all(|l|
+        out[g * 16 + l] == 15.5 * (g as f32 - 4.0))));
+    // Lane mapping: d=1, scales[g]=g+1, ql[0]=0x21,
+    // ql[32]=0x43, qh[0]=0xE4, rest zero (q=-32 elsewhere).
+    // Python: out[0]=-31, out[32]=3*-13, out[64]=5*2,
+    // out[96]=7*20, out[16]=2*-32 (scale boundary),
+    // out[128]=9*-32 (second 128 chunk).
+    let mut blk = vec![0u8; 210];
+    blk[0] = 0x21;
+    blk[32] = 0x43;
+    blk[128] = 0xE4;
+    for g in 0..16 {
+        blk[192 + g] = (g + 1) as u8;
+    }
+    blk[208..210].copy_from_slice(&f16b(0x3c00));
+    dequant_q6k_block(&blk, &mut out);
+    check("q6k-lanes", out[0] == -31.0 && out[32] == -39.0 && out[64] == 10.0
+        && out[96] == 140.0 && out[16] == -64.0 && out[128] == -288.0);
+    check("q6k-vs-ref", out == ref_row(14, &blk, 256).as_slice());
+
+    // F32 / F16 rows exact, incl f16 subnormal/inf/NaN/-0.
+    let data: Vec<u8> = [1.5f32, -0.25, 100.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut out = [0.0f32; 3];
+    dequant_row(0, &data, &mut out).unwrap();
+    check("f32-row", out == [1.5, -0.25, 100.0]);
+    let data: Vec<u8> = [0x3c00u16, 0x0001, 0x7c00, 0x8000, 0x7e00]
+        .iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut out = [0.0f32; 5];
+    dequant_row(1, &data, &mut out).unwrap();
+    check("f16-row", out[0] == 1.0 && out[1] == 5.960464477539063e-8
+        && out[2] == f32::INFINITY && out[3] == 0.0
+        && out[3].is_sign_negative() && out[4].is_nan());
+
+    // Random rows vs independent reference, every implemented
+    // type, multi-block where applicable (exact equality:
+    // same per-element arithmetic).
+    let mut ok = true;
+    for (ty, n, bb) in [(0u32, 37usize, 4usize), (1, 37, 2), (2, 64, 18),
+        (3, 64, 20), (6, 64, 22), (7, 64, 24), (8, 64, 34),
+        (12, 512, 144), (14, 512, 210)] {
+        let nbytes = if ty <= 1 { n * bb } else { n / 32 * bb.min(34) };
+        let nbytes = if ty >= 12 { n / 256 * bb } else { nbytes };
+        let mut data = lcg_bytes(nbytes, 0xC0FFEE + ty);
+        // Keep d/dmin/scales sane: overwrite f16 scale fields
+        // with 0.5-ish values so magnitudes stay finite.
+        if ty >= 2 {
+            let blocks = nbytes / bb;
+            for b in 0..blocks {
+                let o = if ty == 14 { b * bb + 208 } else { b * bb };
+                data[o..o + 2].copy_from_slice(&f16b(0x3800));
+                if ty == 12 || ty == 3 || ty == 7 {
+                    data[b * bb + 2..b * bb + 4].copy_from_slice(&f16b(0x3400));
+                }
+            }
+        }
+        let mut out = vec![0.0f32; n];
+        dequant_row(ty, &data, &mut out).unwrap();
+        // Bitwise compare: random F16 bytes include NaNs.
+        let r = ref_row(ty, &data, n);
+        ok &= out.iter().zip(&r).all(|(a, b)| a.to_bits() == b.to_bits());
+    }
+    check("random-rows-vs-ref", ok);
+
+    // Errors: unknown type, known-but-unimplemented, BF16's
+    // three messages, length mismatches. As-is strings.
+    let mut out = [0.0f32; 32];
+    check("err-unknown", dequant_row(31, &[0; 32], &mut out) == Err("unknown ggml type")
+        && dequant_dot(999, &[], &[]) == Err("unknown ggml type")
+        && dequant_dot_scalar(31, &[], &[]) == Err("unknown ggml type"));
+    check("err-known-unimplemented",
+        [9u32, 10, 11, 13, 15, 16, 20, 24, 28].iter().all(|&ty| {
+            let n = if ty == 20 || ty == 9 { 32 } else if ty >= 24 { 1 } else { 256 };
+            let mut o = vec![0.0f32; n];
+            let data = vec![0u8; row_bytes(ty, n).unwrap()];
+            dequant_row(ty, &data, &mut o)
+                == Err("ggml type known but no dequantiser implemented")
+        }));
+    check("err-bf16-messages", {
+        let mut o = [0.0f32; 2];
+        dequant_row(30, &[0; 4], &mut o) == Err("BF16 weights not supported")
+            && dequant_dot(30, &[0; 4], &[1.0, 1.0])
+                == Err("ggml type known but no dequantiser implemented")
+            && dequant_dot_scalar(30, &[0; 4], &[1.0, 1.0])
+                == Err("ggml type known but no dequantiser implemented")
+            && dequant_dot_multiacc(30, &[0; 4], &[1.0, 1.0], &[])
+                == Err("multiacc: type not implemented")
+    });
+    check("err-lengths", {
+        let mut o = [0.0f32; 33];
+        dequant_row(2, &[0; 18], &mut o)
+            == Err("row length is not a whole number of blocks")
+            && dequant_row(2, &[0; 17], &mut [0.0; 32])
+                == Err("row byte length does not match element count")
+            && dequant_dot(2, &[0; 18], &[0.0; 31]) == Err("row length mismatch")
+            && dequant_dot(12, &[0; 144], &[0.0; 255]) == Err("row length mismatch")
+            && dequant_dot_multiacc(0, &[0; 4], &[1.0], &[])
+                == Err("multiacc: type not implemented")
+    });
+    check("empty-rows-ok", [0u32, 1, 2, 3, 6, 7, 8, 12, 14].iter().all(|&ty| {
+        dequant_row(ty, &[], &mut []).is_ok()
+            && dequant_dot(ty, &[], &[]) == Ok(0.0)
+            && dequant_dot_scalar(ty, &[], &[]) == Ok(0.0)
+    }));
+
+    // Block fns: short input panics (release), over-long is
+    // silently truncated and extra out untouched. As-is.
+    check("block-short-panics",
+        panics(|| dequant_q4k_block(&[0; 143], &mut [0.0; 256]))
+        && panics(|| dequant_q6k_block(&[0; 210], &mut [0.0; 255]))
+        && panics(|| dequant_q4_0_block(&[0; 17], &mut [0.0; 32]))
+        && panics(|| dequant_q8_0_block(&[0; 34], &mut [0.0; 31])));
+    check("block-overlong-truncates", {
+        let mut blk = vec![0u8; 200];
+        blk[0..2].copy_from_slice(&f16b(0x3c00));
+        let mut out = [7.0f32; 300];
+        dequant_q4k_block(&blk, &mut out);
+        out[256..].iter().all(|&v| v == 7.0)
+    });
+
+    // Basis vectors: dequant_dot at x=e_k is exactly the
+    // dequantised element (all paths), for every type.
+    let mut ok = true;
+    for (ty, n, bb) in [(0u32, 32usize, 4usize), (1, 32, 2), (2, 32, 18),
+        (3, 32, 20), (6, 32, 22), (7, 32, 24), (8, 32, 34),
+        (12, 256, 144), (14, 256, 210)] {
+        let nbytes = if ty <= 1 { n * bb } else { bb };
+        let mut data = lcg_bytes(nbytes, 0xBEEF + ty);
+        if ty == 0 {
+            data = (0..n).flat_map(|i| (i as f32 * 0.5 - 8.0).to_le_bytes()).collect();
+        }
+        if ty == 1 {
+            data = (0..n).flat_map(|i| f16b(0x3800 + (i as u16) * 16)).collect();
+        }
+        if ty >= 2 {
+            let o = if ty == 14 { 208 } else { 0 };
+            data[o..o + 2].copy_from_slice(&f16b(0x3800));
+            if ty == 12 || ty == 3 || ty == 7 {
+                data[2..4].copy_from_slice(&f16b(0x3400));
+            }
+        }
+        let row = ref_row(ty, &data, n);
+        for k in [0, 1, 15, 16, 31, n - 1] {
+            if k >= n {
+                continue;
+            }
+            let mut x = vec![0.0f32; n];
+            x[k] = 1.0;
+            ok &= dequant_dot(ty, &data, &x) == Ok(row[k]);
+            ok &= dequant_dot_scalar(ty, &data, &x) == Ok(row[k]);
+            if matches!(ty, 2 | 3 | 6 | 7 | 8 | 12 | 14) {
+                let xsums: Vec<f32> = x.chunks_exact(32).map(|c| c.iter().sum()).collect();
+                ok &= dequant_dot_multiacc(ty, &data, &x, &xsums) == Ok(row[k]);
+            }
+        }
+    }
+    check("basis-vector-exact", ok);
+
+    // Consistency on random activations: dot / scalar /
+    // multiacc / xsums vs reference row + naive dot, to
+    // float rounding (summation orders differ by design).
+    let mut ok = true;
+    for (ty, n, bb) in [(0u32, 96usize, 4usize), (1, 96, 2), (2, 96, 18),
+        (3, 96, 20), (6, 96, 22), (7, 96, 24), (8, 96, 34),
+        (12, 512, 144), (14, 512, 210)] {
+        let nbytes = if ty <= 1 { n * bb } else if ty >= 12 { n / 256 * bb } else { n / 32 * bb };
+        let mut data = lcg_bytes(nbytes, 0xF00D + ty);
+        if ty == 0 {
+            data = (0..n).flat_map(|i| ((i % 17) as f32 * 0.25 - 2.0).to_le_bytes()).collect();
+        }
+        if ty == 1 {
+            data = (0..n).flat_map(|i| f16b(0x3400 + ((i % 32) as u16) * 32)).collect();
+        }
+        if ty >= 2 {
+            for b in 0..nbytes / bb {
+                let o = if ty == 14 { b * bb + 208 } else { b * bb };
+                data[o..o + 2].copy_from_slice(&f16b(0x3800));
+                if ty == 12 || ty == 3 || ty == 7 {
+                    data[b * bb + 2..b * bb + 4].copy_from_slice(&f16b(0x3400));
+                }
+            }
+        }
+        let x = lcg_x(n, 0xABCD + ty);
+        let row = ref_row(ty, &data, n);
+        let expect: f32 = row.iter().zip(&x).map(|(a, b)| a * b).sum();
+        ok &= close(dequant_dot(ty, &data, &x).unwrap(), expect);
+        ok &= close(dequant_dot_scalar(ty, &data, &x).unwrap(), expect);
+        let xsums: Vec<f32> = x.chunks_exact(32).map(|c| sum_f32(c)).collect();
+        ok &= close(dequant_dot_xsums(ty, &data, &x, &xsums).unwrap(), expect);
+        if matches!(ty, 2 | 3 | 6 | 7 | 8 | 12 | 14) {
+            ok &= close(dequant_dot_multiacc(ty, &data, &x, &xsums).unwrap(), expect);
+        }
+    }
+    check("dot-paths-consistent", ok);
+
+    // xsums contract: too short panics (not Err); ignored
+    // for types without a min/base term; wrong values are
+    // used as given (caller contract, silently).
+    check("xsums-short-panics",
+        panics(|| { dequant_dot_xsums(2, &[0; 18], &[1.0; 32], &[]).unwrap(); })
+        && panics(|| { dequant_dot_xsums(12, &[0; 144], &[1.0; 256], &[0.0; 7]).unwrap(); })
+        && panics(|| { dequant_dot_multiacc(3, &[0; 20], &[1.0; 32], &[]).unwrap(); }));
+    check("xsums-ignored-types",
+        dequant_dot_xsums(8, &[0; 34], &[1.0; 32], &[]).is_ok()
+        && dequant_dot_xsums(14, &[0; 210], &[1.0; 256], &[]).is_ok()
+        && dequant_dot_xsums(0, &[0; 128], &[1.0; 32], &[]).is_ok());
+    check("xsums-wrong-used-as-given", {
+        // Q4_0 d=0.5, all nibbles 8 -> true dot 0 with x=ones;
+        // xsums=[100] gives d*(8*32 - 8*100) = -272 exactly.
+        let mut blk = vec![0x88u8; 18];
+        blk[0..2].copy_from_slice(&f16b(0x3800));
+        dequant_dot_xsums(2, &blk, &[1.0; 32], &[100.0]) == Ok(-272.0)
+            && dequant_dot(2, &blk, &[1.0; 32]) == Ok(0.0)
+    });
+
+    // Duplicated helpers: dot/sum vs naive on exact integer
+    // data, all lengths 0..=17; summation-order pin where
+    // scalar / SSE2-lane / NEON-lane groupings all differ
+    // (Python f32: scalar 1, SSE2 4, NEON/multiacc 0).
+    check("dot-sum-naive", (0..=17).all(|n| {
+        let a: Vec<f32> = (0..n).map(|i| i as f32 - 5.0).collect();
+        let b: Vec<f32> = (0..n).map(|i| (n - i) as f32).collect();
+        dot(&a, &b) == dot_scalar(&a, &b)
+            && sum_f32(&a) == a.iter().sum::<f32>()
+    }));
+    check("dot-sum-order-pin", {
+        let a = [1e20f32, 1.0, -1e20, 1.0, 1e20, 1.0, -1e20, 1.0];
+        let ones = [1.0f32; 8];
+        #[cfg(target_arch = "x86_64")]
+        let expect = 4.0;
+        #[cfg(not(target_arch = "x86_64"))]
+        let expect = 0.0;
+        dot_scalar(&a, &ones) == 1.0 && dot(&a, &ones) == expect
+            && sum_f32(&a) == expect
+    });
+    check("helper-spots", f16_to_f32(0x3c00) == 1.0
+        && ggml_block(12) == Some((256, 144))
+        && ggml_block(31).is_none());
+
+    println!("{pass} passed");
+}

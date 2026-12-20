@@ -1,0 +1,138 @@
+# dequant — GGML block dequantisation
+
+**UNVERIFIED — translated, not compiled or proved with Rattle.**
+Compiles/proves next VM session (bootstrap machine); until then
+this is a Rust-dialect translation with contract clauses in the
+documented shape. Never present this slice as verified.
+Converted offline; no server was used. The differential tests
+*have* been run against the contract-stripped Rust (recipe in
+the test header): 32/32 passed 20 Dec 2026 with
+`~/.cargo/bin/rustc --edition 2021 -O`. That proves the
+translated bodies behave as the vectors expect — including the
+finding pins below; it proves nothing about the Rattle
+contracts.
+
+AI tranche (20 Dec 2026): GGML quantised-block dequantisation
+(Q4_K/Q6_K/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/F16/F32) and the fused
+dequantise-and-dot paths, as a Rattle userspace library.
+
+## Provenance
+
+- Source: `kernel/src/common/ai/dequant.rs` in LenaOS (read
+  from `~/workspace/lenaos-beta101/slice6-docs`), 747 lines.
+  No unsafe in the source.
+- Converted: the whole file — `row_bytes`, `scale_min_k4`,
+  `dequant_q4k_block`, `dequant_q6k_block`,
+  `dequant_q4_0_block`, `dequant_q8_0_block`, `dequant_row`,
+  `dequant_dot_scalar`, `dequant_dot`, `dequant_dot_xsums`,
+  `dequant_dot_multiacc` — verbatim bodies/constants apart
+  from the deviations below (extraction was mechanical,
+  substitutions asserted in the generator).
+- Mutual dependence: dequant calls `matmul::{dot, sum_f32}`;
+  matmul calls `dequant::{dequant_dot_xsums, dequant_row,
+  row_bytes}`. Split: **this component is canonical for
+  dequantisation** and duplicates `dot`/`sum_f32` (safe lane
+  versions) at the end of `src/lib.rt`;
+  `components/matmul` is canonical for dot/sum/axpy/gemv and
+  duplicates this whole dequant body. Both compile
+  standalone when contract-stripped. Duplication is marked
+  `duplicated-from` at each copy; keep in sync by
+  re-translation, not by hand-editing one copy.
+- Duplicated dependency helpers (minimum called, marked):
+  `ggml_block` (gguf.rs — no gguf component yet),
+  `f16_to_f32` (math.rs, canonical in `components/ai-math`),
+  `dot_scalar`/`dot`/`sum_f32` + lane helpers (matmul.rs,
+  canonical in `components/matmul`).
+- Stubbed/omitted: nothing from dequant.rs. `axpy` is not
+  duplicated here (dequant does not call it).
+- Deviations: D1 `alloc::vec::Vec` → `std::vec::Vec` (one
+  site). D2 duplicated helpers above. D3 single-line
+  contract clauses on key pub fns (18 clauses): exact-length
+  `requires` on the four block fns, an `xsums`-length
+  `requires` on `dequant_dot_xsums`/`dequant_dot_multiacc`,
+  length/zero bounds elsewhere. Float values are pinned by
+  tests, not contract (the ai-math open question: whether
+  AnTT can state float bounds at all).
+
+## Numeric exactness
+
+- Block dequantisers and `dequant_row`: per-element
+  arithmetic verbatim, bit-exact vs the source. Tests pin
+  exact f32 values for crafted Q4_0/Q4_1/Q5_0/Q5_1/Q8_0
+  blocks, a crafted Q4_K block (Python-packed
+  `get_scale_min_k4` scales, spot values + exact sum
+  38656.0), Q6_K zero/max/lane-mapping blocks, F32/F16 rows
+  (incl. subnormal/inf/NaN/−0), and random rows of every
+  implemented type against an independent per-element
+  reference (bitwise, NaNs included).
+- `dequant_dot`/`dequant_dot_scalar`/`dequant_dot_xsums`/
+  `dequant_dot_multiacc`: verbatim, so each keeps its own
+  summation order exactly as in the source (they differ
+  from each other and from `dequant_row` + dot by float
+  rounding, by design — the source's Stage 67/72/74 bench
+  dispatch). Basis-vector tests pin exact equality with the
+  dequantised element on every path; random-activation
+  tests pin agreement with reference-row + naive dot to
+  1e-3 + 1e-5·|expected|.
+- The duplicated `dot`/`sum_f32` are the safe lane rewrites
+  from `components/matmul` (bit-identical to the unsafe
+  SSE2/NEON originals on their arches; see that README).
+
+## Findings pinned, not fixed (for Jeff)
+
+- **Known-but-unimplemented types**: `ggml_block` knows
+  Q8_1/Q2_K/Q3_K/Q5_K/Q8_K/IQ*/I8/I16/I32/I64/F64, so
+  `row_bytes` returns `Some(..)` for them, but every
+  dequantiser returns `Err("ggml type known but no
+  dequantiser implemented")`. A model using e.g. Q5_K fails
+  at first use, not at load.
+- **BF16 (30) has three error messages** depending on entry
+  point: `dequant_row` → "BF16 weights not supported";
+  `dequant_dot`/`dequant_dot_scalar`/`dequant_dot_xsums` →
+  "ggml type known but no dequantiser implemented";
+  `dequant_dot_multiacc` → "multiacc: type not implemented".
+- **Too-short `xsums` panics** (index out of bounds) in
+  `dequant_dot_xsums`/`dequant_dot_multiacc` for types with
+  a min/base term, instead of returning `Err`. Wrong `xsums`
+  values are used as given, silently (caller contract).
+  `xsums` is ignored for Q8_0/Q6_K/F32/F16, as documented.
+- **Block fns trust their lengths**: exact length is only
+  `debug_assert`ed; in release a short block/out panics on
+  indexing and an over-long block/out is silently truncated
+  to the first block (extra `out` untouched).
+- **Dead code preserved verbatim**: the `3|6|7|8|12|14`
+  arms inside `dequant_dot_xsums` are unreachable (the
+  dispatch above them always returns first for those
+  types). Harmless, but ~150 lines that look live.
+- Empty rows are `Ok` everywhere (`dequant_dot` of an empty
+  row is `Ok(0.0)` even for K-quants); `row_bytes(ty, 0)`
+  is `Some(0)` for known types.
+
+## Files
+
+- `src/lib.rt` — the translation (1198 lines), findings and
+  deviations in its header.
+- `tests/differential.rs` — 32 checks: exact crafted-block
+  values (hand/Python-computed), random rows vs an
+  independent per-element reference, basis-vector exactness
+  and cross-path consistency for all four dot paths, error
+  strings, panic-vs-error pins. Run against stripped Rust,
+  32/32 passed. `tests/lib.rs` is generated by the recipe
+  and deleted afterwards.
+
+## Compile-later checklist (VM session)
+
+1. Confirm AnTT clause syntax, incl. the `specs.is_ok` /
+   `length x.now` shapes and whether float bounds are
+   statable at all; adjust syntax, not semantics.
+2. Decide with Jeff whether the findings above (unimplemented
+   known types, BF16 messages, xsums panic, dead arms) get
+   fixed in the LenaOS source first — then re-translate both
+   this component and matmul's duplicated copy, and invert
+   the finding pins — or proved as-is.
+3. `rattle build --unproved`, then proved; record any clause
+   that had to weaken (a weakening is a finding).
+4. Re-run `tests/differential.rs` against the Rattle build;
+   fuzz random blocks/activations differentially against
+   the Rust original, and against llama.cpp's
+   `dequantize_row_*` as an external oracle if available.
