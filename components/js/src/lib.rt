@@ -573,8 +573,8 @@ pub mod spin {
         }
     }
     // spin::Mutex is Debug; the derives in this slice need it.
-    impl<T: core::fmt::Debug> core::fmt::Debug for Mutex<T> {
-        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    impl<T: std::fmt::Debug> std::fmt::Debug for Mutex<T> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             self.0.fmt(f)
         }
     }
@@ -636,8 +636,8 @@ pub struct Image {
     pub svg_meet: bool,
 }
 
-impl core::fmt::Debug for Image {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Image({}x{})", self.width, self.height)
     }
 }
@@ -2833,7 +2833,7 @@ pub fn write_file(_path: &str, _data: &[u8]) -> bool {
 pub fn release_emergency_reserve() -> bool {
     false
 }
-pub fn with_system_broker<T>(f: impl FnOnce() -> T) -> T {
+pub fn with_system_broker<T>(f: impl FnOnce() -> T + Drop) -> T {
     f()
 }
 pub const STORAGE_QUOTA: usize = 5 * 1024 * 1024;
@@ -6783,8 +6783,8 @@ impl JsContext {
                 }
             }
         }
-        if let Some(gen) = &self.gen_run {
-            for slot in &gen.slots {
+        if let Some(gen_) = &self.gen_run {
+            for slot in &gen_.slots {
                 match slot {
                     GenSlot::Sent(v) | GenSlot::Thrown(v) | GenSlot::Return(v) => {
                         push_value(&mut roots, v)
@@ -7068,8 +7068,8 @@ impl JsContext {
                 }
             }
         }
-        if let Some(gen) = &self.gen_run {
-            for slot in &gen.slots {
+        if let Some(gen_) = &self.gen_run {
+            for slot in &gen_.slots {
                 match slot {
                     GenSlot::Sent(v) | GenSlot::Thrown(v) | GenSlot::Return(v) => {
                         push_value(&mut work, v.clone())
@@ -12879,9 +12879,9 @@ impl JsContext {
     /// body from the top, and return the `{value, done}` result
     /// object — or Err(Throw) when the body threw uncaught (a
     /// `.throw()` the body did not catch propagates the same way).
-    pub fn gen_step(&mut self, gen: &Arc<Mutex<GeneratorData>>, slot: Option<GenSlot>) -> Result<Value, JsErr> {
+    pub fn gen_step(&mut self, gen_: &Arc<Mutex<GeneratorData>>, slot: Option<GenSlot>) -> Result<Value, JsErr> {
         let (func, this_val, args, slots) = {
-            let mut g = gen.lock();
+            let mut g = gen_.lock();
             if g.done {
                 return Ok(gen_result(Value::Undefined, true));
             }
@@ -12892,7 +12892,7 @@ impl JsContext {
             (g.func.clone(), g.this_val.clone(), g.args.clone(), g.slots.clone())
         };
         if self.depth >= 200 {
-            gen.lock().done = true;
+            gen_.lock().done = true;
             return Err(JsErr::Browser(BrowserError::JsError));
         }
         // Replay in a fresh call scope, like call_function; the
@@ -12970,14 +12970,14 @@ impl JsContext {
         self.depth -= 1;
         self.in_async_fn = prev_async;
         if let Some(e) = hard_err {
-            gen.lock().done = true;
+            gen_.lock().done = true;
             return Err(e);
         }
         if let Some(v) = suspended {
             return Ok(gen_result(v, false));
         }
         // The body finished: the generator is done.
-        gen.lock().done = true;
+        gen_.lock().done = true;
         match flow {
             Flow::Throw(v) => Err(JsErr::Throw(v)),
             Flow::GenReturn(v) => Ok(gen_result(v, true)),
@@ -15070,7 +15070,7 @@ impl JsContext {
 
     /// Read-only access to the element at `path` (document tree or
     /// detached store).
-    fn with_element<R>(&self, path: &str, f: impl FnOnce(&html::Element) -> R) -> Option<R> {
+    fn with_element<R>(&self, path: &str, f: impl FnOnce(&html::Element) -> R + Drop) -> Option<R> {
         if let Some(rest) = path.strip_prefix('d') {
             // Detached node: "d3", or "d3/0/2" for a child of one.
             let (id_str, tail) = match rest.find('/') {
@@ -15089,7 +15089,7 @@ impl JsContext {
         html::element_at(&doc, path).map(f)
     }
 
-    fn with_element_mut<R>(&mut self, path: &str, f: impl FnOnce(&mut html::Element) -> R) -> Option<R> {
+    fn with_element_mut<R>(&mut self, path: &str, f: impl FnOnce(&mut html::Element) -> R + Drop) -> Option<R> {
         if let Some(rest) = path.strip_prefix('d') {
             let (id_str, tail) = match rest.find('/') {
                 Some(i) => (&rest[..i], &rest[i + 1..]),
@@ -20491,7 +20491,7 @@ pub fn gen_result(value: Value, done: bool) -> Value {
 /// its `throw()` rethrows. A body throw that no `catch` in the
 /// body handles propagates out of `next()` / `throw()` here.
 fn native_generator_method(ctx: &mut JsContext, kind: u32, this: Value, args: Vec<Value>) -> Result<Value, JsErr> {
-    let gen = match &this {
+    let gen_ = match &this {
         Value::Object(o) => match &o.lock().generator {
             Some(g) => g.clone(),
             None => {
@@ -20503,7 +20503,7 @@ fn native_generator_method(ctx: &mut JsContext, kind: u32, this: Value, args: Ve
         }
     };
     let (done, started) = {
-        let g = gen.lock();
+        let g = gen_.lock();
         (g.done, g.started)
     };
     match kind {
@@ -20517,7 +20517,7 @@ fn native_generator_method(ctx: &mut JsContext, kind: u32, this: Value, args: Ve
             } else {
                 None
             };
-            ctx.gen_step(&gen, slot)
+            ctx.gen_step(&gen_, slot)
         }
         1 => {
             // return(v)
@@ -20526,10 +20526,10 @@ fn native_generator_method(ctx: &mut JsContext, kind: u32, this: Value, args: Ve
                 return Ok(gen_result(v, true));
             }
             if !started {
-                gen.lock().done = true;
+                gen_.lock().done = true;
                 return Ok(gen_result(v, true));
             }
-            ctx.gen_step(&gen, Some(GenSlot::Return(v)))
+            ctx.gen_step(&gen_, Some(GenSlot::Return(v)))
         }
         _ => {
             // throw(e)
@@ -20538,10 +20538,10 @@ fn native_generator_method(ctx: &mut JsContext, kind: u32, this: Value, args: Ve
                 return Err(JsErr::Throw(e));
             }
             if !started {
-                gen.lock().done = true;
+                gen_.lock().done = true;
                 return Err(JsErr::Throw(e));
             }
-            ctx.gen_step(&gen, Some(GenSlot::Thrown(e)))
+            ctx.gen_step(&gen_, Some(GenSlot::Thrown(e)))
         }
     }
 }
