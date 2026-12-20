@@ -156,7 +156,7 @@ pub struct PdfDoc {
 }
 
 fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize>
-    ensures { needle.len() ≡ 0 ⇒ result ≡ None }
+    ensures { length (needle.now) ≡ 0 ⇒ result ≡ None }
 {
     if needle.is_empty() || haystack.len() < needle.len() || from > haystack.len() - needle.len() {
         return None;
@@ -2530,6 +2530,7 @@ mod host {
     // handle whose lock() yields the driver guard.
     #[derive(Drop)]
     pub struct DriverLock;
+    #[derive(Drop)]
     pub struct DriverGuard(Driver);
 
     impl DriverLock {

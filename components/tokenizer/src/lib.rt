@@ -115,8 +115,8 @@ impl Tokenizer {
     /// Parse a token table. Bounds-checked throughout; a truncated
     /// or wrong-magic file is an error, never a panic.
     pub fn load(data: &[u8]) -> Result<Tokenizer, &'static str>
-        ensures { (t : types.Tokenizer) → result ≡ Ok t → length t.merges ≡ 0 }
-        ensures { (t : types.Tokenizer) → result ≡ Ok t → length t.tokens ≤ 1000000 }
+        ensures { (t : types.Tokenizer) → result ≡ Ok t → length (t.now.merges) ≡ 0 }
+        ensures { (t : types.Tokenizer) → result ≡ Ok t → length (t.now.tokens) ≤ 1000000 }
     {
         let mut pos = 0usize;
         let magic = rd_u32(data, &mut pos).ok_or("table too short for magic")?;
@@ -191,7 +191,7 @@ impl Tokenizer {
     /// `<|im_start|>`, not per input byte).
     #[total]
     pub fn id_of(&self, bytes: &[u8]) -> Option<u32>
-        ensures { (id : ℕ) → result ≡ Some id → id < length self.tokens }
+        ensures { (id : ℕ) → result ≡ Some id → id < length self.now.tokens }
     {
         self.tokens
             .iter()
@@ -204,7 +204,7 @@ impl Tokenizer {
     /// copy — O(log n) even at 151,387 merges.
     #[total]
     fn merge_rank(&self, left: u32, right: u32) -> Option<(usize, u32)>
-        ensures { (rank : ℕ) → (out : ℕ) → result ≡ Some (rank, out) → rank < length self.merges_sorted }
+        ensures { (rank : ℕ) → (out : ℕ) → result ≡ Some (rank, out) → rank < length self.now.merges_sorted }
     {
         self.merges_sorted
             .binary_search_by(|&(a, b, _, _)| (a, b).cmp(&(left, right)))
@@ -218,8 +218,8 @@ impl Tokenizer {
     /// BPE-encode `text` into token ids. Every byte must have a
     /// single-byte token in the table, else an error.
     pub fn encode(&self, text: &[u8]) -> Result<Vec<u32>, &'static str>
-        ensures { (v : Vec u32) → result ≡ Ok v → length v ≤ length text }
-        ensures { (v : Vec u32) → result ≡ Ok v → length text ≡ 0 → length v ≡ 0 }
+        ensures { (v : Vec u32) → result ≡ Ok v → length (v.now) ≤ length (text.now) }
+        ensures { (v : Vec u32) → result ≡ Ok v → length (text.now) ≡ 0 → length (v.now) ≡ 0 }
     {
         let mut syms: Vec<u32> = Vec::with_capacity(text.len());
         for &b in text {
@@ -261,7 +261,7 @@ impl Tokenizer {
     /// Decode token ids back to text (lossy UTF-8: BPE pieces are
     /// byte strings, and a lone piece can split a character).
     pub fn decode(&self, ids: &[u32]) -> String
-        ensures { length ids ≡ 0 → length result ≡ 0 }
+        ensures { length (ids.now) ≡ 0 → length result.now ≡ 0 }
     {
         let mut bytes = Vec::new();
         for &id in ids {

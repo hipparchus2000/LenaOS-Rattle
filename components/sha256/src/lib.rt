@@ -61,9 +61,9 @@ impl Sha256 {
     /// grown by exactly the input length (mod 2^64).
     #[total]
     pub fn update(&mut self, data: &[u8])
-        requires { self.buffer_len < BLOCK_SIZE }
-        ensures { self.new.buffer_len < BLOCK_SIZE }
-        ensures { self.new.total_len ≡ self.old.total_len + length data }
+        requires { self.old.buffer_len < types.BLOCK_SIZE }
+        ensures { self.new.buffer_len < types.BLOCK_SIZE }
+        ensures { self.new.total_len ≡ self.old.total_len + length (data.now) }
     {
         self.total_len += data.len() as u64;
         let mut data_offset = 0;
@@ -94,7 +94,7 @@ impl Sha256 {
 
     #[total]
     pub fn finalize(mut self) -> [u8; DIGEST_SIZE]
-        requires { self.buffer_len < BLOCK_SIZE }
+        requires { self.old.buffer_len < types.BLOCK_SIZE }
     {
         let bit_len = self.total_len * 8;
         self.buffer[self.buffer_len] = 0x80;
@@ -121,7 +121,7 @@ impl Sha256 {
 
     #[total]
     fn process_block(&mut self, block: &[u8])
-        requires { length block ≥ BLOCK_SIZE }
+        requires { length (block.now) ≥ types.BLOCK_SIZE }
     {
         let mut w = [0u32; 64];
         for i in 0..16 {

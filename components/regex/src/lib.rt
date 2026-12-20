@@ -229,7 +229,7 @@ pub struct Regex {
 
 impl Regex {
     pub fn compile(pattern: &str, flags: &str) -> Result<Regex, ()>
-        ensures { (r : types.Regex) → result ≡ Ok r → length r.group_names ≡ r.group_count }
+        ensures { (r : types.Regex) → result ≡ Ok r → length (r.now.group_names) ≡ r.group_count }
     {
         let mut p = Parser {
             chars: pattern.chars().collect(),
@@ -269,7 +269,7 @@ impl Regex {
     /// Canonical flag string, in `d g i m s u y` order (only the
     /// flags this engine tracks are emitted).
     pub fn flags_string(&self) -> String
-        ensures { length result ≤ 5 }
+        ensures { length result.now ≤ 5 }
     {
         let mut out = String::new();
         if self.global {

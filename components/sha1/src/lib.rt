@@ -70,9 +70,9 @@ impl Sha1 {
     /// by exactly the input length (mod 2^64, wrapping_add).
     #[total]
     pub fn update(&mut self, mut data: &[u8])
-        requires { self.buf_len < 64 }
+        requires { self.old.buf_len < 64 }
         ensures { self.new.buf_len < 64 }
-        ensures { self.new.len ≡ self.old.len + length data }
+        ensures { self.new.len ≡ self.old.len + length (data.now) }
     {
         self.len = self.len.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {
@@ -147,7 +147,7 @@ impl Sha1 {
     /// prove totality (compile-later checklist).
     #[total]
     pub fn finalize(mut self) -> [u8; DIGEST_SIZE]
-        requires { self.buf_len < 64 }
+        requires { self.old.buf_len < 64 }
     {
         let bit_len = self.len.wrapping_mul(8);
         self.update(&[0x80]);

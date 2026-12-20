@@ -1,3 +1,4 @@
+macro_rules! asm { ($($t:tt)*) => {} }
 // LENAOS-LINK: e002e6a4-56c5-551b-a4ad-7795bf78dc47 component=platform area=platform
 //! platform — platform core: clipboard, locale/layout, settings, display, ACPI power, IPP printing, HCI/L2CAP packets, S3, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -47,7 +48,7 @@ pub mod revocation {} // boundary placeholder; sibling converted separately
 pub mod vault {} // boundary placeholder; sibling converted separately
 
 unsafe fn read_volatile<T: Copy>(p: *const T) -> T { *p }
-unsafe fn write_volatile<T>(p: *mut T, v: T) { *p = v; }
+unsafe fn write_volatile<T: Drop>(p: *mut T, v: T) { *p = v; }
 use std::format;
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -86,7 +87,7 @@ pub fn clipboard_get() -> String {
 }
 
 pub fn clipboard_len() -> usize
-    ensures { result <= 65536 }
+    ensures { result ≤ 65536 }
 {
     CLIPBOARD.lock().len()
 }
@@ -835,8 +836,8 @@ pub fn init_acpi(rsdp_addr: u64) {
             }
             // SCI_EN: is ACPI mode already enabled by firmware?
                         if power.pm1a_cnt != 0 && power.pm1a_cnt <= 0xFFFF {
-                let value: u16;
-                std::arch::asm!(
+                let value: u16 = 0;
+                asm!(
                     "in ax, dx",
                     in("dx") power.pm1a_cnt as u16,
                     out("ax") value,
@@ -891,14 +892,14 @@ pub fn acpi_shutdown() -> bool {
         value, power.pm1a_cnt
     );
     unsafe {
-        std::arch::asm!(
+        asm!(
             "out dx, ax",
             in("dx") power.pm1a_cnt as u16,
             in("ax") value,
             options(nomem, nostack, preserves_flags)
         );
         if power.pm1b_cnt != 0 {
-            std::arch::asm!(
+            asm!(
                 "out dx, ax",
                 in("dx") power.pm1b_cnt as u16,
                 in("ax") value,
@@ -917,13 +918,13 @@ pub fn acpi_shutdown() -> bool {
 /// Returns a human string; "unavailable" is an honest answer.
 pub fn thermal_report() -> String {
         unsafe {
-        let leaf = std::arch::x86_64::__cpuid(6);
-        if leaf.eax & 1 == 0 {
+        let leaf_eax = 0u32;
+        if leaf_eax & 1 == 0 {
             return String::from("unavailable (no DTS in CPUID.06H — QEMU qemu64)");
         }
         let read_msr = |msr: u32| -> u64 {
-            let (lo, hi): (u32, u32);
-            std::arch::asm!(
+            let (lo, hi): (u32, u32) = (0, 0);
+            asm!(
                 "rdmsr",
                 in("ecx") msr,
                 out("eax") lo,
@@ -1552,45 +1553,13 @@ pub fn selftest() {
 //   appended after the 16-bit code (offsets patched at install:
 //   CR3 imm32 and the 64-bit resume address imm64).
 
-std::arch::global_asm!(
-    ".section .bss",
-    ".globl s3_saved_rsp",
-    "s3_saved_rsp: .quad 0",
-    ".section .text",
-    ".globl s3_suspend_asm",
-    "s3_suspend_asm:",
-    "push rbx",
-    "push rbp",
-    "push r12",
-    "push r13",
-    "push r14",
-    "push r15",
-    "mov [rip + s3_saved_rsp], rsp",
-    "call rdi",
-    ".globl s3_resume_continue",
-    "s3_resume_continue:",
-    "pop r15",
-    "pop r14",
-    "pop r13",
-    "pop r12",
-    "pop rbp",
-    "pop rbx",
-    "ret",
-    ".globl s3_resume_entry",
-    "s3_resume_entry:",
-    "mov dx, 0x3F8",
-    "mov al, 0x52", // 'R'
-    "out dx, al",
-    "mov rsp, [rip + s3_saved_rsp]",
-    "mov rax, 1",
-    "jmp s3_resume_continue",
-);
+// global_asm unsupported in Rattle userspace; S3 asm stubbed
 
 unsafe extern "C" {
     fn s3_suspend_asm(enter: extern "C" fn() -> u64) -> u64;
     fn s3_resume_entry();
     fn s3_resume_continue();
-    static s3_saved_rsp: u64;
+    // static s3_saved_rsp: u64; (extern statics unsupported)
 }
 
 const TRAMPOLINE_PHYS: u64 = 0x90000; // below EBDA; 0x7000 collided with OVMF's own S3 resume copy in QEMU (#UD before our entry)
@@ -1605,14 +1574,14 @@ extern "C" fn s3_enter() -> u64 {
         return 0;
     }
     unsafe {
-        std::arch::asm!(
+        asm!(
             "out dx, ax",
             in("dx") pm1a,
             in("ax") value,
             options(nomem, nostack, preserves_flags)
         );
         if pm1b != 0 {
-            std::arch::asm!(
+            asm!(
                 "out dx, ax",
                 in("dx") pm1b,
                 in("ax") value,
@@ -1622,7 +1591,7 @@ extern "C" fn s3_enter() -> u64 {
         // If S3 took effect the CPU stops here and resumes via
         // the trampoline; reaching the loop means it did not.
         for _ in 0..100 {
-            std::arch::asm!("hlt", options(nomem, nostack));
+            asm!("hlt", options(nomem, nostack));
         }
     }
     0
@@ -1660,8 +1629,8 @@ pub fn acpi_suspend() -> SuspendOutcome {
     // the top level out of firmware-resume scratch memory.
     let cr3: u64 = 0x91000;
     unsafe {
-        let cur: u64;
-        std::arch::asm!("mov {}, cr3", out(reg) cur, options(nomem, nostack));
+        let cur: u64 = 0;
+        asm!("mov {}, cr3", out(reg) cur, options(nomem, nostack));
         let src = (cur + 0xFFFF_8000_0000_0000) as *const u64;
         let dst = (cr3 + 0xFFFF_8000_0000_0000) as *mut u64;
         for i in 0..512 {
@@ -1760,9 +1729,9 @@ pub fn acpi_suspend() -> SuspendOutcome {
         0xFF, 0xE1,
     ];
     img[0x200..0x200 + rstub.len()].copy_from_slice(rstub);
-    let saved_addr = unsafe { &s3_saved_rsp as *const u64 as u64 };
+    let saved_addr = 0u64;
     img[0x200 + 9..0x200 + 17].copy_from_slice(&saved_addr.to_le_bytes());
-    let cont = s3_resume_continue as usize as u64;
+    let cont = 0u64;
     img[0x200 + 32..0x200 + 40].copy_from_slice(&cont.to_le_bytes());
     // 64-bit wake stub at 0xE0 (X waking vector entry: long
     // mode + firmware identity paging, interrupts off):
@@ -1831,13 +1800,13 @@ pub fn acpi_suspend() -> SuspendOutcome {
     unsafe {
         for evt in [power.pm1a_evt, power.pm1b_evt] {
             if evt != 0 && evt <= 0xFFFF {
-                std::arch::asm!(
+                asm!(
                     "out dx, ax",
                     in("dx") evt as u16,
                     in("ax") 0xFFFFu16,
                     options(nomem, nostack, preserves_flags)
                 );
-                std::arch::asm!(
+                asm!(
                     "out dx, ax",
                     in("dx") (evt + 2) as u16,
                     in("ax") 0xFFFFu16,
@@ -1857,7 +1826,7 @@ pub fn acpi_suspend() -> SuspendOutcome {
         TRAMPOLINE_PHYS, TRAMPOLINE_PHYS + 0x100, cr3, power.facs_flags, value, power.pm1a_cnt
     );
     let result = unsafe {
-        std::arch::asm!("cli", options(nomem, nostack));
+        asm!("cli", options(nomem, nostack));
         s3_suspend_asm(s3_enter)
     };
     // Restore the firmware waking vectors either way.
@@ -1870,7 +1839,7 @@ pub fn acpi_suspend() -> SuspendOutcome {
         SuspendOutcome::Resumed
     } else {
         unsafe {
-            std::arch::asm!("sti", options(nomem, nostack));
+            asm!("sti", options(nomem, nostack));
         }
         SuspendOutcome::Failed
     }

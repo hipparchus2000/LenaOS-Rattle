@@ -234,7 +234,7 @@ const MAX_RECORD_LEN: usize = 16384 + 1024;
 const HANDSHAKE_DEADLINE_MS: u64 = 30_000;
 
 fn u24_len(len: usize) -> [u8; 3]
-    ensures { result.len() == 3 }
+    ensures { length result.now ≡ 3 }
 {
     [
         ((len >> 16) & 0xff) as u8,

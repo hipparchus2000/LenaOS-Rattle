@@ -67,7 +67,7 @@
 //!
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the BTreeMap/format/String/
-//!   Vec imports and four alloc::vec! sites (8 lines).
+//!   Vec imports and four std::vec! sites (8 lines).
 //! D2 cross-file/host edges as documented boundaries
 //!   (45 lines): `use println; becomes a
 //!   comment (std println!, host logging edge, as
@@ -326,7 +326,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 pub fn short_hash(s: &str) -> String
-    ensures { result.len() ≡ 8 }
+    ensures { length result.now ≡ 8 }
 {
     // 8 chars: a FAT 8.3 directory component.
     hex(&sha256::hash(s.as_bytes())[..4])

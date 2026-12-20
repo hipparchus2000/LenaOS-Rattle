@@ -462,7 +462,7 @@ fn hex_bytes(s: &str) -> std::vec::Vec<u8> {
 
 /// True if `bytes` hex-encode to `hex` (lowercase).
 fn hex_eq(bytes: &[u8], hex: &str) -> bool
-    ensures { !result || bytes.len() * 2 == hex.len() }
+    ensures { !result + length (bytes.now) * 2 ≡ length (hex.now) }
 {
     if bytes.len() * 2 != hex.len() {
         return false;
@@ -691,6 +691,8 @@ pub mod host {
     pub mod tls {
         pub mod x509 {
             // Boundary hostname matcher (converted separately in x509).
+            #[derive(Drop)] pub struct Cert { pub common_name: std::string::String, pub is_ca: Option<bool> }
+            pub fn parse_certificate(_der: &[u8]) -> Result<Cert, std::string::String> { Err(std::string::String::from("feature off")) }
             pub fn hostname_matches(pattern: &str, host: &str) -> bool {
                 let p = pattern.to_ascii_lowercase();
                 let h = host.to_ascii_lowercase();

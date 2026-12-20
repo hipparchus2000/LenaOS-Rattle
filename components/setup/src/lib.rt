@@ -223,7 +223,7 @@ pub fn valid_hostname(s: &str) -> bool {
 }
 
 pub fn valid_timezone(s: &str) -> bool
-    ensures { !result || s.len() <= 48 }
+    ensures { !result + length (s.now) ≤ 48 }
 {
     !s.is_empty()
         && s.len() <= 48
@@ -1029,7 +1029,7 @@ pub mod host {
 
         /// BOUNDARY: the Locale type is the real
         /// locale-catalogue sibling, not a stub copy.
-        pub use crate::locale::Locale;
+        pub use locale_catalogue::locale::Locale;
 
         static CURRENT: Mutex<Locale> =
             Mutex::new(Locale::EnGb);
@@ -1045,7 +1045,7 @@ pub mod host {
         /// in the current locale, as the source's
         /// platform::message does.
         pub fn message(key: &str) -> &'static str {
-            crate::i18n::message_in(locale(), key)
+            locale_catalogue::i18n::message_in(locale(), key)
         }
         /// Apply a locale (stub: records it as
         /// current; the default keyboard layout the
@@ -1237,7 +1237,7 @@ pub mod host {
 
     pub mod desktop {
         pub mod ui {
-            use crate::locale::Locale;
+            use locale_catalogue::locale::Locale;
 
             /// BOUNDARY: flag drawing, counted on the
             /// driver stub only (no pixels).

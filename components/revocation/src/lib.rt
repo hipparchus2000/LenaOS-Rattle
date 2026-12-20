@@ -544,7 +544,7 @@ fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
 /// a nonce are rare and a nonce we cannot check freshness of
 /// beyond thisUpdate would add nothing here).
 pub fn build_ocsp_request(leaf: &Certificate, issuer: &Certificate) -> Vec<u8>
-    ensures { result.len() > 40 }
+    ensures { length result.now > 40 }
 {
     // CertID ::= SEQUENCE { hashAlgorithm, issuerNameHash,
     // issuerKeyHash, serialNumber }

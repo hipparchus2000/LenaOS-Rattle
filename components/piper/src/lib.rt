@@ -1280,7 +1280,7 @@ pub fn text_to_ids(
     text: &str,
     phoneme_map: Option<&str>,
 ) -> Result<(Vec<u32>, Vec<tts::Phoneme>), String>
-    ensures { (ids : Vec u32) → result ≡ Ok ids → length ids ≤ 220 }
+    ensures { (ids : Vec u32) → result ≡ Ok ids → length (ids.now) ≤ 220 }
 {
     let phonemes = tts::phonemise(text);
     if phonemes.is_empty() {

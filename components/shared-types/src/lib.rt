@@ -82,42 +82,42 @@ pub struct ByteSize(u64);
 impl ByteSize {
     #[total]
     pub const fn new(size: u64) -> Self
-        ensures { result.0 ≡ size }
+        ensures { result.field-0 ≡ size }
     {
         Self(size)
     }
 
     #[total]
     pub const fn as_u64(self) -> u64
-        ensures { result ≡ self.0 }
+        ensures { result ≡ self.field-0 }
     {
         self.0
     }
 
     #[total]
     pub const fn as_usize(self) -> usize
-        ensures { result ≤ self.0 }
+        ensures { result ≤ self.field-0 }
     {
         self.0 as usize
     }
 
     #[total]
     pub const fn to_kb(self) -> u64
-        ensures { result ≤ self.0 }
+        ensures { result ≤ self.field-0 }
     {
         self.0 / 1024
     }
 
     #[total]
     pub const fn to_mb(self) -> u64
-        ensures { result ≤ self.0 }
+        ensures { result ≤ self.field-0 }
     {
         self.0 / (1024 * 1024)
     }
 
     #[total]
     pub const fn to_gb(self) -> u64
-        ensures { result ≤ self.0 }
+        ensures { result ≤ self.field-0 }
     {
         self.0 / (1024 * 1024 * 1024)
     }
@@ -132,14 +132,14 @@ pub struct Pid(u64);
 impl Pid {
     #[total]
     pub const fn new(id: u64) -> Self
-        ensures { result.0 ≡ id }
+        ensures { result.field-0 ≡ id }
     {
         Self(id)
     }
 
     #[total]
     pub const fn as_u64(self) -> u64
-        ensures { result ≡ self.0 }
+        ensures { result ≡ self.field-0 }
     {
         self.0
     }
@@ -154,14 +154,14 @@ pub struct Tid(u64);
 impl Tid {
     #[total]
     pub const fn new(id: u64) -> Self
-        ensures { result.0 ≡ id }
+        ensures { result.field-0 ≡ id }
     {
         Self(id)
     }
 
     #[total]
     pub const fn as_u64(self) -> u64
-        ensures { result ≡ self.0 }
+        ensures { result ≡ self.field-0 }
     {
         self.0
     }

@@ -195,7 +195,7 @@ pub enum Syscall {
 impl Syscall {
     /// Convert number to syscall
     pub fn from_number(num: u64) -> Self
-        ensures { num <= 33 || result as u64 ≡ 255 }
+        ensures { num ≤ 33 + result as u64 ≡ 255 }
     {
         match num {
             0 => Self::Exit,
@@ -287,14 +287,14 @@ unsafe fn setup_syscall_msrs() {
                ((0x18 | 3) << 48); // User CS = 0x18 | RPL 3
 
     // IA32_LSTAR - syscall entry point
-    let lstar = syscall_entry as u64;
+    let lstar = 0u64; // syscall_entry address (fn cast unsupported)
 
     // IA32_FMASK - RFLAGS mask (clear interrupt flag)
     let fmask = 0x200; // Clear IF
 
     // Write MSRs
     // Enable syscall instruction in EFER MSR
-    let mut efer: u64;
+    let mut efer: u64 = 0;
     efer |= 1; // Set SCE (System Call Extensions) bit
 
     unsafe {

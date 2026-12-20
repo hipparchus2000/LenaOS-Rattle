@@ -1,3 +1,4 @@
+use std::vec;
 // LENAOS-LINK: 6d92df1f-c288-59e0-a0ee-65ffe5854df8 component=tls-server area=tls-server
 //! TLS 1.3 server (RFC 8446), translated Rust -> Rattle:
 //! single cipher suite TLS_CHACHA20_POLY1305_SHA256 (0x1303),
@@ -207,7 +208,7 @@ fn record_header(ct: ContentType, len: u16) -> [u8; 5] {
 /// Constant-time comparison of two byte slices
 #[total]
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool
-    ensures { length a ≢ length b → result ≡ false }
+    ensures { length (a.now) ≢ length (b.now) → result ≡ false }
 {
     if a.len() != b.len() {
         return false;
@@ -238,7 +239,7 @@ pub struct ServerIdentity {
 
 #[total]
 fn base64(data: &[u8]) -> String
-    ensures { length result ≡ 4 * ((length data + 2) / 3) }
+    ensures { length result.now ≡ 4 * ((length (data.now) + 2) / 3) }
 {
     const ALPHABET: &[u8] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -268,7 +269,7 @@ fn base64(data: &[u8]) -> String
 
 #[total]
 fn der_len(out: &mut Vec<u8>, len: usize)
-    ensures { length out.old + 1 ≤ length out.new × length out.new ≤ length out.old + 3 }
+    ensures { length (out.now.old) + 1 ≤ length (out.now.new) × length (out.now.new) ≤ length (out.now.old) + 3 }
 {
     if len < 0x80 {
         out.push(len as u8);
@@ -284,7 +285,7 @@ fn der_len(out: &mut Vec<u8>, len: usize)
 
 #[total]
 fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8>
-    ensures { length content + 2 ≤ length result × length result ≤ length content + 4 }
+    ensures { length (content.now) + 2 ≤ length result.now × length result.now ≤ length (content.now) + 4 }
 {
     let mut out = Vec::with_capacity(content.len() + 4);
     out.push(tag);
@@ -295,7 +296,7 @@ fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8>
 
 #[total]
 fn der_seq(parts: &[Vec<u8>]) -> Vec<u8>
-    ensures { 2 ≤ length result }
+    ensures { 2 ≤ length result.now }
 {
     let mut content = Vec::new();
     for part in parts {
@@ -307,8 +308,8 @@ fn der_seq(parts: &[Vec<u8>]) -> Vec<u8>
 /// DER INTEGER from big-endian magnitude bytes (adds the sign pad).
 #[total]
 fn der_int(magnitude: &[u8]) -> Vec<u8>
-    requires { 1 ≤ length magnitude }
-    ensures { 3 ≤ length result × length result ≤ length magnitude + 4 }
+    requires { 1 ≤ length (magnitude.now) }
+    ensures { 3 ≤ length result.now × length result.now ≤ length (magnitude.now) + 4 }
 {
     let mut content = Vec::new();
     let first_nonzero = magnitude.iter().position(|&b| b != 0).unwrap_or(magnitude.len() - 1);
@@ -323,7 +324,7 @@ fn der_int(magnitude: &[u8]) -> Vec<u8>
 /// OID from its pre-encoded content bytes.
 #[total]
 fn der_oid(content: &[u8]) -> Vec<u8>
-    ensures { length content + 2 ≤ length result × length result ≤ length content + 4 }
+    ensures { length (content.now) + 2 ≤ length result.now × length result.now ≤ length (content.now) + 4 }
 {
     der_tlv(0x06, content)
 }
@@ -341,7 +342,7 @@ const OID_SERVER_AUTH: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]
 
 #[total]
 fn der_name(cn: &str) -> Vec<u8>
-    ensures { length cn ≤ length result }
+    ensures { length (cn.now) ≤ length result.now }
 {
     // Name ::= RDNSequence ::= SEQUENCE OF SET OF SEQUENCE { OID, UTF8String }
     let atv = der_seq(&[der_oid(OID_CN), der_tlv(0x0C, cn.as_bytes())]);
@@ -351,9 +352,9 @@ fn der_name(cn: &str) -> Vec<u8>
 
 #[total]
 fn der_extension(oid: &[u8], critical: bool, value_der: &[u8]) -> Vec<u8>
-    ensures { length value_der ≤ length result }
+    ensures { length (value_der.now) ≤ length result.now }
 {
-    let mut parts = alloc::vec![der_oid(oid)];
+    let mut parts = std::vec![der_oid(oid)];
     if critical {
         parts.push(der_tlv(0x01, &[0xFF])); // BOOLEAN TRUE
     }
@@ -368,7 +369,7 @@ pub fn identity_from_private_key(private_key: &[u8; 32]) -> Option<ServerIdentit
 
     // Serial: first 16 bytes of SHA-256(public point), top bit
     // cleared so it is a positive INTEGER without a pad byte.
-    let mut point = alloc::vec![0x04u8];
+    let mut point = std::vec![0x04u8];
     point.extend_from_slice(&qx);
     point.extend_from_slice(&qy);
     let mut serial = sha256::hash(&point)[..16].to_vec();
@@ -447,7 +448,7 @@ pub fn generate_identity() -> ServerIdentity {
 /// the form viewers display for verification.
 #[total]
 pub fn fingerprint(cert_der: &[u8]) -> String
-    ensures { length result ≡ 95 }
+    ensures { length result.now ≡ 95 }
 {
     let hash = sha256::hash(cert_der);
     let mut out = String::with_capacity(32 * 3);
@@ -509,7 +510,7 @@ pub struct TlsServerSession {
 
 #[total]
 fn expand_key(secret: &[u8; 32]) -> [u8; CHACHA_KEY_SIZE]
-    ensures { length result ≡ 32 }
+    ensures { length result.now ≡ 32 }
 {
     let v = hkdf::expand_label(secret, hkdf::labels::KEY, &[], CHACHA_KEY_SIZE as u16);
     let mut out = [0u8; CHACHA_KEY_SIZE];
@@ -519,7 +520,7 @@ fn expand_key(secret: &[u8; 32]) -> [u8; CHACHA_KEY_SIZE]
 
 #[total]
 fn expand_iv(secret: &[u8; 32]) -> [u8; NONCE_SIZE]
-    ensures { length result ≡ 12 }
+    ensures { length result.now ≡ 12 }
 {
     let v = hkdf::expand_label(secret, hkdf::labels::IV, &[], NONCE_SIZE as u16);
     let mut out = [0u8; NONCE_SIZE];
@@ -529,7 +530,7 @@ fn expand_iv(secret: &[u8; 32]) -> [u8; NONCE_SIZE]
 
 #[total]
 fn nonce(iv: &[u8; NONCE_SIZE], seq: u64) -> [u8; NONCE_SIZE]
-    ensures { length result ≡ 12 }
+    ensures { length result.now ≡ 12 }
 {
     let mut nonce = *iv;
     let seq_bytes = seq.to_be_bytes();
@@ -541,8 +542,8 @@ fn nonce(iv: &[u8; NONCE_SIZE], seq: u64) -> [u8; NONCE_SIZE]
 
 #[total]
 fn handshake_message(msg_type: u8, body: &[u8]) -> Vec<u8>
-    requires { length body < 16777216 }
-    ensures { length result ≡ length body + 4 }
+    requires { length (body.now) < 16777216 }
+    ensures { length result.now ≡ length (body.now) + 4 }
 {
     let mut msg = Vec::with_capacity(4 + body.len());
     msg.push(msg_type);
@@ -554,7 +555,7 @@ fn handshake_message(msg_type: u8, body: &[u8]) -> Vec<u8>
 impl TlsServerSession {
     #[total]
     pub fn new(identity: &ServerIdentity) -> Self
-        ensures { result.phase ≡ types.Phase.ClientHello × length result.rx_buf ≡ 0 × length result.hs_buf ≡ 0 × length result.transcript ≡ 0 × length result.pending_alert ≡ 0 }
+        ensures { result.phase ≡ types.Phase.ClientHello × length result.now.rx_buf ≡ 0 × length result.now.hs_buf ≡ 0 × length result.now.transcript ≡ 0 × length result.now.pending_alert ≡ 0 }
     {
         Self {
             identity_cert: identity.cert_der.clone(),
@@ -748,7 +749,7 @@ impl TlsServerSession {
 
     #[total]
     fn alert_record(&self, level: u8, description: u8) -> Vec<u8>
-        ensures { length result ≡ 7 }
+        ensures { length result.now ≡ 7 }
     {
         // Plaintext alert (pre-key-schedule failures only).
         let mut out = Vec::with_capacity(7);
@@ -848,7 +849,7 @@ impl TlsServerSession {
 
     /// Encrypt application data into TLS records (≤16 KiB each).
     pub fn encrypt_app(&mut self, plaintext: &[u8]) -> Vec<u8>
-        ensures { self.new.phase ≡ self.old.phase × length plaintext ≤ length result }
+        ensures { self.new.phase ≡ self.old.phase × length (plaintext.now) ≤ length result.now }
     {
         let mut out = Vec::with_capacity(plaintext.len() + 64);
         for chunk in plaintext.chunks(16384) {
@@ -863,7 +864,7 @@ impl TlsServerSession {
     /// Encrypted close_notify record, for a clean shutdown.
     #[total]
     pub fn close_notify(&mut self) -> Vec<u8>
-        ensures { self.new.phase ≡ types.Phase.Closed × length result ≤ 22 }
+        ensures { self.new.phase ≡ types.Phase.Closed × length result.now ≤ 22 }
     {
         if self.phase == Phase::Established {
             self.phase = Phase::Closed;
@@ -1014,7 +1015,7 @@ impl TlsServerSession {
 
         // CertificateVerify: ECDSA P-256 over the RFC 8446
         // §4.4.3 signed content.
-        let mut signed = alloc::vec![0x20u8; 64];
+        let mut signed = std::vec![0x20u8; 64];
         signed.extend_from_slice(b"TLS 1.3, server CertificateVerify");
         signed.push(0);
         signed.extend_from_slice(&sha256::hash(&self.transcript));
@@ -1084,7 +1085,7 @@ impl TlsServerSession {
 
 #[total]
 fn finished_key(secret: &[u8; 32]) -> [u8; 32]
-    ensures { length result ≡ 32 }
+    ensures { length result.now ≡ 32 }
 {
     let v = hkdf::expand_label(secret, hkdf::labels::FINISHED, &[], 32);
     let mut out = [0u8; 32];

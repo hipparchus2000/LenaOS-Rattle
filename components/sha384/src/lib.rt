@@ -97,7 +97,7 @@ pub struct Sha512 {
 /// stated as a contract as well (literal, per CONTRACT-FIXES).
 #[total]
 fn compress(state: &mut [u64; 8], block: &[u8])
-    requires { length block ≡ 128 }
+    requires { length (block.now) ≡ 128 }
 {
     debug_assert_eq!(block.len(), BLOCK_SIZE);
     let mut w = [0u64; 80];
@@ -173,9 +173,9 @@ impl Sha512 {
     /// grown by exactly the input length (mod 2^64).
     #[total]
     pub fn update(&mut self, data: &[u8])
-        requires { self.buffer_len < 128 }
+        requires { self.old.buffer_len < 128 }
         ensures { self.new.buffer_len < 128 }
-        ensures { self.new.total_len ≡ self.old.total_len + length data }
+        ensures { self.new.total_len ≡ self.old.total_len + length (data.now) }
     {
         let mut data = data;
         self.total_len += data.len() as u64;
@@ -208,7 +208,7 @@ impl Sha512 {
     /// needed to prove totality (compile-later checklist).
     #[total]
     pub fn finalize(mut self) -> [u8; DIGEST_SIZE_512]
-        requires { self.buffer_len < 128 }
+        requires { self.old.buffer_len < 128 }
     {
         let bit_len = self.total_len.wrapping_mul(8);
         self.update(&[0x80]);
@@ -257,16 +257,16 @@ impl Sha384 {
 
     #[total]
     pub fn update(&mut self, data: &[u8])
-        requires { self.inner.buffer_len < 128 }
+        requires { self.old.inner.buffer_len < 128 }
         ensures { self.new.inner.buffer_len < 128 }
-        ensures { self.new.inner.total_len ≡ self.old.inner.total_len + length data }
+        ensures { self.new.inner.total_len ≡ self.old.inner.total_len + length (data.now) }
     {
         self.inner.update(data);
     }
 
     #[total]
     pub fn finalize(self) -> [u8; DIGEST_SIZE]
-        requires { self.inner.buffer_len < 128 }
+        requires { self.old.inner.buffer_len < 128 }
     {
         let full = self.inner.finalize();
         let mut out = [0u8; DIGEST_SIZE];

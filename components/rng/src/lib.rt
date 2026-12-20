@@ -41,7 +41,7 @@
 //! needs to compile and return non-constant bytes there.
 
 unsafe fn read_volatile<T: Copy>(p: *const T) -> T { *p }
-unsafe fn write_volatile<T>(p: *mut T, v: T) { *p = v; }
+unsafe fn write_volatile<T: Drop>(p: *mut T, v: T) { *p = v; }
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0x9E3779B97F4A7C15);
@@ -87,14 +87,6 @@ fn next_u64() -> u64 {
         let mut x = tsc()
             ^ (host::drivers::timer::ticks() << 32)
             ^ COUNTER.fetch_add(0x9E3779B97F4A7C15, Ordering::Relaxed);
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        LAST_SOURCE.store(1, Ordering::Relaxed);
-        x.wrapping_mul(0x2545F4914F6CDD1D)
-    }
-    {
-        let mut x = cntvct() ^ COUNTER.fetch_add(0x9E3779B97F4A7C15, Ordering::Relaxed);
         x ^= x >> 12;
         x ^= x << 25;
         x ^= x >> 27;
@@ -191,7 +183,7 @@ pub fn fill_bytes(buf: &mut [u8]) {
 
 /// Random u64 (DNS IDs, DHCP XID, ephemeral ports).
 pub fn random_u64() -> u64
-    ensures { result >= 0 }
+    ensures { 0 ≤ result }
 {
     let mut b = [0u8; 8];
     fill_bytes(&mut b);
@@ -202,9 +194,6 @@ pub fn random_u64() -> u64
 pub fn has_rdrand() -> bool {
         {
         cpuid_rdrand_supported()
-    }
-    {
-        false
     }
 }
 

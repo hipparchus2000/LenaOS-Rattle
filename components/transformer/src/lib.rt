@@ -679,7 +679,7 @@ pub struct RunState {
 
 impl RunState {
     pub fn new(model: &Model) -> RunState
-        ensures { length result.logits ≡ model.vocab ∧ length result.scores ≡ model.max_pos ∧ length result.x ≡ model.n_embd }
+        ensures { length result.now.logits ≡ model.vocab ∧ length result.now.scores ≡ model.max_pos ∧ length result.now.x ≡ model.n_embd }
     {
         RunState {
             x: vec![0.0; model.n_embd],
@@ -705,7 +705,7 @@ impl RunState {
 
 /// RMSNorm: `out[i] = x[i] / sqrt(mean(x^2) + eps) * w[i]`, eps 1e-6.
 pub fn rmsnorm(x: &[f32], w: &[f32], out: &mut [f32])
-    requires { length w.now ≥ length x.now ∧ length out.now ≥ length x.now }
+    requires { length (w.now) ≥ length (x.now) ∧ length (out.now) ≥ length (x.now) }
 {
     let mut ss = 0.0f32;
     for v in x {
@@ -739,8 +739,8 @@ fn apply_rope(v: &mut [f32], head_dim: usize, pos: usize, rope_ln_base: f32) {
 
 /// Index of the largest logit (greedy sampling).
 pub fn argmax(logits: &[f32]) -> usize
-    requires { length logits.now > 0 }
-    ensures { result < length logits.now }
+    requires { length (logits.now) > 0 }
+    ensures { result < length (logits.now) }
 {
     let mut best = 0usize;
     for i in 1..logits.len() {
@@ -784,8 +784,8 @@ pub fn rand_f32(state: &mut u64) -> f32
 ///   and draw with `rng`. `top_p` is clamped to (0, 1].
 /// Returns the sampled token id.
 pub fn sample(logits: &[f32], temp: f32, top_p: f32, rng: &mut u64) -> usize
-    requires { length logits.now > 0 }
-    ensures { result < length logits.now }
+    requires { length (logits.now) > 0 }
+    ensures { result < length (logits.now) }
 {
     if temp <= 0.0 {
         return argmax(logits);
@@ -864,7 +864,7 @@ pub fn forward_logits(
     pos: usize,
     want_logits: bool,
 ) -> Result<(), StreamError>
-    ensures { (v : ()) → result ≡ Ok v → length st.logits.now ≡ model.vocab }
+    ensures { (v : ()) → result ≡ Ok v → length (st.now.logits).now ≡ model.vocab }
 {
     if token >= model.vocab || pos >= model.max_pos {
         return Err(StreamError::BadTensorIndex);
@@ -1048,7 +1048,7 @@ pub fn forward_batch(
     pos0: usize,
     want_logits: bool,
 ) -> Result<(), StreamError>
-    ensures { length tokens.now ≡ 0 ∨ pos0 + length tokens.now > model.max_pos → result ≡ Err types.StreamError.BadTensorIndex }
+    ensures { length (tokens.now) ≡ 0 ∨ pos0 + length (tokens.now) > model.max_pos → result ≡ Err types.StreamError.BadTensorIndex }
 {
     watchdog_kick();
     let batch = tokens.len();
