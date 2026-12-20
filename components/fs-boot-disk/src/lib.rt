@@ -1,0 +1,1546 @@
+// LENAOS-LINK: 3f6da6d3-bba4-53c5-983b-1fb32014840b component=fs-boot-disk area=fs-boot-disk
+//! fs-boot-disk — boot-disk mounts (GPT/superfloppy, /data, /linux ext4), write policy, file API,
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates, locks, host edges.
+//! Slice E (20 Dec 2026), fs/boot_disk.rs whole;
+//! siblings/cross-file edges are host boundaries.
+//! Source: kernel/src/common/fs/boot_disk.rs
+//! (1107 lines, md5 91ced802f268b6daf64bd1dfadc87130,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! Unsafe occurrences in source (grep): 0; carried
+//! verbatim where present, none added.
+//! Deviations: D1 alloc::/core:: -> std::; D2 crate/spin/
+//! lazy_static edges -> host boundaries / lazy statics;
+//! D3 appended host block (recording/scripted stubs,
+//! shapes inferred from call sites); D4 ensures clause
+//! on one function (see README).
+//! Findings pinned, NOT fixed:
+//! reads unrestricted by write policy; caller override is one
+//! global atomic (interleaving/out-of-order guard drop leaks) and
+//! defaults to System with no session (fail-open); /data policy
+//! prefix is case-insensitive but mount routing is case-sensitive;
+//! root system-file list is finite; GPT header/entries have no
+//! CRC check and data partition is merely first non-ESP start;
+//! mount_boot_disk re-runnable (duplicate records, VFS mount
+//! errors ignored); OffsetDiskWrapper bounds are against the
+//! partition count, start_lba addition unchecked.
+//! More in README.
+
+// Boot-disk file access (FAT32 or exFAT, Stage 64).
+//
+// The boot disk is the first registered block device (usually the ATA
+// drive QEMU presents the webbos.img on). We mount it once — FAT32,
+// or exFAT when sector 0 carries the "EXFAT   " signature — and keep
+// the filesystem in a global, so the browser's file:// fetcher (and
+// anything else) can read files off it, e.g. /hello.html.
+//
+// Previously this was a stub returning None, and the FAT32 mount in
+// kernel_entry was disabled because of the ATA 256-sector read bug
+// (see kernel/src/storage/ata.rs).
+
+use std::boxed::Box;
+use std::sync::Arc;
+use std::vec::Vec;
+use host::spin::Mutex; // D2
+// lazy_static edge: host lazy statics below (D2)
+
+use host::fs::fat32::Fat32Fs;
+use host::fs::fat32::PagedFile;
+use host::fs::exfat::ExFatFs;
+use host::fs::ext4::Ext4Fs;
+use host::storage::{BlockDevice, StorageError};
+// host logging edge: std println! (D2)
+
+/// The mounted boot filesystem: FAT32 or exFAT (Stage 64). The
+/// FAT32 path is untouched by the exFAT addition — dispatch below
+/// keeps each filesystem's own methods, since the two types differ
+/// (FAT32 has PagedFile streaming; exFAT does not, in this stage).
+#[derive(Clone)]
+enum MountedFs {
+    Fat32(Arc<Fat32Fs>),
+    ExFat(Arc<ExFatFs>),
+    /// Second-drive ext4 (Linux NVMe), mounted at /linux.
+    Ext4(Arc<Ext4Fs>),
+}
+
+impl MountedFs {
+    fn read_file(&self, path: &str) -> Result<Vec<u8>, host::fs::FsError> {
+        match self {
+            MountedFs::Fat32(fs) => fs.read_file(path),
+            MountedFs::ExFat(fs) => fs.read_file(path),
+            MountedFs::Ext4(fs) => fs.read_file(path),
+        }
+    }
+
+    fn write_file(&self, path: &str, data: &[u8]) -> Result<(), host::fs::FsError> {
+        match self {
+            MountedFs::Fat32(fs) => fs.write_file(path, data),
+            MountedFs::ExFat(fs) => fs.write_file(path, data),
+            MountedFs::Ext4(fs) => fs.write_file(path, data),
+        }
+    }
+
+    fn delete_file(&self, path: &str) -> Result<(), host::fs::FsError> {
+        match self {
+            MountedFs::Fat32(fs) => fs.delete_file(path),
+            MountedFs::ExFat(fs) => fs.delete_file(path),
+            MountedFs::Ext4(fs) => fs.delete_file(path),
+        }
+    }
+
+    fn rename_file(&self, src: &str, dst: &str) -> Result<(), host::fs::FsError> {
+        match self {
+            MountedFs::Fat32(fs) => fs.rename_file(src, dst),
+            MountedFs::ExFat(fs) => fs.rename_file(src, dst),
+            MountedFs::Ext4(fs) => fs.rename_file(src, dst),
+        }
+    }
+
+    fn create_dir(&self, path: &str) -> Result<(), host::fs::FsError> {
+        match self {
+            MountedFs::Fat32(fs) => fs.create_dir(path),
+            MountedFs::ExFat(fs) => fs.create_dir(path),
+            MountedFs::Ext4(fs) => fs.create_dir(path),
+        }
+    }
+
+    fn copy_file(&self, src: &str, dst: &str) -> Result<(), host::fs::FsError> {
+        match self {
+            MountedFs::Fat32(fs) => fs.copy_file(src, dst),
+            MountedFs::ExFat(fs) => fs.copy_file(src, dst),
+            MountedFs::Ext4(fs) => fs.copy_file(src, dst),
+        }
+    }
+
+    fn list_dir(&self, path: &str) -> Result<Vec<std::string::String>, host::fs::FsError> {
+        match self {
+            MountedFs::Fat32(fs) => fs.list_dir(path),
+            MountedFs::ExFat(fs) => fs.list_dir(path),
+            MountedFs::Ext4(fs) => fs.list_dir(path),
+        }
+    }
+}
+
+// (lazy_static replacement: host lazy statics, D2)
+    /// Root mount: the ESP (GPT) or the superfloppy volume.
+static MOUNTED_FS: host::spin::LazyMutex<Option<MountedFs>> =
+    host::spin::LazyMutex::new(|| None);
+    /// Stage 77 multi-mount: the first non-ESP GPT partition
+    /// (the installer's exFAT data partition), mounted at
+    /// /data alongside the ESP. None on superfloppy images
+    /// and single-partition disks.
+static DATA_FS: host::spin::LazyMutex<Option<MountedFs>> =
+    host::spin::LazyMutex::new(|| None);
+    /// Second-drive ext4 mount at /linux (Linux NVMe when booting
+    /// from SD/USB). None when no ext4 partition was found.
+static LINUX_FS: host::spin::LazyMutex<Option<MountedFs>> =
+    host::spin::LazyMutex::new(|| None);
+    /// (device, start_lba) of the root and /data partitions, so
+    /// the ext4 scan never tries to mount them again.
+static BOOT_PARTITIONS: host::spin::LazyMutex<Vec<(usize, u64)>> =
+    host::spin::LazyMutex::new(|| Vec::new());
+// (end lazy_static replacement)
+
+/// Start LBA of the root volume on device 0 (0 for a
+/// superfloppy, the ESP start on a GPT disk), once
+/// mount_boot_disk has run. Used by the panic log to find
+/// the FAT32 reserved area without touching the filesystem.
+pub fn root_volume_start() -> Option<u64> {
+    BOOT_PARTITIONS.lock().first().map(|p| p.1)
+}
+
+/// True when a second-drive ext4 filesystem is mounted at /linux.
+pub fn linux_mounted() -> bool {
+    LINUX_FS.lock().is_some()
+}
+
+/// Human-readable mount table for the shell `drives` command.
+pub fn drives_report() -> std::vec::Vec<std::string::String> {
+    use std::format;
+    let mut out = std::vec::Vec::new();
+    out.push(format!(
+        "/        {}",
+        if MOUNTED_FS.lock().is_some() { "boot disk (FAT32/exFAT)" } else { "not mounted" }
+    ));
+    if data_mounted() {
+        out.push(std::string::String::from("/data    data partition (FAT32/exFAT)"));
+    }
+    if let Some(MountedFs::Ext4(fs)) = LINUX_FS.lock().clone() {
+        out.push(format!(
+            "/linux   ext4 '{}' on {} — {} MiB, {} MiB free, {}",
+            fs.label(),
+            fs.origin(),
+            fs.total_bytes() / (1024 * 1024),
+            fs.free_bytes() / (1024 * 1024),
+            if fs.write_enabled() {
+                "read/write"
+            } else {
+                "READ-ONLY"
+            }
+        ));
+        if !fs.write_enabled() {
+            out.push(format!("         read-only: {}", fs.ro_reason()));
+        }
+    } else {
+        out.push(std::string::String::from(
+            "/linux   no ext4 second drive found",
+        ));
+    }
+    out
+}
+
+/// Flush the ext4 mount and mark it clean (shutdown/reboot/
+/// `drives sync`). Write operations already sync themselves;
+/// this is belt-and-braces.
+pub fn sync_linux() {
+    if let Some(MountedFs::Ext4(fs)) = LINUX_FS.lock().clone() {
+        match fs.sync() {
+            Ok(()) => println!("[ext4] /linux synced clean"),
+            Err(e) => println!("[ext4] /linux sync failed: {:?}", e),
+        }
+    }
+}
+
+/// True when a /data partition is mounted (Stage 77).
+pub fn data_mounted() -> bool {
+    DATA_FS.lock().is_some()
+}
+
+/// Route a path to its mount: `/data` and `/data/...` go to
+/// the data partition with the prefix stripped, everything
+/// else to the root mount unchanged. Returns the filesystem
+/// and the path within it. A `/data` path with no data
+/// partition mounted routes to root (where it simply does
+/// not exist, unless the ESP really has a DATA directory —
+/// pre-Stage-77 behaviour, preserved).
+fn fs_for(path: &str) -> Option<(MountedFs, std::string::String)> {
+    use std::string::ToString;
+    let trimmed = path.trim_end_matches('/');
+    for (mount, slot) in [("/data", &*DATA_FS), ("/linux", &*LINUX_FS)] {
+        if trimmed == mount || path.starts_with(&std::format!("{}/", mount)) {
+            if let Some(fs) = slot.lock().clone() {
+                let rel = if trimmed == mount {
+                    "/".to_string()
+                } else {
+                    path[mount.len()..].to_string()
+                };
+                return Some((fs, rel));
+            }
+        }
+    }
+    MOUNTED_FS.lock().clone().map(|fs| (fs, path.to_string()))
+}
+
+/// Which mount a path belongs to (for cross-mount copy).
+fn is_data_path(path: &str) -> bool {
+    mount_id(path) != 0
+}
+
+/// Which mount a path belongs to: 0 root, 1 /data, 2 /linux.
+fn mount_id(path: &str) -> u8 {
+    let trimmed = path.trim_end_matches('/');
+    if data_mounted() && (trimmed == "/data" || path.starts_with("/data/")) {
+        return 1;
+    }
+    if linux_mounted() && (trimmed == "/linux" || path.starts_with("/linux/")) {
+        return 2;
+    }
+    0
+}
+
+/// EFI System Partition type GUID, in on-disk (mixed-endian) byte
+/// order: C12A7328-F81F-11D2-BA4B-00A0C93EC93B.
+const ESP_TYPE_GUID: [u8; 16] = [
+    0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
+    0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
+];
+
+/// If the disk is GPT-partitioned (Stage 75 installer output),
+/// return every partition as (first_lba, sector_count,
+/// is_esp). A superfloppy FAT32/exFAT volume at sector 0
+/// returns an empty vec and mounts as before — every
+/// pre-Stage-75 image is that shape.
+fn gpt_partitions(
+    disk: &Arc<host::storage::boot_disk::BootDisk>,
+) -> Vec<(u64, u64, bool)> {
+    let mut out = Vec::new();
+    let mut mbr = [0u8; 512];
+    if disk.read_blocks(0, 1, &mut mbr).is_err() || mbr[446 + 4] != 0xEE {
+        return out;
+    }
+    let mut hdr = [0u8; 512];
+    if disk.read_blocks(1, 1, &mut hdr).is_err() || &hdr[..8] != b"EFI PART" {
+        println!("[boot_disk] Protective MBR but no GPT header; not mounting via GPT");
+        return out;
+    }
+    let entries_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
+    let num_entries = u32::from_le_bytes(hdr[80..84].try_into().unwrap()) as usize;
+    let entry_size = u32::from_le_bytes(hdr[84..88].try_into().unwrap()) as usize;
+    if entry_size < 56 || entry_size > 512 || num_entries == 0 || num_entries > 1024 {
+        println!("[boot_disk] GPT geometry implausible (entries={} size={}); refusing", num_entries, entry_size);
+        return out;
+    }
+    let mut sector = [0u8; 512];
+    let mut cur_sector = u64::MAX;
+    for i in 0..num_entries {
+        let byte_off = i * entry_size;
+        let lba = entries_lba + (byte_off / 512) as u64;
+        if lba != cur_sector {
+            if disk.read_blocks(lba, 1, &mut sector).is_err() {
+                break;
+            }
+            cur_sector = lba;
+        }
+        let e = &sector[byte_off % 512..byte_off % 512 + entry_size.min(512 - byte_off % 512)];
+        if e.len() < 56 || e[..16].iter().all(|&b| b == 0) {
+            continue;
+        }
+        let first_lba = u64::from_le_bytes(e[32..40].try_into().unwrap());
+        let last_lba = u64::from_le_bytes(e[40..48].try_into().unwrap());
+        if last_lba < first_lba {
+            continue;
+        }
+        out.push((first_lba, last_lba - first_lba + 1, e[..16] == ESP_TYPE_GUID));
+    }
+    out
+}
+
+/// Mount one partition/volume (FAT32 or exFAT by signature)
+/// and register it in the VFS at `mount_point`.
+fn mount_volume(
+    disk: &Arc<host::storage::boot_disk::BootDisk>,
+    start_lba: u64,
+    sector_count: u64,
+    mount_point: &str,
+) -> Option<MountedFs> {
+    let wrapped = || {
+        Box::new(OffsetDiskWrapper {
+            disk: disk.clone(),
+            start_lba,
+            sector_count,
+        }) as Box<dyn BlockDevice>
+    };
+    let mut probe = [0u8; 512];
+    let is_exfat = disk.read_blocks(start_lba, 1, &mut probe).is_ok()
+        && &probe[3..11] == b"EXFAT   ";
+    if is_exfat {
+        return match ExFatFs::new(wrapped()) {
+            Ok(fs) => {
+                println!("[boot_disk] exFAT mounted at {}", mount_point);
+                let fs = Arc::new(fs);
+                let fs_dyn: Arc<dyn host::fs::FileSystem> = fs.clone();
+                let _ = host::fs::mount(mount_point, fs_dyn);
+                Some(MountedFs::ExFat(fs))
+            }
+            Err(e) => {
+                println!("[boot_disk] exFAT mount at {} failed: {:?}", mount_point, e);
+                None
+            }
+        };
+    }
+    match Fat32Fs::new(wrapped()) {
+        Ok(fs) => {
+            println!("[boot_disk] FAT32 mounted at {}", mount_point);
+            let fs = Arc::new(fs);
+            let _ = host::fs::mount(mount_point, fs.clone());
+            Some(MountedFs::Fat32(fs))
+        }
+        Err(e) => {
+            println!("[boot_disk] FAT32 mount at {} failed: {:?}", mount_point, e);
+            None
+        }
+    }
+}
+
+/// Mount the boot disk. Call once, after storage::init().
+/// GPT disk (Stage 75 installer): the ESP mounts at / and
+/// the first other partition (Stage 76 exFAT data partition)
+/// mounts at /data alongside it (Stage 77 multi-mount).
+/// Superfloppy volume: mounts at / as before, no /data.
+/// Returns true if the root mount succeeded; a data
+/// partition that fails to mount logs and is skipped, never
+/// blocking the boot.
+pub fn mount_boot_disk() -> bool {
+    let disk = match host::storage::boot_disk::get_boot_disk() {
+        Some(d) => d,
+        None => {
+            println!("[boot_disk] No boot disk available, cannot mount");
+            return false;
+        }
+    };
+    let parts = gpt_partitions(&disk);
+    if parts.is_empty() {
+        BOOT_PARTITIONS.lock().push((0, 0));
+        return match mount_volume(&disk, 0, disk.block_count(), "/") {
+            Some(fs) => {
+                *MOUNTED_FS.lock() = Some(fs);
+                true
+            }
+            None => false,
+        };
+    }
+    let esp = parts
+        .iter()
+        .find(|p| p.2)
+        .copied()
+        .unwrap_or_else(|| {
+            println!("[boot_disk] GPT: no ESP-typed partition; using first");
+            parts[0]
+        });
+    println!("[boot_disk] GPT ESP at LBA {} ({} sectors)", esp.0, esp.1);
+    BOOT_PARTITIONS.lock().push((0, esp.0));
+    let root = match mount_volume(&disk, esp.0, esp.1, "/") {
+        Some(fs) => fs,
+        None => return false,
+    };
+    *MOUNTED_FS.lock() = Some(root);
+    // Multi-mount: first non-ESP partition at /data.
+    if let Some(data) = parts.iter().find(|p| p.0 != esp.0).copied() {
+        println!(
+            "[boot_disk] GPT data partition at LBA {} ({} sectors); mounting at /data",
+            data.0, data.1
+        );
+        BOOT_PARTITIONS.lock().push((0, data.0));
+        if let Some(fs) = mount_volume(&disk, data.0, data.1, "/data") {
+            *DATA_FS.lock() = Some(fs);
+            println!("[boot_disk] data partition mounted at /data");
+        }
+    }
+    true
+}
+
+/// Wrapper so Arc<storage::boot_disk::BootDisk> can be used as a
+/// Box<dyn BlockDevice> for the FAT32/exFAT drivers, optionally
+/// offset to a GPT partition (Stage 75; start_lba=0 for the legacy
+/// superfloppy layout). Accesses are bounds-checked against the
+/// partition so a corrupt filesystem cannot scribble over the GPT
+/// or a neighbouring partition through this wrapper.
+pub struct OffsetDiskWrapper {
+    pub disk: Arc<host::storage::boot_disk::BootDisk>,
+    pub start_lba: u64,
+    pub sector_count: u64,
+}
+
+impl BlockDevice for OffsetDiskWrapper {
+    fn name(&self) -> &str {
+        self.disk.name()
+    }
+
+    fn block_size(&self) -> usize {
+        self.disk.block_size()
+    }
+
+    fn block_count(&self) -> u64 {
+        self.sector_count
+    }
+
+    fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), StorageError> {
+        if start.checked_add(count as u64).map_or(true, |end| end > self.sector_count) {
+            return Err(StorageError::InvalidArgument);
+        }
+        self.disk.read_blocks(self.start_lba + start, count, buf)
+    }
+
+    fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), StorageError> {
+        if start.checked_add(count as u64).map_or(true, |end| end > self.sector_count) {
+            return Err(StorageError::InvalidArgument);
+        }
+        self.disk.write_blocks(self.start_lba + start, count, buf)
+    }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        self.disk.flush()
+    }
+}
+
+// ==================== write policy (16 Dec 2026) ====================
+//
+// Jeff: HTML apps and normal (non-admin) users must not write
+// system files. Single address space, so this is a caller-context
+// policy enforced at the one choke point every write goes through
+// (this module), not a hardware boundary — it stops the realistic
+// attacks: a web page / HTML app reaching a file API, a normal
+// user deleting /users.txt or the kernel from Files/Terminal, an
+// SMB client or Drive restore overwriting config.
+//
+// Callers:
+// - System: kernel services writing their own config/state (they
+//   elevate explicitly with `as_caller(WriteCaller::System)`),
+//   boot/setup, serial console, admin session.
+// - User: a logged-in non-admin session (derived automatically),
+//   and network clients (SMB) acting for a user.
+// - App: HTML/JS execution (browser wraps script runs). Apps may
+//   write only their own storage file; everything else is refused
+//   — including ordinary user documents, which an app reaches
+//   only through the user's own save actions, not directly.
+
+use std::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WriteCaller {
+    System,
+    User,
+    App,
+}
+
+/// Explicit caller override (0 = derive from session).
+static CALLER_OVERRIDE: AtomicU8 = AtomicU8::new(0);
+
+/// RAII caller-context guard; restores the previous context.
+pub struct CallerGuard(u8);
+
+pub fn as_caller(caller: WriteCaller) -> CallerGuard {
+    let v = match caller {
+        WriteCaller::System => 1,
+        WriteCaller::User => 2,
+        WriteCaller::App => 3,
+    };
+    CallerGuard(CALLER_OVERRIDE.swap(v, AtomicOrdering::Relaxed))
+}
+
+impl Drop for CallerGuard {
+    fn drop(&mut self) {
+        CALLER_OVERRIDE.store(self.0, AtomicOrdering::Relaxed);
+    }
+}
+
+pub fn effective_caller() -> WriteCaller {
+    match CALLER_OVERRIDE.load(AtomicOrdering::Relaxed) {
+        1 => WriteCaller::System,
+        2 => WriteCaller::User,
+        3 => WriteCaller::App,
+        // No override: a logged-in non-admin is a normal user;
+        // admin session, setup and serial are system.
+        _ => {
+            if host::users::session_is_normal_user() {
+                WriteCaller::User
+            } else {
+                WriteCaller::System
+            }
+        }
+    }
+}
+
+/// Normalise a path for policy checks: upper-case (FAT is
+/// case-insensitive), backslashes to slashes, `.`/`..` resolved
+/// lexically so `/home/../users.txt` cannot sneak past.
+pub fn normalize_path(path: &str) -> std::string::String
+    ensures { result.len() >= 1 }
+{
+    use std::string::String;
+    let mut parts: Vec<String> = Vec::new();
+    for comp in path.split(|c| c == '/' || c == '\\') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c.to_ascii_uppercase()),
+        }
+    }
+    let mut out = String::from("/");
+    out.push_str(&parts.join("/"));
+    out
+}
+
+/// System paths a normal user / app must never write: boot and
+/// kernel files, the vendored system tree, installed apps and
+/// the store, and every kernel config/state file at the root.
+pub fn is_system_path(path: &str) -> bool {
+    let p = normalize_path(path);
+    // /data is the user's data partition: not system, except the
+    // mount point itself. /linux is a second OS: its system
+    // directories are protected the same way.
+    if p.starts_with("/DATA/") {
+        return false; // user data partition
+    }
+    let p = if p == "/DATA" {
+        return true;
+    } else if let Some(rest) = p.strip_prefix("/LINUX/") {
+        // Protect Linux system dirs; /linux/home stays writable.
+        let first = rest.split('/').next().unwrap_or("");
+        return matches!(
+            first,
+            "ETC" | "BOOT" | "USR" | "BIN" | "SBIN" | "LIB" | "LIB64"
+                | "VAR" | "ROOT" | "PROC" | "SYS" | "DEV"
+        );
+    } else if p == "/LINUX" {
+        return true;
+    } else {
+        p
+    };
+    for dir in ["/EFI", "/BOOT", "/SYSTEM", "/APPS", "/GAMES", "/STORE", "/SYNC", "/KNOWLEDGE"] {
+        if p == dir || p.starts_with(&std::format!("{}/", dir)) {
+            return true;
+        }
+    }
+    // Root-level system files (config, state, models, keys).
+    if !p[1..].contains('/') {
+        let name = &p[1..];
+        const SYSTEM_FILES: &[&str] = &[
+            "USERS.TXT", "SETTINGS.CFG", "BUNDLE2.TXT", "DRIVE.TXT",
+            "FACEPIN.TXT", "NOTIFY.TXT", "PODCAST.TXT", "SMB.TXT",
+            "VNC.TXT", "WG.TXT", "SETUP.TXT", "JOBS.TXT", "JOBS.LOG",
+            "COOKIES.TXT", "WEBSTOR.TXT", "OTAKEY.TXT", "OTASTATE.TXT", "HANGLOG.TXT",
+            "STOREKEY.TXT", "STOREVER.TXT", "APPPERM.TXT", "APPKEY.TXT",
+            "VAULT.IMG", "KNOWLEDG.LKB",
+            "KNOWLEDG.IDX", "KNOWLEDG.CFG", "QWEN.GGUF",
+            "PIPER.GGUF", "TOKENS.BIN", "BACKUP.BIN", "MANIFEST.TXT",
+            "KERNEL", "KERNEL.ELF", "KERNEL8.IMG", "BOOTX64.EFI",
+        ];
+        if SYSTEM_FILES.contains(&name) {
+            return true;
+        }
+        // Executables / model weights at the root are system.
+        for ext in [".EFI", ".GGUF", ".ELF", ".IMG"] {
+            if name.ends_with(ext) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Pure policy decision (selftest covers this table).
+pub fn write_allowed_for(caller: WriteCaller, path: &str) -> bool {
+    match caller {
+        WriteCaller::System => true,
+        WriteCaller::User => !is_system_path(path),
+        // HTML apps: only their own web storage (localStorage /
+        // cookies persistence, written by the browser on their
+        // behalf). No documents, no system files, nothing else.
+        WriteCaller::App => {
+            matches!(normalize_path(path).as_str(), "/WEBSTOR.TXT" | "/COOKIES.TXT")
+        }
+    }
+}
+
+fn check_write(path: &str) -> bool {
+    let caller = effective_caller();
+    if write_allowed_for(caller, path) {
+        true
+    } else {
+        println!(
+            "[policy] BLOCKED {:?} write to system path {}",
+            caller, path
+        );
+        false
+    }
+}
+
+
+/// Read a whole file from the boot disk, e.g. "/hello.html".
+/// Returns None if the disk is not mounted or the file is not found.
+pub fn read_file(path: &str) -> Option<Vec<u8>> {
+    let (fs, rel) = fs_for(path)?;
+    match fs.read_file(&rel) {
+        Ok(data) => Some(data),
+        Err(e) => {
+            println!("[boot_disk] read_file {} failed: {:?}", path, e);
+            None
+        }
+    }
+}
+
+/// Open a file for paged/streaming reads (LenaOS M2). Unlike
+/// `read_file` this never loads the file into the heap — the returned
+/// cursor reads one cluster at a time from disk. Returns None if the
+/// disk is not mounted or the file cannot be opened. FAT32 only in
+/// this stage: exFAT has no PagedFile cursor yet, so it returns None
+/// there (callers fall back to `read_file`).
+pub fn open_paged(path: &str) -> Option<PagedFile> {
+    let (fs, rel) = fs_for(path)?;
+    let MountedFs::Fat32(fs) = fs else {
+        println!("[boot_disk] open_paged {} failed: paged reads are FAT32-only in this stage", path);
+        return None;
+    };
+    match fs.open_paged(&rel) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            println!("[boot_disk] open_paged {} failed: {:?}", path, e);
+            None
+        }
+    }
+}
+
+/// Create or overwrite a whole file on the boot disk.
+pub fn write_file(path: &str, data: &[u8]) -> bool {
+    if !host::platform::permissions::guard_write(path) {
+        println!("[boot_disk] write_file {} denied by app permissions", path);
+        return false;
+    }
+    if !check_write(path) {
+        return false;
+    }
+    let Some((fs, rel)) = fs_for(path) else {
+        println!("[boot_disk] write_file {} failed: disk not mounted", path);
+        return false;
+    };
+    match fs.write_file(&rel, data) {
+        Ok(()) => true,
+        Err(e) => {
+            // TK-16: a rejected filename used to print only the debug
+            // `InvalidArgument`, which says nothing to a user. State
+            // the 8.3 rule in plain English instead — FAT32 only;
+            // exFAT names are UTF-16 and have no 8.3 rule.
+            if e == host::fs::FsError::InvalidArgument && matches!(fs, MountedFs::Fat32(_)) {
+                let name = path.trim_matches('/').rsplit('/').next().unwrap_or("");
+                match host::fs::fat32::Fat32Fs::name_error(name) {
+                    Some(reason) => println!(
+                        "[boot_disk] write_file {} failed: {} (filenames must be 8.3: up to 8 characters, a dot, up to 3 for the extension)",
+                        path, reason
+                    ),
+                    None => println!(
+                        "[boot_disk] write_file {} failed: invalid path (filenames must be 8.3: up to 8 characters, a dot, up to 3 for the extension)",
+                        path
+                    ),
+                }
+            } else {
+                println!("[boot_disk] write_file {} failed: {:?}", path, e);
+            }
+            false
+        }
+    }
+}
+
+/// Delete a file on the boot disk.
+pub fn delete_file(path: &str) -> bool {
+    if !host::platform::permissions::guard_delete(path) {
+        println!("[boot_disk] delete_file {} denied by app permissions", path);
+        return false;
+    }
+    if !check_write(path) {
+        return false;
+    }
+    let Some((fs, rel)) = fs_for(path) else {
+        println!("[boot_disk] delete_file {} failed: disk not mounted", path);
+        return false;
+    };
+    match fs.delete_file(&rel) {
+        Ok(()) => true,
+        Err(e) => {
+            println!("[boot_disk] delete_file {} failed: {:?}", path, e);
+            false
+        }
+    }
+}
+
+/// Rename or move a file or directory. Cross-mount rename
+/// (/ <-> /data) is copy-then-delete for files; directories
+/// refuse cross-mount (no recursive copy — honest limit).
+pub fn rename_file(src: &str, dst: &str) -> Result<(), host::fs::FsError> {
+    if !host::platform::permissions::guard_delete(src)
+        || !host::platform::permissions::guard_write(dst)
+    {
+        println!("[boot_disk] rename {} -> {} denied by app permissions", src, dst);
+        return Err(host::fs::FsError::InvalidArgument);
+    }
+    if !check_write(src) || !check_write(dst) {
+        return Err(host::fs::FsError::InvalidArgument);
+    }
+    if mount_id(src) != mount_id(dst) {
+        if is_dir(src) {
+            println!("[boot_disk] rename {} -> {} refused: cross-mount directory", src, dst);
+            return Err(host::fs::FsError::InvalidArgument);
+        }
+        copy_file(src, dst)?;
+        if delete_file(src) {
+            return Ok(());
+        }
+        return Err(host::fs::FsError::IoError);
+    }
+    let Some((fs, rel_src)) = fs_for(src) else {
+        println!("[boot_disk] rename_file failed: disk not mounted");
+        return Err(host::fs::FsError::IoError);
+    };
+    let (_, rel_dst) = fs_for(dst).ok_or(host::fs::FsError::IoError)?;
+    match fs.rename_file(&rel_src, &rel_dst) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            println!("[boot_disk] rename_file {} -> {} failed: {:?}", src, dst, e);
+            Err(e)
+        }
+    }
+}
+
+/// Create a directory on the boot disk.
+pub fn create_dir(path: &str) -> Result<(), host::fs::FsError> {
+    if !host::platform::permissions::guard_write(path) || !check_write(path) {
+        return Err(host::fs::FsError::InvalidArgument);
+    }
+    let Some((fs, rel)) = fs_for(path) else {
+        println!("[boot_disk] create_dir failed: disk not mounted");
+        return Err(host::fs::FsError::IoError);
+    };
+    match fs.create_dir(&rel) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            println!("[boot_disk] create_dir {} failed: {:?}", path, e);
+            Err(e)
+        }
+    }
+}
+
+/// Copy a file. Cross-mount copies stream through the
+/// reader/writer pair (Stage 77), so / <-> /data works for
+/// files of any size without holding them in heap.
+pub fn copy_file(src: &str, dst: &str) -> Result<(), host::fs::FsError> {
+    if !host::platform::permissions::guard_write(dst) || !check_write(dst) {
+        return Err(host::fs::FsError::InvalidArgument);
+    }
+    if mount_id(src) != mount_id(dst) {
+        return match copy_file_streaming(src, dst) {
+            Some(_) => Ok(()),
+            None => Err(host::fs::FsError::IoError),
+        };
+    }
+    let Some((fs, rel_src)) = fs_for(src) else {
+        println!("[boot_disk] copy_file failed: disk not mounted");
+        return Err(host::fs::FsError::IoError);
+    };
+    let (_, rel_dst) = fs_for(dst).ok_or(host::fs::FsError::IoError)?;
+    match fs.copy_file(&rel_src, &rel_dst) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            println!("[boot_disk] copy_file {} -> {} failed: {:?}", src, dst, e);
+            Err(e)
+        }
+    }
+}
+
+/// List names in a directory on the boot disk ("" or "/" is the root).
+/// Quiet on failure (no debug line): TK2-48 — `ls` on a file printed
+/// a `[boot_disk] list_dir … failed: NotDirectory` debug line before
+/// the shell's own plain error. Callers that need the reason can use
+/// `is_dir` / `is_file` to tell a file from a missing path.
+pub fn list_dir(path: &str) -> Option<Vec<std::string::String>> {
+    let (fs, rel) = fs_for(path)?;
+    match fs.list_dir(&rel) {
+        Ok(mut names) => {
+            // The /data mount point shows in the root listing.
+            if path.is_empty() || path == "/" {
+                if data_mounted()
+                    && !names.iter().any(|n| n.eq_ignore_ascii_case("data"))
+                {
+                    names.push(std::string::String::from("data"));
+                }
+                if linux_mounted()
+                    && !names.iter().any(|n| n.eq_ignore_ascii_case("linux"))
+                {
+                    names.push(std::string::String::from("linux"));
+                }
+            }
+            Some(names)
+        }
+        Err(_) => None,
+    }
+}
+
+/// True when `path` names a regular file on the boot disk. Quiet on
+/// failure (no debug line): TK2-48 — lets the shell tell "not a
+/// directory" from "no such file" after a list fails.
+pub fn is_file(path: &str) -> bool {
+    // Stage 76: probe via the streaming reader, not read_file —
+    // is_file on a multi-hundred-MB file must not load it.
+    open_reader_quiet(path).is_some()
+}
+
+/// True when `path` names a directory on the boot disk. Quiet on
+/// failure (no debug line): TK2-32/TK2-33 — lets the shell tell "is
+/// a directory" from "no such file" after a read/delete fails, without
+/// printing a second debug line of its own.
+pub fn is_dir(path: &str) -> bool {
+    if path.trim_end_matches('/') == "/data" && data_mounted() {
+        return true;
+    }
+    if path.trim_end_matches('/') == "/linux" && linux_mounted() {
+        return true;
+    }
+    let Some((fs, rel)) = fs_for(path) else {
+        return false;
+    };
+    fs.list_dir(&rel).is_ok()
+}
+
+/// Streaming reader over the boot disk (Stage 76): FAT32 or exFAT
+/// paged cursor behind one interface. Heap use is one cluster
+/// window regardless of file size.
+pub enum StreamReader {
+    Fat(PagedFile),
+    ExFat(host::fs::exfat::ExFatPagedFile),
+    Ext4(host::fs::ext4::Ext4PagedFile),
+}
+
+impl StreamReader {
+    pub fn size(&self) -> u64 {
+        match self {
+            StreamReader::Fat(f) => f.size(),
+            StreamReader::ExFat(f) => f.size(),
+            StreamReader::Ext4(f) => f.size(),
+        }
+    }
+    pub fn seek(&mut self, offset: u64) {
+        match self {
+            StreamReader::Fat(f) => f.seek(offset),
+            StreamReader::ExFat(f) => f.seek(offset),
+            StreamReader::Ext4(f) => f.seek(offset),
+        }
+    }
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, host::fs::FsError> {
+        match self {
+            StreamReader::Fat(f) => f.read(buf),
+            StreamReader::ExFat(f) => f.read(buf),
+            StreamReader::Ext4(f) => f.read(buf),
+        }
+    }
+    pub fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), host::fs::FsError> {
+        match self {
+            StreamReader::Fat(f) => f.read_exact(buf),
+            StreamReader::ExFat(f) => f.read_exact(buf),
+            StreamReader::Ext4(f) => f.read_exact(buf),
+        }
+    }
+}
+
+/// Streaming writer over the boot disk (Stage 76): known-size
+/// file, chain preallocated, chunks written cluster by cluster,
+/// directory entry swapped on `finish`. See the per-filesystem
+/// `create_stream_writer`.
+pub enum StreamWriter {
+    Fat(host::fs::fat32::StreamWriter),
+    ExFat(host::fs::exfat::ExFatStreamWriter),
+    Ext4(host::fs::ext4::Ext4StreamWriter),
+}
+
+impl StreamWriter {
+    pub fn write_chunk(&mut self, data: &[u8]) -> Result<(), host::fs::FsError> {
+        match self {
+            StreamWriter::Fat(w) => w.write_chunk(data),
+            StreamWriter::ExFat(w) => w.write_chunk(data),
+            StreamWriter::Ext4(w) => w.write_chunk(data),
+        }
+    }
+    pub fn finish(self) -> Result<(), host::fs::FsError> {
+        match self {
+            StreamWriter::Fat(w) => w.finish(),
+            StreamWriter::ExFat(w) => w.finish(),
+            StreamWriter::Ext4(w) => w.finish(),
+        }
+    }
+    pub fn abort(self) {
+        match self {
+            StreamWriter::Fat(w) => w.abort(),
+            StreamWriter::ExFat(w) => w.abort(),
+            StreamWriter::Ext4(w) => w.abort(),
+        }
+    }
+}
+
+/// Open a boot-disk file for streaming reads (either filesystem).
+pub fn open_reader(path: &str) -> Option<StreamReader> {
+    match open_reader_quiet(path) {
+        Some(r) => Some(r),
+        None => {
+            println!("[boot_disk] open_reader {} failed", path);
+            None
+        }
+    }
+}
+
+/// Quiet variant for existence probes (`is_file`): no log line.
+pub fn open_reader_quiet(path: &str) -> Option<StreamReader> {
+    let (fs, rel) = fs_for(path)?;
+    match fs {
+        MountedFs::Fat32(fs) => fs.open_paged(&rel).ok().map(StreamReader::Fat),
+        MountedFs::ExFat(fs) => fs.open_paged(&rel).ok().map(StreamReader::ExFat),
+        MountedFs::Ext4(fs) => fs.open_paged(&rel).ok().map(StreamReader::Ext4),
+    }
+}
+
+/// Create a streaming writer for a known-size boot-disk file.
+pub fn create_writer(path: &str, size: u64) -> Option<StreamWriter> {
+    if !host::platform::permissions::guard_write(path) {
+        println!("[boot_disk] create_writer {} denied by app permissions", path);
+        return None;
+    }
+    if !check_write(path) {
+        return None;
+    }
+    let (fs, rel) = fs_for(path)?;
+    let result = match fs {
+        MountedFs::Fat32(fs) => fs.create_stream_writer(&rel, size).map(StreamWriter::Fat),
+        MountedFs::ExFat(fs) => fs.create_stream_writer(&rel, size).map(StreamWriter::ExFat),
+        MountedFs::Ext4(fs) => fs.create_stream_writer(&rel, size).map(StreamWriter::Ext4),
+    };
+    match result {
+        Ok(w) => Some(w),
+        Err(e) => {
+            println!("[boot_disk] create_writer {} ({} bytes) failed: {:?}", path, size, e);
+            None
+        }
+    }
+}
+
+/// Stream-copy `src` to `dst` on the boot disk in 64 KiB chunks
+/// (Stage 76). Returns bytes copied. The destination is replaced
+/// atomically-ish (new chain + entry swap) by the writer.
+pub fn copy_file_streaming(src: &str, dst: &str) -> Option<u64> {
+    let mut reader = open_reader(src)?;
+    let size = reader.size();
+    let mut writer = create_writer(dst, size)?;
+    let mut buf = std::vec![0u8; 64 * 1024];
+    let mut done: u64 = 0;
+    while done < size {
+        let want = ((size - done) as usize).min(buf.len());
+        if reader.read_exact(&mut buf[..want]).is_err() {
+            writer.abort();
+            return None;
+        }
+        if writer.write_chunk(&buf[..want]).is_err() {
+            writer.abort();
+            return None;
+        }
+        done += want as u64;
+    }
+    match writer.finish() {
+        Ok(()) => Some(done),
+        Err(e) => {
+            println!("[boot_disk] copy {} -> {} finish failed: {:?}", src, dst, e);
+            None
+        }
+    }
+}
+
+/// MBR partitions of a disk as (first_lba, sector_count).
+/// GPT protective MBR (type 0xEE) returns empty — GPT is handled
+/// by `gpt_partitions`. Extended partitions are not walked
+/// (Linux NVMe installs are GPT or plain MBR primaries).
+fn mbr_partitions(
+    disk: &Arc<host::storage::boot_disk::BootDisk>,
+) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut mbr = [0u8; 512];
+    if disk.read_blocks(0, 1, &mut mbr).is_err()
+        || mbr[510] != 0x55
+        || mbr[511] != 0xAA
+    {
+        return out;
+    }
+    for i in 0..4 {
+        let e = &mbr[446 + i * 16..446 + i * 16 + 16];
+        let ptype = e[4];
+        if ptype == 0 || ptype == 0xEE {
+            continue;
+        }
+        let first = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as u64;
+        let count = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as u64;
+        if first > 0 && count > 0 {
+            out.push((first, count));
+        }
+    }
+    out
+}
+
+/// True when the volume at `start_lba` carries an ext2/3/4
+/// superblock magic (offset 1024 + 56).
+fn probe_ext4(
+    disk: &Arc<host::storage::boot_disk::BootDisk>,
+    start_lba: u64,
+) -> bool {
+    let mut sector = [0u8; 512];
+    // Superblock starts at byte 1024 = sector start+2; magic at +56.
+    disk.read_blocks(start_lba + 2, 1, &mut sector).is_ok()
+        && sector[56] == 0x53
+        && sector[57] == 0xEF
+}
+
+/// Scan every registered block device for an ext4 partition and
+/// mount the first one found at /linux. Boot partitions (root,
+/// /data) are skipped. Non-boot devices are scanned first — the
+/// Pi 5 case is SD boot (device 0) + NVMe (device 1); x86 QEMU
+/// tests attach the ext4 image as the second drive. GPT and MBR
+/// partition tables and whole-device filesystems are recognised.
+/// Returns true when /linux is mounted.
+pub fn mount_second_drive() -> bool {
+    if linux_mounted() {
+        return true;
+    }
+    let count = host::storage::device_count();
+    if count == 0 {
+        return false;
+    }
+    let boot_parts = BOOT_PARTITIONS.lock().clone();
+    let mut order: Vec<usize> = (1..count).collect();
+    order.push(0);
+    for idx in order {
+        let disk = host::storage::boot_disk::device_disk(idx);
+        let name = host::storage::device_name(idx)
+            .unwrap_or_else(|| std::string::String::from("disk"));
+        // Candidate volumes: GPT partitions, else MBR, else whole.
+        let mut candidates: Vec<(u64, u64, std::string::String)> = Vec::new();
+        let gpt = gpt_partitions(&disk);
+        if !gpt.is_empty() {
+            for (n, (first, sectors, _esp)) in gpt.iter().enumerate() {
+                candidates.push((
+                    *first,
+                    *sectors,
+                    std::format!("device {} ({}) GPT partition {}", idx, name, n + 1),
+                ));
+            }
+        } else {
+            let mbr = mbr_partitions(&disk);
+            if !mbr.is_empty() {
+                for (n, (first, sectors)) in mbr.iter().enumerate() {
+                    candidates.push((
+                        *first,
+                        *sectors,
+                        std::format!("device {} ({}) MBR partition {}", idx, name, n + 1),
+                    ));
+                }
+            } else {
+                candidates.push((
+                    0,
+                    disk.block_count(),
+                    std::format!("device {} ({}) whole disk", idx, name),
+                ));
+            }
+        }
+        for (first, sectors, origin) in candidates {
+            if boot_parts.contains(&(idx, first)) {
+                continue;
+            }
+            if sectors < 4096 {
+                continue; // too small to be a Linux root/data fs
+            }
+            if !probe_ext4(&disk, first) {
+                continue;
+            }
+            println!("[boot_disk] ext4 candidate: {}", origin);
+            let wrapped = Box::new(OffsetDiskWrapper {
+                disk: disk.clone(),
+                start_lba: first,
+                sector_count: sectors,
+            }) as Box<dyn BlockDevice>;
+            match Ext4Fs::new(wrapped, origin) {
+                Ok(fs) => {
+                    let fs = Arc::new(fs);
+                    let fs_dyn: Arc<dyn host::fs::FileSystem> = fs.clone();
+                    let _ = host::fs::mount("/linux", fs_dyn);
+                    *LINUX_FS.lock() = Some(MountedFs::Ext4(fs));
+                    println!("[boot_disk] ext4 mounted at /linux");
+                    return true;
+                }
+                Err(e) => {
+                    println!("[boot_disk] ext4 mount failed: {:?}", e);
+                }
+            }
+        }
+    }
+    println!("[boot_disk] no ext4 second drive found");
+    false
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). In-memory fakes for
+// the FAT32/exFAT/ext4 drivers, the storage/block-device edge, the
+// VFS mount registry, the session edge and the app-permissions
+// guards. Shapes are inferred from this file's call sites only; the
+// real drivers live in their own components. Each fake filesystem
+// starts empty; a remount therefore loses files (stub artefact,
+// noted in README), unlike the real on-disk drivers.
+// ------------------------------------------------------------------
+pub mod host {
+    pub mod spin {
+        pub struct Mutex<T>(std::sync::Mutex<T>);
+        impl<T> Mutex<T> {
+            pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+                // Poison-recovering: a spinlock has no poison state.
+                self.0.lock().unwrap_or_else(|e| e.into_inner())
+            }
+        }
+        pub struct LazyMutex<T> {
+            init: fn() -> T,
+            cell: std::sync::OnceLock<Mutex<T>>,
+        }
+        impl<T> LazyMutex<T> {
+            pub const fn new(init: fn() -> T) -> Self {
+                Self { init, cell: std::sync::OnceLock::new() }
+            }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+                self.cell.get_or_init(|| Mutex::new((self.init)())).lock()
+            }
+        }
+        impl<T> std::ops::Deref for LazyMutex<T> {
+            type Target = Mutex<T>;
+            fn deref(&self) -> &Mutex<T> {
+                self.cell.get_or_init(|| Mutex::new((self.init)()))
+            }
+        }
+        pub struct Lazy<T> {
+            init: fn() -> T,
+            cell: std::sync::OnceLock<T>,
+        }
+        impl<T> Lazy<T> {
+            pub const fn new(init: fn() -> T) -> Self {
+                Self { init, cell: std::sync::OnceLock::new() }
+            }
+        }
+        impl<T> std::ops::Deref for Lazy<T> {
+            type Target = T;
+            fn deref(&self) -> &T { self.cell.get_or_init(self.init) }
+        }
+    }
+    pub mod fs {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::sync::{Arc, Mutex};
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum FsError {
+            NotFound, AlreadyExists, NotDirectory, IsDirectory,
+            InvalidArgument, IoError, NotImplemented,
+        }
+        pub trait FileSystem: Send + Sync {
+            fn name(&self) -> &str;
+        }
+        static MOUNTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        pub fn mount(path: &str, fs: Arc<dyn FileSystem>) -> Result<(), FsError> {
+            MOUNTS.lock().unwrap().push((path.to_string(), fs.name().to_string()));
+            Ok(())
+        }
+        pub fn mounts() -> Vec<(String, String)> { MOUNTS.lock().unwrap().clone() }
+        pub fn reset_mounts() { MOUNTS.lock().unwrap().clear(); }
+
+        pub type FileMap = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
+        pub type DirSet = Arc<Mutex<BTreeSet<String>>>;
+
+        pub fn list_names(files: &FileMap, dirs: &DirSet, path: &str)
+            -> Result<Vec<String>, FsError> {
+            let prefix = if path.is_empty() || path == "/" {
+                "/".to_string()
+            } else {
+                format!("{}/", path.trim_end_matches('/'))
+            };
+            if prefix != "/"
+                && !dirs.lock().unwrap().contains(path.trim_end_matches('/'))
+                && !files.lock().unwrap().keys().any(|k| k.starts_with(&prefix))
+            {
+                return Err(FsError::NotDirectory);
+            }
+            let mut names = BTreeSet::new();
+            for k in files.lock().unwrap().keys() {
+                if let Some(rest) = k.strip_prefix(&prefix) {
+                    if let Some(first) = rest.split('/').next() {
+                        if !first.is_empty() { names.insert(first.to_string()); }
+                    }
+                }
+            }
+            for d in dirs.lock().unwrap().iter() {
+                if let Some(rest) = d.strip_prefix(&prefix) {
+                    if let Some(first) = rest.split('/').next() {
+                        if !first.is_empty() { names.insert(first.to_string()); }
+                    }
+                }
+            }
+            Ok(names.into_iter().collect())
+        }
+
+        macro_rules! paged {
+            ($name:ident) => {
+                pub struct $name { data: Vec<u8>, cursor: u64 }
+                impl $name {
+                    pub fn new(data: Vec<u8>) -> Self { Self { data, cursor: 0 } }
+                    pub fn size(&self) -> u64 { self.data.len() as u64 }
+                    pub fn seek(&mut self, offset: u64) { self.cursor = offset; }
+                    pub fn read(&mut self, buf: &mut [u8])
+                        -> Result<usize, FsError> {
+                        let start = (self.cursor as usize).min(self.data.len());
+                        let n = buf.len().min(self.data.len() - start);
+                        buf[..n].copy_from_slice(&self.data[start..start + n]);
+                        self.cursor += n as u64;
+                        Ok(n)
+                    }
+                    pub fn read_exact(&mut self, buf: &mut [u8])
+                        -> Result<(), FsError> {
+                        if self.read(buf)? == buf.len() { Ok(()) }
+                        else { Err(FsError::IoError) }
+                    }
+                }
+            };
+        }
+        macro_rules! stream_writer {
+            ($name:ident) => {
+                pub struct $name {
+                    files: super::FileMap, path: String,
+                    buf: Vec<u8>, expected: u64,
+                }
+                impl $name {
+                    pub fn new(files: super::FileMap, path: String,
+                        size: u64) -> Self {
+                        Self { files, path, buf: Vec::new(), expected: size }
+                    }
+                    pub fn write_chunk(&mut self, data: &[u8])
+                        -> Result<(), FsError> {
+                        self.buf.extend_from_slice(data);
+                        Ok(())
+                    }
+                    pub fn finish(self) -> Result<(), FsError> {
+                        if self.buf.len() as u64 != self.expected {
+                            return Err(FsError::IoError);
+                        }
+                        self.files.lock().unwrap()
+                            .insert(self.path, self.buf);
+                        Ok(())
+                    }
+                    pub fn abort(self) {}
+                }
+            };
+        }
+        macro_rules! fake_fs {
+            ($modname:ident, $fs:ident, $paged:ident, $writer:ident, $label:expr) => {
+                pub mod $modname {
+                    use super::{DirSet, FileMap, FsError};
+                    use std::collections::{BTreeMap, BTreeSet};
+                    use std::sync::{Arc, Mutex};
+                    paged!($paged);
+                    stream_writer!($writer);
+                    pub struct $fs {
+                        files: FileMap, dirs: DirSet,
+                        origin: String, write_enabled: bool,
+                    }
+                    impl $fs {
+                        pub fn from_parts(origin: String) -> Self {
+                            Self {
+                                files: Arc::new(Mutex::new(BTreeMap::new())),
+                                dirs: Arc::new(Mutex::new(BTreeSet::new())),
+                                origin, write_enabled: true,
+                            }
+                        }
+                        pub fn read_file(&self, path: &str)
+                            -> Result<Vec<u8>, FsError> {
+                            self.files.lock().unwrap().get(path)
+                                .cloned().ok_or(FsError::NotFound)
+                        }
+                        pub fn write_file(&self, path: &str, data: &[u8])
+                            -> Result<(), FsError> {
+                            self.files.lock().unwrap()
+                                .insert(path.to_string(), data.to_vec());
+                            Ok(())
+                        }
+                        pub fn delete_file(&self, path: &str)
+                            -> Result<(), FsError> {
+                            self.files.lock().unwrap().remove(path)
+                                .map(|_| ()).ok_or(FsError::NotFound)
+                        }
+                        pub fn rename_file(&self, src: &str, dst: &str)
+                            -> Result<(), FsError> {
+                            let mut files = self.files.lock().unwrap();
+                            let data = files.remove(src).ok_or(FsError::NotFound)?;
+                            files.insert(dst.to_string(), data);
+                            Ok(())
+                        }
+                        pub fn create_dir(&self, path: &str)
+                            -> Result<(), FsError> {
+                            self.dirs.lock().unwrap()
+                                .insert(path.trim_end_matches('/').to_string());
+                            Ok(())
+                        }
+                        pub fn copy_file(&self, src: &str, dst: &str)
+                            -> Result<(), FsError> {
+                            let data = self.read_file(src)?;
+                            self.write_file(dst, &data)
+                        }
+                        pub fn list_dir(&self, path: &str)
+                            -> Result<Vec<String>, FsError> {
+                            super::list_names(&self.files, &self.dirs, path)
+                        }
+                        pub fn open_paged(&self, path: &str)
+                            -> Result<$paged, FsError> {
+                            Ok($paged::new(self.read_file(path)?))
+                        }
+                        pub fn create_stream_writer(&self, path: &str,
+                            size: u64) -> Result<$writer, FsError> {
+                            Ok($writer::new(
+                                self.files.clone(), path.to_string(), size,
+                            ))
+                        }
+                        pub fn label(&self) -> &str { $label }
+                        pub fn origin(&self) -> &str { &self.origin }
+                        pub fn total_bytes(&self) -> u64 { 64 * 1024 * 1024 }
+                        pub fn free_bytes(&self) -> u64 { 32 * 1024 * 1024 }
+                        pub fn write_enabled(&self) -> bool { self.write_enabled }
+                        pub fn ro_reason(&self) -> &str { "" }
+                        pub fn sync(&self) -> Result<(), FsError> { Ok(()) }
+                    }
+                    impl super::FileSystem for $fs {
+                        fn name(&self) -> &str { $label }
+                    }
+                }
+            };
+        }
+        fake_fs!(fat32, Fat32Fs, PagedFile, StreamWriter, "FAT32");
+        fake_fs!(exfat, ExFatFs, ExFatPagedFile, ExFatStreamWriter, "exFAT");
+        fake_fs!(ext4, Ext4Fs, Ext4PagedFile, Ext4StreamWriter, "ext4");
+
+        static FAT32_FAIL: Mutex<bool> = Mutex::new(false);
+        static EXFAT_FAIL: Mutex<bool> = Mutex::new(false);
+        static EXT4_FAIL: Mutex<bool> = Mutex::new(false);
+        pub fn set_fat32_fail(v: bool) { *FAT32_FAIL.lock().unwrap() = v; }
+        pub fn set_exfat_fail(v: bool) { *EXFAT_FAIL.lock().unwrap() = v; }
+        pub fn set_ext4_fail(v: bool) { *EXT4_FAIL.lock().unwrap() = v; }
+
+        impl fat32::Fat32Fs {
+            pub fn new(_dev: Box<dyn super::storage::BlockDevice>)
+                -> Result<Self, FsError> {
+                if *FAT32_FAIL.lock().unwrap() { Err(FsError::IoError) }
+                else { Ok(Self::from_parts(String::new())) }
+            }
+            pub fn name_error(name: &str) -> Option<String> {
+                let (stem, ext) = match name.split_once('.') {
+                    Some((s, e)) => (s, e),
+                    None => (name, ""),
+                };
+                if stem.len() > 8 || ext.len() > 3 {
+                    Some("name too long".to_string())
+                } else { None }
+            }
+        }
+        impl exfat::ExFatFs {
+            pub fn new(_dev: Box<dyn super::storage::BlockDevice>)
+                -> Result<Self, FsError> {
+                if *EXFAT_FAIL.lock().unwrap() { Err(FsError::IoError) }
+                else { Ok(Self::from_parts(String::new())) }
+            }
+        }
+        impl ext4::Ext4Fs {
+            pub fn new(_dev: Box<dyn super::storage::BlockDevice>,
+                origin: String) -> Result<Self, FsError> {
+                if *EXT4_FAIL.lock().unwrap() { Err(FsError::IoError) }
+                else { Ok(Self::from_parts(origin)) }
+            }
+        }
+    }
+    pub mod storage {
+        #[allow(unused_imports)]
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum StorageError { InvalidArgument, IoError }
+        pub trait BlockDevice: Send + Sync {
+            fn name(&self) -> &str;
+            fn block_size(&self) -> usize;
+            fn block_count(&self) -> u64;
+            fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8])
+                -> Result<(), StorageError>;
+            fn write_blocks(&self, start: u64, count: usize, buf: &[u8])
+                -> Result<(), StorageError>;
+            fn flush(&self) -> Result<(), StorageError>;
+        }
+        pub mod boot_disk {
+            use super::{BlockDevice, StorageError};
+            use std::sync::{Arc, Mutex};
+            pub struct BootDisk {
+                name: String,
+                sectors: Mutex<Vec<u8>>,
+            }
+            impl BootDisk {
+                pub fn new(name: &str, sector_count: usize) -> Self {
+                    Self {
+                        name: name.to_string(),
+                        sectors: Mutex::new(vec![0u8; sector_count * 512]),
+                    }
+                }
+                pub fn write_sector(&self, idx: usize, data: &[u8]) {
+                    let mut s = self.sectors.lock().unwrap();
+                    let n = data.len().min(512);
+                    s[idx * 512..idx * 512 + n].copy_from_slice(&data[..n]);
+                }
+                pub fn poke(&self, offset: usize, data: &[u8]) {
+                    let mut s = self.sectors.lock().unwrap();
+                    s[offset..offset + data.len()].copy_from_slice(data);
+                }
+            }
+            impl BlockDevice for BootDisk {
+                fn name(&self) -> &str { &self.name }
+                fn block_size(&self) -> usize { 512 }
+                fn block_count(&self) -> u64 {
+                    (self.sectors.lock().unwrap().len() / 512) as u64
+                }
+                fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8])
+                    -> Result<(), StorageError> {
+                    let s = self.sectors.lock().unwrap();
+                    let off = (start as usize) * 512;
+                    let len = count * 512;
+                    if off + len > s.len() || buf.len() < len {
+                        return Err(StorageError::IoError);
+                    }
+                    buf[..len].copy_from_slice(&s[off..off + len]);
+                    Ok(())
+                }
+                fn write_blocks(&self, start: u64, count: usize, buf: &[u8])
+                    -> Result<(), StorageError> {
+                    let mut s = self.sectors.lock().unwrap();
+                    let off = (start as usize) * 512;
+                    let len = count * 512;
+                    if off + len > s.len() || buf.len() < len {
+                        return Err(StorageError::IoError);
+                    }
+                    s[off..off + len].copy_from_slice(&buf[..len]);
+                    Ok(())
+                }
+                fn flush(&self) -> Result<(), StorageError> { Ok(()) }
+            }
+            static DEVICES: Mutex<Vec<Arc<BootDisk>>> = Mutex::new(Vec::new());
+            pub fn get_boot_disk() -> Option<Arc<BootDisk>> {
+                DEVICES.lock().unwrap().first().cloned()
+            }
+            pub fn device_disk(idx: usize) -> Arc<BootDisk> {
+                DEVICES.lock().unwrap()[idx].clone()
+            }
+            pub fn set_devices(v: Vec<Arc<BootDisk>>) {
+                *DEVICES.lock().unwrap() = v;
+            }
+            pub fn device_count() -> usize { DEVICES.lock().unwrap().len() }
+            pub fn device_name(idx: usize) -> Option<String> {
+                DEVICES.lock().unwrap().get(idx).map(|d| d.name.clone())
+            }
+        }
+        pub fn device_count() -> usize { boot_disk::device_count() }
+        pub fn device_name(idx: usize) -> Option<String> {
+            boot_disk::device_name(idx)
+        }
+    }
+    pub mod users {
+        use std::sync::Mutex;
+        static NORMAL: Mutex<bool> = Mutex::new(false);
+        pub fn session_is_normal_user() -> bool { *NORMAL.lock().unwrap() }
+        pub fn set_normal_user(v: bool) { *NORMAL.lock().unwrap() = v; }
+    }
+    pub mod platform {
+        pub mod permissions {
+            use std::sync::Mutex;
+            static GUARD_WRITE: Mutex<bool> = Mutex::new(true);
+            static GUARD_DELETE: Mutex<bool> = Mutex::new(true);
+            static CALLS: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+            pub fn guard_write(path: &str) -> bool {
+                CALLS.lock().unwrap().push(("write", path.to_string()));
+                *GUARD_WRITE.lock().unwrap()
+            }
+            pub fn guard_delete(path: &str) -> bool {
+                CALLS.lock().unwrap().push(("delete", path.to_string()));
+                *GUARD_DELETE.lock().unwrap()
+            }
+            pub fn set_guard_write(v: bool) { *GUARD_WRITE.lock().unwrap() = v; }
+            pub fn set_guard_delete(v: bool) { *GUARD_DELETE.lock().unwrap() = v; }
+            pub fn calls() -> Vec<(&'static str, String)> {
+                CALLS.lock().unwrap().clone()
+            }
+            pub fn reset() {
+                *GUARD_WRITE.lock().unwrap() = true;
+                *GUARD_DELETE.lock().unwrap() = true;
+                CALLS.lock().unwrap().clear();
+            }
+        }
+    }
+}
