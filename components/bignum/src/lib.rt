@@ -30,7 +30,7 @@
 //! from_be_bytes/to_be_bytes, is_zero/bit_len/bit,
 //! normalize, cmp_abs, add, sub, mul, the three in-place
 //! helpers, sub_assign, divmod, rem, modpow — verbatim
-//! bodies. `Vec`/`alloc::vec!` become the
+//! bodies. `Vec`/`std::vec!` become the
 //! userspace `Vec`/`vec!` (same operations).
 //! Stubbed/omitted: nothing; the source has no init() or
 //! cfg(test) module. Its one in-kernel test vector
@@ -76,22 +76,22 @@ pub struct BigUint {
 impl BigUint {
     #[total]
     pub fn zero() -> Self
-        ensures { length result.limbs ≡ 0 }
+        ensures { length result.now.limbs ≡ 0 }
     {
         Self { limbs: Vec::new() }
     }
 
     #[total]
     pub fn one() -> Self
-        ensures { length result.limbs ≡ 1 }
+        ensures { length result.now.limbs ≡ 1 }
     {
         Self { limbs: vec![1] }
     }
 
     #[total]
     pub fn from_u32(v: u32) -> Self
-        ensures { v ≡ 0 → length result.limbs ≡ 0 }
-        ensures { v ≢ 0 → length result.limbs ≡ 1 }
+        ensures { v ≡ 0 → length result.now.limbs ≡ 0 }
+        ensures { v ≢ 0 → length result.now.limbs ≡ 1 }
     {
         if v == 0 {
             Self::zero()
@@ -103,7 +103,7 @@ impl BigUint {
     /// Big-endian bytes (leading zero bytes tolerated).
     #[total]
     pub fn from_be_bytes(bytes: &[u8]) -> Self
-        ensures { length result.limbs * 4 ≤ length bytes + 3 }
+        ensures { length result.now.limbs * 4 ≤ length (bytes.now) + 3 }
     {
         let mut limbs = Vec::new();
         let mut i = bytes.len();
@@ -124,7 +124,7 @@ impl BigUint {
     /// Big-endian bytes, exactly `len` bytes (left-padded with zeros).
     #[total]
     pub fn to_be_bytes(&self, len: usize) -> Vec<u8>
-        ensures { length result ≡ len }
+        ensures { length result.now ≡ len }
     {
         let mut out = vec![0u8; len];
         for (i, &limb) in self.limbs.iter().enumerate() {
@@ -141,7 +141,7 @@ impl BigUint {
 
     #[total]
     pub fn is_zero(&self) -> bool
-        ensures { result ≡ true ↔ length self.limbs ≡ 0 }
+        ensures { result ≡ true ↔ length self.now.limbs ≡ 0 }
     {
         self.limbs.is_empty()
     }
@@ -149,8 +149,8 @@ impl BigUint {
     /// Number of significant bits (0 for zero).
     #[total]
     pub fn bit_len(&self) -> usize
-        ensures { length self.limbs ≡ 0 → result ≡ 0 }
-        ensures { result ≤ length self.limbs * 32 }
+        ensures { length self.now.limbs ≡ 0 → result ≡ 0 }
+        ensures { result ≤ length self.now.limbs * 32 }
     {
         match self.limbs.last() {
             None => 0,
@@ -160,7 +160,7 @@ impl BigUint {
 
     #[total]
     pub fn bit(&self, i: usize) -> bool
-        ensures { i ≥ length self.limbs * 32 → result ≡ false }
+        ensures { i ≥ length self.now.limbs * 32 → result ≡ false }
     {
         let limb = self.limbs.get(i / 32).copied().unwrap_or(0);
         (limb >> (i % 32)) & 1 != 0
@@ -191,7 +191,7 @@ impl BigUint {
 
     #[total]
     pub fn add(&self, other: &Self) -> Self
-        ensures { length result.limbs ≤ length self.limbs + length other.limbs + 1 }
+        ensures { length result.now.limbs ≤ length self.now.limbs + length (other.now.limbs) + 1 }
     {
         let n = self.limbs.len().max(other.limbs.len());
         let mut out = Vec::with_capacity(n + 1);
@@ -212,8 +212,8 @@ impl BigUint {
     /// self - other; caller guarantees self >= other.
     #[total]
     pub fn sub(&self, other: &Self) -> Self
-        requires { length other.limbs ≤ length self.limbs }
-        ensures { length result.limbs ≤ length self.limbs }
+        requires { length (other.now.limbs) ≤ length self.now.limbs }
+        ensures { length result.now.limbs ≤ length self.now.limbs }
     {
         let mut v = self.clone();
         v.sub_assign(other);
@@ -223,7 +223,7 @@ impl BigUint {
     /// self * other (schoolbook, u64 intermediates — cannot overflow).
     #[total]
     pub fn mul(&self, other: &Self) -> Self
-        ensures { length result.limbs ≤ length self.limbs + length other.limbs }
+        ensures { length result.now.limbs ≤ length self.now.limbs + length (other.now.limbs) }
     {
         if self.is_zero() || other.is_zero() {
             return Self::zero();
@@ -299,7 +299,7 @@ impl BigUint {
     /// self -= other, in place; caller must guarantee self >= other.
     #[total]
     fn sub_assign(&mut self, other: &Self)
-        requires { length other.limbs ≤ length self.limbs }
+        requires { length (other.now.limbs) ≤ length self.now.limbs }
         ensures { length self.new.limbs ≤ length self.old.limbs }
     {
         debug_assert!(self.cmp_abs(other) != core::cmp::Ordering::Less);
@@ -324,9 +324,9 @@ impl BigUint {
     /// a 2048-bit RSA verify take minutes on the kernel heap).
     #[total]
     pub fn divmod(&self, divisor: &Self) -> (Self, Self)
-        requires { length divisor.limbs ≥ 1 }
-        ensures { length result.0.limbs ≤ length self.limbs }
-        ensures { length result.1.limbs ≤ length divisor.limbs }
+        requires { length (divisor.now.limbs) ≥ 1 }
+        ensures { length result.now.field-0.limbs ≤ length self.now.limbs }
+        ensures { length result.now.field-1.limbs ≤ length (divisor.now.limbs) }
     {
         assert!(!divisor.is_zero(), "bignum division by zero");
         if self.cmp_abs(divisor) == core::cmp::Ordering::Less {
@@ -350,8 +350,8 @@ impl BigUint {
 
     #[total]
     pub fn rem(&self, divisor: &Self) -> Self
-        requires { length divisor.limbs ≥ 1 }
-        ensures { length result.limbs ≤ length divisor.limbs }
+        requires { length (divisor.now.limbs) ≥ 1 }
+        ensures { length result.now.limbs ≤ length (divisor.now.limbs) }
     {
         self.divmod(divisor).1
     }
@@ -359,8 +359,8 @@ impl BigUint {
     /// self^exp mod modulus (square-and-multiply over the bits of exp).
     #[total]
     pub fn modpow(&self, exp: &Self, modulus: &Self) -> Self
-        requires { length modulus.limbs ≥ 1 }
-        ensures { length result.limbs ≤ length modulus.limbs }
+        requires { length (modulus.now.limbs) ≥ 1 }
+        ensures { length result.now.limbs ≤ length (modulus.now.limbs) }
     {
         assert!(!modulus.is_zero(), "modpow with zero modulus");
         if modulus.cmp_abs(&Self::one()) == core::cmp::Ordering::Equal {

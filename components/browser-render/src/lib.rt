@@ -69,7 +69,7 @@ pub struct Framebuffer {
 
 impl Framebuffer {
     pub fn new(width: u32, height: u32) -> Self
-        ensures { result.width == width }
+        ensures { result.width ≡ width }
     {
         let size = (width * height) as usize;
         Self { width, height, data: vec![0xFFFFFFFF; size] }

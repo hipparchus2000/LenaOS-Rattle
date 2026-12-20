@@ -53,7 +53,7 @@ use host::{hci_command, l2cap_frame, l2cap_parse};
 pub type BdAddr = [u8; 6];
 
 pub fn fmt_addr(a: &BdAddr) -> String
-    ensures { result.len() == 17 }
+    ensures { length result.now ≡ 17 }
 {
     format!(
         "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",

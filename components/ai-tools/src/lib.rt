@@ -357,7 +357,7 @@ pub fn has_tool_call_marker(text: &str) -> bool {
 /// templated from the tool result, never model-paraphrased
 /// (design §7b), and ends the turn without a regeneration.
 pub fn is_mutation(name: &str) -> bool
-        ensures { result == result }
+        ensures { result ≡ result }
 {
     TOOLS.iter().any(|t| t.name == name && t.mutation)
 }

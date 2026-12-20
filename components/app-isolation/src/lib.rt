@@ -25,6 +25,8 @@
 //! - Capabilities are a mask granted at spawn; a domain can never
 //!   widen its own mask, and children inherit a subset only.
 
+unsafe fn read_volatile<T: Copy>(p: *const T) -> T { *p }
+unsafe fn write_volatile<T: Drop>(p: *mut T, v: T) { *p = v; }
 pub const MAX_DOMAINS: usize = 64;
 pub const MAX_RESTARTS: u32 = 3;
 /// Ticks are scheduler ticks; window is nominal (policy only).
@@ -260,7 +262,7 @@ impl Supervisor {
     }
 
     pub fn running_count(&self) -> u32
-        ensures { result <= 64 }
+        ensures { result ≤ 64 }
     {
         self.domains.iter().filter(|d| d.state == DomainState::Running).count() as u32
     }
@@ -839,7 +841,7 @@ impl CrashDumpRing {
     }
     pub fn total(&self) -> u64 { self.total }
     pub fn stored(&self) -> usize
-        ensures { result <= 32 }
+        ensures { result ≤ 32 }
     {
         if self.total >= MAX_DUMPS as u64 { MAX_DUMPS } else { self.total as usize }
     }
@@ -1353,7 +1355,6 @@ pub fn apply_switch_plan(plan: &SwitchPlan, pcid_enabled: bool) -> Result<u64, S
         }
         Ok(back)
     }
-        { let _ = value; Err(SwitchError::RootChanged) }
 }
 
 // VT-d (Intel IOMMU) register wiring. Offsets per VT-d spec:
@@ -1457,7 +1458,6 @@ pub fn probe_vtd_mmio(base_virt: u64) -> Option<VtdProbe> {
             })
         }
     }
-        { let _ = base_virt; None }
 }
 
 /// Set root table + enable translation, polling GSTS. Only call
@@ -1490,7 +1490,6 @@ pub unsafe fn vtd_enable_translation(base_virt: u64, root_phys: u64, max_polls: 
         }
         false
     }
-        { let _ = (base_virt, root_phys, max_polls); false }
 }
 
 // Update rollback: A/B slots, pending-boot verification.
@@ -2072,7 +2071,6 @@ pub unsafe fn execute_live_switch(
         if plan.kind == DomainKind::BrowserTab { gate.tab_proven = true; }
         Ok(back)
     }
-        { let _ = (plan, gate); Err(LiveSwitchError::HostStub) }
 }
 
 /// Return to the previous (kernel/shell) root after a domain run.
@@ -2095,7 +2093,6 @@ pub unsafe fn return_from_domain(
         gate.current_domain = -1;
         Ok(back)
     }
-        { let _ = (plan, gate); Err(LiveSwitchError::HostStub) }
 }
 
 // VT-d root/context/second-level table builders (legacy mode).
@@ -2517,7 +2514,6 @@ pub unsafe fn vtd_enable_translation_proven(
         }
         true
     }
-        { let _ = (base_virt, proof, max_polls); false }
 }
 
 // Slice 8 runtime helpers: pick second-level width from CAP.SAGAW,
@@ -2577,7 +2573,6 @@ pub unsafe fn vtd_disable_translation(base_virt: u64, max_polls: u32) -> bool {
         }
         false
     }
-        { let _ = (base_virt, max_polls); false }
 }
 
 /// Read pending fault record (if any) from hardware. Returns the
@@ -2596,7 +2591,6 @@ pub unsafe fn vtd_read_fault(base_virt: u64, cap: u64) -> VtdFaultRecord {
         let hi = read_volatile((off + 8) as *const u64);
         decode_vtd_fault_record(lo, hi)
     }
-        { let _ = (base_virt, cap); VtdFaultRecord::default() }
 }
 
 // ---- Slice 9: per-tab runtime switching + permanent VT-d ----

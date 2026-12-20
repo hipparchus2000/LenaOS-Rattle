@@ -194,7 +194,7 @@ fn status_set(pairs: &[(&str, String)]) {
 }
 
 pub fn status_summary() -> Vec<String>
-    ensures { result.len() >= 2 }
+    ensures { 2 ≤ length result.now }
 {
     let mut out = Vec::new();
     match status_get("last_success") {

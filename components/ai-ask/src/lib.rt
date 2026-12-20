@@ -89,7 +89,7 @@ pub struct GenOutput {
 
 impl GenOutput {
     pub fn scripted(text: String, mean_entropy: f32) -> Self
-        ensures { result.entropy.tokens == 1 }
+        ensures { result.entropy.tokens ≡ 1 }
     {
         GenOutput {
             text,

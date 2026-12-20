@@ -63,7 +63,7 @@ pub const DEFAULT_STORE_URL: &str = "file:///STORE/STORE.HTM";
 static STORE_URL: Mutex<String> = Mutex::new(String::new());
 
 pub fn store_url() -> String
-    ensures { result.len() > 0 }
+    ensures { length result.now > 0 }
 {
     let u = STORE_URL.lock();
     if u.is_empty() {

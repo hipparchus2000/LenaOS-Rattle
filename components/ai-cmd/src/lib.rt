@@ -115,7 +115,7 @@ fn print_usage() {
 }
 
 fn parse_usize(s: &str) -> Option<usize>
-        ensures { result == result }
+        ensures { result ≡ result }
 {
     s.parse::<usize>().ok()
 }

@@ -123,7 +123,7 @@ impl ByteSource for PagedFile {
 /// Free heap bytes, for the `ggufstream` command's before/after
 /// proof that streaming keeps the heap bounded.
 pub fn heap_free() -> u64
-        ensures { result >= 0 }
+        ensures { 0 ≤ result }
 {
     free_heap()
 }
