@@ -1,0 +1,1362 @@
+//! First-boot setup (marker-based /SETUP.TXT state,
+//! language/timezone/hostname/admin wizard, graphical
+//! form + serial mirror, setup shell command),
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (compiles/proves next VM session; offline
+//! conversion, no server). Contract clauses are
+//! single-line `requires`/`ensures` in the documented
+//! shape (as in components/users/permissions); exact
+//! AnTT syntax to be confirmed against the real
+//! toolchain. Clauses claim only the plain structural
+//! bound stated below; setup/authorisation
+//! conformance is NOT claimed -- the differential
+//! tests pin as-is behaviour, findings included.
+//! #[total] is not used in this component: it
+//! allocates, prompts, draws and calls host edges,
+//! so no totality is claimed.
+//!
+//! Target shape: a Rattle userspace library for
+//! LenaOS running in userspace within Unix/Linux
+//! (Hurd-style), HOST-SHIM tranche: the setup policy
+//! and wizard logic are here; the boot disk, console
+//! input, framebuffer, current-locale/clipboard and
+//! bundle2 service edges are boundaries below,
+//! supplied by the linking supervisor/servers. The
+//! account replacement itself is the real users
+//! sibling (crate::users::replace_all_with_admin,
+//! verbatim) and the Locale type/messages are the
+//! real locale-catalogue sibling. No syscalls here.
+//!
+//! Tranche 5 slice 3 (20 Dec 2026): setup/mod.rs
+//! alone, whole as its own component -- tranche 5
+//! (desktop + policy, HOST-SHIM, 10 files / 12,649
+//! lines), policy cores first, after permissions
+//! (slice 1) and users (slice 2). This file: the
+//! /SETUP.TXT load/save (Absent/Pending/Done,
+//! marker-based detection, unparseable treated as
+//! pending), the fixed timezone-offset table and
+//! hostname/timezone validators, the graphical +
+//! serial wizard (language grid first, then
+//! timezone/hostname/admin/password/confirm, Ctrl-A/
+//! Ctrl-V/Ctrl-X editing, Ctrl-C/Ctrl-D abort), the
+//! unskippable boot hook, and the `setup` shell
+//! command (status/run/reset/welcome/hostname/
+//! timezone/language). Completing the wizard
+//! replaces every account via the users sibling, so
+//! the well-known defaults do not survive first
+//! boot on an installed image. Local-only, unpushed.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec
+//! 2026):
+//!   kernel/src/common/setup/mod.rs
+//!     (891 lines, md5 87b5726d1f04c21ac0f93285f6b1b43f,
+//!     read from ~/workspace/lenaos-beta101/slice6-docs;
+//!     inventory figure 891 re-measured exact)
+//! Converted: the WHOLE file -- config/state types,
+//! offset table, validators, load/save, the wizard
+//! UI (form + language grid drawing, language and
+//! field prompts), run_wizard, the boot hook and
+//! the shell command -- verbatim bodies/constants.
+//! The module doc (lines 1-39) is summarised here
+//! and in README, not carried verbatim. No `unsafe`
+//! in the source (verified by grep); none introduced.
+//!
+//! Deviations (complete list):
+//! D1 alloc::/core:: -> std:: (format/String
+//!   imports, str::from_utf8, hint::spin_loop x2;
+//!   5 lines).
+//! D2 cross-file/host edges as documented boundaries
+//!   (43 lines): `use crate::{print, println};`
+//!   becomes a comment (std print!/println!, host
+//!   logging/console edge; std print! does not flush
+//!   per prompt as the kernel console presumably
+//!   does -- a boundary difference, prompts still
+//!   print); crate::fs::boot_disk (read/write) and
+//!   crate::platform / crate::drivers::vesa /
+//!   crate::drivers::timer / crate::console /
+//!   crate::desktop::ui / crate::bundle2 become
+//!   host::... pointing at the D3 boundary block.
+//!   crate::users::replace_all_with_admin stays
+//!   verbatim: users is the real sibling (and brings
+//!   the real sha256 sibling with it), as
+//!   permissions/users spell crate::sha256; sibling
+//!   linking spelling is the compile-later question
+//!   shared with earlier slices.
+//! D3 host boundary block appended (see its header):
+//!   boot_disk re-exports the users sibling's
+//!   in-memory stub disk, so /SETUP.TXT and
+//!   /users.txt share one stub disk as they share
+//!   the real one (exact-case keys -- real FAT is
+//!   case-insensitive, a documented stub difference);
+//!   platform re-exports the real locale-catalogue
+//!   Locale and resolves message() through its real
+//!   catalogue, with current-locale and clipboard as
+//!   settable stub state (keyboard-layout application
+//!   is not modelled); a recording vesa driver stub
+//!   (uninitialised by default = serial-only, as the
+//!   pdf slice stubbed it; settable size/initialised,
+//!   recorded texts/rects/presents, a deterministic
+//!   stub text metric -- not glyph metrics); a queued
+//!   console getchar (empty queue returns None, so
+//!   the wizard spin-loops exactly as on hardware
+//!   with no key pressed; tests must feed complete
+//!   scripts); a watchdog-kick counter; bundle2
+//!   service-state stubs with safe defaults; and a
+//!   recording draw_flag. users, sha256 and
+//!   locale-catalogue are NOT stubbed.
+//! D4 contract clause: valid_timezone carries an
+//!   ensures stating a true result bounds the length
+//!   at 48 (the stored-name bound load/save rely
+//!   on). One signature line gains a clause and a
+//!   brace line. No #[total] (see above).
+//! D6 visibility widening for tests: tz_offset_min,
+//!   valid_hostname and valid_timezone are pub
+//!   (valid_timezone's line is counted under D4,
+//!   which also widened it). (D5 unused: nothing
+//!   duplicated.)
+//!
+//! Findings pinned in README/tests, NOT fixed (fixes
+//! are Jeff's call): handle_command has NO
+//! authorisation check in this file (run/reset/
+//! hostname/timezone/language/welcome for any
+//! caller; shell gating, if any, is elsewhere);
+//! hostname/timezone/welcome on an Absent (legacy)
+//! image write state=done with no admin created, so
+//! the default accounts stay live and the wizard
+//! never runs; save() writes fields verbatim, so a
+//! newline in admin/hostname injects extra
+//! key=value lines that load() then obeys (last
+//! state line wins); run_wizard replaces all
+//! accounts BEFORE writing state=done, so a failed
+//! SETUP.TXT write leaves setup pending with the
+//! defaults already gone and the wizard to redo;
+//! load() trusts admin/tz_offset_min unchecked and
+//! never recomputes the offset from the timezone
+//! name. More in the component README.
+
+use std::format;
+use std::string::String;
+
+// (host logging/console edge: std print!/println!;
+// source: use crate::{print, println};)
+
+/// Setup state file on the boot disk (8.3 name).
+pub const SETUP_FILE: &str = "/SETUP.TXT";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupState {
+    /// No SETUP.TXT: legacy/dev image, never set up, boots as before.
+    Absent,
+    /// Installer prepared this image; wizard must run.
+    Pending,
+    /// Wizard completed; fields below are the persisted answers.
+    Done,
+}
+
+#[derive(Debug, Clone)]
+pub struct SetupConfig {
+    pub state: SetupState,
+    pub hostname: String,
+    /// Locale chosen on the first setup step (e.g. "de-DE").
+    pub locale: String,
+    pub timezone: String,
+    /// Fixed UTC offset in minutes (no DST; see module docs).
+    pub tz_offset_min: i32,
+    pub admin: String,
+    /// Bundle2 welcome checklist completed (wallpaper, companion,
+    /// Drive/SMB/WireGuard defaults, OSK). Pending after first boot
+    /// until `setup welcome` runs; never blocks login.
+    pub welcome_done: bool,
+}
+
+impl Default for SetupConfig {
+    fn default() -> Self {
+        Self {
+            state: SetupState::Absent,
+            hostname: String::from("lenaos"),
+            locale: String::from("en-GB"),
+            timezone: String::from("UTC"),
+            tz_offset_min: 0,
+            admin: String::new(),
+            welcome_done: false,
+        }
+    }
+}
+
+/// Fixed offsets for the zones the wizard knows. Unknown zones are
+/// still accepted (the name is stored) with offset 0 and a warning —
+/// storing a name we cannot map beats refusing to set the machine up.
+pub fn tz_offset_min(name: &str) -> Option<i32> {
+    Some(match name {
+        "UTC" | "Etc/UTC" | "Europe/London" | "Europe/Dublin" => 0,
+        "Europe/Paris" | "Europe/Berlin" | "Europe/Madrid" | "Europe/Rome"
+        | "Europe/Amsterdam" | "Europe/Warsaw" => 60,
+        "Europe/Lisbon" => 0,
+        "Europe/Moscow" => 180,
+        "Africa/Cairo" | "Asia/Jerusalem" => 120,
+        "Europe/Athens" | "Europe/Helsinki" => 120,
+        "Asia/Dubai" => 240,
+        "Asia/Karachi" => 300,
+        "Asia/Kolkata" => 330,
+        "Asia/Singapore" | "Asia/Shanghai" | "Australia/Perth" => 480,
+        "Asia/Tokyo" => 540,
+        "Australia/Sydney" => 600,
+        "Pacific/Auckland" => 720,
+        "America/New_York" | "America/Toronto" => -300,
+        "America/Chicago" => -360,
+        "America/Denver" => -420,
+        "America/Los_Angeles" | "America/Vancouver" => -480,
+        _ => return None,
+    })
+}
+
+pub fn valid_hostname(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub fn valid_timezone(s: &str) -> bool
+    ensures { !result || s.len() <= 48 }
+{
+    !s.is_empty()
+        && s.len() <= 48
+        && (s == "UTC" || s.contains('/'))
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'+' | b'-'))
+}
+
+/// Load `/SETUP.TXT`. Absent file -> `SetupState::Absent` defaults.
+/// A present but unparseable file is treated as pending with a loud
+/// log line: a half-written setup file must not silently skip setup
+/// and leave default credentials live.
+pub fn load() -> SetupConfig {
+    let mut cfg = SetupConfig::default();
+    let Some(data) = host::fs::boot_disk::read_file(SETUP_FILE) else {
+        return cfg;
+    };
+    let Ok(text) = std::str::from_utf8(&data) else {
+        println!("[setup] WARNING: {} is not UTF-8; treating as pending", SETUP_FILE);
+        cfg.state = SetupState::Pending;
+        return cfg;
+    };
+    let mut saw_state = false;
+    for line in text.lines() {
+        let Some((k, v)) = line.trim().split_once('=') else {
+            continue;
+        };
+        match (k.trim(), v.trim()) {
+            ("state", "pending") => {
+                cfg.state = SetupState::Pending;
+                saw_state = true;
+            }
+            ("state", "done") => {
+                cfg.state = SetupState::Done;
+                saw_state = true;
+            }
+            ("hostname", v) if valid_hostname(v) => cfg.hostname = String::from(v),
+            ("locale", v) => {
+                if let Some(loc) = host::platform::Locale::from_name(v) {
+                    cfg.locale = String::from(loc.name());
+                }
+            }
+            ("timezone", v) if valid_timezone(v) => cfg.timezone = String::from(v),
+            ("tz_offset_min", v) => {
+                if let Ok(n) = v.parse::<i32>() {
+                    cfg.tz_offset_min = n;
+                }
+            }
+            ("admin", v) => cfg.admin = String::from(v),
+            ("welcome", "done") => cfg.welcome_done = true,
+            ("welcome", "pending") => cfg.welcome_done = false,
+            _ => {}
+        }
+    }
+    if !saw_state {
+        println!("[setup] WARNING: {} has no state= line; treating as pending", SETUP_FILE);
+        cfg.state = SetupState::Pending;
+    }
+    cfg
+}
+
+/// Persist the config. Returns false if the write failed (the caller
+/// must not claim setup completed in that case).
+pub fn save(cfg: &SetupConfig) -> bool {
+    let state = match cfg.state {
+        SetupState::Pending => "pending",
+        SetupState::Done => "done",
+        // Absent is never written; writing it would turn a legacy
+        // image into a pending one. Callers set Pending/Done first.
+        SetupState::Absent => return false,
+    };
+    let text = format!(
+        "state={}\nhostname={}\nlocale={}\ntimezone={}\ntz_offset_min={}\nadmin={}\nwelcome={}\n",
+        state,
+        cfg.hostname,
+        cfg.locale,
+        cfg.timezone,
+        cfg.tz_offset_min,
+        cfg.admin,
+        if cfg.welcome_done { "done" } else { "pending" }
+    );
+    host::fs::boot_disk::write_file(SETUP_FILE, text.as_bytes())
+}
+
+/// Graphical first-boot form (Stage 76). The wizard logic and the
+/// serial prompt sequence are unchanged — same prompts, same
+/// defaults, same validation — but when a framebuffer is up, each
+/// prompt also draws a form (hostname / timezone / admin /
+/// password / confirm) with the focused field highlighted, and
+/// input comes through `console::getchar`, which merges serial,
+/// PS/2 and USB HID, so a real keyboard and the QEMU serial
+/// harness drive the identical path. Without a framebuffer the
+/// wizard is serial-only exactly as before.
+struct WizardUi {
+    graphical: bool,
+    /// timezone, hostname, admin, password, confirm.
+    values: [String; 5],
+    /// Location step default, from the chosen language.
+    tz_default: String,
+    error: String,
+    /// Beta 1.01: Ctrl-A selected the whole focused field;
+    /// typing / Backspace / paste replaces it (drawn highlighted).
+    selected_all: bool,
+}
+
+/// Form labels in the chosen language (catalogue keys).
+fn field_label(i: usize) -> String {
+    use host::platform::message;
+    match i {
+        0 => format!("{} ({})", message("location"), message("timezone")),
+        1 => String::from(message("hostname")),
+        2 => String::from(message("admin_username")),
+        3 => format!("{} (min 8 chars)", message("admin_password")),
+        _ => String::from(message("confirm_password")),
+    }
+}
+
+impl WizardUi {
+    fn new() -> Self {
+        let graphical = host::drivers::vesa::driver().lock().is_initialized();
+        if graphical {
+            println!("[setup] Graphical setup form (serial console mirrors it).");
+        }
+        Self {
+            graphical,
+            values: Default::default(),
+            tz_default: String::from("Europe/London"),
+            error: String::new(),
+            selected_all: false,
+        }
+    }
+
+    fn set_error(&mut self, msg: &str) {
+        self.error = String::from(msg);
+        println!("[setup] {}", msg);
+        if self.graphical {
+            self.draw(usize::MAX);
+        }
+    }
+
+    fn draw(&self, focus: usize) {
+        use host::drivers::vesa::colors;
+        let mut driver = host::drivers::vesa::driver().lock();
+        if !driver.is_initialized() {
+            return;
+        }
+        let (screen_w, screen_h) = {
+            let info = driver.info();
+            (info.width as i32, info.height as i32)
+        };
+        driver.begin_frame();
+        driver.clear(colors::rgb(38, 44, 66));
+        let card_w = 600i32.min(screen_w - 40);
+        let card_h = 520i32.min(screen_h - 40);
+        let card_x = (screen_w - card_w) / 2;
+        let card_y = (screen_h - card_h) / 2;
+        driver.fill_rect(card_x, card_y, card_w as u32, card_h as u32, colors::WHITE);
+        driver.draw_text_prop(host::platform::message("first_boot_setup"), card_x + 32, card_y + 24, colors::rgb(30, 30, 40), 3);
+        driver.draw_text_prop(
+            host::platform::message("setup_subtitle"),
+            card_x + 32,
+            card_y + 62,
+            colors::rgb(90, 90, 100),
+            1,
+        );
+        let mut y = card_y + 96;
+        for i in 0..5 {
+            driver.draw_text_prop(&field_label(i), card_x + 32, y, colors::rgb(50, 50, 60), 1);
+            y += 18;
+            let focused = i == focus;
+            let border = if focused {
+                colors::rgb(70, 110, 220)
+            } else {
+                colors::rgb(200, 200, 205)
+            };
+            let field_bg = if focused && self.selected_all && !self.values[i].is_empty() {
+                colors::rgb(204, 229, 255)
+            } else {
+                colors::rgb(248, 248, 250)
+            };
+            driver.fill_rect(card_x + 32, y, (card_w - 64) as u32, 34, field_bg);
+            driver.draw_rect(card_x + 32, y, (card_w - 64) as u32, 34, border);
+            if focused {
+                driver.draw_rect(card_x + 33, y + 1, (card_w - 66) as u32, 32, border);
+            }
+            let shown = if i >= 3 {
+                // Password fields: stars only, never the text.
+                let mut s = String::new();
+                for _ in 0..self.values[i].len() {
+                    s.push('*');
+                }
+                s
+            } else {
+                self.values[i].clone()
+            };
+            let placeholder = match i {
+                0 => self.tz_default.as_str(),
+                1 => "lenaos",
+                _ => "",
+            };
+            if shown.is_empty() && !placeholder.is_empty() {
+                driver.draw_text_prop(
+                    placeholder,
+                    card_x + 42,
+                    y + 10,
+                    colors::rgb(160, 160, 165),
+                    2,
+                );
+            } else {
+                driver.draw_text_prop(&shown, card_x + 42, y + 10, colors::rgb(20, 20, 25), 2);
+            }
+            if focused {
+                let tw = driver.prop_text_width(&shown, 2);
+                driver.fill_rect(card_x + 44 + tw, y + 8, 2, 18, colors::rgb(70, 110, 220));
+            }
+            y += 48;
+        }
+        if !self.error.is_empty() {
+            driver.draw_text_prop(&self.error, card_x + 32, y + 4, colors::rgb(190, 30, 30), 1);
+        }
+        driver.draw_text_prop(
+            "Tab/Enter: next field    Ctrl-A: select all    Ctrl-V: paste    Ctrl-C: restart",
+            card_x + 32,
+            card_y + card_h - 30,
+            colors::rgb(110, 110, 120),
+            1,
+        );
+        driver.present();
+    }
+
+
+    /// First step, like a normal OS setup: choose language.
+    /// Graphical: flag + native-name grid (2 x 7), current
+    /// locale highlighted. Serial mirrors it as a numbered
+    /// list. Type a number, a code (de, de-DE) or the native
+    /// name; Enter keeps the highlighted language. Choosing
+    /// applies locale + default keyboard layout immediately,
+    /// so the rest of setup speaks the chosen language, and
+    /// pre-fills the location/timezone step.
+    fn draw_language(&self, input: &str) {
+        use host::drivers::vesa::colors;
+        let mut driver = host::drivers::vesa::driver().lock();
+        if !driver.is_initialized() {
+            return;
+        }
+        let (screen_w, screen_h) = {
+            let info = driver.info();
+            (info.width as i32, info.height as i32)
+        };
+        driver.begin_frame();
+        driver.clear(colors::rgb(38, 44, 66));
+        let card_w = 780i32.min(screen_w - 40);
+        let card_h = 580i32.min(screen_h - 40);
+        let card_x = (screen_w - card_w) / 2;
+        let card_y = (screen_h - card_h) / 2;
+        driver.fill_rect(card_x, card_y, card_w as u32, card_h as u32, colors::WHITE);
+        driver.draw_text_prop(
+            host::platform::message("choose_language"),
+            card_x + 32, card_y + 24, colors::rgb(30, 30, 40), 3);
+        driver.draw_text_prop(
+            "Language - Sprache - Langue - Idioma - Lingua - Taal - Jezyk",
+            card_x + 32, card_y + 62, colors::rgb(90, 90, 100), 1);
+        let current = host::platform::locale();
+        let col_w = (card_w - 80) / 2;
+        for (i, loc) in host::platform::Locale::ALL.iter().enumerate() {
+            let cx = card_x + 32 + (i as i32 % 2) * (col_w + 16);
+            let cy = card_y + 92 + (i as i32 / 2) * 52;
+            let selected = *loc == current;
+            let bg = if selected { colors::rgb(220, 232, 255) } else { colors::rgb(248, 248, 250) };
+            let border = if selected { colors::rgb(70, 110, 220) } else { colors::rgb(205, 205, 210) };
+            driver.fill_rect(cx, cy, col_w as u32, 44, bg);
+            driver.draw_rect(cx, cy, col_w as u32, 44, border);
+            if selected {
+                driver.draw_rect(cx + 1, cy + 1, (col_w - 2) as u32, 42, border);
+            }
+            host::desktop::ui::draw_flag(&mut driver, cx + 12, cy + 14, *loc);
+            driver.draw_text_prop(
+                &format!("{}. {}", i + 1, loc.native_name()),
+                cx + 48, cy + 8, colors::rgb(20, 20, 25), 2);
+            driver.draw_text_prop(
+                loc.name(), cx + col_w - 52, cy + 16, colors::rgb(110, 110, 120), 1);
+        }
+        let iy = card_y + card_h - 76;
+        if !self.error.is_empty() {
+            driver.draw_text_prop(&self.error, card_x + 32, iy - 22,
+                colors::rgb(190, 30, 30), 1);
+        }
+        driver.draw_text_prop(
+            &format!("{}: {}_", host::platform::message("language"), input),
+            card_x + 32, iy, colors::rgb(20, 20, 25), 2);
+        driver.draw_text_prop(
+            "Type a number or code, Enter to continue    Ctrl-C: restart setup",
+            card_x + 32, card_y + card_h - 30, colors::rgb(110, 110, 120), 1);
+        driver.present();
+    }
+
+    fn prompt_language(&mut self) -> Option<host::platform::Locale> {
+        use host::platform::Locale;
+        loop {
+            let current = host::platform::locale();
+            println!("[setup] {}:", host::platform::message("choose_language"));
+            for (i, loc) in Locale::ALL.iter().enumerate() {
+                println!("[setup]  {:>2}. {} ({})", i + 1, loc.native_name(), loc.name());
+            }
+            if self.graphical {
+                self.draw_language("");
+            }
+            print!("Language [{} {}]: ", current.index() + 1, current.native_name());
+            let mut input = String::new();
+            let line = loop {
+                host::drivers::timer::watchdog_kick();
+                match host::console::getchar() {
+                    None => std::hint::spin_loop(),
+                    Some(b'\n') | Some(b'\r') | Some(b'\t') => {
+                        println!();
+                        break Some(input.clone());
+                    }
+                    Some(3) | Some(4) => {
+                        println!();
+                        break None;
+                    }
+                    Some(8) | Some(127) => {
+                        if input.pop().is_some() {
+                            print!("\x08 \x08");
+                            if self.graphical {
+                                self.draw_language(&input);
+                            }
+                        }
+                    }
+                    Some(c) if (32..=126).contains(&c) && input.len() < 32 => {
+                        input.push(c as char);
+                        print!("{}", c as char);
+                        if self.graphical {
+                            self.draw_language(&input);
+                        }
+                    }
+                    Some(_) => {}
+                }
+            };
+            let line = line?;
+            let line = line.trim();
+            let chosen = if line.is_empty() {
+                Some(current)
+            } else if let Ok(n) = line.parse::<u32>() {
+                if (1..=14).contains(&n) {
+                    Some(Locale::from_index(n - 1))
+                } else {
+                    None
+                }
+            } else {
+                Locale::from_name(line).or_else(|| {
+                    Locale::ALL.iter().copied().find(|l| {
+                        l.native_name().eq_ignore_ascii_case(line)
+                    })
+                })
+            };
+            match chosen {
+                Some(loc) => {
+                    self.error.clear();
+                    host::platform::apply_locale_with_defaults(loc);
+                    self.tz_default = String::from(loc.default_timezone());
+                    println!(
+                        "[setup] Language: {} ({}), keyboard {}, {} default {}",
+                        loc.native_name(), loc.name(),
+                        loc.default_keyboard_layout().name(),
+                        host::platform::message("timezone"),
+                        loc.default_timezone());
+                    return Some(loc);
+                }
+                None => {
+                    self.error = format!(
+                        "Choose 1-14 or a code like de, fr, es (got '{}').", line);
+                    println!("[setup] {}", self.error);
+                }
+            }
+        }
+    }
+
+    /// Prompt for field `idx`, mirroring the serial prompt exactly
+    /// (the harness matches on it) and drawing the form when
+    /// graphical. Returns None on Ctrl-C/Ctrl-D.
+    fn prompt(&mut self, idx: usize, prompt: &str, masked: bool) -> Option<String> {
+        self.values[idx].clear();
+        self.selected_all = false;
+        if self.graphical {
+            self.draw(idx);
+        }
+        print!("{}", prompt);
+        loop {
+            host::drivers::timer::watchdog_kick();
+            match host::console::getchar() {
+                None => std::hint::spin_loop(),
+                // Beta 1.01 (Jeff): Tab moves to the next field,
+                // exactly like Enter — the form is sequential, so
+                // both advance; validation still runs per field.
+                Some(b'\n') | Some(b'\r') | Some(b'\t') => {
+                    println!();
+                    self.selected_all = false;
+                    return Some(self.values[idx].clone());
+                }
+                Some(1) => {
+                    // Ctrl-A: select all in this field.
+                    self.selected_all = !self.values[idx].is_empty();
+                    if self.graphical {
+                        self.draw(idx);
+                    }
+                }
+                Some(22) => {
+                    // Ctrl-V: paste (single line, printable only),
+                    // replacing a Ctrl-A selection.
+                    let text = host::platform::clipboard_get();
+                    if self.selected_all {
+                        self.values[idx].clear();
+                        self.selected_all = false;
+                    }
+                    for ch in text.chars() {
+                        if self.values[idx].len() >= 64 {
+                            break;
+                        }
+                        if (' '..='~').contains(&ch) {
+                            self.values[idx].push(ch);
+                            if masked {
+                                print!("*");
+                            } else {
+                                print!("{}", ch);
+                            }
+                        }
+                    }
+                    if self.graphical {
+                        self.draw(idx);
+                    }
+                }
+                Some(24) => {
+                    // Ctrl-X: cut (never a password field — the
+                    // clipboard must not become a password leak;
+                    // Ctrl-C stays the documented setup restart).
+                    if !masked && !self.values[idx].is_empty() {
+                        host::platform::clipboard_set(&self.values[idx].clone());
+                    }
+                    self.values[idx].clear();
+                    self.selected_all = false;
+                    if self.graphical {
+                        self.draw(idx);
+                    }
+                }
+                Some(3) | Some(4) => {
+                    println!();
+                    return None;
+                }
+                Some(8) | Some(127) => {
+                    if self.selected_all {
+                        self.values[idx].clear();
+                        self.selected_all = false;
+                        if self.graphical {
+                            self.draw(idx);
+                        }
+                    } else if self.values[idx].pop().is_some() {
+                        print!("\x08 \x08");
+                        if self.graphical {
+                            self.draw(idx);
+                        }
+                    }
+                }
+                Some(c) if (32..=126).contains(&c) && self.values[idx].len() < 64 => {
+                    if self.selected_all {
+                        self.values[idx].clear();
+                        self.selected_all = false;
+                    }
+                    self.values[idx].push(c as char);
+                    if masked {
+                        print!("*");
+                    } else {
+                        print!("{}", c as char);
+                    }
+                    if self.graphical {
+                        self.draw(idx);
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+/// Run one attempt of the first-boot wizard. On success the admin
+/// account has replaced the default users and `state=done` is
+/// persisted; returns true. On abort/failure nothing is persisted
+/// as done and it returns false. The boot-time caller
+/// (`maybe_run_first_boot`) retries until an attempt succeeds, so
+/// an aborted attempt never reaches the login screen with the
+/// default accounts live; only the post-login `setup run` shell
+/// command may leave an aborted attempt behind (the operator is
+/// already authenticated then, and setup stays pending).
+pub fn run_wizard() -> bool {
+    println!();
+    println!("[setup] First-boot setup.");
+    println!("[setup] Ctrl-C restarts setup; it cannot be skipped.");
+    let mut ui = WizardUi::new();
+
+    // Step 1: language (flag + native-name grid). Applies
+    // locale + keyboard defaults at once, so every step below
+    // is in the chosen language.
+    let Some(locale) = ui.prompt_language() else {
+        println!("[setup] Aborted; setup remains pending.");
+        return false;
+    };
+
+    // Step 2: location / timezone, pre-filled from the
+    // language (Europe/Berlin for Deutsch, and so on); typing
+    // another Area/City overrides it.
+    let (timezone, tz_offset_min) = loop {
+        let prompt = format!(
+            "{} [{}]: ",
+            host::platform::message("timezone"),
+            locale.default_timezone()
+        );
+        let Some(line) = ui.prompt(0, &prompt, false) else {
+            println!("[setup] Aborted; setup remains pending.");
+            return false;
+        };
+        let line = line.trim();
+        let name = if line.is_empty() {
+            locale.default_timezone()
+        } else {
+            line
+        };
+        if !valid_timezone(name) {
+            ui.set_error("Timezone must look like Europe/London, America/New_York, or UTC.");
+            continue;
+        }
+        match tz_offset_min(name) {
+            Some(off) => break (String::from(name), off),
+            None => {
+                println!(
+                    "[setup] Note: {} is not in the offset table; storing the name with UTC offset 0 (no DST rules).",
+                    name
+                );
+                break (String::from(name), 0);
+            }
+        }
+    };
+
+    // Hostname, with a default.
+    let hostname = loop {
+        let prompt = format!("{} [lenaos]: ", host::platform::message("hostname"));
+        let Some(line) = ui.prompt(1, &prompt, false) else {
+            println!("[setup] Aborted; setup remains pending.");
+            return false;
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            break String::from("lenaos");
+        }
+        if valid_hostname(line) {
+            break String::from(line);
+        }
+        ui.set_error("Hostname must be 1-32 chars of a-z, 0-9, '-' (not leading/trailing '-').");
+    };
+
+    // Admin username + password (confirmed, minimum length 8 —
+    // stricter than the user manager's 4, this is the account that
+    // replaces the well-known defaults).
+    let (admin, password) = loop {
+        let user_prompt = format!("{}: ", host::platform::message("admin_username"));
+        let Some(user) = ui.prompt(2, &user_prompt, false) else {
+            println!("[setup] Aborted; setup remains pending.");
+            return false;
+        };
+        let user = user.trim();
+        if user.is_empty() || user.len() > 32 || user.contains(':') || user.contains(char::is_whitespace) {
+            ui.set_error("Username must be 1-32 chars with no spaces or ':'.");
+            continue;
+        }
+        let pw_prompt = format!("{} (min 8 chars): ", host::platform::message("admin_password"));
+        let Some(pw1) = ui.prompt(3, &pw_prompt, true) else {
+            println!("[setup] Aborted; setup remains pending.");
+            return false;
+        };
+        if pw1.len() < 8 {
+            ui.set_error("Password too short (min 8 chars).");
+            continue;
+        }
+        let confirm_prompt = format!("{}: ", host::platform::message("confirm_password"));
+        let Some(pw2) = ui.prompt(4, &confirm_prompt, true) else {
+            println!("[setup] Aborted; setup remains pending.");
+            return false;
+        };
+        if pw1 != pw2 {
+            ui.set_error("Passwords do not match; try again.");
+            continue;
+        }
+        break (String::from(user), pw1);
+    };
+
+    ui.error.clear();
+    if ui.graphical {
+        ui.draw(usize::MAX);
+    }
+    // Create the admin, replacing ALL existing accounts (including
+    // the built-in defaults). This writes /users.txt.
+    if let Err(e) = crate::users::replace_all_with_admin(&admin, &password) {
+        println!("[setup] ERROR: could not create admin user: {:?}; setup remains pending.", e);
+        return false;
+    }
+
+    let cfg = SetupConfig {
+        state: SetupState::Done,
+        hostname,
+        locale: String::from(locale.name()),
+        timezone,
+        tz_offset_min,
+        admin: admin.clone(),
+        welcome_done: false,
+    };
+    if !save(&cfg) {
+        println!("[setup] ERROR: admin created but {} could not be written; setup remains pending.", SETUP_FILE);
+        return false;
+    }
+    println!(
+        "[setup] Setup complete: hostname={} locale={} timezone={} (UTC{:+} min) admin={}",
+        cfg.hostname, cfg.locale, cfg.timezone, cfg.tz_offset_min, cfg.admin
+    );
+    println!("[setup] Default accounts removed; log in as {}.", admin);
+    println!("[setup] Welcome checklist pending: after login run 'setup welcome' (wallpaper, phone companion, Drive/SMB/WireGuard defaults, on-screen keyboard).");
+    true
+}
+
+/// Boot-time hook: run the wizard if this image is pending. Called
+/// from `kernel_main` before the login screen is shown. A pending
+/// wizard is not skippable: aborted/failed attempts restart here,
+/// so control never returns to `kernel_main` (login screen, then
+/// the net/bundle2 service pump) while the well-known default
+/// accounts are still active. Completing setup — which replaces
+/// every account — is the only way through.
+pub fn maybe_run_first_boot() {
+    let cfg = load();
+    match cfg.state {
+        SetupState::Pending => {
+            println!("[setup] First boot detected ({} state=pending).", SETUP_FILE);
+            while !run_wizard() {
+                println!("[setup] Setup not completed; restarting. First-boot setup cannot be skipped while default accounts are live.");
+            }
+        }
+        SetupState::Done => {
+            println!(
+                "[setup] hostname={} locale={} timezone={} admin={}",
+                cfg.hostname, cfg.locale, cfg.timezone, cfg.admin
+            );
+        }
+        SetupState::Absent => {
+            println!("[setup] No {} (legacy/dev image); skipping first-boot setup.", SETUP_FILE);
+        }
+    }
+}
+
+/// `setup` shell command: status / run / reset / hostname / timezone.
+pub fn handle_command(rest: &str) {
+    let mut parts = rest.split_whitespace();
+    match parts.next() {
+        None | Some("status") => {
+            let cfg = load();
+            println!(
+                "[setup] state={:?} hostname={} locale={} timezone={} tz_offset_min={} admin={} welcome={}",
+                cfg.state,
+                cfg.hostname,
+                cfg.locale,
+                cfg.timezone,
+                cfg.tz_offset_min,
+                cfg.admin,
+                if cfg.welcome_done { "done" } else { "pending" }
+            );
+        }
+        Some("run") => {
+            run_wizard();
+        }
+        Some("reset") => {
+            let mut cfg = load();
+            cfg.state = SetupState::Pending;
+            if save(&cfg) {
+                println!("[setup] Setup re-armed: the wizard will run on next boot (and replace all accounts).");
+            } else {
+                println!("[setup] ERROR: could not write {}.", SETUP_FILE);
+            }
+        }
+        Some("welcome") => {
+            // Optional second phase. Deliberately non-blocking and
+            // choice-preserving: it reports current bundle2 state,
+            // keeps every network service at its safe default unless
+            // the user separately enables it, and marks the
+            // checklist done. Specific choices stay in their own
+            // commands (wallpaper/notify/drive/smb/wg/osk).
+            println!("[setup] Welcome to LenaOS. Current choices:");
+            println!("[setup]   wallpaper: {} (wallpaper list|set <preset>|file <path>|off)", host::bundle2::wallpaper::describe());
+            println!("[setup]   phone notifications: {} (notify pair)", if host::bundle2::notify::paired() { "paired" } else { "not paired" });
+            println!("[setup]   Drive mirror: {} (off by default; drive setup/auth/unlock/sync)", host::bundle2::drive::settings_value());
+            println!("[setup]   SMB share: {} (smb enable)", if host::bundle2::smb::enabled() { "on" } else { "off" });
+            println!("[setup]   WireGuard VPN: {} (wg genkey/setpeer/enable)", if host::bundle2::wireguard::enabled() { "on" } else { "off" });
+            println!("[setup]   on-screen keyboard: {} (osk on/off)", if host::bundle2::touch::osk_on() { "on" } else { "off" });
+            println!("[setup]   face+PIN: optional, both required (facepin status); photo-spoof caveat in docs/BUNDLE2.md");
+            let mut cfg = load();
+            if cfg.state == SetupState::Absent {
+                cfg.state = SetupState::Done;
+            }
+            cfg.welcome_done = true;
+            if save(&cfg) {
+                println!("[setup] Welcome checklist done.");
+            } else {
+                println!("[setup] ERROR: could not write {}.", SETUP_FILE);
+            }
+        }
+        Some("hostname") => match parts.next() {
+            Some(name) if valid_hostname(name) => {
+                let mut cfg = load();
+                if cfg.state == SetupState::Absent {
+                    cfg.state = SetupState::Done;
+                }
+                cfg.hostname = String::from(name);
+                if save(&cfg) {
+                    println!("[setup] hostname={}", cfg.hostname);
+                } else {
+                    println!("[setup] ERROR: could not write {}.", SETUP_FILE);
+                }
+            }
+            _ => println!("Usage: setup hostname <name>  (a-z, 0-9, '-')"),
+        },
+        Some("timezone") => match parts.next() {
+            Some(name) if valid_timezone(name) => {
+                let mut cfg = load();
+                if cfg.state == SetupState::Absent {
+                    cfg.state = SetupState::Done;
+                }
+                cfg.timezone = String::from(name);
+                cfg.tz_offset_min = tz_offset_min(name).unwrap_or(0);
+                if save(&cfg) {
+                    println!("[setup] timezone={} tz_offset_min={}", cfg.timezone, cfg.tz_offset_min);
+                } else {
+                    println!("[setup] ERROR: could not write {}.", SETUP_FILE);
+                }
+            }
+            _ => println!("Usage: setup timezone <Area/City|UTC>"),
+        },
+        Some("language") => match parts.next() {
+            Some(code) => match host::platform::Locale::from_name(code) {
+                Some(loc) => {
+                    host::platform::apply_locale_with_defaults(loc);
+                    let mut cfg = load();
+                    if cfg.state != SetupState::Absent {
+                        cfg.locale = String::from(loc.name());
+                        let _ = save(&cfg);
+                    }
+                    println!("[setup] locale={} layout={} timezone-default={}",
+                        loc.name(), loc.default_keyboard_layout().name(),
+                        loc.default_timezone());
+                }
+                None => println!("Usage: setup language <en-GB|en-US|es|de|fr|pt|it|nl|pl|ru|zh|ja|ar|he>"),
+            },
+            None => {
+                for (i, loc) in host::platform::Locale::ALL.iter().enumerate() {
+                    println!("[setup]  {:>2}. {} ({})", i + 1, loc.native_name(), loc.name());
+                }
+            }
+        },
+        _ => {
+            println!("Usage: setup [status|run|welcome|reset|hostname <name>|timezone <Area/City>|language <code>]");
+        }
+    }
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). In the
+// Rattle userspace shape these edges are supplied by the
+// linking supervisor/servers; here they are the smallest
+// honest stubs that let the translated bodies run in the
+// stripped-Rust differential tests. users, sha256 and
+// locale-catalogue are not here: they are real siblings
+// (crate::users, crate::sha256, crate::locale /
+// crate::i18n in the locale-catalogue sibling's own
+// assumed crate layout).
+// ------------------------------------------------------------------
+pub mod host {
+    pub mod fs {
+        pub mod boot_disk {
+            //! BOUNDARY: the one boot disk, shared with
+            //! the users sibling -- re-exported from
+            //! its in-memory stub (exact-case keys;
+            //! real FAT is case-insensitive) so
+            //! /SETUP.TXT and /users.txt land on the
+            //! same stub disk, with its recorded
+            //! write caller and settable write
+            //! failure. The linking supervisor
+            //! supplies one real disk server to both.
+            pub use crate::users::host::fs::boot_disk::{
+                as_caller, last_write_caller, read_file,
+                reset, set_write_ok, write_file,
+                WriteCaller,
+            };
+        }
+    }
+
+    pub mod platform {
+        use std::sync::Mutex;
+
+        /// BOUNDARY: the Locale type is the real
+        /// locale-catalogue sibling, not a stub copy.
+        pub use crate::locale::Locale;
+
+        static CURRENT: Mutex<Locale> =
+            Mutex::new(Locale::EnGb);
+        static CLIPBOARD: Mutex<String> =
+            Mutex::new(String::new());
+
+        /// Current locale (stub state; the real host
+        /// owns it). Default en-GB.
+        pub fn locale() -> Locale {
+            *CURRENT.lock().unwrap()
+        }
+        /// Message lookup through the real catalogue
+        /// in the current locale, as the source's
+        /// platform::message does.
+        pub fn message(key: &str) -> &'static str {
+            crate::i18n::message_in(locale(), key)
+        }
+        /// Apply a locale (stub: records it as
+        /// current; the default keyboard layout the
+        /// source also applies is not modelled).
+        pub fn apply_locale_with_defaults(loc: Locale) {
+            *CURRENT.lock().unwrap() = loc;
+        }
+        pub fn clipboard_get() -> String {
+            CLIPBOARD.lock().unwrap().clone()
+        }
+        pub fn clipboard_set(text: &str) {
+            *CLIPBOARD.lock().unwrap() =
+                String::from(text);
+        }
+        /// Boundary test hook: en-GB, empty clipboard.
+        pub fn reset() {
+            *CURRENT.lock().unwrap() = Locale::EnGb;
+            CLIPBOARD.lock().unwrap().clear();
+        }
+    }
+
+    pub mod drivers {
+        pub mod timer {
+            use std::sync::Mutex;
+
+            static KICKS: Mutex<u64> = Mutex::new(0);
+
+            /// BOUNDARY: watchdog kick, counted only.
+            pub fn watchdog_kick() {
+                *KICKS.lock().unwrap() += 1;
+            }
+            /// Boundary test hooks.
+            pub fn kicks() -> u64 {
+                *KICKS.lock().unwrap()
+            }
+            pub fn reset() {
+                *KICKS.lock().unwrap() = 0;
+            }
+        }
+
+        pub mod vesa {
+            use std::sync::Mutex;
+
+            pub mod colors {
+                /// BOUNDARY: packed RGB colour word.
+                pub const WHITE: u32 = 0x00ff_ffff;
+                pub fn rgb(r: u8, g: u8, b: u8) -> u32 {
+                    ((r as u32) << 16)
+                        | ((g as u32) << 8)
+                        | b as u32
+                }
+            }
+
+            #[derive(Clone, Copy)]
+            pub struct Info {
+                pub width: u32,
+                pub height: u32,
+            }
+
+            /// BOUNDARY: recording framebuffer driver
+            /// stub. Uninitialised by default (the
+            /// wizard is serial-only, as on a machine
+            /// with no framebuffer); tests may
+            /// initialise it at a set size and inspect
+            /// what was drawn. Nothing is painted;
+            /// prop_text_width is a deterministic stub
+            /// metric (8px per byte per scale), not
+            /// glyph metrics.
+            pub struct Driver {
+                pub initialized: bool,
+                pub width: u32,
+                pub height: u32,
+                pub texts: Vec<String>,
+                pub fill_rects: Vec<(i32, i32, u32, u32)>,
+                pub draw_rects: u64,
+                pub clears: u64,
+                pub frames_begun: u64,
+                pub presents: u64,
+                pub flags: u64,
+            }
+
+            impl Driver {
+                const fn new() -> Self {
+                    Self {
+                        initialized: false,
+                        width: 1280,
+                        height: 800,
+                        texts: Vec::new(),
+                        fill_rects: Vec::new(),
+                        draw_rects: 0,
+                        clears: 0,
+                        frames_begun: 0,
+                        presents: 0,
+                        flags: 0,
+                    }
+                }
+                pub fn is_initialized(&self) -> bool {
+                    self.initialized
+                }
+                pub fn info(&self) -> Info {
+                    Info {
+                        width: self.width,
+                        height: self.height,
+                    }
+                }
+                pub fn begin_frame(&mut self) {
+                    self.frames_begun += 1;
+                }
+                pub fn clear(&mut self, _color: u32) {
+                    self.clears += 1;
+                }
+                pub fn fill_rect(
+                    &mut self,
+                    x: i32,
+                    y: i32,
+                    w: u32,
+                    h: u32,
+                    _color: u32,
+                ) {
+                    self.fill_rects.push((x, y, w, h));
+                }
+                pub fn draw_rect(
+                    &mut self,
+                    _x: i32,
+                    _y: i32,
+                    _w: u32,
+                    _h: u32,
+                    _color: u32,
+                ) {
+                    self.draw_rects += 1;
+                }
+                pub fn draw_text_prop(
+                    &mut self,
+                    text: &str,
+                    _x: i32,
+                    _y: i32,
+                    _color: u32,
+                    _scale: i32,
+                ) {
+                    self.texts.push(String::from(text));
+                }
+                pub fn prop_text_width(
+                    &self,
+                    text: &str,
+                    scale: i32,
+                ) -> i32 {
+                    text.len() as i32 * 8 * scale
+                }
+                pub fn present(&mut self) {
+                    self.presents += 1;
+                }
+            }
+
+            static DRIVER: Mutex<Driver> =
+                Mutex::new(Driver::new());
+
+            /// BOUNDARY: spin-style lock surface, as
+            /// the source's driver().lock() implies:
+            /// lock() returns the guard directly (a
+            /// poisoned lock panics).
+            #[derive(Clone, Copy)]
+            pub struct DriverLock(&'static Mutex<Driver>);
+            impl DriverLock {
+                pub fn lock(
+                    self,
+                ) -> std::sync::MutexGuard<'static, Driver> {
+                    self.0.lock().unwrap()
+                }
+            }
+
+            pub fn driver() -> DriverLock {
+                DriverLock(&DRIVER)
+            }
+            /// Boundary test hooks.
+            pub fn set_initialized(on: bool) {
+                DRIVER.lock().unwrap().initialized = on;
+            }
+            pub fn set_size(width: u32, height: u32) {
+                let mut d = DRIVER.lock().unwrap();
+                d.width = width;
+                d.height = height;
+            }
+            pub fn reset() {
+                *DRIVER.lock().unwrap() = Driver::new();
+            }
+        }
+    }
+
+    pub mod desktop {
+        pub mod ui {
+            use crate::locale::Locale;
+
+            /// BOUNDARY: flag drawing, counted on the
+            /// driver stub only (no pixels).
+            pub fn draw_flag(
+                driver: &mut super::super::drivers::vesa::Driver,
+                _x: i32,
+                _y: i32,
+                _loc: Locale,
+            ) {
+                driver.flags += 1;
+            }
+        }
+    }
+
+    pub mod console {
+        use std::collections::VecDeque;
+        use std::sync::Mutex;
+
+        static QUEUE: Mutex<VecDeque<u8>> =
+            Mutex::new(VecDeque::new());
+
+        /// BOUNDARY: merged serial/PS/2/USB input as
+        /// a byte queue. Empty queue returns None,
+        /// so the wizard spin-loops exactly as on
+        /// hardware with no key pressed -- tests
+        /// must feed a complete script (including
+        /// the abort byte where one is wanted).
+        pub fn getchar() -> Option<u8> {
+            QUEUE.lock().unwrap().pop_front()
+        }
+        /// Boundary test hooks: queue input bytes.
+        pub fn feed(bytes: &[u8]) {
+            QUEUE.lock().unwrap().extend(bytes.iter());
+        }
+        pub fn feed_str(text: &str) {
+            feed(text.as_bytes());
+        }
+        pub fn queued() -> usize {
+            QUEUE.lock().unwrap().len()
+        }
+        pub fn reset() {
+            QUEUE.lock().unwrap().clear();
+        }
+    }
+
+    pub mod bundle2 {
+        //! BOUNDARY: bundle2 service-state queries
+        //! for `setup welcome`, as settable stub
+        //! state with safe defaults (everything off
+        //! / not paired, as the source comments say
+        //! the defaults are). The stub strings are
+        //! not source behaviour.
+        use std::sync::Mutex;
+
+        pub struct State {
+            pub wallpaper: &'static str,
+            pub notify_paired: bool,
+            pub drive: &'static str,
+            pub smb: bool,
+            pub wireguard: bool,
+            pub osk: bool,
+        }
+
+        static STATE: Mutex<State> = Mutex::new(State {
+            wallpaper: "off",
+            notify_paired: false,
+            drive: "off",
+            smb: false,
+            wireguard: false,
+            osk: false,
+        });
+
+        pub mod wallpaper {
+            pub fn describe() -> &'static str {
+                super::STATE.lock().unwrap().wallpaper
+            }
+        }
+        pub mod notify {
+            pub fn paired() -> bool {
+                super::STATE.lock().unwrap().notify_paired
+            }
+        }
+        pub mod drive {
+            pub fn settings_value() -> &'static str {
+                super::STATE.lock().unwrap().drive
+            }
+        }
+        pub mod smb {
+            pub fn enabled() -> bool {
+                super::STATE.lock().unwrap().smb
+            }
+        }
+        pub mod wireguard {
+            pub fn enabled() -> bool {
+                super::STATE.lock().unwrap().wireguard
+            }
+        }
+        pub mod touch {
+            pub fn osk_on() -> bool {
+                super::STATE.lock().unwrap().osk
+            }
+        }
+
+        /// Boundary test hooks.
+        pub fn set_all(
+            wallpaper: &'static str,
+            notify_paired: bool,
+            drive: &'static str,
+            smb: bool,
+            wireguard: bool,
+            osk: bool,
+        ) {
+            *STATE.lock().unwrap() = State {
+                wallpaper,
+                notify_paired,
+                drive,
+                smb,
+                wireguard,
+                osk,
+            };
+        }
+        pub fn reset() {
+            set_all("off", false, "off", false, false, false);
+        }
+    }
+}

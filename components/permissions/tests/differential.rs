@@ -1,0 +1,493 @@
+// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
+// expected results are hand-worked from the source policy
+// (tiers, capability hierarchy, grant/prompt/file/network
+// brokers) plus as-is behaviour. The strip recipe builds
+// the sha256 sibling as a module and re-exports it at the
+// crate root so `crate::sha256::hash/hmac` resolve to the
+// real sibling; the D3 host boundary (in-memory disk,
+// settable user/clock, deterministic RNG stub) is inside
+// src/lib.rt itself. Tests are one sequential main: the
+// broker state is global statics, as in the source.
+// Findings pinned: a file.read grant reads protected
+// paths (check_file_read has no protected check before
+// picker_grant; write/delete do); a session while-using
+// grant shadows a later persisted deny; web origin
+// identity ignores the port; a port-declared
+// network.https origin can never satisfy check_network;
+// leading-zero/decimal/IPv6 private hosts are not
+// "local" to check_network (check_resolved_ip is the
+// net); mail/service ports block even user navigation
+// while 3389 is open to web pages; request() queues
+// prompts for never-grantable capabilities;
+// effective_capabilities lists grants can() refuses;
+// first-party can() ignores grants entirely;
+// compose_draft checks no capability; network/notify
+// stats are keyed by app_id alone and
+// record_network_bytes bypasses rate/quota checks;
+// Writer's documents.modify does not imply delete, so
+// collection_delete refuses; clear_app_data removes
+// top-level files only and
+// leaves grants/prompts/stats; guard_user_write lets a
+// non-admin write /APPDATA and other users' /HOME;
+// check_file_write add-only passes for an existing file
+// (collection_write then refuses); a corrupt device key
+// fails closed and set_grant silently does not persist.
+// NOT run against Rattle.
+//   { echo 'pub mod sha256 {'; \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
+//       ../sha256/src/lib.rt; echo '}'; \
+//     echo 'pub mod permissions {'; \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
+//       src/lib.rt; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O \
+//     tests/differential.rs -o /tmp/diff-permissions \
+//     && timeout 60 /tmp/diff-permissions
+// (Delete tests/lib.rs afterwards; it is generated.)
+#[path = "lib.rs"]
+mod lib;
+pub use lib::{permissions, sha256};
+use lib::permissions::host;
+use lib::permissions::*;
+
+static mut PASS: u32 = 0;
+static mut FAIL: u32 = 0;
+macro_rules! check {
+    ($name:expr, $cond:expr) => {
+        if $cond { unsafe { PASS += 1 } } else {
+            unsafe { FAIL += 1 }
+            println!("FAIL {}", $name);
+        }
+    };
+}
+
+fn mk(tier: Tier, app_id: &str, declared: &[&str]) -> Principal {
+    Principal {
+        user: "jeff".to_string(),
+        app_id: app_id.to_string(),
+        name: app_id.to_string(),
+        tier,
+        signer: "test-signer".to_string(),
+        code_hash: String::new(),
+        declared: declared.iter().map(|c| c.to_string()).collect(),
+        source_url: String::new(),
+        source_path: String::new(),
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    host::fs::boot_disk::reset();
+    host::users::set_current_user(None);
+    host::drivers::timer::set_ms(1_000);
+    host::crypto::rng::reseed(0x1234_5678_9abc_def0);
+
+    // In-source selftest whole under the D3 host stub.
+    check!("selftest 33/33 (host stub)", selftest() == (33, 0));
+    host::fs::boot_disk::reset();
+    invalidate_grant_cache();
+
+    // Capability names: aliases, optional suffix, dedupe,
+    // storage.private always present.
+    check!("normalize aliases",
+        normalize_capability(" Local Storage ") == "storage.private"
+        && normalize_capability("internet") == "network.web"
+        && normalize_capability("Camera (optional)") == "camera"
+        && normalize_capability("PHOTOS") == "photos.read_selected"
+        && normalize_capabilities("camera; camera, audio")
+            == ["camera", "audio.playback", "storage.private"]
+        && normalize_capabilities("") == ["storage.private"]);
+    check!("dangerous classification",
+        is_dangerous("camera") && is_dangerous("unknown.thing")
+        && is_dangerous("file.read:/APPKEY.TXT")
+        && !is_dangerous("storage.private")
+        && !is_dangerous("clipboard.write")
+        && !is_dangerous("network.https:api.example.com")
+        && is_dangerous("network.lan:printer.local"));
+    check!("describe",
+        describe_capability("camera") == "use the camera"
+        && describe_capability("network.https:x.io") == "contact x.io"
+        && describe_capability("file.read:/A.TXT") == "read /a.txt" // normalise lowercases paths (finding)
+        && describe_capability("weird.cap") == "weird cap");
+    // Hierarchy via declares(): manage > modify/delete >
+    // read_library > read_selected; add is separate.
+    let hier = mk(Tier::Store, "hier", &["documents.modify", "photos.delete", "music.manage"]);
+    check!("capability hierarchy",
+        hier.declares("documents.read_library")
+        && hier.declares("documents.add")
+        && !hier.declares("documents.delete")
+        && hier.declares("photos.read_selected")
+        && !hier.declares("photos.add")
+        && hier.declares("music.delete")
+        && !hier.declares("documents.manage"));
+
+    // can() matrix.
+    let fp = mk(Tier::FirstParty, "fp", &["camera", "mail.send", "system.write"]);
+    let store = mk(Tier::Store, "store1", &["camera", "storage.private", "mail.send"]);
+    let web = mk(Tier::Web, "web1", &[]);
+    check!("can first-party declared only",
+        fp.can("camera") && fp.can("mail.send")
+        && !fp.can("microphone")
+        && !fp.can("system.write")); // never grantable
+    check!("can store/web normal + dangerous",
+        store.can("storage.private") && !store.can("audio.playback")
+        && !store.can("camera") // dangerous, no grant yet
+        && !store.can("mail.send") // first-party only
+        && web.can("storage.private") && web.can("clipboard.write")
+        && web.can("network.none") && !web.can("clipboard.read")
+        && !web.can("camera"));
+    set_grant(&store, "camera", GrantMode::Always);
+    check!("can store dangerous with grant", store.can("camera"));
+    // Once: can() does not consume, authorize() does.
+    set_grant(&store, "microphone", GrantMode::Once);
+    // (microphone undeclared for store: can() still false)
+    check!("store undeclared dangerous denied despite grant",
+        !store.can("microphone"));
+    let store2 = mk(Tier::Store, "store2", &["camera"]);
+    set_grant(&store2, "camera", GrantMode::Once);
+    check!("authorize consumes once",
+        store2.can("camera") && store2.authorize("camera")
+        && !store2.can("camera") && !store2.authorize("camera"));
+    // Finding: session while-using shadows a later deny.
+    let store3 = mk(Tier::Store, "store3", &["camera"]);
+    set_grant(&store3, "camera", GrantMode::WhileUsing);
+    set_grant(&store3, "camera", GrantMode::Deny);
+    check!("session grant shadows later persisted deny (finding)",
+        store3.can("camera"));
+    remove_grant(&store3, "camera");
+    check!("remove_grant clears both", !store3.can("camera"));
+    // Finding: effective_capabilities lists refused grants.
+    set_grant(&web, "system.write", GrantMode::Always);
+    set_grant(&web, "camera", GrantMode::Always);
+    check!("effective lists never-grantable grant (finding)",
+        web.effective_capabilities().contains(&"system.write".to_string())
+        && !web.can("system.write") && web.can("camera"));
+    revoke_all(&web);
+    check!("revoke_all", !web.can("camera"));
+
+    // Principal resolution.
+    let writer = principal_for_url("file:///APPS/richtext-editor.html");
+    check!("writer first-party",
+        writer.tier == Tier::FirstParty
+        && writer.app_id == "org.lenaos.writer"
+        && writer.user == "guest" && writer.can("documents.modify"));
+    check!("downloads copy is sideloaded",
+        principal_for_url("file:///DOWNLOAD/sheet.html").tier == Tier::Sideloaded);
+    check!("root + games first-party, apps game not",
+        principal_for_url("file:///CHESS.HTM").app_id == "org.lenaos.game.chess"
+        && principal_for_url("file:///GAMES/SNAKE.HTML").tier == Tier::FirstParty
+        && principal_for_url("file:///APPS/CHESS.HTM").tier == Tier::Sideloaded);
+    // Store identity from registry + catalogue (stub disk).
+    host::fs::boot_disk::write_file("/APPS/ADDED/REG.TXT",
+        b"com.example.app|1.0|abc123|camera, documents.read_library\n");
+    host::fs::boot_disk::write_file("/STORE/CATALOG.TXT",
+        b"com.example.app|EXAMPLE.HTM|x|x|x|Example App\n");
+    let app = principal_for_url_with_hash("file:///APPS/ADDED/EXAMPLE.HTM", "ABC123");
+    check!("store principal from registry",
+        app.tier == Tier::Store && app.name == "Example App"
+        && app.declares("camera") && app.signer == "lenaos-store");
+    check!("store hash mismatch quarantined; empty hash unchecked (finding)",
+        principal_for_url_with_hash("file:///APPS/ADDED/EXAMPLE.HTM", "deadbeef").tier
+            == Tier::Sideloaded
+        && principal_for_url("file:///APPS/ADDED/EXAMPLE.HTM").tier == Tier::Store);
+    check!("unregistered sheet in ADDED is first-party (finding)",
+        principal_for_url("file:///APPS/ADDED/SHEET.HTML").tier == Tier::FirstParty);
+    // Web identity ignores port (finding); sideloaded id
+    // is case-insensitive on path.
+    check!("web origin ignores port (finding)",
+        principal_for_url("https://example.com:8443/a").app_id
+            == principal_for_url("https://example.com/b").app_id);
+    check!("sideloaded id case-insensitive",
+        principal_for_url("file:///DOWNLOAD/Evil.HTM").app_id
+            == principal_for_url("file:///download/EVIL.htm").app_id);
+    check!("garbage url sideloaded document",
+        principal_for_url("not a url").tier == Tier::Sideloaded);
+
+    // URL / path parsing quirks.
+    let u = parse_url("HTTPS://Example.COM.:99999/p?q=1").unwrap();
+    check!("parse_url overflow port becomes 0 (finding)",
+        u.scheme == "https" && u.host == "example.com" && u.port == 0
+        && u.path == "/p");
+    check!("parse_url rejects userinfo/underscore/control",
+        parse_url("https://user@example.com/").is_none()
+        && parse_url("https://exa_mple.com/").is_none()
+        && parse_url("https://example.com/\r\n").is_none()
+        && parse_url("https://exa mple.com/").is_some()); // space host accepted
+    check!("canonical_path",
+        canonical_path("/a/./b/../c").as_deref() == Some("/a/c")
+        && canonical_path("/../etc").is_none()
+        && canonical_path("C:/windows").is_none()
+        && canonical_path("/APPS/EVIL~1.HTM").is_none()
+        && canonical_path("/a%2fb").as_deref() == Some("/a/b")
+        && canonical_path("/").as_deref() == Some("/"));
+    check!("protected paths",
+        is_protected_path("/APPKEY.TXT") && is_protected_path("/apps/x.htm")
+        && is_protected_path("/DATA/secret") && !is_protected_path("/DOWNLOAD/x.htm")
+        && is_protected_path("/bad\\path")); // invalid = protected
+
+    // Grant persistence: HMAC file on stub disk, tamper
+    // fails closed, restore works.
+    let gapp = mk(Tier::Store, "gapp", &["camera"]);
+    set_grant(&gapp, "camera", GrantMode::Always);
+    let saved = String::from_utf8(
+        host::fs::boot_disk::read_file("/APPPERM.TXT").unwrap()).unwrap();
+    check!("grant file hmac shape",
+        saved.contains("jeff|gapp|test-signer|camera|always")
+        && saved.contains("#hmac="));
+    host::fs::boot_disk::write_file("/APPPERM.TXT",
+        saved.replacen("camera", "microphone", 1).as_bytes());
+    invalidate_grant_cache();
+    check!("tampered grant file ignored", !gapp.can("camera"));
+    host::fs::boot_disk::write_file("/APPPERM.TXT", saved.as_bytes());
+    invalidate_grant_cache();
+    check!("restored grant file honoured", gapp.can("camera"));
+
+    // Export/import: counts, skips, and the protected-read
+    // finding chained through an imported file grant.
+    let export = export_grants();
+    check!("export has no key/hmac",
+        export.starts_with("# LenaOS grants export v1")
+        && !export.contains("#hmac="));
+    let (imported, skipped) = import_grants(
+        "# LenaOS grants export v1\n\
+         guest|org.lenaos.writer|lenaos-system|camera|always\n\
+         guest|org.lenaos.writer|lenaos-system|shell|always\n\
+         guest|org.lenaos.writer|lenaos-system|file.read:/APPKEY.TXT|always\n\
+         guest|no.such.app|lenaos-system|camera|always\n\
+         guest|org.lenaos.writer|wrong-signer|camera|always\n\
+         guest|org.lenaos.writer|lenaos-system|camera|while\n\
+         guest|org.lenaos.writer|lenaos-system|camera|bogus\n\
+         guest|org.lenaos.writer|lenaos-system|mail.send|always\n\
+         guest|com.example.app|lenaos-store|microphone|always\n\
+         malformed|line\n");
+    check!("import counts", imported == 3 && skipped == 6);
+    check!("first-party can ignores imported grant (finding)",
+        !writer.can("camera") && !writer.can("shell")
+        && writer.effective_capabilities().contains(&"camera".to_string()));
+    check!("file.read grant reads protected path (finding)",
+        check_file_read(&writer, "/APPKEY.TXT").is_ok()
+        && check_file_write(&writer, "/APPKEY.TXT", false).is_err()
+        && check_file_delete(&writer, "/APPKEY.TXT").is_err());
+    remove_grant(&writer, "file.read:/appkey.txt");
+
+    // Prompts: request queues, dedupes, resolves; even
+    // never-grantable caps queue (finding).
+    let before = pending_prompts().len();
+    check!("request queues prompt",
+        !web.request("camera") && pending_prompts().len() == before + 1
+        && !web.request("camera") && pending_prompts().len() == before + 1);
+    let pid = pending_prompts().last().unwrap().id;
+    check!("resolve while-using",
+        resolve_prompt(pid, GrantMode::WhileUsing).is_some() && web.can("camera"));
+    remove_grant(&web, "camera");
+    check!("request never-grantable queues (finding)",
+        !web.request("system.write")
+        && pending_prompts().iter().any(|q| q.capability == "system.write"));
+    for q in pending_prompts() { let _ = resolve_prompt(q.id, GrantMode::Deny); }
+    check!("prompts drained", pending_prompts().is_empty());
+
+    // File broker: private roots, picker once + grace,
+    // collection hierarchy and trash, quotas, leaf rules.
+    check!("short_hash/private_root shape",
+        short_hash("") == "e3b0c442"
+        && writer.private_root().starts_with("/APPDATA/")
+        && writer.private_root().len() == "/APPDATA/".len() + 17);
+    check!("private broker round-trip + leaf rules",
+        private_write(&writer, "note.txt", b"hi").is_ok()
+        && private_read(&writer, "NOTE.TXT").unwrap() == b"hi"
+        && private_list(&writer) == ["NOTE.TXT"]
+        && private_write(&writer, "TOOLONGNAME.TXT", b"x").is_err()
+        && private_write(&writer, "../EVIL.TXT", b"x").is_err()
+        && private_delete(&writer, "NOTE.TXT").is_ok()
+        && private_read(&writer, "NOTE.TXT").is_err());
+    check!("private quota",
+        private_write(&writer, "BIG.BIN", &vec![0u8; PRIVATE_QUOTA + 1]).is_err());
+    host::drivers::timer::set_ms(100_000);
+    let side = principal_for_url("file:///DOWNLOAD/EVIL.HTM");
+    grant_file_access(&side, "/ONCE.TXT", false, GrantMode::Once);
+    check!("picker once + grace window",
+        check_file_read(&side, "/ONCE.TXT").is_ok()
+        && check_file_read(&side, "/ONCE.TXT").is_ok());
+    host::drivers::timer::set_ms(100_000 + ONCE_GRACE_MS_TEST + 1);
+    check!("picker once expires after grace",
+        check_file_read(&side, "/ONCE.TXT").is_err());
+    for q in pending_prompts() { let _ = resolve_prompt(q.id, GrantMode::Deny); }
+    // Collection write/trash/delete with writer's modify.
+    check!("collection write/read/trash",
+        collection_write(&writer, "documents", "DOC1.TXT", b"v1", false).is_ok()
+        && collection_read(&writer, "documents", "DOC1.TXT").unwrap() == b"v1"
+        && collection_write(&writer, "documents", "DOC1.TXT", b"v2", false).is_ok()
+        && host::fs::boot_disk::list_dir(&writer.trash_root())
+            .map(|v| v.len()).unwrap_or(0) == 1
+        // modify does not imply delete: Writer cannot
+        // delete documents through the broker (finding).
+        && collection_delete(&writer, "documents", "DOC1.TXT").is_err());
+    check!("sideloaded collection denied + prompts",
+        collection_read(&side, "photos", "A.JPG").is_err()
+        && collection_list(&side, "photos").is_err());
+    for q in pending_prompts() { let _ = resolve_prompt(q.id, GrantMode::Deny); }
+    // Add-only: check passes on existing file (finding),
+    // collection_write refuses.
+    let adder = mk(Tier::Store, "adder", &["downloads.add"]);
+    set_grant(&adder, "downloads.add", GrantMode::Always);
+    let dl = format!("{}/EXIST.TXT", adder.collection_root("downloads").unwrap());
+    host::fs::boot_disk::write_file(&dl, b"old");
+    check!("add-only check vs write (finding)",
+        check_file_write(&adder, &dl, true).is_ok()
+        && collection_write(&adder, "downloads", "EXIST.TXT", b"new", true).is_err()
+        && collection_write(&adder, "downloads", "FRESH.TXT", b"new", true).is_ok());
+    // clear_app_data: top-level only, partition recorded.
+    private_write(&writer, "TOP.TXT", b"x").unwrap();
+    let nested = format!("{}/SUB", writer.private_root());
+    host::fs::boot_disk::create_dir(&nested);
+    host::fs::boot_disk::write_file(&format!("{}/DEEP.TXT", nested), b"y");
+    let cleared = clear_app_data(&writer);
+    check!("clear_app_data top-level only (finding)",
+        cleared.starts_with("cleared 1 file(s)")
+        && host::fs::boot_disk::is_file(&format!("{}/DEEP.TXT", nested))
+        && host::browser::js::cleared_partitions()
+            .contains(&writer.storage_partition()));
+
+    // Drafts: no capability check (finding), FIFO cap 16.
+    for i in 0..17 {
+        compose_draft(&web, &format!("to{}", i), "s", "b");
+    }
+    check!("compose_draft unchecked + FIFO (finding)",
+        mail_drafts().len() == 16 && mail_drafts()[0].1 == "to1");
+
+    // Network broker.
+    let weather = principal_for_url("file:///WEATH.HTM");
+    check!("declared origin ok, others denied",
+        check_network(&weather, "https://api.open-meteo.com/v1", false).is_ok()
+        && check_network(&weather, "https://example.com/", false).is_err()
+        && check_network(&weather, "http://api.open-meteo.com/", false).is_err());
+    let portapp = mk(Tier::Store, "portapp",
+        &["network.https:api.example.com:8443"]);
+    check!("port-declared origin unusable (finding)",
+        portapp.can("network.https:api.example.com:8443")
+        && check_network(&portapp, "https://api.example.com:8443/", false).is_err());
+    check!("web local forms",
+        check_network(&web, "http://192.168.1.1/", false).is_err()
+        && check_network(&web, "http://localhost./", false).is_err()
+        && check_network(&web, "http://[::1]/", false).is_err()
+        && check_network(&web, "http://0177.0.0.1/", false).is_ok() // finding
+        && check_network(&web, "http://2130706433/", false).is_ok() // finding
+        && check_network(&web, "http://[fe80::1]/", false).is_ok() // finding
+        && check_network(&web, "http://sub.localhost/", false).is_ok()); // finding
+    check!("mail ports vs rdp; user nav still blocked",
+        check_network(&web, "https://example.com:587/", false).is_err()
+        && check_network(&web, "https://example.com:3389/", false).is_ok()
+        && check_network(&web, "http://192.168.1.1:587/", true).is_err()
+        && check_network(&web, "http://192.168.1.1/", true).is_ok());
+    let lan = mk(Tier::Store, "lanapp", &["network.lan:printer.local"]);
+    check!("lan needs grant, then http allowed",
+        check_network(&lan, "http://printer.local/", false).is_err());
+    set_grant(&lan, "network.lan:printer.local", GrantMode::Always);
+    check!("lan granted",
+        check_network(&lan, "http://printer.local/", false).is_ok()
+        && check_resolved_ip(&lan, "printer.local", [192, 168, 1, 5], false).is_ok());
+    check!("resolved-ip rebinding net",
+        check_resolved_ip(&web, "example.com", [127, 0, 0, 1], false).is_err()
+        && check_resolved_ip(&web, "example.com", [127, 0, 0, 1], true).is_ok()
+        && check_resolved_ip(&web, "example.com", [93, 184, 216, 34], false).is_ok());
+
+    // Stats: rate, quota, bypass, app_id keying, notify.
+    host::drivers::timer::set_ms(1_000_000);
+    let stats = mk(Tier::Store, "stats-app", &[]);
+    let mut ok = 0;
+    for _ in 0..(NETWORK_RATE_PER_MIN + 1) {
+        if record_network(&stats, "example.com", 10).is_ok() { ok += 1; }
+    }
+    check!("network rate limit", ok == NETWORK_RATE_PER_MIN
+        && network_stats("stats-app").requests == NETWORK_RATE_PER_MIN as u64);
+    host::drivers::timer::set_ms(1_060_000);
+    check!("rate window resets",
+        record_network(&stats, "example.com", 10).is_ok());
+    let quota = mk(Tier::Store, "quota-app", &[]);
+    check!("byte quota recorded before refusal (finding)",
+        record_network(&quota, "example.com", NETWORK_SESSION_QUOTA + 1).is_err()
+        && network_stats("quota-app").bytes == NETWORK_SESSION_QUOTA + 1
+        && record_network(&quota, "example.com", 0).is_err());
+    record_network_bytes(&quota, 1_000_000); // no check at all
+    check!("record_network_bytes bypass (finding)",
+        network_stats("quota-app").bytes == NETWORK_SESSION_QUOTA + 1_000_001);
+    let dests = mk(Tier::Store, "dest-app", &[]);
+    for i in 0..17 {
+        let _ = record_network(&dests, &format!("h{}.example", i), 1);
+    }
+    check!("destinations capped at 16",
+        network_stats("dest-app").destinations.len() == 16);
+    let clock = principal_for_url("file:///CLOCK.HTM");
+    let mut notes = 0;
+    for _ in 0..(MAX_NOTIFICATIONS_PER_MIN + 1) {
+        if record_notification(&clock) { notes += 1; }
+    }
+    host::drivers::timer::set_ms(1_120_000);
+    check!("notification rate + reset",
+        notes == MAX_NOTIFICATIONS_PER_MIN && record_notification(&clock)
+        && !record_notification(&web)); // web cannot notify
+
+    // Actor / guards.
+    check!("no actor = native, guard passes",
+        guard_write("/KERNEL.ELF") && actor().is_none());
+    enter_actor(&side);
+    enter_actor(&writer); // nested: first actor kept
+    check!("nested enter_actor keeps first (finding)",
+        actor().map(|a| a.app_id) == Some(side.app_id.clone())
+        && !guard_write("/KERNEL.ELF"));
+    exit_actor();
+    exit_actor();
+    check!("actor cleared", actor().is_none()
+        && with_actor(&writer, || guard_write(
+            &format!("{}/X.TXT", writer.private_root())))
+        && actor().is_none());
+    host::users::set_current_user(Some(host::users::User {
+        username: "jeff".to_string(), is_admin: false }));
+    check!("guard_user_write non-admin scope (finding)",
+        !guard_user_write("/KERNEL.ELF")
+        && guard_user_write("/APPDATA/aaaaaaaa/bbbbbbbb/SECRET.TXT")
+        && guard_user_write("/HOME/cccccccc/DOCS/X.TXT"));
+    host::users::set_current_user(None);
+    check!("guard_user_write serial = admin", guard_user_write("/KERNEL.ELF"));
+    check!("system broker elevates caller",
+        with_system_broker(|| host::fs::boot_disk::caller())
+            == host::fs::boot_disk::WriteCaller::System
+        && host::fs::boot_disk::caller()
+            == host::fs::boot_disk::WriteCaller::User);
+
+    // Settings / serial surface.
+    check!("known_apps + find_app",
+        known_apps().len() == 16
+        && find_app("writer").map(|p| p.app_id)
+            == Some("org.lenaos.writer".to_string())
+        && find_app("Example App").is_some());
+    check!("settings lines",
+        settings_lines().iter().any(|l| l.contains("Writer [first-party]"))
+        && settings_lines_cached().iter().any(|l| l.contains("Example App")));
+    handle_command("check Writer documents.modify");
+    handle_command("prompts");
+    handle_command("bogus");
+
+    // Corrupt device key: fail closed, silent non-persist.
+    host::fs::boot_disk::write_file("/APPKEY.TXT", b"not a key!!");
+    invalidate_grant_cache();
+    check!("corrupt key fails closed (finding)",
+        backup_wrap_key().is_none()
+        && export_grants() == "# LenaOS grants export v1\n");
+    set_grant(&gapp, "camera", GrantMode::Always);
+    check!("grant silently not persisted (finding)", !gapp.can("camera"));
+    host::fs::boot_disk::reset();
+    invalidate_grant_cache();
+    check!("fresh key minted under stub (deterministic RNG)",
+        backup_wrap_key().map(|k| k.len()) == Some(32));
+
+    unsafe {
+        println!("{}/{} passed", PASS, PASS + FAIL);
+        if FAIL > 0 {
+            std::process::exit(1);
+        }
+    }
+}
+
+// The source grace constant is private; its value is
+// stated in the source (10_000 ms) and pinned here.
+const ONCE_GRACE_MS_TEST: u64 = 10_000;

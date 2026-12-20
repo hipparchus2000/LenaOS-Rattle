@@ -2578,3 +2578,946 @@ lines — ttf 1,277, pdf 2,348. Next suggested slice:
 4d slice 4, ttf.rs (1,277, font_data/spin/boot-disk
 edges) alone, then pdf.rs (2,348, image/driver edges)
 alone; not started here.
+
+20 Dec 2026 (offline, tranche 4d slice 4 — other pure
+engines, ttf alone): one whole file landed as one new
+component — `components/ttf` (`ttf.rs`, 1,277 lines:
+TrueType/OpenType rasteriser for both outline
+flavours, glyf quadratic simple/composite and
+CFF/Type2 cubic incl. CID-keyed FDArray/FDSelect,
+cmap formats 4 and 12, hmtx advances, adaptive
+quadratic flattening, scanline coverage with 4x
+vertical supersampling and analytic horizontal
+overlap under nonzero winding, embedded-face lookup
+pack-first then Latin/CJK/Arabic/Hebrew subsets,
+font-pack install/status/generation, boot font-pack
+paths, use_vector atlas/vector choice; hinting
+ignored, CFF2/variable/colour fonts unparsed, seac
+skipped, TTC first face only) — inventory figure
+re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5 in the
+component README). 62 components now under
+`components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests (ttf
+19/19 on hand-built glyf and CFF/Type2 fonts — table
+directory, cmap 4/12, simple/composite outlines, CFF
+INDEX/DICT/CharStrings, CID FDArray/FDSelect, TTC —
+building the image/vp8 siblings as modules so
+crate::image::unzlib resolves to the real sibling,
+including a 3,000+-run truncation/single-byte-flip
+sweep with no panics; generated tests/lib.rs
+deleted, none remain). Preflight
+(`tools/preflight/preflight.py ttf`) clean:
+1 clause, 0 errors/warnings — contract-layer lint
+only, not proof. No `unsafe` in the source (grep;
+none added). Verbatim line check: ttf 1,232/1,244
+body lines byte-verbatim (12 non-verbatim: 5 D1,
+5 D2, 1 D4, 1 D6) plus the appended D2/D3 boundary
+block. Boundaries: font_data is an empty D3 stub
+(the generated 2,361-line Noto subsets are not
+duplicated, so embedded faces decode to nothing and
+embedded_*/use_vector answer only from an installed
+pack until the linking server supplies the real
+data — Jeff's call), boot_disk::read_file returns
+None for every path (load_font_pack_from_disk finds
+nothing until the server supplies boot-disk bytes;
+install_font_pack is real), spin::Mutex is a thin
+std::sync::Mutex wrapper with spin's lock() shape
+so every lock site is verbatim, and unzlib is the
+real image sibling, not stubbed. Findings pinned in
+component README/tests, fixes are Jeff's call:
+**parse trusts the table directory completely** (no
+sfnt magic check — a "JUNK" version renders — a
+table at offset 0 counts as missing, duplicate tags
+are last-wins, missing maxp/hhea read the table
+count/table-record bytes as num_glyphs/num_h);
+**composite scale transforms are skipped, not
+applied** (a half-scale component renders full-size;
+point-matching is a zero offset; nesting caps at 4
+composite levels); cmap 12 is preferred over 4 and
+the last subtable wins, .notdef never renders but a
+gid past num_glyphs still has_glyph/advances
+(hmtx-clamped) with an empty bitmap; unitsPerEm 0
+gives inf advance, negative px mirrors and renders,
+NaN px gives a 1x1 transparent bitmap at
+(i32::MAX, i32::MAX), over the 512px raster cap the
+bitmap empties but left/top stay set; CFF is ignored
+when glyf+loca are present, Type2 unknown operators
+clear the stack and seac ends the glyph, unknown
+FDSelect format is FD 0 and FD indices clamp;
+b64_decode ignores padding/invalid bytes; pack
+replacement leaks the old pack and bumps the
+generation only on success. Pushed state: remote
+main still 87bbe46 (JS complete + 4c slice 1,
+verified earlier today); 4c slices 2 (energy, rate,
+alloc boundary removal), 3 (pvq, synth, energy stub
+removal, alloc/rate recipe updates), 4 (opus-silk,
+opus-silk-synth), 5 (opus-hybrid, webm,
+silk/silk-synth/celt-synth boundary-note updates),
+6 (vorbis), 7 (image), 8 (vp8, image stub
+removal/header/README/recipe updates), 9 (video),
+4d slice 1 (sbc, pcm, hid-report), 4d slice 2 (bidi,
+tts), 4d slice 3 (mp3) and this 4d slice 4 (ttf)
+are local-only, saved on disk awaiting Jeff's push
+approval — not retried unattended, no server used.
+Cumulative exact ready-to-push scope, 61 files:
+README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/{README.md,
+src/lib.rt,tests/differential.rs}; components/image/
+{README.md,src/lib.rt,tests/differential.rs};
+components/vp8/{README.md,src/lib.rt,
+tests/differential.rs}; components/video/{README.md,
+src/lib.rt,tests/differential.rs}; components/sbc/
+{README.md,src/lib.rt,tests/differential.rs};
+components/pcm/{README.md,src/lib.rt,
+tests/differential.rs}; components/hid-report/
+{README.md,src/lib.rt,tests/differential.rs};
+components/bidi/{README.md,src/lib.rt,
+tests/differential.rs}; components/tts/{README.md,
+src/lib.rt,tests/differential.rs}; components/mp3/
+{README.md,src/lib.rt,tests/differential.rs};
+components/ttf/{README.md,src/lib.rt,
+tests/differential.rs}. (tools/preflight/ is
+separate local work, not in this scope; fixing its
+27 reported errors remains queued within the Rattle
+stream before GUID linking.) Tranche 4d progress:
+8 of 9 files done (6,321 of 8,669 lines, counting
+i18n's 279 already done); remaining 1 file / 2,348
+lines — pdf 2,348. Next suggested slice: 4d slice 5,
+pdf.rs (2,348, image/driver edges) alone, which
+would complete tranche 4d; not started here.
+
+20 Dec 2026 (offline, tranche 4d slice 5 — other pure
+engines, pdf alone; tranche 4d complete): one whole
+file landed as one new component — `components/pdf`
+(`pdf.rs`, 2,348 lines: PDF viewer core — xref sanity
+check with object-scan parsing, FlateDecode stream
+decoding, Tj/TJ/'/" text extraction, and page
+rasterisation with paths/fills/strokes/clipping,
+gray/RGB/CMYK colour, Base-14/WinAnsi/ToUnicode text,
+image XObjects raw/Flate with PNG predictors,
+DCTDecode JPEG, 1-bit masks, inline images, and form
+XObjects, plus framebuffer entry points and the
+in-source selftest) — inventory figure re-measured
+exact from `~/workspace/lenaos-beta101/slice6-docs`
+(md5 in the component README). 63 components now under
+`components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests (pdf
+32/32 on hand-built PDFs — object-scan documents,
+content streams, image/form XObjects, inline images,
+a stored-block zlib stream — building the image/vp8
+and ai-math siblings as modules so
+crate::image::unzlib/inflate/decode_jpeg and
+crate::ai_math::sqrt_f32 resolve to the real
+siblings, including a 3,480-run truncation/
+single-byte-flip sweep over render_page whose only
+panics are the three pinned inline-image cases;
+generated tests/lib.rs deleted, none remain).
+Preflight (`tools/preflight/preflight.py pdf`) clean:
+1 clause, 0 errors/warnings — contract-layer lint
+only, not proof. No `unsafe` in the source (grep;
+none added). Verbatim line check: pdf 2,300/2,334
+body lines byte-verbatim (34 non-verbatim: 13 D1,
+17 D2, 1 D4, 3 D6) plus the appended D2/D3 boundary
+block. Boundaries: unzlib/inflate/decode_jpeg and
+sqrt_f32 are the real image/ai-math siblings, not
+stubbed; the VESA framebuffer/glyph and platform
+accessibility-setting edges are a D3 host stub —
+driver uninitialised (render_text_page draws 0,
+render_page_to_framebuffer errors), glyph bitmaps
+empty (text runs advance/count but paint no ink, so
+the in-source selftest is 10/11 under the stub),
+prop_advance keeps the blank-glyph cell, text_scale
+1, high_contrast false — until the linking display
+server supplies the real edges. Findings pinned in
+component README/tests, fixes are Jeff's call: **a
+Contents array renders only its first stream** (the
+"id gen R" triples chunking runs after the R tokens
+are filtered out, so [2 0 R 3 0 R] renders object 2
+only), and **crafted input can panic despite the
+module doc's "never panics"** (an unterminated array
+value in an inline-image dict walks past the end of
+the content; nested content arrays recurse uncapped,
+50,000 deep aborts the stripped-Rust process); the
+xref is logged, never used, and count_pages is a
+substring count (/Type /PageX counts as a page)
+that disagrees with render_page; stream Length is
+ignored everywhere (endstream search truncates data
+containing that word, trailing CR/LF is stripped
+from raw data so an image ending in a newline byte
+fails to decode), duplicate object ids are
+first-wins, text extraction needs no BT and counts
+comment text, unsupported/lookalike filters drop
+streams silently, sc/scn colour is chosen by operand
+arity with cs ignored and NaN colour paints black,
+the stroke brush clamps to 15px, Indexed colour
+space is read as RGB, 2/4/16 bpc images are
+unsupported, TIFF predictor 2 is ignored, and a
+ToUnicode bfrange array destination is read as a
+contiguous range with 4096+ ranges dropped whole.
+Pushed state: remote main still 87bbe46 (JS complete
++ 4c slice 1, verified earlier today); 4c slices 2
+(energy, rate, alloc boundary removal), 3 (pvq,
+synth, energy stub removal, alloc/rate recipe
+updates), 4 (opus-silk, opus-silk-synth), 5
+(opus-hybrid, webm, silk/silk-synth/celt-synth
+boundary-note updates), 6 (vorbis), 7 (image), 8
+(vp8, image stub removal/header/README/recipe
+updates), 9 (video), 4d slice 1 (sbc, pcm,
+hid-report), 4d slice 2 (bidi, tts), 4d slice 3
+(mp3), 4d slice 4 (ttf) and this 4d slice 5 (pdf)
+are local-only, saved on disk awaiting Jeff's push
+approval — not retried unattended, no server used.
+Cumulative exact ready-to-push scope, 64 files:
+README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,
+tests/differential.rs}; components/vp8/{README.md,
+src/lib.rt,tests/differential.rs}; components/video/
+{README.md,src/lib.rt,tests/differential.rs};
+components/sbc/{README.md,src/lib.rt,
+tests/differential.rs}; components/pcm/{README.md,
+src/lib.rt,tests/differential.rs};
+components/hid-report/{README.md,src/lib.rt,
+tests/differential.rs}; components/bidi/{README.md,
+src/lib.rt,tests/differential.rs}; components/tts/
+{README.md,src/lib.rt,tests/differential.rs};
+components/mp3/{README.md,src/lib.rt,
+tests/differential.rs}; components/ttf/{README.md,
+src/lib.rt,tests/differential.rs}; components/pdf/
+{README.md,src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this
+scope; fixing its 27 reported errors remains queued
+within the Rattle stream before GUID linking.)
+Tranche 4d progress: 9 of 9 files done (8,669 of
+8,669 lines, counting i18n's 279 already done) —
+tranche 4d complete. Next in the conversion
+inventory: tranche 5, desktop + policy (HOST-SHIM,
+10 files / 12,649 lines — desktop/graphics/
+login_screen and permissions/users/setup/
+syscall-to-IPC/scheduler), policy cores first;
+next suggested slice: permissions.rs (2,321,
+capability/sandbox policy core, supervisor-adjacent)
+alone; not started here.
+
+20 Dec 2026 (offline, tranche 5 slice 1 — desktop +
+policy, permissions alone; policy cores first): one
+whole file landed as one new component —
+`components/permissions` (`permissions.rs`, 2,321
+lines: HTML app permissions and sandbox — principals
+and trust tiers (first-party/store/sideloaded/web),
+capability normalisation/hierarchy/danger
+classification, the first-party manifest, URL/path
+canonicalisation and protected paths, principal
+resolution from URL (registry/catalogue store
+identity, hash quarantine), HMAC-authenticated
+persisted grants plus session grants, just-in-time
+prompts, actor/system-broker guards, the filesystem
+broker (private/collection roots, picker file grants
+with allow-once grace, quotas, trash-on-modify), mail
+drafts, the network broker (declared origins, LAN,
+mail ports, DNS-rebinding check, rate/byte quotas,
+notification rate), the settings/serial surface and
+the in-source selftest) — inventory figure re-measured
+exact from `~/workspace/lenaos-beta101/slice6-docs`
+(md5 in the component README). 64 components now under
+`components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests
+(permissions 72/72 as one sequential main, building
+the sha256 sibling as a module so
+crate::sha256::hash/hmac resolve to the real sibling,
+and running the in-source selftest whole, 33/33,
+against the D3 host stub; generated tests/lib.rs
+deleted, none remain). Preflight
+(`tools/preflight/preflight.py permissions`) clean:
+1 clause, 0 errors/warnings — contract-layer lint
+only, not proof. No `unsafe` in the source (grep;
+none added). Verbatim line check: permissions
+2,243/2,297 body lines byte-verbatim (54 non-verbatim:
+8 D1, 45 D2, 1 D4) plus the appended D2/D3 boundary
+block. Boundaries: sha256 hash/hmac are the real
+sibling, not stubbed; spin::Mutex over
+std::sync::Mutex, an in-memory boot_disk (exact-case
+keys; real FAT is case-insensitive) so grant
+persistence, store registry/catalogue resolution and
+the file brokers run end-to-end, a settable current
+user (default none = guest/serial-admin) and
+millisecond clock, a deterministic non-cryptographic
+RNG stub (device keys minted under it are predictable;
+the real host must supply a CSPRNG), and
+clear_storage_partition recorded rather than linked
+to the js sibling whole for one edge — until the
+linking supervisor/servers supply the real edges.
+Findings pinned in component README/tests, fixes are
+Jeff's call: **a file.read grant can read protected
+system paths** (check_file_read has no protected
+check before picker_grant, unlike write/delete, and
+serial grant/import accept arbitrary capability
+strings for known apps — an imported
+file.read:/APPKEY.TXT makes the device key readable
+through the broker), and **a session while-using
+grant shadows a later persisted deny** (set_grant
+Deny/Always never clears the session list that
+grant_mode consults first); web origin identity
+ignores the port, a port-declared network.https
+origin can never satisfy check_network, leading-zero/
+decimal/IPv6-link-local/sub.localhost hosts are not
+"local" to check_network (the resolved-IP check is
+the net), mail ports block even user navigation while
+3389 is open to web pages, request() queues prompts
+for never-grantable capabilities,
+effective_capabilities lists grants can() refuses,
+first-party can() ignores grants entirely, an empty
+store code hash is trusted unchecked and an
+unregistered SHEET.HTML in /APPS/ADDED resolves
+first-party, compose_draft checks no capability,
+network/notify stats are keyed by app_id alone and
+record_network_bytes bypasses rate/quota checks,
+Writer's documents.modify does not imply delete so
+collection_delete refuses for the office apps,
+clear_app_data removes top-level files only,
+guard_user_write lets a non-admin write /APPDATA and
+other users' /HOME, add-only check_file_write passes
+for an existing file, capability normalisation
+lowercases file paths, and a corrupt device key fails
+closed with set_grant silently not persisting. Pushed
+state: remote main still 87bbe46 (JS complete + 4c
+slice 1, verified earlier today); 4c slices 2
+(energy, rate, alloc boundary removal), 3 (pvq,
+synth, energy stub removal, alloc/rate recipe
+updates), 4 (opus-silk, opus-silk-synth), 5
+(opus-hybrid, webm, silk/silk-synth/celt-synth
+boundary-note updates), 6 (vorbis), 7 (image), 8
+(vp8, image stub removal/header/README/recipe
+updates), 9 (video), 4d slice 1 (sbc, pcm,
+hid-report), 4d slice 2 (bidi, tts), 4d slice 3
+(mp3), 4d slice 4 (ttf), 4d slice 5 (pdf) and this
+tranche 5 slice 1 (permissions) are local-only, saved
+on disk awaiting Jeff's push approval — not retried
+unattended, no server used.
+Cumulative exact ready-to-push scope, 67 files:
+README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,
+tests/differential.rs}; components/vp8/{README.md,
+src/lib.rt,tests/differential.rs}; components/video/
+{README.md,src/lib.rt,tests/differential.rs};
+components/sbc/{README.md,src/lib.rt,
+tests/differential.rs}; components/pcm/{README.md,
+src/lib.rt,tests/differential.rs};
+components/hid-report/{README.md,src/lib.rt,
+tests/differential.rs}; components/bidi/{README.md,
+src/lib.rt,tests/differential.rs}; components/tts/
+{README.md,src/lib.rt,tests/differential.rs};
+components/mp3/{README.md,src/lib.rt,
+tests/differential.rs}; components/ttf/{README.md,
+src/lib.rt,tests/differential.rs}; components/pdf/
+{README.md,src/lib.rt,tests/differential.rs}; components/permissions/
+{README.md,src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this
+scope; fixing its 27 reported errors remains queued
+within the Rattle stream before GUID linking.)
+Tranche 5 progress: 1 of 10 files done (2,321 of
+12,649 lines); remaining 9 files / 10,328 lines —
+policy cores first (users, setup, syscall-to-IPC,
+scheduler), then desktop/graphics/login_screen. Next
+suggested slice: users/mod.rs (657 in the snapshot,
+the current_user edge permissions currently stubs)
+alone; not started here.
+
+20 Dec 2026 (offline, tranche 5 slice 2 — desktop +
+policy, users alone; policy cores first): one whole
+file landed as one new component —
+`components/users` (`users/mod.rs`, 657 lines:
+multi-user accounts, authentication and sessions —
+the /users.txt on-disk database read at init and
+rewritten after every mutation, session privilege
+mirrors for the boot-disk write policy, default
+admin/user accounts, create/authenticate/login/
+logout, password change, delete, admin/active
+toggles, the session-guarded public API, first-boot
+replace-all-with-admin, print helpers; this is the
+current_user edge permissions stubbed) — inventory
+figure re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5 in the
+component README). 65 components now under
+`components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests (users
+70/70 as one sequential main, building the sha256
+sibling as a module so crate::sha256::Sha256
+resolves to the real sibling; generated tests/lib.rs
+deleted, none remain). Preflight
+(`tools/preflight/preflight.py users`) clean:
+1 clause, 0 errors/warnings — contract-layer lint
+only, not proof. No `unsafe` in the source (grep;
+none added). Verbatim line check: users 635/653 body
+lines byte-verbatim (18 non-verbatim: 6 D1, 11 D2,
+1 D4) plus the appended D2/D3 boundary block.
+Boundaries: sha256 is the real sibling, not stubbed;
+spin::Mutex over std::sync::Mutex, a lazy OnceLock
+mutex for the lazy_static global (call sites
+verbatim), and an in-memory boot_disk (exact-case
+keys; real FAT is case-insensitive) with recorded
+write caller and settable write failure, so
+/users.txt save/load run end-to-end — until the
+linking supervisor/servers supply the real edges.
+Findings pinned in component README/tests, fixes are
+Jeff's call: **replace_all_with_admin has no session
+check** (a logged-in normal user can replace every
+account with their own admin, while every other
+mutating API checks the mirrors); well-known default
+admin/admin and user/user stand until setup or a
+valid /users.txt; one fast SHA-256 with fixed salt
+"WebbOS", hashes handed out by list_users/
+current_user, no lockout; session mirrors/
+current_user go stale on multi-session logout,
+deleting the current user and deactivating a
+logged-in user; no-session administers by design;
+username '/' accepted, duplicate check before
+validation; save is best-effort whole-file (failure
+still Ok, ':' in home/shell drops the user at next
+load); load skips uppercase-hash/malformed lines,
+duplicate id last-wins, bad group ids dropped, flags
+true only for "1"; groups persisted but no group API
+(dead Group/map/next_group_id); session start_time
+always 0; user-id reuse after replace-all;
+last-admin counts inactive admins. Pushed state:
+remote main still 87bbe46 (JS complete + 4c slice 1,
+verified earlier today); 4c slices 2 (energy, rate,
+alloc boundary removal), 3 (pvq, synth, energy stub
+removal, alloc/rate recipe updates), 4 (opus-silk,
+opus-silk-synth), 5 (opus-hybrid, webm,
+silk/silk-synth/celt-synth boundary-note updates),
+6 (vorbis), 7 (image), 8 (vp8, image stub
+removal/header/README/recipe updates), 9 (video),
+4d slice 1 (sbc, pcm, hid-report), 4d slice 2 (bidi,
+tts), 4d slice 3 (mp3), 4d slice 4 (ttf), 4d slice 5
+(pdf), tranche 5 slice 1 (permissions) and this
+tranche 5 slice 2 (users) are local-only, saved on
+disk awaiting Jeff's push approval — not retried
+unattended, no server used.
+Cumulative exact ready-to-push scope, 70 files:
+README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,
+tests/differential.rs}; components/vp8/{README.md,
+src/lib.rt,tests/differential.rs}; components/video/
+{README.md,src/lib.rt,tests/differential.rs};
+components/sbc/{README.md,src/lib.rt,
+tests/differential.rs}; components/pcm/{README.md,
+src/lib.rt,tests/differential.rs};
+components/hid-report/{README.md,src/lib.rt,
+tests/differential.rs}; components/bidi/{README.md,
+src/lib.rt,tests/differential.rs}; components/tts/
+{README.md,src/lib.rt,tests/differential.rs};
+components/mp3/{README.md,src/lib.rt,
+tests/differential.rs}; components/ttf/{README.md,
+src/lib.rt,tests/differential.rs}; components/pdf/
+{README.md,src/lib.rt,tests/differential.rs};
+components/permissions/{README.md,src/lib.rt,
+tests/differential.rs}; components/users/{README.md,
+src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this
+scope; fixing its 27 reported errors remains queued
+within the Rattle stream before GUID linking.)
+Tranche 5 progress: 2 of 10 files done (2,978 of
+12,649 lines); remaining 8 files / 9,671 lines —
+policy cores first (setup, syscall-to-IPC,
+scheduler), then desktop/graphics/login_screen. Next
+suggested slice: setup/mod.rs (891 in the snapshot,
+first-boot setup; the caller of
+replace_all_with_admin) alone; not started here.
+
+20 Dec 2026 (offline, tranche 5 slice 3 — desktop +
+policy, setup alone; policy cores first): one whole
+file landed as one new component — `components/setup`
+(`setup/mod.rs`, 891 lines: first-boot setup — the
+marker-based /SETUP.TXT state (Absent/Pending/Done,
+unparseable treated as pending), fixed timezone-offset
+table and hostname/timezone validators, the graphical
++ serial wizard (language grid first, then timezone/
+hostname/admin/password/confirm, Ctrl-A/Ctrl-V/Ctrl-X
+editing, Ctrl-C/Ctrl-D abort), the unskippable boot
+hook, and the `setup` shell command (status/run/
+reset/welcome/hostname/timezone/language); this is
+the caller of replace_all_with_admin) — inventory
+figure re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5 in the
+component README). 66 components now under
+`components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests (setup
+105/105 as one sequential main, building the real
+users, sha256 and locale-catalogue siblings as
+modules so crate::users::replace_all_with_admin,
+crate::locale::Locale and crate::i18n::message_in
+resolve to the real siblings — the wizard really
+replaces the crafted default accounts on the shared
+stub disk; generated tests/lib.rs deleted, none
+remain). Preflight (`tools/preflight/preflight.py
+setup`) clean: 1 clause, 0 errors/warnings —
+contract-layer lint only, not proof. No `unsafe` in
+the source (grep; none added). Verbatim line check:
+setup 800/851 body lines byte-verbatim (51
+non-verbatim: 5 D1, 43 D2, 1 D4, 2 D6) plus the
+appended D2/D3 boundary block. Boundaries: users,
+sha256 and locale-catalogue are the real siblings,
+not stubbed; boot_disk re-exports the users
+sibling's in-memory stub disk so /SETUP.TXT and
+/users.txt share one stub disk (exact-case keys;
+real FAT is case-insensitive), platform resolves
+message() through the real catalogue in a settable
+current locale with a settable clipboard (keyboard
+layout not modelled), a recording vesa driver stub
+(uninitialised by default = serial-only, settable
+size, recorded texts/rects/presents, stub text
+metric), a queued console getchar (empty queue
+spin-loops as on hardware), a watchdog counter and
+bundle2 service-state stubs — until the linking
+supervisor/servers supply the real edges. Findings
+pinned in component README/tests, fixes are Jeff's
+call: **handle_command has no authorisation check**
+(a logged-in normal user can setup reset/run and
+replace every account, through the real users
+sibling), and **hostname/timezone/welcome on an
+Absent image write state=done with no admin**, so
+the default accounts stay live and the wizard never
+runs (language on Absent persists nothing); save()
+newline injection via admin/hostname is obeyed by
+load() (duplicate keys last-wins, state included),
+run_wizard replaces all accounts before writing
+state=done (failed SETUP.TXT write leaves setup
+pending with defaults gone, redo recovers), load()
+trusts admin/tz_offset_min unchecked and never
+recomputes the offset from the timezone name,
+invalid fields keep defaults silently, locale is
+applied live before an abort, wizard input is
+ASCII-printable only with 64-char fields (70-char
+password silently truncated), '/' and bracket
+usernames accepted, Tab is Enter, fixed
+standard-time offsets with unknown zones at 0, and
+the graphical card width underflows on screens
+under 40px. Pushed state: remote main still 87bbe46
+(JS complete + 4c slice 1, verified earlier today);
+4c slices 2 (energy, rate, alloc boundary removal),
+3 (pvq, synth, energy stub removal, alloc/rate recipe
+updates), 4 (opus-silk, opus-silk-synth), 5
+(opus-hybrid, webm, silk/silk-synth/celt-synth
+boundary-note updates), 6 (vorbis), 7 (image), 8
+(vp8, image stub removal/header/README/recipe
+updates), 9 (video), 4d slice 1 (sbc, pcm,
+hid-report), 4d slice 2 (bidi, tts), 4d slice 3
+(mp3), 4d slice 4 (ttf), 4d slice 5 (pdf), tranche
+5 slice 1 (permissions), tranche 5 slice 2 (users)
+and this tranche 5 slice 3 (setup) are local-only,
+saved on disk awaiting Jeff's push approval — not
+retried unattended, no server used.
+Cumulative exact ready-to-push scope, 73 files:
+README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,
+tests/differential.rs}; components/vp8/{README.md,
+src/lib.rt,tests/differential.rs}; components/video/
+{README.md,src/lib.rt,tests/differential.rs};
+components/sbc/{README.md,src/lib.rt,
+tests/differential.rs}; components/pcm/{README.md,
+src/lib.rt,tests/differential.rs};
+components/hid-report/{README.md,src/lib.rt,
+tests/differential.rs}; components/bidi/{README.md,
+src/lib.rt,tests/differential.rs}; components/tts/
+{README.md,src/lib.rt,tests/differential.rs};
+components/mp3/{README.md,src/lib.rt,
+tests/differential.rs}; components/ttf/{README.md,
+src/lib.rt,tests/differential.rs}; components/pdf/
+{README.md,src/lib.rt,tests/differential.rs};
+components/permissions/{README.md,src/lib.rt,
+tests/differential.rs}; components/users/{README.md,
+src/lib.rt,tests/differential.rs}; components/setup/
+{README.md,src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this
+scope; fixing its 27 reported errors remains queued
+within the Rattle stream before GUID linking.)
+Tranche 5 progress: 3 of 10 files done (3,869 of
+12,649 lines); remaining 7 files / 8,780 lines —
+policy cores first (syscall-to-IPC, scheduler), then
+desktop/graphics/login_screen. Next suggested slice:
+syscall/mod.rs (399 in the snapshot, the
+syscall-to-IPC policy core) alone; not started here.
+
+20 Dec 2026 (offline, tranche 5 slice 4 — desktop +
+policy, syscall + scheduler; policy cores first): two
+whole files landed as two new components in one job
+(syscall the headline file; scheduler at 881 lines was
+under the agreed small-file threshold for a second
+landing) — `components/syscall` (`syscall/mod.rs`, 399
+lines: the syscall-to-IPC policy core — 34 numbered
+calls 0–33 plus Unknown=0xFF, repr(C) args, x86_64
+SYSCALL MSR setup and naked entry carried verbatim,
+handler implementing exit/write/read/getpid/gettid/
+yield/sleep, everything else -1) and
+`components/scheduler` (`scheduler.rs`, 881 lines:
+scheduled inference jobs — every/daily/weekdays/
+weekly/day-set/once specs, /JOBS.TXT tab-separated
+%-escaped store, /JOBS.LOG, coalescing tick, CRUD/
+run-now, `jobs` serial command; the scheduled-
+inference scheduler, not the process scheduler) —
+inventory figures re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5s in the
+component READMEs). 68 components now under
+`components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests (syscall
+133/133 and scheduler 152/152, each one sequential
+main; syscall init/MSR/naked-entry asm compile-carried
+only via the test crate's naked_functions gate, never
+executed; generated tests/lib.rs deleted, none
+remain). Preflight (`tools/preflight/preflight.py
+syscall scheduler`) clean: 2 clauses, 0
+errors/warnings — contract-layer lint only, not
+proof. `unsafe` is in the syscall source (MSR asm,
+naked entry, raw-pointer write) and carried verbatim,
+none added; scheduler has none (grep). Verbatim line
+checks: syscall 375/395 body lines byte-verbatim (20
+non-verbatim: 8 D1, 10 D2, 1 D4, 1 D6), scheduler
+819/849 (30 non-verbatim: 4 D1, 25 D2, 1 D4), each
+plus its appended D3 boundary block. Boundaries:
+syscall — stub GDT selector (compile carriage only),
+tid→pid thread table, settable current-thread,
+recording yield/sleep; scheduler — spin::Mutex over
+std::sync::Mutex, in-memory boot_disk (exact-case
+keys; real FAT is case-insensitive) with recorded
+write caller/settable failure/is_file, settable wall
+clock, recording with_system_broker (permissions
+sibling not pulled in — its broker elevates its own
+stub disk, which would split this one), settable
+ask_once with optional stub-induced panic — until the
+linking supervisor/servers supply the real edges.
+Findings pinned in component READMEs/tests, fixes are
+Jeff's call: syscall — **the naked entry's argument
+shuffle overwrites each source register before reading
+it, so the handler receives the syscall number as
+arg1/arg2/arg3 and arg4 again as arg5** (write would
+be fd=1/buf=1/count=1, exit always code 0, sleep
+always 13 ticks; by reading, asm never executed
+here), EFER high 32 bits zeroed on enable,
+**sys_exit does not exit** (print + return 0),
+sys_write no pointer validation (invalid UTF-8
+dropped, count still returned), sys_read always -1
+yet counted in the hardcoded 7/34, no permission
+check on any call, sleep ticks unbounded; scheduler —
+**handle_command and every CRUD/run entry point have
+no authorisation check**, **mutate-before-save** (a
+failed write returns Err yet the change stands and
+persists on the next save), disabled jobs run via
+run-now, a panic in execute leaves RUNNING set
+forever (tick included), re-anchor from run start so
+long inference refires immediately, load() uncapped/
+unvalidated (40 jobs, duplicate ids, relative
+one-offs re-anchor), spec() panics on days bit 7 and
+is unparseable for days=0/Every(0), past/+0s one-offs
+enabled forever with next_run 0, Feb-31 rolls into
+March, append_log writes without the system broker
+and its cap can wipe a newline-free log. Pushed
+state: remote main still 87bbe46 (JS complete + 4c
+slice 1, verified earlier today); 4c slices 2
+(energy, rate, alloc boundary removal), 3 (pvq,
+synth, energy stub removal, alloc/rate recipe
+updates), 4 (opus-silk, opus-silk-synth), 5
+(opus-hybrid, webm, silk/silk-synth/celt-synth
+boundary-note updates), 6 (vorbis), 7 (image), 8
+(vp8, image stub removal/header/README/recipe
+updates), 9 (video), 4d slice 1 (sbc, pcm,
+hid-report), 4d slice 2 (bidi, tts), 4d slice 3
+(mp3), 4d slice 4 (ttf), 4d slice 5 (pdf), tranche 5
+slice 1 (permissions), slice 2 (users), slice 3
+(setup) and this slice 4 (syscall, scheduler) are
+local-only, saved on disk awaiting Jeff's push
+approval — not retried unattended, no server used.
+Cumulative exact ready-to-push scope, 79 files:
+README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,
+tests/differential.rs}; components/vp8/{README.md,
+src/lib.rt,tests/differential.rs}; components/video/
+{README.md,src/lib.rt,tests/differential.rs};
+components/sbc/{README.md,src/lib.rt,
+tests/differential.rs}; components/pcm/{README.md,
+src/lib.rt,tests/differential.rs};
+components/hid-report/{README.md,src/lib.rt,
+tests/differential.rs}; components/bidi/{README.md,
+src/lib.rt,tests/differential.rs}; components/tts/
+{README.md,src/lib.rt,tests/differential.rs};
+components/mp3/{README.md,src/lib.rt,
+tests/differential.rs}; components/ttf/{README.md,
+src/lib.rt,tests/differential.rs}; components/pdf/
+{README.md,src/lib.rt,tests/differential.rs};
+components/permissions/{README.md,src/lib.rt,
+tests/differential.rs}; components/users/{README.md,
+src/lib.rt,tests/differential.rs}; components/setup/
+{README.md,src/lib.rt,tests/differential.rs};
+components/syscall/{README.md,src/lib.rt,
+tests/differential.rs}; components/scheduler/
+{README.md,src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this
+scope; fixing its 27 reported errors remains queued
+within the Rattle stream before GUID linking.)
+Tranche 5 progress: 5 of 10 files done (5,149 of
+12,649 lines); remaining 5 files / 7,500 lines by
+the inventory arithmetic — policy cores done, now
+desktop/graphics/login_screen (re-measure each file
+against the snapshot as it lands; the desktop files
+have grown since the inventory). Next suggested
+slice: graphics/mod.rs (430 in the snapshot) alone;
+not started here.
+
+20 Dec 2026 (offline, tranche 5 slice 5 — desktop +
+policy, graphics + login-screen; policy cores done):
+two whole files landed as two new components in one
+job (graphics the headline file; login_screen at 613
+lines was under the agreed small-file threshold for a
+second landing) — `components/graphics`
+(`graphics/mod.rs`, 430 lines: the software
+GraphicsContext canvas — lazy pixel allocation,
+shapes, Bresenham line/circle, blit, 8x8 bitmap
+text, the global 1024x768 context, TK2-38 print_info
+against the live VESA mode, colour utilities) and
+`components/login-screen` (`login_screen.rs`, 613
+lines: the pixel login card — wallpaper-or-flat
+background, backbuffer draw with direct field
+repaint, bullets, TK-13 error strip, Tab/Enter/
+Ctrl-A/C/X/V/Escape/Backspace handling,
+attempt_login through the desktop edge) — inventory
+figures re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5s in the
+component READMEs; neither file has grown since the
+inventory — the growth is in the desktop/ files
+still to land, see below). 70 components now under
+`components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests
+(graphics 72/72 and login-screen 78/78, each one
+sequential main; the riscv64 flat-background branch
+of login draw is carried verbatim, not exercised on
+the x86_64 test host; generated tests/lib.rs
+deleted, none remain). Preflight
+(`tools/preflight/preflight.py graphics
+login-screen`) clean: 2 clauses, 0 errors/warnings —
+contract-layer lint only, not proof. No `unsafe` in
+either source (grep; the graphics Framebuffer raw
+pointer is a field only, never dereferenced), none
+added. Verbatim line checks: graphics 416/426 body
+lines byte-verbatim (10 non-verbatim: 2 D1, 7 D2,
+1 D4), login-screen 587/608 (21 non-verbatim: 3 D1,
+17 D2, 1 D4), each plus its appended D3 boundary
+block. Boundaries: graphics — spin::Mutex over
+std::sync::Mutex, settable VESA info stub for
+print_info (no drawing reaches it, as in the
+source); login-screen — spin::Mutex, recording VESA
+driver (frame/clear/rect/text/present recorded,
+settable size/initialised), settable wallpaper draw,
+message() returning the key itself (real catalogue
+localises), settable clipboard, recording
+desktop::login with settable verdict (desktop/mod.rs
+not converted yet — next slice; users::login behind
+it already translated) — until the linking
+supervisor/servers supply the real edges. Findings
+pinned in component READMEs/tests, fixes are Jeff's
+call: graphics — **colors::rgb/rgba and the RED/
+BLUE/YELLOW/CYAN constants pack red and blue in the
+opposite bytes to the VESA driver and login palette**
+(internally consistent ABGR; latent, the canvas is
+never presented in the snapshot), **width*height is
+u32 arithmetic** (65536x65536 allocates 0 pixels and
+set_pixel panics), Framebuffer/FramebufferInfo dead
+types, blit overwrites with 0 from an uninitialised
+source, draw_rect w/h=0 draws outside the nominal
+rect, unknown/non-ASCII/newline glyphs are solid
+blocks, context() clones the whole buffer, init/
+set_context discard silently; login-screen — **no
+attempt limit, lockout or delay in this file** (20
+wrong guesses all reach the desktop edge), **a
+successful login leaves username and password in the
+global until the next show()** (hide clears nothing;
+by reading), Ctrl-X clears the password without
+copying, Enter carries a Ctrl-A selection from
+username into password, Escape leaves the error
+standing, printable/paste clear the error even on
+the Button, show_password/cursor_position dead
+state, gradient/logo/input/button helpers dead code
+(BG_BOTTOM unused live), ASCII-only 32-char fields,
+username untrimmed. Pushed state: remote main still
+87bbe46 (JS complete + 4c slice 1, verified earlier
+today); 4c slices 2 (energy, rate, alloc boundary
+removal), 3 (pvq, synth, energy stub removal,
+alloc/rate recipe updates), 4 (opus-silk,
+opus-silk-synth), 5 (opus-hybrid, webm,
+silk/silk-synth/celt-synth boundary-note updates),
+6 (vorbis), 7 (image), 8 (vp8, image stub
+removal/header/README/recipe updates), 9 (video),
+4d slice 1 (sbc, pcm, hid-report), 4d slice 2
+(bidi, tts), 4d slice 3 (mp3), 4d slice 4 (ttf),
+4d slice 5 (pdf), tranche 5 slice 1 (permissions),
+slice 2 (users), slice 3 (setup), slice 4 (syscall,
+scheduler) and this slice 5 (graphics,
+login-screen) are local-only, saved on disk awaiting
+Jeff's push approval — not retried unattended, no
+server used.
+Cumulative exact ready-to-push scope, 85 files:
+README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,
+tests/differential.rs}; components/vp8/{README.md,
+src/lib.rt,tests/differential.rs}; components/video/
+{README.md,src/lib.rt,tests/differential.rs};
+components/sbc/{README.md,src/lib.rt,
+tests/differential.rs}; components/pcm/{README.md,
+src/lib.rt,tests/differential.rs};
+components/hid-report/{README.md,src/lib.rt,
+tests/differential.rs}; components/bidi/{README.md,
+src/lib.rt,tests/differential.rs}; components/tts/
+{README.md,src/lib.rt,tests/differential.rs};
+components/mp3/{README.md,src/lib.rt,
+tests/differential.rs}; components/ttf/{README.md,
+src/lib.rt,tests/differential.rs}; components/pdf/
+{README.md,src/lib.rt,tests/differential.rs};
+components/permissions/{README.md,src/lib.rt,
+tests/differential.rs}; components/users/{README.md,
+src/lib.rt,tests/differential.rs}; components/setup/
+{README.md,src/lib.rt,tests/differential.rs};
+components/syscall/{README.md,src/lib.rt,
+tests/differential.rs}; components/scheduler/
+{README.md,src/lib.rt,tests/differential.rs};
+components/graphics/{README.md,src/lib.rt,
+tests/differential.rs}; components/login-screen/
+{README.md,src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this
+scope; fixing its 27 reported errors remains queued
+within the Rattle stream before GUID linking.)
+Tranche 5 progress: 7 of 10 files done (6,192 of
+12,649 lines by inventory); remaining 3 files /
+6,457 lines by the inventory arithmetic — the
+desktop/ trio (mod, apps, ui; embedded_icons is
+generated data, not in the tranche). Re-measured
+against the snapshot those three are now 1,529 +
+1,216 + 6,284 = 9,029 lines, so the desktop files
+have grown by 2,192 lines since the inventory and
+the tranche will land nearer 15,221 lines than
+12,649. Next suggested slice: desktop/mod.rs
+(1,529 re-measured, the desktop manager behind the
+login-screen boundary stub) alone; not started here.
+
+Tranche 5 slices 6-7 (20 Dec 2026, Jeff explicit
+go-ahead 17:52): desktop/mod.rs converted as
+components/desktop (1,529 source lines; differential
+40/40; preflight clean) and desktop/apps.rs as
+components/desktop-apps (1,216 source lines;
+differential 60/60; preflight clean). Findings pinned:
+HTML login page still prints default admin/admin and
+user/user hints; desktop HTML unescaped interpolation
+and no window elements rendered; logout makes no
+users-edge logout call; hosted JS postMessage '*',
+iframe allow-scripts+allow-same-origin, innerHTML
+lists, http default. Apps: terminal embedded .. not
+normalised, kill absent PID reported killed, user
+manager no admin check in file, add-user password
+retained on validation failure, PNG encoder unchecked
+pixel length, draw_line_px dead. Pushed state: remote
+main 59c6a23 (verified 20 Dec); tranche 4d slices 4-5
+(ttf, pdf), tranche 5 slices 1-7 (permissions, users,
+setup, syscall, scheduler, graphics, login-screen,
+desktop, desktop-apps) local-only awaiting push
+approval. Remaining tranche 5: desktop/ui.rs.

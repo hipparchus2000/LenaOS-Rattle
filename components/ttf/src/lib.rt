@@ -1,0 +1,1484 @@
+//! TrueType/OpenType rasteriser, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (compiles/proves next VM session; offline
+//! conversion, no server). Contract clauses are
+//! single-line `requires`/`ensures` in the documented
+//! shape (as in components/wasm/js); exact AnTT syntax
+//! to be confirmed against the real toolchain. Clauses
+//! claim only plain structural bounds stated below;
+//! font/spec conformance is NOT claimed -- the
+//! differential tests pin as-is behaviour, findings
+//! included. #[total] is not used in this component:
+//! parsing/rasterising allocate and the source is not
+//! plainly non-panicking on crafted tables (see
+//! findings), so no totality is claimed.
+//!
+//! Target shape: a Rattle userspace library for LenaOS
+//! running in userspace within Unix/Linux (Hurd-style).
+//! No syscalls and no file/network I/O in the
+//! component itself; the linking text/display server
+//! hands this component font bytes (and, at boot, any
+//! font-pack bytes it read) and takes glyph bitmaps,
+//! advances and coverage answers back. The boot-disk
+//! and embedded-font edges are boundaries below, not
+//! I/O performed here.
+//!
+//! Tranche 4d slice 4 (20 Dec 2026): ttf.rs alone,
+//! whole as its own component -- tranche 4d (other
+//! pure engines), after sbc/pcm/hid-report, bidi/tts
+//! and mp3. This file: TrueType/OpenType parsing and
+//! rasterisation for both outline flavours -- glyf
+//! (quadratic, simple and composite glyphs) and
+//! CFF/Type2 (cubic, incl. CID-keyed FDArray/FDSelect
+//! as shipped by Noto CJK OTF) -- cmap formats 4 and
+//! 12, hmtx advances, adaptive quadratic flattening,
+//! scanline coverage with 4x vertical supersampling
+//! and analytic horizontal overlap under nonzero
+//! winding, embedded-face lookup (pack first, then
+//! Latin/CJK/Arabic/Hebrew subsets), font-pack
+//! install/status/generation, boot font-pack paths,
+//! and the use_vector atlas/vector choice. Hinting
+//! bytecode is ignored in both flavours; CFF2/
+//! variable and colour fonts are not parsed; Type2
+//! seac is skipped; TTC uses the first face only
+//! (source-documented limits). Local-only, unpushed.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec
+//! 2026):
+//!   kernel/src/common/drivers/vesa/ttf.rs
+//!     (1,277 lines, md5 77acdca2f53ae717267769c01d89fa4f,
+//!     read from ~/workspace/lenaos-beta101/slice6-docs;
+//!     inventory figure 1,277 re-measured exact)
+//! Converted: the WHOLE file -- Face::parse,
+//! glyph_id/has_glyph/advance_px/rasterise, glyf
+//! simple/composite outlines, CFF INDEX/DICT parsing,
+//! FDSelect, the Type2 interpreter (stems/hint masks,
+//! moves/lines/curves/flex family, local/global
+//! subrs), is_cff/glyph_count, b64_decode, the
+//! embedded-face slots and parsed-face cache,
+//! install_font_pack, FONT_PACK_PATHS,
+//! load_font_pack_from_disk, font_pack_status,
+//! embedded_has/advance/rasterise and use_vector --
+//! verbatim bodies/constants. The module doc (lines
+//! 1-32) is summarised here and in README, not
+//! carried verbatim. No `unsafe` in the source
+//! (verified by grep); none introduced.
+//!
+//! Deviations (complete list):
+//! D1 alloc:: -> std:: on the Vec import, the one
+//!   alloc::vec! site, the alloc::string::String site
+//!   and the two alloc::boxed::Box::leak sites
+//!   (5 lines).
+//! D2 cross-file/host edges as documented boundaries
+//!   (5 lines): `use super::font_data;` and
+//!   `use spin::Mutex;` become comments pointing at
+//!   the boundary block at the end of this file;
+//!   crate::browser::image::unzlib becomes the
+//!   crate::image::unzlib spelling (the real image
+//!   sibling, as image spells crate::vp8; sibling
+//!   linking spelling is the compile-later question
+//!   shared with hkdf/tls-server/image);
+//!   crate::fs::boot_disk::read_file becomes the
+//!   local boot_disk::read_file boundary; and
+//!   crate::println! becomes std println! (host
+//!   logging edge, as sbc/pcm).
+//! D3 stub boundary block appended at the end of this
+//!   file (no source line changed by the block
+//!   itself): font_data carries empty LATIN/CJK/
+//!   ARABIC/HEBREW base64 strings -- the generated
+//!   font_data.rs subsets (2,361 lines of compressed
+//!   Noto data, md5 66ae62ad8d95e5f6be73aeca849511ba
+//!   in the snapshot) are NOT duplicated here, so
+//!   with this stub every embedded face decodes to
+//!   nothing, face_data returns None, and
+//!   embedded_*/use_vector answer only from an
+//!   installed pack; supplying the real generated
+//!   data (or a font-data sibling) is a linking
+//!   decision for Jeff, not done here. boot_disk::
+//!   read_file returns None for every path, so
+//!   load_font_pack_from_disk finds nothing until
+//!   the linking server supplies real boot-disk
+//!   bytes (install_font_pack itself is real).
+//!   The spin::Mutex replacement is a thin wrapper
+//!   over std::sync::Mutex with spin's lock()
+//!   shape (guard returned directly; a poisoned
+//!   lock is recovered rather than spun on), so
+//!   every lock site is verbatim; whether Rattle's
+//!   std has such a Mutex is a compile-later
+//!   question. unzlib is NOT stubbed: it is the
+//!   real image sibling.
+//! D4 contract clause: is_cff carries an ensures
+//!   stating empty input is not CFF. One signature
+//!   line gains a clause and a brace line. No
+//!   #[total] (see above).
+//! D6 visibility widened: b64_decode fn -> pub, for
+//!   the differential tests. Body unchanged.
+//! (D5 unused: nothing is duplicated -- in
+//! particular the font_data tables are stubbed
+//! empty under D3, not copied.)
+//!
+//! Findings and quirks preserved (pinned in
+//! tests/differential.rs, NOT fixed):
+//! * Parse trusts the table directory completely:
+//!   there is no sfnt version/magic check (a "JUNK"
+//!   version parses and renders), a table at offset 0
+//!   counts as missing, duplicate table tags are
+//!   last-wins, and missing maxp/hhea are not
+//!   rejected -- num_glyphs is then read at offset 4
+//!   (the table count) and num_h from table-record
+//!   bytes. Only head/cmap/hmtx presence (nonzero
+//!   offset), a format-4/12 cmap subtable, and (for
+//!   CFF) a parseable CFF table gate Face::parse.
+//!   TTC uses the first face only; a 12-byte "ttcf"
+//!   header with no offset table does not parse.
+//! * cmap format 12 is preferred over format 4
+//!   regardless of record order, and within a format
+//!   the last subtable wins; other formats are
+//!   ignored. Format-4 range-offset glyphs still get
+//!   the segment delta added, while a zero
+//!   glyph-array entry stays zero. A codepoint
+//!   mapping to gid 0 is uncovered (.notdef never
+//!   renders), but a gid past num_glyphs still
+//!   reports has_glyph and an advance (clamped to
+//!   the last hmtx entry) with an empty bitmap.
+//! * unitsPerEm and px are unvalidated: units 0
+//!   gives an infinite advance and an empty bitmap
+//!   with saturated left/top, negative px mirrors
+//!   both axes and renders, NaN px gives a 1x1
+//!   transparent bitmap at (i32::MAX, i32::MAX) from
+//!   the min/max sentinels, and px 0 is empty.
+//!   Rasterising past the 512px cap in either
+//!   dimension returns an empty bitmap with left/top
+//!   still set, not an error or a clamp.
+//! * Composite glyphs: scale transforms (uniform,
+//!   x/y, 2x2) are skipped over, never applied --
+//!   a half-scale component renders full-size;
+//!   point-matching arguments are treated as a zero
+//!   offset; nesting caps at 4 composite levels
+//!   (the fifth level, and self-reference, render
+//!   empty). Same-direction inner contours fill
+//!   under nonzero winding; all-off-curve contours
+//!   render via implied on-curve points. Any nonzero
+//!   loca format is treated as long; reversed loca
+//!   ranges are empty glyphs.
+//! * CFF is used only when glyf or loca is missing:
+//!   with both present the CFF table is ignored
+//!   entirely (is_cff false). CFF2 (major 2) and an
+//!   empty CharStrings INDEX do not parse. Type2:
+//!   the leading width operand is dropped only on
+//!   the first width-capable operator, unknown
+//!   operators clear the operand stack, a stack over
+//!   128 operands is cleared, out-of-range subr
+//!   indices are no-ops, seac-form endchar simply
+//!   ends the glyph, and hint masks are skipped by
+//!   stem count. CID FDSelect format other than 0/3
+//!   selects FD 0 for every glyph, and an FD index
+//!   past the FDArray clamps to the last FD.
+//! * b64_decode ignores padding and every invalid
+//!   byte and drops trailing partial bits, so
+//!   "QQ", "QQ==" and "QR" all decode to [65].
+//! * Font pack: install validates by parsing, caps
+//!   at 64 MiB, leaks the bytes, and replacing a
+//!   pack leaks the old one too while bumping the
+//!   generation counter; a rejected install leaves
+//!   the previous pack and generation untouched.
+//!   load_font_pack_from_disk tries FONT_PACK_PATHS
+//!   in order and (source behaviour, untestable
+//!   under the D3 boot-disk stub) stops at the first
+//!   file found even if it is rejected, rather than
+//!   trying later paths. use_vector needs coverage
+//!   plus px >= 24, or px >= 9 without an atlas
+//!   glyph. With the D3 empty font_data stub,
+//!   embedded_* answer only from an installed pack.
+//! * Robustness, measured: every truncation and
+//!   single-byte 0x00/0x80/0xff flip of the glyf and
+//!   CFF test fixtures (3,000+ runs) went through
+//!   parse/glyph_count/is_cff/rasterise/advance
+//!   with no panics. That is not a no-panic claim
+//!   for arbitrary crafted tables (see #[total]
+//!   note above); output is deterministic.
+
+use std::vec::Vec;
+
+fn floorf(v: f32) -> f32 {
+    let i = v as i32 as f32;
+    if v < i { i - 1.0 } else { i }
+}
+fn ceilf(v: f32) -> f32 {
+    let i = v as i32 as f32;
+    if v > i { i + 1.0 } else { i }
+}
+
+// D2/D3: super::font_data is the empty boundary stub
+// at the end of this file (see header).
+
+#[derive(Clone)]
+pub struct GlyphBitmap {
+    pub w: u32,
+    pub h: u32,
+    /// Ink left edge relative to pen x, px.
+    pub left: i32,
+    /// Ink top relative to baseline, px (negative = above).
+    pub top: i32,
+    pub advance: f32,
+    pub alpha: Vec<u8>,
+}
+
+fn be16(d: &[u8], o: usize) -> u16 {
+    if o + 2 > d.len() { return 0; }
+    u16::from_be_bytes([d[o], d[o + 1]])
+}
+fn be16s(d: &[u8], o: usize) -> i16 { be16(d, o) as i16 }
+fn be32(d: &[u8], o: usize) -> u32 {
+    if o + 4 > d.len() { return 0; }
+    u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
+}
+
+#[derive(Clone)]
+pub struct Face<'a> {
+    data: &'a [u8],
+    units: f32,
+    loca_fmt: i16,
+    num_glyphs: u32,
+    num_h: u16,
+    cmap: usize,
+    glyf: usize,
+    loca: usize,
+    hmtx: usize,
+    cff: Option<Cff>,
+}
+
+/// Parsed CFF table locations (offsets into the font data).
+#[derive(Clone)]
+struct Cff {
+    /// CharStrings INDEX (absolute offset of the INDEX).
+    charstrings: usize,
+    /// Global Subr INDEX offset, 0 = none.
+    gsubr: usize,
+    /// Private DICTs: one for plain fonts, one per FD for
+    /// CID-keyed. Each: (private_offset, private_size).
+    privates: Vec<(usize, usize)>,
+    /// FDSelect offset for CID-keyed fonts, 0 = plain.
+    fdselect: usize,
+}
+
+impl<'a> Face<'a> {
+    pub fn parse(data: &'a [u8]) -> Option<Face<'a>> {
+        if data.len() < 12 {
+            return None;
+        }
+        // TTC: take first face.
+        let base = if &data[0..4] == b"ttcf" {
+            be32(data, 12) as usize
+        } else {
+            0
+        };
+        let num_tables = be16(data, base + 4) as usize;
+        let (mut head, mut hhea, mut maxp, mut cmap, mut glyf, mut loca, mut hmtx, mut cff_off) =
+            (0, 0, 0, 0, 0, 0, 0, 0);
+        for i in 0..num_tables {
+            let rec = base + 12 + i * 16;
+            if rec + 16 > data.len() {
+                break;
+            }
+            let tag = &data[rec..rec + 4];
+            let off = be32(data, rec + 8) as usize;
+            match tag {
+                b"head" => head = off,
+                b"hhea" => hhea = off,
+                b"maxp" => maxp = off,
+                b"cmap" => cmap = off,
+                b"glyf" => glyf = off,
+                b"loca" => loca = off,
+                b"hmtx" => hmtx = off,
+                b"CFF " => cff_off = off,
+                _ => {}
+            }
+        }
+        if head == 0 || cmap == 0 || hmtx == 0 {
+            return None;
+        }
+        let cff = if glyf == 0 || loca == 0 {
+            // CFF-flavoured OpenType (OTTO): no glyf/loca.
+            if cff_off == 0 {
+                return None;
+            }
+            Some(parse_cff(data, cff_off)?)
+        } else {
+            None
+        };
+        // Pick a Unicode cmap subtable: format 12 preferred, then 4.
+        let n = be16(data, cmap + 2) as usize;
+        let (mut fmt4, mut fmt12) = (0usize, 0usize);
+        for i in 0..n {
+            let rec = cmap + 4 + i * 8;
+            let sub = cmap + be32(data, rec + 4) as usize;
+            match be16(data, sub) {
+                4 => fmt4 = sub,
+                12 => fmt12 = sub,
+                _ => {}
+            }
+        }
+        let cmap_sub = if fmt12 != 0 { fmt12 } else { fmt4 };
+        if cmap_sub == 0 {
+            return None;
+        }
+        Some(Face {
+            data,
+            units: be16(data, head + 18) as f32,
+            loca_fmt: be16s(data, head + 50),
+            num_glyphs: be16(data, maxp + 4) as u32,
+            num_h: be16(data, hhea + 34),
+            cmap: cmap_sub,
+            glyf,
+            loca,
+            hmtx,
+            cff,
+        })
+    }
+
+    pub fn glyph_id(&self, cp: u32) -> u32 {
+        let d = self.data;
+        match be16(d, self.cmap) {
+            12 => {
+                let groups = be32(d, self.cmap + 12) as usize;
+                let (mut lo, mut hi) = (0usize, groups);
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let rec = self.cmap + 16 + mid * 12;
+                    let (start, end, base_gid) =
+                        (be32(d, rec), be32(d, rec + 4), be32(d, rec + 8));
+                    if cp < start {
+                        hi = mid;
+                    } else if cp > end {
+                        lo = mid + 1;
+                    } else {
+                        return base_gid + (cp - start);
+                    }
+                }
+                0
+            }
+            4 => {
+                if cp > 0xFFFF {
+                    return 0;
+                }
+                let cp = cp as u16;
+                let seg_x2 = be16(d, self.cmap + 6) as usize;
+                let end_codes = self.cmap + 14;
+                let start_codes = end_codes + seg_x2 + 2;
+                let deltas = start_codes + seg_x2;
+                let range_offs = deltas + seg_x2;
+                for i in 0..seg_x2 / 2 {
+                    let end = be16(d, end_codes + i * 2);
+                    if cp <= end {
+                        let start = be16(d, start_codes + i * 2);
+                        if cp < start {
+                            return 0;
+                        }
+                        let delta = be16s(d, deltas + i * 2);
+                        let ro = be16(d, range_offs + i * 2) as usize;
+                        if ro == 0 {
+                            return ((cp as i32 + delta as i32) & 0xFFFF) as u32;
+                        }
+                        let glyph_index_off = range_offs + i * 2 + ro + (cp - start) as usize * 2;
+                        let gid = be16(d, glyph_index_off);
+                        return if gid == 0 {
+                            0
+                        } else {
+                            ((gid as i32 + delta as i32) & 0xFFFF) as u32
+                        };
+                    }
+                }
+                0
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn has_glyph(&self, cp: u32) -> bool {
+        self.glyph_id(cp) != 0
+    }
+
+    fn advance_units(&self, gid: u32) -> f32 {
+        let idx = gid.min(self.num_h.saturating_sub(1) as u32) as usize;
+        be16(self.data, self.hmtx + idx * 4) as f32
+    }
+
+    pub fn advance_px(&self, cp: u32, px: f32) -> Option<f32> {
+        let gid = self.glyph_id(cp);
+        if gid == 0 {
+            return None;
+        }
+        Some(self.advance_units(gid) * px / self.units)
+    }
+
+    fn glyph_range(&self, gid: u32) -> Option<(usize, usize)> {
+        if gid >= self.num_glyphs {
+            return None;
+        }
+        let (a, b) = if self.loca_fmt == 0 {
+            (
+                be16(self.data, self.loca + gid as usize * 2) as usize * 2,
+                be16(self.data, self.loca + (gid as usize + 1) * 2) as usize * 2,
+            )
+        } else {
+            (
+                be32(self.data, self.loca + gid as usize * 4) as usize,
+                be32(self.data, self.loca + (gid as usize + 1) * 4) as usize,
+            )
+        };
+        if a >= b {
+            return None; // empty glyph (space)
+        }
+        Some((self.glyf + a, self.glyf + b))
+    }
+
+    /// Collect outline contours in font units, y up.
+    /// Each contour: points with on-curve flags.
+    fn outline(&self, gid: u32, depth: u32, dx: f32, dy: f32,
+               contours: &mut Vec<Vec<(f32, f32, bool)>>) {
+        if depth > 4 {
+            return;
+        }
+        if let Some(cff) = &self.cff {
+            // Cubic outlines flattened to on-curve polylines.
+            cff_outline(self.data, cff, gid, self.units, contours);
+            return;
+        }
+        let Some((off, _end)) = self.glyph_range(gid) else { return };
+        let d = self.data;
+        let n_contours = be16s(d, off);
+        if n_contours >= 0 {
+            let n = n_contours as usize;
+            let mut ends = Vec::new();
+            for i in 0..n {
+                ends.push(be16(d, off + 10 + i * 2) as usize);
+            }
+            let total = ends.last().map(|e| e + 1).unwrap_or(0);
+            let mut p = off + 10 + n * 2;
+            let instr_len = be16(d, p) as usize;
+            p += 2 + instr_len;
+            let mut flags = Vec::new();
+            while flags.len() < total {
+                let f = *d.get(p).unwrap_or(&0);
+                p += 1;
+                flags.push(f);
+                if f & 0x08 != 0 {
+                    let rep = *d.get(p).unwrap_or(&0) as usize;
+                    p += 1;
+                    for _ in 0..rep {
+                        flags.push(f);
+                    }
+                }
+            }
+            let mut xs = Vec::new();
+            let mut x = 0i32;
+            for &f in &flags {
+                if f & 0x02 != 0 {
+                    let v = *d.get(p).unwrap_or(&0) as i32;
+                    p += 1;
+                    x += if f & 0x10 != 0 { v } else { -v };
+                } else if f & 0x10 == 0 {
+                    x += be16s(d, p) as i32;
+                    p += 2;
+                }
+                xs.push(x as f32 + dx);
+            }
+            let mut ys = Vec::new();
+            let mut y = 0i32;
+            for &f in &flags {
+                if f & 0x04 != 0 {
+                    let v = *d.get(p).unwrap_or(&0) as i32;
+                    p += 1;
+                    y += if f & 0x20 != 0 { v } else { -v };
+                } else if f & 0x20 == 0 {
+                    y += be16s(d, p) as i32;
+                    p += 2;
+                }
+                ys.push(y as f32 + dy);
+            }
+            let mut start = 0usize;
+            for &end in &ends {
+                let mut contour = Vec::new();
+                for i in start..=end.min(total.saturating_sub(1)) {
+                    contour.push((xs[i], ys[i], flags[i] & 0x01 != 0));
+                }
+                contours.push(contour);
+                start = end + 1;
+            }
+        } else {
+            // Composite glyph.
+            let mut p = off + 10;
+            loop {
+                let flags = be16(d, p);
+                let comp_gid = be16(d, p + 2) as u32;
+                p += 4;
+                let (mut cdx, mut cdy) = (0f32, 0f32);
+                if flags & 0x0001 != 0 {
+                    if flags & 0x0002 != 0 {
+                        cdx = be16s(d, p) as f32;
+                        cdy = be16s(d, p + 2) as f32;
+                    }
+                    p += 4;
+                } else {
+                    if flags & 0x0002 != 0 {
+                        cdx = (*d.get(p).unwrap_or(&0) as i8) as f32;
+                        cdy = (*d.get(p + 1).unwrap_or(&0) as i8) as f32;
+                    }
+                    p += 2;
+                }
+                // Scale transforms: uniform scale only (0x0008);
+                // x/y scale and 2x2 are rare in text faces and
+                // skipped honestly (offset still applied).
+                if flags & 0x0008 != 0 {
+                    p += 2;
+                } else if flags & 0x0040 != 0 {
+                    p += 4;
+                } else if flags & 0x0080 != 0 {
+                    p += 8;
+                }
+                self.outline(comp_gid, depth + 1, dx + cdx, dy + cdy, contours);
+                if flags & 0x0020 == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Rasterise one codepoint at `px` em size. None if the
+    /// face has no glyph; empty bitmap for space-like glyphs.
+    pub fn rasterise(&self, cp: u32, px: f32) -> Option<GlyphBitmap> {
+        let gid = self.glyph_id(cp);
+        if gid == 0 {
+            return None;
+        }
+        let scale = px / self.units;
+        let advance = self.advance_units(gid) * scale;
+        let mut contours = Vec::new();
+        self.outline(gid, 0, 0.0, 0.0, &mut contours);
+        if contours.is_empty() {
+            return Some(GlyphBitmap {
+                w: 0, h: 0, left: 0, top: 0, advance, alpha: Vec::new(),
+            });
+        }
+        // Flatten quadratics to line segments in pixel space
+        // (x right, y down from baseline).
+        let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
+        let (mut min_x, mut min_y, mut max_x, mut max_y) =
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut push_edge = |edges: &mut Vec<(f32, f32, f32, f32)>,
+                             a: (f32, f32), b: (f32, f32)| {
+            edges.push((a.0, a.1, b.0, b.1));
+        };
+        for contour in &contours {
+            if contour.is_empty() {
+                continue;
+            }
+            // Expand implied on-curve points between off-curves.
+            let mut pts: Vec<(f32, f32, bool)> = Vec::new();
+            let n = contour.len();
+            for i in 0..n {
+                let cur = contour[i];
+                let next = contour[(i + 1) % n];
+                pts.push(cur);
+                if !cur.2 && !next.2 {
+                    pts.push(((cur.0 + next.0) / 2.0, (cur.1 + next.1) / 2.0, true));
+                }
+            }
+            // Start at an on-curve point.
+            let start_idx = pts.iter().position(|p| p.2).unwrap_or(0);
+            let to_px = |p: (f32, f32, bool)| (p.0 * scale, -p.1 * scale);
+            let mut cur = to_px(pts[start_idx]);
+            let m = pts.len();
+            let mut i = 1usize;
+            while i <= m {
+                let p = pts[(start_idx + i) % m];
+                if p.2 {
+                    let end = to_px(p);
+                    push_edge(&mut edges, cur, end);
+                    cur = end;
+                    i += 1;
+                } else {
+                    let ctrl = to_px(p);
+                    let end = to_px(pts[(start_idx + i + 1) % m]);
+                    // Adaptive subdivision by control distance.
+                    let dist = ((ctrl.0 - cur.0).abs() + (ctrl.1 - cur.1).abs()
+                        + (end.0 - ctrl.0).abs() + (end.1 - ctrl.1).abs());
+                    let steps = ((dist / 4.0) as usize).clamp(2, 24);
+                    let mut prev = cur;
+                    for s in 1..=steps {
+                        let t = s as f32 / steps as f32;
+                        let mt = 1.0 - t;
+                        let q = (
+                            mt * mt * cur.0 + 2.0 * mt * t * ctrl.0 + t * t * end.0,
+                            mt * mt * cur.1 + 2.0 * mt * t * ctrl.1 + t * t * end.1,
+                        );
+                        push_edge(&mut edges, prev, q);
+                        prev = q;
+                    }
+                    cur = end;
+                    i += 2;
+                }
+            }
+        }
+        for e in &edges {
+            min_x = min_x.min(e.0).min(e.2);
+            max_x = max_x.max(e.0).max(e.2);
+            min_y = min_y.min(e.1).min(e.3);
+            max_y = max_y.max(e.1).max(e.3);
+        }
+        if !min_x.is_finite() {
+            return Some(GlyphBitmap {
+                w: 0, h: 0, left: 0, top: 0, advance, alpha: Vec::new(),
+            });
+        }
+        let left = floorf(min_x) as i32;
+        let top = floorf(min_y) as i32;
+        let w = (ceilf(max_x) as i32 - left).max(0) as u32;
+        let h = (ceilf(max_y) as i32 - top).max(0) as u32;
+        if w == 0 || h == 0 || w > 512 || h > 512 {
+            return Some(GlyphBitmap {
+                w: 0, h: 0, left, top, advance, alpha: Vec::new(),
+            });
+        }
+        // Scanline coverage, SS vertical supersamples.
+        const SS: usize = 4;
+        let mut cov = std::vec![0f32; (w * h) as usize];
+        let mut crossings: Vec<(f32, i32)> = Vec::new();
+        for sub in 0..(h as usize * SS) {
+            let y = top as f32 + (sub as f32 + 0.5) / SS as f32;
+            crossings.clear();
+            for e in &edges {
+                let (x0, y0, x1, y1) = *e;
+                if (y0 <= y && y1 > y) || (y1 <= y && y0 > y) {
+                    let t = (y - y0) / (y1 - y0);
+                    let x = x0 + t * (x1 - x0);
+                    crossings.push((x, if y1 > y0 { 1 } else { -1 }));
+                }
+            }
+            if crossings.is_empty() {
+                continue;
+            }
+            crossings.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+            let row = sub / SS;
+            let mut winding = 0i32;
+            let mut span_start: Option<f32> = None;
+            for (x, dir) in &crossings {
+                let before = winding;
+                winding += dir;
+                if before == 0 && winding != 0 {
+                    span_start = Some(*x);
+                } else if before != 0 && winding == 0 {
+                    if let Some(sx) = span_start.take() {
+                        // Add analytic horizontal coverage.
+                        let x_lo = sx.max(left as f32);
+                        let x_hi = (*x).min((left + w as i32) as f32);
+                        if x_hi > x_lo {
+                            let mut px_i = floorf(x_lo) as i32;
+                            while (px_i as f32) < x_hi {
+                                let overlap = x_hi.min(px_i as f32 + 1.0)
+                                    - x_lo.max(px_i as f32);
+                                if overlap > 0.0 {
+                                    let col = (px_i - left) as usize;
+                                    cov[row * w as usize + col] += overlap / SS as f32;
+                                }
+                                px_i += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let alpha = cov.iter()
+            .map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8)
+            .collect();
+        Some(GlyphBitmap { w, h, left, top, advance, alpha })
+    }
+}
+
+// ---- CFF (Type2 charstrings) ----
+
+/// CFF INDEX item (start, end) absolute offsets.
+fn index_item(d: &[u8], off: usize, idx: usize) -> Option<(usize, usize)> {
+    let count = be16(d, off) as usize;
+    if idx >= count {
+        return None;
+    }
+    let off_size = *d.get(off + 2)? as usize;
+    if !(1..=4).contains(&off_size) {
+        return None;
+    }
+    let read_off = |i: usize| -> usize {
+        let mut v = 0usize;
+        for k in 0..off_size {
+            v = (v << 8) | *d.get(off + 3 + i * off_size + k).unwrap_or(&0) as usize;
+        }
+        v
+    };
+    let data_start = off + 3 + (count + 1) * off_size - 1;
+    let (a, b) = (read_off(idx), read_off(idx + 1));
+    if a > b || data_start + b > d.len() {
+        return None;
+    }
+    Some((data_start + a, data_start + b))
+}
+
+fn index_count(d: &[u8], off: usize) -> usize {
+    be16(d, off) as usize
+}
+
+fn index_end(d: &[u8], off: usize) -> usize {
+    let count = index_count(d, off);
+    if count == 0 {
+        return off + 2;
+    }
+    match index_item(d, off, count - 1) {
+        Some((_, end)) => end,
+        None => off + 2,
+    }
+}
+
+/// Parse a CFF DICT into (operator, operands). Operator is the
+/// byte, or 0x0C00|byte for two-byte (12 xx) operators.
+fn parse_dict(d: &[u8], start: usize, end: usize) -> Vec<(u16, Vec<f32>)> {
+    let mut out = Vec::new();
+    let mut stack: Vec<f32> = Vec::new();
+    let mut p = start;
+    while p < end && p < d.len() {
+        let b = d[p];
+        p += 1;
+        match b {
+            0..=21 => {
+                let op = if b == 12 {
+                    let b2 = *d.get(p).unwrap_or(&0);
+                    p += 1;
+                    0x0C00 | b2 as u16
+                } else {
+                    b as u16
+                };
+                out.push((op, core::mem::take(&mut stack)));
+            }
+            28 => {
+                stack.push(be16s(d, p) as f32);
+                p += 2;
+            }
+            29 => {
+                stack.push(be32(d, p) as i32 as f32);
+                p += 4;
+            }
+            30 => {
+                // Real number, nibble encoded.
+                let mut s = std::string::String::new();
+                'real: while p < d.len() {
+                    let byte = d[p];
+                    p += 1;
+                    for nib in [byte >> 4, byte & 0x0F] {
+                        match nib {
+                            0..=9 => s.push((b'0' + nib) as char),
+                            0x0A => s.push('.'),
+                            0x0B => s.push('E'),
+                            0x0C => s.push_str("E-"),
+                            0x0E => s.push('-'),
+                            0x0F => break 'real,
+                            _ => {}
+                        }
+                    }
+                }
+                stack.push(s.parse::<f32>().unwrap_or(0.0));
+            }
+            32..=246 => stack.push(b as f32 - 139.0),
+            247..=250 => {
+                let b2 = *d.get(p).unwrap_or(&0) as f32;
+                p += 1;
+                stack.push((b as f32 - 247.0) * 256.0 + b2 + 108.0);
+            }
+            251..=254 => {
+                let b2 = *d.get(p).unwrap_or(&0) as f32;
+                p += 1;
+                stack.push(-(b as f32 - 251.0) * 256.0 - b2 - 108.0);
+            }
+            _ => {}
+        }
+        if stack.len() > 64 {
+            stack.clear();
+        }
+    }
+    out
+}
+
+fn parse_cff(d: &[u8], cff: usize) -> Option<Cff> {
+    if cff + 4 > d.len() || d[cff] != 1 {
+        return None; // CFF2 (major 2) not supported
+    }
+    let hdr_size = d[cff + 2] as usize;
+    let mut pos = cff + hdr_size;
+    pos = index_end(d, pos); // Name INDEX
+    let (top_start, top_end) = index_item(d, pos, 0)?;
+    pos = index_end(d, pos); // Top DICT INDEX
+    pos = index_end(d, pos); // String INDEX
+    let gsubr = if index_count(d, pos) > 0 { pos } else { 0 };
+    let top = parse_dict(d, top_start, top_end);
+    let (mut charstrings, mut private, mut fdarray, mut fdselect) = (0, (0, 0), 0, 0);
+    for (op, args) in &top {
+        match *op {
+            17 => charstrings = cff + args.first().copied().unwrap_or(0.0) as usize,
+            18 if args.len() >= 2 => {
+                private = (cff + args[1] as usize, args[0] as usize);
+            }
+            0x0C24 => fdarray = cff + args.first().copied().unwrap_or(0.0) as usize,
+            0x0C25 => fdselect = cff + args.first().copied().unwrap_or(0.0) as usize,
+            _ => {}
+        }
+    }
+    if charstrings == 0 || index_count(d, charstrings) == 0 {
+        return None;
+    }
+    let mut privates = Vec::new();
+    if fdarray != 0 {
+        // CID-keyed: each Font DICT carries its own Private.
+        for i in 0..index_count(d, fdarray) {
+            let (fs, fe) = index_item(d, fdarray, i)?;
+            let mut priv_i = (0, 0);
+            for (op, args) in parse_dict(d, fs, fe) {
+                if op == 18 && args.len() >= 2 {
+                    priv_i = (cff + args[1] as usize, args[0] as usize);
+                }
+            }
+            privates.push(priv_i);
+        }
+        if privates.is_empty() || fdselect == 0 {
+            return None;
+        }
+    } else {
+        privates.push(private);
+    }
+    Some(Cff { charstrings, gsubr, privates, fdselect })
+}
+
+fn cff_fd_index(d: &[u8], cff: &Cff, gid: u32) -> usize {
+    if cff.fdselect == 0 || cff.privates.len() <= 1 {
+        return 0;
+    }
+    let sel = cff.fdselect;
+    let fd = match d.get(sel) {
+        Some(0) => *d.get(sel + 1 + gid as usize).unwrap_or(&0) as usize,
+        Some(3) => {
+            let n_ranges = be16(d, sel + 1) as usize;
+            let mut found = 0usize;
+            for i in 0..n_ranges {
+                let rec = sel + 3 + i * 3;
+                let first = be16(d, rec) as u32;
+                if gid >= first {
+                    found = *d.get(rec + 2).unwrap_or(&0) as usize;
+                } else {
+                    break;
+                }
+            }
+            found
+        }
+        _ => 0,
+    };
+    fd.min(cff.privates.len() - 1)
+}
+
+struct Type2<'a> {
+    d: &'a [u8],
+    cff: &'a Cff,
+    local_subrs: usize,
+    units: f32,
+    stack: Vec<f32>,
+    x: f32,
+    y: f32,
+    contours: Vec<Vec<(f32, f32, bool)>>,
+    cur: Vec<(f32, f32, bool)>,
+    stems: usize,
+    width_done: bool,
+    ops: u32,
+    done: bool,
+}
+
+impl<'a> Type2<'a> {
+    fn close_contour(&mut self) {
+        if self.cur.len() >= 2 {
+            self.contours.push(core::mem::take(&mut self.cur));
+        } else {
+            self.cur.clear();
+        }
+    }
+    fn move_to(&mut self, dx: f32, dy: f32) {
+        self.close_contour();
+        self.x += dx;
+        self.y += dy;
+        self.cur.push((self.x, self.y, true));
+    }
+    fn line_to(&mut self, dx: f32, dy: f32) {
+        if self.cur.is_empty() {
+            self.cur.push((self.x, self.y, true));
+        }
+        self.x += dx;
+        self.y += dy;
+        if self.cur.len() < 20000 {
+            self.cur.push((self.x, self.y, true));
+        }
+    }
+    fn curve_to(&mut self, dx1: f32, dy1: f32, dx2: f32, dy2: f32, dx3: f32, dy3: f32) {
+        if self.cur.is_empty() {
+            self.cur.push((self.x, self.y, true));
+        }
+        let p0 = (self.x, self.y);
+        let p1 = (p0.0 + dx1, p0.1 + dy1);
+        let p2 = (p1.0 + dx2, p1.1 + dy2);
+        let p3 = (p2.0 + dx3, p2.1 + dy3);
+        let dist = dx1.abs() + dy1.abs() + dx2.abs() + dy2.abs() + dx3.abs() + dy3.abs();
+        let steps = ((dist / (self.units / 24.0).max(1.0)) as usize).clamp(2, 32);
+        for s in 1..=steps {
+            let t = s as f32 / steps as f32;
+            let mt = 1.0 - t;
+            let q = (
+                mt * mt * mt * p0.0 + 3.0 * mt * mt * t * p1.0
+                    + 3.0 * mt * t * t * p2.0 + t * t * t * p3.0,
+                mt * mt * mt * p0.1 + 3.0 * mt * mt * t * p1.1
+                    + 3.0 * mt * t * t * p2.1 + t * t * t * p3.1,
+            );
+            if self.cur.len() < 20000 {
+                self.cur.push((q.0, q.1, true));
+            }
+        }
+        self.x = p3.0;
+        self.y = p3.1;
+    }
+    /// First width-capable operator may carry a leading width
+    /// operand; drop it (advance comes from hmtx).
+    fn take_width(&mut self, has_width: bool) {
+        if !self.width_done && has_width && !self.stack.is_empty() {
+            self.stack.remove(0);
+        }
+        self.width_done = true;
+    }
+    fn subr_bias(count: usize) -> i32 {
+        if count < 1240 {
+            107
+        } else if count < 33900 {
+            1131
+        } else {
+            32768
+        }
+    }
+    fn exec(&mut self, start: usize, end: usize, depth: u32) {
+        if depth > 10 {
+            return;
+        }
+        let d = self.d;
+        let mut p = start;
+        while p < end && p < d.len() && !self.done {
+            self.ops += 1;
+            if self.ops > 200_000 {
+                return;
+            }
+            let b = d[p];
+            p += 1;
+            match b {
+                28 => {
+                    self.stack.push(be16s(d, p) as f32);
+                    p += 2;
+                }
+                32..=246 => self.stack.push(b as f32 - 139.0),
+                247..=250 => {
+                    let b2 = *d.get(p).unwrap_or(&0) as f32;
+                    p += 1;
+                    self.stack.push((b as f32 - 247.0) * 256.0 + b2 + 108.0);
+                }
+                251..=254 => {
+                    let b2 = *d.get(p).unwrap_or(&0) as f32;
+                    p += 1;
+                    self.stack.push(-(b as f32 - 251.0) * 256.0 - b2 - 108.0);
+                }
+                255 => {
+                    self.stack.push(be32(d, p) as i32 as f32 / 65536.0);
+                    p += 4;
+                }
+                1 | 3 | 18 | 23 => {
+                    // hstem/vstem/hstemhm/vstemhm: hint pairs.
+                    self.take_width(self.stack.len() % 2 == 1);
+                    self.stems += self.stack.len() / 2;
+                    self.stack.clear();
+                }
+                19 | 20 => {
+                    // hintmask/cntrmask.
+                    self.take_width(self.stack.len() % 2 == 1);
+                    self.stems += self.stack.len() / 2;
+                    self.stack.clear();
+                    p += (self.stems + 7) / 8;
+                }
+                4 => {
+                    self.take_width(self.stack.len() >= 2);
+                    let dy = self.stack.first().copied().unwrap_or(0.0);
+                    self.stack.clear();
+                    self.move_to(0.0, dy);
+                }
+                22 => {
+                    self.take_width(self.stack.len() >= 2);
+                    let dx = self.stack.first().copied().unwrap_or(0.0);
+                    self.stack.clear();
+                    self.move_to(dx, 0.0);
+                }
+                21 => {
+                    self.take_width(self.stack.len() >= 3);
+                    let (dx, dy) = (
+                        self.stack.first().copied().unwrap_or(0.0),
+                        self.stack.get(1).copied().unwrap_or(0.0),
+                    );
+                    self.stack.clear();
+                    self.move_to(dx, dy);
+                }
+                5 => {
+                    let args = core::mem::take(&mut self.stack);
+                    for pair in args.chunks_exact(2) {
+                        self.line_to(pair[0], pair[1]);
+                    }
+                }
+                6 | 7 => {
+                    // hlineto / vlineto: alternating axes.
+                    let args = core::mem::take(&mut self.stack);
+                    let mut horiz = b == 6;
+                    for v in args {
+                        if horiz {
+                            self.line_to(v, 0.0);
+                        } else {
+                            self.line_to(0.0, v);
+                        }
+                        horiz = !horiz;
+                    }
+                }
+                8 => {
+                    let args = core::mem::take(&mut self.stack);
+                    for g in args.chunks_exact(6) {
+                        self.curve_to(g[0], g[1], g[2], g[3], g[4], g[5]);
+                    }
+                }
+                24 => {
+                    // rcurveline: curves, then a line.
+                    let args = core::mem::take(&mut self.stack);
+                    if args.len() >= 8 {
+                        let (curves, line) = args.split_at(args.len() - 2);
+                        for g in curves.chunks_exact(6) {
+                            self.curve_to(g[0], g[1], g[2], g[3], g[4], g[5]);
+                        }
+                        self.line_to(line[0], line[1]);
+                    }
+                }
+                25 => {
+                    // rlinecurve: lines, then a curve.
+                    let args = core::mem::take(&mut self.stack);
+                    if args.len() >= 8 {
+                        let (lines, curve) = args.split_at(args.len() - 6);
+                        for pair in lines.chunks_exact(2) {
+                            self.line_to(pair[0], pair[1]);
+                        }
+                        self.curve_to(curve[0], curve[1], curve[2], curve[3], curve[4], curve[5]);
+                    }
+                }
+                26 | 27 => {
+                    // vvcurveto / hhcurveto: optional first
+                    // cross-axis delta when count % 4 == 1.
+                    let mut args = core::mem::take(&mut self.stack);
+                    let mut first_cross = 0.0f32;
+                    if args.len() % 4 == 1 && !args.is_empty() {
+                        first_cross = args.remove(0);
+                    }
+                    for (i, g) in args.chunks_exact(4).enumerate() {
+                        let cross = if i == 0 { first_cross } else { 0.0 };
+                        if b == 26 {
+                            self.curve_to(cross, g[0], g[1], g[2], 0.0, g[3]);
+                        } else {
+                            self.curve_to(g[0], cross, g[1], g[2], g[3], 0.0);
+                        }
+                    }
+                }
+                30 | 31 => {
+                    // vhcurveto / hvcurveto: alternating
+                    // vertical-first / horizontal-first curves;
+                    // a trailing odd arg shifts the final end
+                    // point off-axis.
+                    let mut args = core::mem::take(&mut self.stack);
+                    let extra = if args.len() % 4 == 1 && args.len() > 1 {
+                        args.pop().unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
+                    let groups: Vec<&[f32]> = args.chunks_exact(4).collect();
+                    let n = groups.len();
+                    for (i, g) in groups.into_iter().enumerate() {
+                        let last = i + 1 == n;
+                        let horiz_first = (b == 31) == (i % 2 == 0);
+                        if horiz_first {
+                            let dx3 = if last { extra } else { 0.0 };
+                            self.curve_to(g[0], 0.0, g[1], g[2], dx3, g[3]);
+                        } else {
+                            let dy3 = if last { extra } else { 0.0 };
+                            self.curve_to(0.0, g[0], g[1], g[2], g[3], dy3);
+                        }
+                    }
+                }
+                10 | 29 => {
+                    // callsubr / callgsubr.
+                    let idx_off = if b == 10 { self.local_subrs } else { self.cff.gsubr };
+                    if idx_off != 0 {
+                        if let Some(v) = self.stack.pop() {
+                            let count = index_count(d, idx_off);
+                            let idx = v as i32 + Self::subr_bias(count);
+                            if idx >= 0 {
+                                if let Some((s, e)) = index_item(d, idx_off, idx as usize) {
+                                    self.exec(s, e, depth + 1);
+                                }
+                            }
+                        }
+                    } else {
+                        self.stack.pop();
+                    }
+                }
+                11 => return, // return from subr
+                14 => {
+                    // endchar. 4/5-arg form is deprecated seac
+                    // (accented composite): skipped honestly —
+                    // modern fonts do not use it.
+                    self.close_contour();
+                    self.stack.clear();
+                    self.done = true;
+                    return;
+                }
+                12 => {
+                    let b2 = *d.get(p).unwrap_or(&0);
+                    p += 1;
+                    let args = core::mem::take(&mut self.stack);
+                    let g = |i: usize| args.get(i).copied().unwrap_or(0.0);
+                    match b2 {
+                        34 => {
+                            // hflex
+                            self.curve_to(g(0), 0.0, g(1), g(2), g(3), 0.0);
+                            self.curve_to(g(4), 0.0, g(5), -g(2), g(6), 0.0);
+                        }
+                        35 => {
+                            // flex (12 deltas + flex depth)
+                            self.curve_to(g(0), g(1), g(2), g(3), g(4), g(5));
+                            self.curve_to(g(6), g(7), g(8), g(9), g(10), g(11));
+                        }
+                        36 => {
+                            // hflex1
+                            self.curve_to(g(0), g(1), g(2), g(3), g(4), 0.0);
+                            self.curve_to(g(5), 0.0, g(6), g(7), g(8), -(g(1) + g(3) + g(7)));
+                        }
+                        37 => {
+                            // flex1: final delta along the
+                            // dominant axis.
+                            let (sx, sy) = (
+                                g(0) + g(2) + g(4) + g(6) + g(8),
+                                g(1) + g(3) + g(5) + g(7) + g(9),
+                            );
+                            self.curve_to(g(0), g(1), g(2), g(3), g(4), g(5));
+                            if sx.abs() > sy.abs() {
+                                self.curve_to(g(6), g(7), g(8), g(9), g(10), -sy);
+                            } else {
+                                self.curve_to(g(6), g(7), g(8), g(9), -sx, g(10));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {
+                    self.stack.clear();
+                }
+            }
+            if self.stack.len() > 128 {
+                self.stack.clear();
+            }
+        }
+    }
+}
+
+fn cff_outline(
+    d: &[u8],
+    cff: &Cff,
+    gid: u32,
+    units: f32,
+    contours: &mut Vec<Vec<(f32, f32, bool)>>,
+) {
+    let Some((start, end)) = index_item(d, cff.charstrings, gid as usize) else {
+        return;
+    };
+    // Local subrs for this glyph's FD (Private DICT op 19,
+    // offset relative to the Private DICT start).
+    let fd = cff_fd_index(d, cff, gid);
+    let (priv_off, priv_size) = cff.privates[fd];
+    let mut local_subrs = 0usize;
+    if priv_off != 0 && priv_size > 0 {
+        for (op, args) in parse_dict(d, priv_off, priv_off + priv_size) {
+            if op == 19 {
+                local_subrs = priv_off + args.first().copied().unwrap_or(0.0) as usize;
+            }
+        }
+    }
+    let mut t2 = Type2 {
+        d,
+        cff,
+        local_subrs,
+        units: if units > 0.0 { units } else { 1000.0 },
+        stack: Vec::new(),
+        x: 0.0,
+        y: 0.0,
+        contours: Vec::new(),
+        cur: Vec::new(),
+        stems: 0,
+        width_done: false,
+        ops: 0,
+        done: false,
+    };
+    t2.exec(start, end, 0);
+    t2.close_contour();
+    contours.extend(t2.contours);
+}
+
+/// True if `data` parses as a face with CFF outlines.
+pub fn is_cff(data: &[u8]) -> bool
+    ensures { data.len() ≡ 0 ⇒ result ≡ false }
+{
+    Face::parse(data).map(|f| f.cff.is_some()).unwrap_or(false)
+}
+
+/// Glyph count of a parsed face (0 if unparseable).
+pub fn glyph_count(data: &[u8]) -> u32 {
+    Face::parse(data).map(|f| f.num_glyphs).unwrap_or(0)
+}
+
+// ---- embedded faces ----
+
+pub fn b64_decode(s: &str) -> Vec<u8> {
+    let mut table = [255u8; 256];
+    for (i, c) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        .iter().enumerate()
+    {
+        table[*c as usize] = i as u8;
+    }
+    let mut out = Vec::new();
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for &c in s.as_bytes() {
+        let v = table[c as usize];
+        if v == 255 {
+            continue;
+        }
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
+// D2: spin::Mutex is the std-backed Mutex wrapper in
+// the boundary block at the end of this file.
+static LATIN: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+static CJK: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+static ARABIC: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+static HEBREW: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+/// User font pack (full CJK etc.), loaded from disk at boot.
+static PACK: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+static PACK_GEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Generation counter so glyph caches can invalidate when a
+/// pack is installed after first paint.
+pub fn pack_generation() -> u32 {
+    PACK_GEN.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+fn face_data(which: u8) -> Option<&'static [u8]> {
+    let (slot, b64) = match which {
+        0 => (&LATIN, font_data::LATIN_B64),
+        1 => (&CJK, font_data::CJK_B64),
+        2 => (&ARABIC, font_data::ARABIC_B64),
+        _ => (&HEBREW, font_data::HEBREW_B64),
+    };
+    let mut guard = slot.lock();
+    if guard.is_none() {
+        let compressed = b64_decode(b64);
+        let raw = crate::image::unzlib(&compressed, 4 * 1024 * 1024).ok()?;
+        // Leak once: embedded faces live for the whole boot,
+        // and cloning 100KB per glyph OOMed the browser heap.
+        *guard = Some(std::boxed::Box::leak(raw.into_boxed_slice()));
+    }
+    *guard
+}
+
+/// All faces in lookup order: installed pack first (it is the
+/// user's full-coverage choice), then embedded subsets.
+fn all_face_data() -> [Option<&'static [u8]>; 5] {
+    [
+        *PACK.lock(),
+        face_data(0),
+        face_data(1),
+        face_data(2),
+        face_data(3),
+    ]
+}
+
+/// Parsed-face cache keyed by data identity: re-parsing a
+/// 19 MB CJK pack (FDArray DICTs) per glyph would dominate
+/// text layout. Faces are cheap clones (offsets + Private
+/// list); the underlying bytes are leaked 'static.
+fn cached_face(data: &'static [u8]) -> Option<Face<'static>> {
+    static CACHE: Mutex<Vec<(usize, usize, Face<'static>)>> = Mutex::new(Vec::new());
+    let key = (data.as_ptr() as usize, data.len());
+    {
+        let cache = CACHE.lock();
+        if let Some((_, _, face)) = cache.iter().find(|(p, l, _)| (*p, *l) == key) {
+            return Some(face.clone());
+        }
+    }
+    let face = Face::parse(data)?;
+    let mut cache = CACHE.lock();
+    if cache.len() >= 8 {
+        cache.clear();
+    }
+    cache.push((key.0, key.1, face.clone()));
+    Some(face)
+}
+
+/// Install a font pack from memory. Validates that it parses
+/// (glyf or CFF) before leaking it for the rest of the boot;
+/// replacing a pack leaks the old one too (documented —
+/// single address space, packs are boot-time choices).
+/// Returns glyph count.
+pub fn install_font_pack(data: Vec<u8>) -> Result<u32, &'static str> {
+    if data.len() > 64 * 1024 * 1024 {
+        return Err("font pack over 64 MiB cap");
+    }
+    let glyphs = match Face::parse(&data) {
+        Some(face) => face.num_glyphs,
+        None => return Err("not a glyf/CFF sfnt face"),
+    };
+    let leaked: &'static [u8] = std::boxed::Box::leak(data.into_boxed_slice());
+    *PACK.lock() = Some(leaked);
+    PACK_GEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    Ok(glyphs)
+}
+
+/// Font-pack paths tried at boot, in order. FAT 8.3-safe
+/// names under /fonts (create the directory on the boot disk
+/// and copy e.g. NotoSansCJK-Regular.ttc to /fonts/cjk.ttc).
+pub const FONT_PACK_PATHS: [&str; 6] = [
+    "/fonts/cjk.otf",
+    "/fonts/cjk.ttf",
+    "/fonts/cjk.ttc",
+    "/fonts/pack.otf",
+    "/fonts/pack.ttf",
+    "/fonts/pack.ttc",
+];
+
+/// Load the first font pack found on the boot disk.
+/// Returns (path, glyphs, cff) when one installed.
+pub fn load_font_pack_from_disk() -> Option<(&'static str, u32, bool)> {
+    for path in FONT_PACK_PATHS {
+        if let Some(data) = boot_disk::read_file(path) {
+            let cff = is_cff(&data);
+            match install_font_pack(data) {
+                Ok(glyphs) => return Some((path, glyphs, cff)),
+                Err(e) => {
+                    println!("[fonts] {} rejected: {}", path, e);
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// (installed, glyphs, cff) for status reporting.
+pub fn font_pack_status() -> Option<(u32, bool)> {
+    let data = (*PACK.lock())?;
+    Face::parse(data).map(|f| (f.num_glyphs, f.cff.is_some()))
+}
+
+/// True if an embedded face (or the installed pack) covers `cp`.
+pub fn embedded_has(cp: u32) -> bool {
+    for data in all_face_data().into_iter().flatten() {
+        if let Some(face) = cached_face(data) {
+            if face.has_glyph(cp) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Advance in px from embedded faces / pack, if covered.
+pub fn embedded_advance(cp: u32, px: f32) -> Option<f32> {
+    for data in all_face_data().into_iter().flatten() {
+        if let Some(face) = cached_face(data) {
+            if let Some(a) = face.advance_px(cp, px) {
+                return Some(a);
+            }
+        }
+    }
+    None
+}
+
+/// Rasterise from pack / embedded faces (Latin/Greek/Cyrillic,
+/// CJK subset, Arabic, Hebrew).
+pub fn embedded_rasterise(cp: u32, px: f32) -> Option<GlyphBitmap> {
+    for data in all_face_data().into_iter().flatten() {
+        if let Some(face) = cached_face(data) {
+            if face.has_glyph(cp) {
+                return face.rasterise(cp, px);
+            }
+        }
+    }
+    None
+}
+
+/// Use the vector path for large text (atlas bilinear gets
+/// blocky) and for glyphs the atlas lacks but embedded faces
+/// cover. Small common text keeps the crisp atlas metrics.
+pub fn use_vector(cp: u32, px: f32, atlas_has: bool) -> bool {
+    if px >= 24.0 {
+        return embedded_has(cp);
+    }
+    !atlas_has && px >= 9.0 && embedded_has(cp)
+}
+
+// ---- D2/D3 boundary block (appended; see header) ----
+// font_data: empty stub. The generated Noto subsets
+// are not duplicated in this component, so no
+// embedded face is available until the linking
+// server supplies the real data; an installed pack
+// (install_font_pack) is unaffected.
+mod font_data {
+    pub static LATIN_B64: &str = "";
+    pub static CJK_B64: &str = "";
+    pub static ARABIC_B64: &str = "";
+    pub static HEBREW_B64: &str = "";
+}
+
+// spin::Mutex replacement: std-backed, spin lock()
+// shape. Poison is recovered (into_inner) where spin
+// would simply keep spinning only on contention.
+struct Mutex<T>(std::sync::Mutex<T>);
+impl<T> Mutex<T> {
+    const fn new(value: T) -> Self {
+        Self(std::sync::Mutex::new(value))
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+// Boot disk: no disk in the userspace component.
+// The linking server reads FONT_PACK_PATHS itself
+// and calls install_font_pack; until then
+// load_font_pack_from_disk finds nothing.
+mod boot_disk {
+    pub fn read_file(_path: &str) -> Option<std::vec::Vec<u8>> {
+        None
+    }
+}
