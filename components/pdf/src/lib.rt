@@ -71,7 +71,7 @@
 //!   imports and ten format!/vec! sites
 //!   (13 lines).
 //! D2 cross-file/host edges as documented boundaries
-//!   (17 lines): `use crate::println;` becomes a
+//!   (17 lines): `use println; becomes a
 //!   comment (std println!, host logging edge, as
 //!   sbc/pcm); crate::browser::image::{unzlib,
 //!   inflate, decode_jpeg} become image::

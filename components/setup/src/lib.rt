@@ -68,7 +68,8 @@
 //!   imports, str::from_utf8, hint::spin_loop x2;
 //!   5 lines).
 //! D2 cross-file/host edges as documented boundaries
-//!   (43 lines): `use crate::{print, println};`
+//!   (43 lines): `use print;
+use println;
 //!   becomes a comment (std print!/println!, host
 //!   logging/console edge; std print! does not flush
 //!   per prompt as the kernel console presumably
@@ -140,7 +141,7 @@ use std::format;
 use std::string::String;
 
 // (host logging/console edge: std print!/println!;
-// source: use crate::{print, println};)
+// source: use print;
 
 /// Setup state file on the boot disk (8.3 name).
 pub const SETUP_FILE: &str = "/SETUP.TXT";

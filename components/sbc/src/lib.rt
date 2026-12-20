@@ -50,7 +50,7 @@
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the Vec import and the four
 //!   alloc::vec! sites (5 lines).
-//! D2 host edge: `use crate::println;` is dropped
+//! D2 host edge: `use println; is dropped
 //!   (1 line, replaced by a comment); the selftest
 //!   println! calls resolve to std::println, the host
 //!   logging edge to wire in Rattle (as in css).

@@ -46,6 +46,8 @@ pub mod permissions {} // boundary placeholder; sibling converted separately
 pub mod revocation {} // boundary placeholder; sibling converted separately
 pub mod vault {} // boundary placeholder; sibling converted separately
 
+unsafe fn read_volatile<T: Copy>(p: *const T) -> T { *p }
+unsafe fn write_volatile<T>(p: *mut T, v: T) { *p = v; }
 use std::format;
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -688,7 +690,6 @@ unsafe fn phys_read(addr: u64, len: usize) -> Option<Vec<u8>> {
         return None;
     }
         let virt = addr.wrapping_add(0xFFFF_8000_0000_0000);
-    #[cfg(test)]
     let virt = addr;
     let mut out = std::vec![0u8; len];
     std::ptr::copy_nonoverlapping(virt as *const u8, out.as_mut_ptr(), len);
@@ -908,10 +909,6 @@ pub fn acpi_shutdown() -> bool {
     true
 }
 
-#[cfg(test)]
-pub fn acpi_shutdown() -> bool {
-    false
-}
 
 /// CPU thermal readout where the platform exposes it.
 /// x86: DTS via CPUID.06H:EAX[0] + IA32_THERM_STATUS MSR 0x19C
@@ -944,11 +941,9 @@ pub fn thermal_report() -> String {
         let tjmax = if tjmax == 0 { 100 } else { tjmax };
         return format!("{}C (TjMax {}C, {}C below)", tjmax - below, tjmax, below);
     }
-    #[cfg(test)]
     {
         return String::from("unavailable (f64: no thermal sensor in SoC map)");
     }
-    #[cfg(test)]
     {
         // Bundle 1: Pi VideoCore mailbox property tags
         // GET_TEMPERATURE (0x00030006, id 0 = SoC, milli-C),
@@ -1591,7 +1586,7 @@ std::arch::global_asm!(
     "jmp s3_resume_continue",
 );
 
-extern "C" {
+unsafe extern "C" {
     fn s3_suspend_asm(enter: extern "C" fn() -> u64) -> u64;
     fn s3_resume_entry();
     fn s3_resume_continue();
@@ -1670,7 +1665,7 @@ pub fn acpi_suspend() -> SuspendOutcome {
         let src = (cur + 0xFFFF_8000_0000_0000) as *const u64;
         let dst = (cr3 + 0xFFFF_8000_0000_0000) as *mut u64;
         for i in 0..512 {
-            std::ptr::write_volatile(dst.add(i), std::ptr::read_volatile(src.add(i)));
+            write_volatile(dst.add(i), read_volatile(src.add(i)));
         }
     }
     // 16-bit entry (offsets from TRAMPOLINE_PHYS).
@@ -1818,17 +1813,17 @@ pub fn acpi_suspend() -> SuspendOutcome {
     let facs = (power.facs_addr + 0xFFFF_8000_0000_0000) as *mut u8;
     let (old_waking, old_x_waking, old_flags) = unsafe {
         std::ptr::copy_nonoverlapping(img.as_ptr(), virt, img.len());
-        let old_waking = std::ptr::read_volatile(facs.add(12) as *const u32);
-        let old_x_waking = std::ptr::read_volatile(facs.add(24) as *const u64);
-        let old_flags = std::ptr::read_volatile(facs.add(8) as *const u32);
-        std::ptr::write_volatile(facs.add(12) as *mut u32, TRAMPOLINE_PHYS as u32);
+        let old_waking = read_volatile(facs.add(12) as *const u32);
+        let old_x_waking = read_volatile(facs.add(24) as *const u64);
+        let old_flags = read_volatile(facs.add(8) as *const u32);
+        write_volatile(facs.add(12) as *mut u32, TRAMPOLINE_PHYS as u32);
         // Also offer the 64-bit wake entry (X vector -> stub at
         // +0xE0) and set 64BIT_WAKE_F: OVMF in QEMU crashed in
         // its own resume code before reaching the real-mode
         // vector with only that set (Stage 77 evidence).
-        std::ptr::write_volatile(facs.add(24) as *mut u64, TRAMPOLINE_PHYS + 0x100);
-        let flags = std::ptr::read_volatile(facs.add(8) as *const u32);
-        std::ptr::write_volatile(facs.add(8) as *mut u32, flags | 2);
+        write_volatile(facs.add(24) as *mut u64, TRAMPOLINE_PHYS + 0x100);
+        let flags = read_volatile(facs.add(8) as *const u32);
+        write_volatile(facs.add(8) as *mut u32, flags | 2);
         (old_waking, old_x_waking, old_flags)
     };
     // Clear PM1 status + enable wake events (PM1_EN at EVT+2
@@ -1867,9 +1862,9 @@ pub fn acpi_suspend() -> SuspendOutcome {
     };
     // Restore the firmware waking vectors either way.
     unsafe {
-        std::ptr::write_volatile(facs.add(12) as *mut u32, old_waking);
-        std::ptr::write_volatile(facs.add(24) as *mut u64, old_x_waking);
-        std::ptr::write_volatile(facs.add(8) as *mut u32, old_flags);
+        write_volatile(facs.add(12) as *mut u32, old_waking);
+        write_volatile(facs.add(24) as *mut u64, old_x_waking);
+        write_volatile(facs.add(8) as *mut u32, old_flags);
     }
     if result == 1 {
         SuspendOutcome::Resumed
@@ -1881,10 +1876,6 @@ pub fn acpi_suspend() -> SuspendOutcome {
     }
 }
 
-#[cfg(test)]
-pub fn acpi_suspend() -> SuspendOutcome {
-    SuspendOutcome::Unsupported
-}
 
 /// Set after an S3 resume: network/USB/audio devices were
 /// reset by the sleep and are NOT re-initialised, so callers
@@ -2121,9 +2112,9 @@ pub mod net {
     pub fn poll() { *POLLS.lock() += 1; }
     pub mod socket {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy)] pub enum SocketDomain { Inet }
-        #[derive(Debug, Clone, Copy)] pub enum SocketType { Stream }
-        #[derive(Debug, Clone, Copy)] pub enum SocketProtocol { Tcp }
+        #[derive(Debug, Clone, Copy, Drop)] pub enum SocketDomain { Inet }
+        #[derive(Debug, Clone, Copy, Drop)] pub enum SocketType { Stream }
+        #[derive(Debug, Clone, Copy, Drop)] pub enum SocketProtocol { Tcp }
         static RESPONSE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
         static SENT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
         static CONNECT_OK: Mutex<bool> = Mutex::new(true);

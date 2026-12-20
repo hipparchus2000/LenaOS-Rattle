@@ -69,7 +69,7 @@
 //! D1 alloc:: -> std:: on the BTreeMap/format/String/
 //!   Vec imports and four alloc::vec! sites (8 lines).
 //! D2 cross-file/host edges as documented boundaries
-//!   (45 lines): `use crate::println;` becomes a
+//!   (45 lines): `use println; becomes a
 //!   comment (std println!, host logging edge, as
 //!   pdf/sbc/pcm); `use spin::Mutex;` becomes
 //!   `use host::spin::Mutex;` (boundary block, css
@@ -126,8 +126,7 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 use host::spin::Mutex;
 
-// (host logging edge: std println!; source: use crate::println;)
-
+// (host logging edge: std println!; source: 
 pub const PRIVATE_QUOTA: usize = 16 * 1024 * 1024;
 pub const CACHE_QUOTA: usize = 8 * 1024 * 1024;
 pub const STORAGE_QUOTA: usize = 5 * 1024 * 1024;
@@ -1362,7 +1361,7 @@ pub fn actor() -> Option<Principal> {
     ACTOR.lock().clone()
 }
 
-pub fn with_actor<R>(p: &Principal, f: impl FnOnce() -> R) -> R {
+pub fn with_actor<R>(p: &Principal, f: impl FnOnce() -> R + Drop) -> R {
     let prev = ACTOR.lock().replace(p.clone());
     let r = f();
     *ACTOR.lock() = prev;
@@ -1372,7 +1371,7 @@ pub fn with_actor<R>(p: &Principal, f: impl FnOnce() -> R) -> R {
 /// System services (grant persistence, storage persist, cookie jar,
 /// store install) write protected files on behalf of the system,
 /// not the app. Nesting-safe.
-pub fn with_system_broker<R>(f: impl FnOnce() -> R) -> R {
+pub fn with_system_broker<R>(f: impl FnOnce() -> R + Drop) -> R {
     {
         let mut d = SYSTEM_BROKER_DEPTH.lock();
         *d += 1;
@@ -2472,7 +2471,7 @@ pub mod host {
             /// RAII write-caller elevation, as the
             /// source's `let _sys = as_caller(...)`
             /// binding implies: dropping restores.
-            #[derive(Drop)]
+            
             pub struct CallerGuard(WriteCaller);
             impl Drop for CallerGuard {
                 fn drop(&mut self) {
@@ -2511,7 +2510,6 @@ pub mod host {
             pub fn write_file(path: &str, data: &[u8]) -> bool {
                 FILES
                     .lock()
-                    .unwrap()
                     .insert(path.to_string(), data.to_vec());
                 true
             }
@@ -2638,7 +2636,6 @@ pub mod host {
             pub fn clear_storage_partition(partition: &str) {
                 CLEARED
                     .lock()
-                    .unwrap()
                     .push(partition.to_string());
             }
             /// Boundary test hook: recorded clears.

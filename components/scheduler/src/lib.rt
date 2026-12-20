@@ -64,7 +64,7 @@
 //! D1 alloc::/core:: -> std:: (format/String/Vec
 //!   imports, sync::atomic; 4 lines).
 //! D2 cross-file/host edges as documented boundaries
-//!   (25 lines): `use crate::println;`
+//!   (25 lines): `use println;
 //!   becomes a comment (std println!, host logging
 //!   edge); spin::Mutex becomes host::spin::Mutex;
 //!   crate::fs::boot_disk, crate::drivers::timer,
@@ -126,8 +126,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use host::spin::Mutex;
 
 // (host logging edge: std println!;
-// source: use crate::println;)
-
+// source: 
 pub const JOBS_PATH: &str = "/JOBS.TXT";
 pub const JOBS_LOG_PATH: &str = "/JOBS.LOG";
 pub const DEFAULT_MODEL: &str = "/QWEN.GGUF";
@@ -1012,7 +1011,7 @@ pub mod host {
             /// RAII write-caller elevation, as the
             /// source's `let _sys = as_caller(...)`
             /// binding implies: dropping restores.
-            #[derive(Drop)]
+            
             pub struct CallerGuard(WriteCaller);
             impl Drop for CallerGuard {
                 fn drop(&mut self) {
@@ -1064,7 +1063,6 @@ pub mod host {
                 }
                 FILES
                     .lock()
-                    .unwrap()
                     .insert(path.to_string(), data.to_vec());
                 true
             }
@@ -1118,7 +1116,7 @@ pub mod host {
             /// real one is the permissions component's;
             /// see the header for why it is stubbed
             /// here). Records entry, calls through.
-            pub fn with_system_broker<R>(f: impl FnOnce() -> R) -> R {
+            pub fn with_system_broker<R>(f: impl FnOnce() -> R + Drop) -> R {
                 *ENTRIES.lock() += 1;
                 f()
             }

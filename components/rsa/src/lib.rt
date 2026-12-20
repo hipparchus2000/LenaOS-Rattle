@@ -100,8 +100,8 @@
 //!   the header was not carried over as fact.
 
 use bignum::BigUint;
-use crate::sha256;
-use crate::sha384;
+use sha256;
+use sha384;
 
 /// Which hash a signature uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]

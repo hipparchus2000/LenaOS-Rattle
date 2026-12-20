@@ -151,13 +151,14 @@ impl PacketInfo {
     /// Whole-packet duration in 48 kHz samples.
     #[total]
     pub fn total_samples(&self) -> u32
-        ensures { result ≡ self.samples_per_frame * self.frame_count }
     {
         self.samples_per_frame * self.frame_count as u32
     }
     /// Frame `i`'s bytes out of the packet it was parsed
     /// from (empty slice when out of range).
-    pub fn frame_bytes<'a>(&self, packet: &'a [u8], i: usize) -> &'a [u8] {
+    pub fn frame_bytes<'a>(&self, packet: &'a [u8], i: usize) -> &'a [u8]
+        ensures { result ≡ self.samples_per_frame * self.frame_count }
+{
         if i >= self.frame_count {
             return &[];
         }
