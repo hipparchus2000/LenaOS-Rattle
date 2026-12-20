@@ -327,7 +327,7 @@ fn read_blocks(
     count: usize,
     buf: &mut [u8],
 ) -> FsResult<()>
-    ensures { specs.is_err result ⊎ length buf.new ≥ count * block_size }
+    ensures { specs.is_err result ⊎ length (buf.now.new) ≥ count * block_size }
 {
     let byte_start = match start.checked_mul(block_size as u64) {
         Some(v) => v,
@@ -358,7 +358,7 @@ fn write_blocks(
     count: usize,
     buf: &[u8],
 ) -> FsResult<()>
-    ensures { specs.is_err result ⊎ count * block_size ≤ length buf.now }
+    ensures { specs.is_err result ⊎ count * block_size ≤ length (buf.now) }
 {
     let byte_start = match start.checked_mul(block_size as u64) {
         Some(v) => v,
@@ -543,14 +543,14 @@ fn le_u16(b: &[u8], off: usize) -> u16
     u16::from_le_bytes([b[off], b[off + 1]])
 }
 fn le_u32(b: &[u8], off: usize) -> u32
-    requires { off + 4 ≤ length b.now }
+    requires { off + 4 ≤ length (b.now) }
 
-    requires { off + 2 ≤ length b.now }
+    requires { off + 2 ≤ length (b.now) }
 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 fn le_u64(b: &[u8], off: usize) -> u64
-    requires { off + 8 ≤ length b.now }
+    requires { off + 8 ≤ length (b.now) }
 {
     u64::from_le_bytes([
         b[off], b[off + 1], b[off + 2], b[off + 3],
@@ -598,7 +598,7 @@ impl ExFatFs {
 
     /// Create a new exFAT filesystem from a block device.
     pub fn new(image: Vec<u8>, device_block_size: usize, free_heap: u64) -> FsResult<Self>
-        ensures { (fs : types.ExFatFs) → result ≡ Ok fs → length fs.upcase ≡ 65536 }
+        ensures { (fs : types.ExFatFs) → result ≡ Ok fs → length (fs.now.upcase) ≡ 65536 }
     {
 
         let mut boot_data = [0u8; 512];
@@ -892,7 +892,7 @@ impl ExFatFs {
     /// short read — silently returning fewer bytes than the size in
     /// the directory entry would corrupt callers.
     fn read_chain_bytes(&self, first: u32, len: u64, no_fat_chain: bool) -> FsResult<Vec<u8>>
-        ensures { (v : Vec u8) → result ≡ Ok v → length v ≡ len }
+        ensures { (v : Vec u8) → result ≡ Ok v → length (v.now) ≡ len }
     {
         if len == 0 {
             return Ok(Vec::new());
@@ -1224,7 +1224,7 @@ impl ExFatFs {
     /// timestamp; names are stored as given (comparison is
     /// case-insensitive, storage is case-preserving).
     fn build_entry_set(&self, units: &[u16], is_dir: bool, first_cluster: u32, data_len: u64, valid_len: u64) -> Vec<u8>
-        ensures { length result % 32 ≡ 0 ∧ 64 ≤ length result }
+        ensures { length result.now % 32 ≡ 0 ∧ 64 ≤ length result.now }
     {
         let name_entries = units.len().div_ceil(15);
         let set_len = 2 + name_entries;
@@ -1304,7 +1304,7 @@ impl ExFatFs {
     /// characters (" * : < > ? \ | and 0x00-0x1F), not "." or "..".
     /// Returns the UTF-16 units.
     fn validate_name(name: &str) -> FsResult<Vec<u16>>
-        ensures { (v : Vec u16) → result ≡ Ok v → 1 ≤ length v ∧ length v ≤ 255 }
+        ensures { (v : Vec u16) → result ≡ Ok v → 1 ≤ length (v.now) ∧ length (v.now) ≤ 255 }
     {
         if name.is_empty() || name == "." || name == ".." {
             return Err(FsError::InvalidArgument);
@@ -1787,7 +1787,7 @@ impl ExFatFs {
     }
 
     pub fn fs_write(&self, inode: INode, offset: u64, buf: &[u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.now }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now) }
     {
         // inode is the file's start cluster. Files created by
         // `write_file` with 0 bytes have start cluster 0 and cannot

@@ -307,9 +307,9 @@ fn rd16(b: &[u8], o: usize) -> u16
     u16::from_le_bytes([b[o], b[o + 1]])
 }
 fn rd32(b: &[u8], o: usize) -> u32
-    requires { o + 4 ≤ length b.now }
+    requires { o + 4 ≤ length (b.now) }
 
-    requires { o + 2 ≤ length b.now }
+    requires { o + 2 ≤ length (b.now) }
 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
@@ -351,7 +351,7 @@ fn read_blocks(
     count: usize,
     buf: &mut [u8],
 ) -> FsResult<()>
-    ensures { specs.is_err result ⊎ length buf.new ≥ count * block_size }
+    ensures { specs.is_err result ⊎ length (buf.now.new) ≥ count * block_size }
 {
     let byte_start = match start.checked_mul(block_size as u64) {
         Some(v) => v,
@@ -675,7 +675,7 @@ impl Inner {
         offset: u64,
         buf: &mut [u8],
     ) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
     {
         if offset >= inode.size {
             return Ok(0);
@@ -1063,7 +1063,7 @@ impl Ext4Fs {
     }
 
     pub fn read_file(&self, path: &str) -> FsResult<Vec<u8>>
-        ensures { (v : Vec<u8>) → result ≡ Ok v → length v ≤ 536870912 }
+        ensures { (v : Vec<u8>) → result ≡ Ok v → length (v.now) ≤ 536870912 }
     {
         let inner = &self.inner;
         let (inode, _, _) = inner.resolve(path, true)?;
@@ -1137,7 +1137,7 @@ impl Ext4PagedFile {
         self.pos = offset.min(self.size);
     }
     pub fn read(&mut self, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
     {
         if self.pos >= self.size {
             return Ok(0);
@@ -1228,7 +1228,7 @@ impl Ext4Fs {
         inner.read_inode_bytes(&info, offset, buf)
     }
     pub fn fs_write(&self, _inode: INode, _offset: u64, _buf: &[u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
 {
         // Whole-file write_file is the supported path (see docs).
         Err(FsError::NotImplemented)

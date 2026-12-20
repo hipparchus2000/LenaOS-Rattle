@@ -336,7 +336,7 @@ impl FolderTable {
     }
 
     pub fn count(&self) -> u32
-        ensures { result <= 64 }
+        ensures { result ≤ 64 }
     {
         self.entries.iter().filter(|e| e.present).count() as u32
     }

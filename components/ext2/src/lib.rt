@@ -197,13 +197,13 @@ impl INode {
 }
 
 fn rd_u16(b: &[u8], off: usize) -> u16
-    requires { off + 2 ≤ length b.now }
+    requires { off + 2 ≤ length (b.now) }
 {
     (b[off] as u16) | ((b[off + 1] as u16) << 8)
 }
 
 fn rd_u32(b: &[u8], off: usize) -> u32
-    requires { off + 4 ≤ length b.now }
+    requires { off + 4 ≤ length (b.now) }
 {
     (b[off] as u32)
         | ((b[off + 1] as u32) << 8)
@@ -385,7 +385,7 @@ impl Superblock {
 
 impl GroupDescriptor {
     fn decode(b: &[u8]) -> Self
-        requires { 32 ≤ length b.now }
+        requires { 32 ≤ length (b.now) }
     {
         Self {
             block_bitmap: rd_u32(b, 0),
@@ -402,7 +402,7 @@ impl GroupDescriptor {
 
 impl Inode {
     fn decode(b: &[u8]) -> Self
-        requires { 128 ≤ length b.now }
+        requires { 128 ≤ length (b.now) }
     {
         let mut block = [0u32; 15];
         for j in 0..15 {
@@ -433,7 +433,7 @@ impl Inode {
 
 impl DirEntry {
     fn decode(b: &[u8]) -> Self
-        requires { 8 ≤ length b.now }
+        requires { 8 ≤ length (b.now) }
     {
         Self {
             inode: rd_u32(b, 0),
@@ -454,7 +454,7 @@ fn read_blocks(
     count: usize,
     buf: &mut [u8],
 ) -> FsResult<()>
-    ensures { specs.is_err result ⊎ length buf.new ≥ count * block_size }
+    ensures { specs.is_err result ⊎ length (buf.now.new) ≥ count * block_size }
 {
     let byte_start = match start.checked_mul(block_size as u64) {
         Some(v) => v,
@@ -487,7 +487,7 @@ pub struct Ext2Fs {
 impl Ext2Fs {
     /// Create new EXT2 filesystem from block device
     pub fn new(image: Vec<u8>, device_block_size: usize) -> FsResult<Self>
-        ensures { (fs : types.Ext2Fs) → result ≡ Ok fs → length fs.group_descriptors ≡ fs.groups_count }
+        ensures { (fs : types.Ext2Fs) → result ≡ Ok fs → length (fs.now.group_descriptors) ≡ fs.groups_count }
     {
         // Read superblock at offset 1024
         let mut superblock_data = [0u8; 1024];
@@ -572,7 +572,7 @@ impl Ext2Fs {
 
     /// Read data from inode
     fn read_inode_data(&self, inode: &Inode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
     {
         let file_size = inode.size as u64;
         if offset >= file_size {
@@ -801,7 +801,7 @@ impl Ext2Fs {
     }
 
     pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
     {
         let ext_inode = self.read_inode(inode.as_u64() as u32)?;
         

@@ -328,13 +328,13 @@ pub struct LfnEntry {
 }
 
 fn rd_u16(b: &[u8], off: usize) -> u16
-    requires { off + 2 ≤ length b.now }
+    requires { off + 2 ≤ length (b.now) }
 {
     (b[off] as u16) | ((b[off + 1] as u16) << 8)
 }
 
 fn rd_u32(b: &[u8], off: usize) -> u32
-    requires { off + 4 ≤ length b.now }
+    requires { off + 4 ≤ length (b.now) }
 {
     (b[off] as u32)
         | ((b[off + 1] as u32) << 8)
@@ -388,7 +388,7 @@ impl BootSector {
 
 impl DirEntry {
     fn decode(b: &[u8]) -> Self
-        requires { 32 ≤ length b.now }
+        requires { 32 ≤ length (b.now) }
     {
         let mut name = [0u8; 11];
         name.copy_from_slice(&b[0..11]);
@@ -411,7 +411,7 @@ impl DirEntry {
 
 impl LfnEntry {
     fn decode(b: &[u8]) -> Self
-        requires { 32 ≤ length b.now }
+        requires { 32 ≤ length (b.now) }
     {
         let mut name1 = [0u16; 5];
         for j in 0..5 {
@@ -488,7 +488,7 @@ fn read_blocks(
     count: usize,
     buf: &mut [u8],
 ) -> FsResult<()>
-    ensures { specs.is_err result ⊎ length buf.new ≥ count * block_size }
+    ensures { specs.is_err result ⊎ length (buf.now.new) ≥ count * block_size }
 {
     let byte_start = match start.checked_mul(block_size as u64) {
         Some(v) => v,
@@ -519,7 +519,7 @@ fn write_blocks(
     count: usize,
     buf: &[u8],
 ) -> FsResult<()>
-    ensures { specs.is_err result ⊎ count * block_size ≤ length buf.now }
+    ensures { specs.is_err result ⊎ count * block_size ≤ length (buf.now) }
 {
     let byte_start = match start.checked_mul(block_size as u64) {
         Some(v) => v,
@@ -607,7 +607,7 @@ impl Fat32Fs {
     /// root cluster has no upper bound, and total_sectors is never
     /// compared with the actual device size (CONTRACTS.md section 4).
     pub fn new(image: Vec<u8>, block_size: usize, free_heap: u64) -> FsResult<Self>
-        ensures { (fs : types.Fat32Fs) → result ≡ Ok fs → 0 < fs.bytes_per_cluster × 2 ≤ fs.root_cluster × length fs.fat ≡ (fs.sectors_per_fat * fs.bytes_per_sector) / 4 }
+        ensures { (fs : types.Fat32Fs) → result ≡ Ok fs → 0 < fs.bytes_per_cluster × 2 ≤ fs.root_cluster × length (fs.now.fat) ≡ (fs.sectors_per_fat * fs.bytes_per_sector) / 4 }
     {
         // Read boot sector (fixed 512-byte buffer in the original, read
         // before bytes_per_sector is known or validated).
@@ -771,8 +771,8 @@ impl Fat32Fs {
 
     /// Read file data from clusters
     fn read_clusters(&self, start_cluster: u32, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        requires { 0 < self.bytes_per_cluster }
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+        requires { 0 < self.old.bytes_per_cluster }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
     {
         let mut current_cluster = start_cluster;
         let cluster_offset = (offset / self.bytes_per_cluster as u64) as u32;
@@ -1852,7 +1852,7 @@ impl Fat32Fs {
     }
 
     pub fn fs_write(&self, inode: INode, offset: u64, buf: &[u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.now }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now) }
     {
         // inode is the file's start cluster. Files created by
         // `write_file` with 0 bytes have start cluster 0 and cannot be

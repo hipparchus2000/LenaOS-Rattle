@@ -349,7 +349,7 @@ impl WinId {
     /// Index into the per-window state arrays (minimised /
     /// maximised, Beta 1.01 slice 2).
     fn idx(self) -> usize
-        ensures { result <= 2 }
+        ensures { result ≤ 2 }
     {
         match self {
             WinId::Browser => 0,
@@ -6785,7 +6785,7 @@ pub mod host {
                 pub fn all()->[PaintTool;8]{[Self::Brush,Self::Eraser,Self::Fill,Self::Line,Self::Rect,Self::Ellipse,Self::Eyedropper,Self::Text]}
             }
             #[derive(Debug,Clone, Drop)] pub struct ProcessInfo{pub pid:u64,pub parent:Option<u64>,pub state:String,pub name:String,pub threads:u32,pub children:u32}
-            pub struct AppWindow{
+            #[derive(Drop)] pub struct AppWindow{
                 pub kind:AppKind, pub pos:(i32,i32),
                 pub note_text:String, pub note_file:String, pub note_status:String,
                 pub note_saved:String, pub confirm_close:bool, pub note_prompt:u8,
@@ -7020,7 +7020,7 @@ pub mod host {
             pub fn next(&self)->Self{match self{Self::Uk=>Self::Us,Self::Us=>Self::Uk}}
         }
         #[derive(Debug,Clone,Copy, Drop)] pub struct DisplayMode{pub width:u32,pub height:u32}
-        struct Settings{high_contrast:bool,text_scale:u32,screen_reader:bool,reader_voice_piper:bool,
+        #[derive(Drop)] struct Settings{high_contrast:bool,text_scale:u32,screen_reader:bool,reader_voice_piper:bool,
             locale:Locale,keyboard_layout:KeyboardLayout,dock_labels:bool,clipboard:String}
         static SETTINGS: Mutex<Settings> = Mutex::new(Settings{high_contrast:false,text_scale:1,
             screen_reader:false,reader_voice_piper:false,locale:Locale::EnGb,

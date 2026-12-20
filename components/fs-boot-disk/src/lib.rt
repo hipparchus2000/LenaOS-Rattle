@@ -321,7 +321,7 @@ fn mount_volume(
             disk: disk.clone(),
             start_lba,
             sector_count,
-        }) as Box<dyn BlockDevice>
+        }) as Box<dyn BlockDevice + Drop>
     };
     let mut probe = [0u8; 512];
     let is_exfat = disk.read_blocks(start_lba, 1, &mut probe).is_ok()
@@ -413,7 +413,7 @@ pub fn mount_boot_disk() -> bool {
 }
 
 /// Wrapper so Arc<storage::boot_disk::BootDisk> can be used as a
-/// Box<dyn BlockDevice> for the FAT32/exFAT drivers, optionally
+/// Box<dyn BlockDevice + Drop> for the FAT32/exFAT drivers, optionally
 /// offset to a GPT partition (Stage 75; start_lba=0 for the legacy
 /// superfloppy layout). Accesses are bounds-checked against the
 /// partition so a corrupt filesystem cannot scribble over the GPT
@@ -530,7 +530,7 @@ pub fn effective_caller() -> WriteCaller {
 /// case-insensitive), backslashes to slashes, `.`/`..` resolved
 /// lexically so `/home/../users.txt` cannot sneak past.
 pub fn normalize_path(path: &str) -> std::string::String
-    ensures { result.len() >= 1 }
+    ensures { 1 ≤ length result.now }
 {
     use std::string::String;
     let mut parts: Vec<String> = Vec::new();
@@ -1127,7 +1127,7 @@ pub fn mount_second_drive() -> bool {
                 disk: disk.clone(),
                 start_lba: first,
                 sector_count: sectors,
-            }) as Box<dyn BlockDevice>;
+            }) as Box<dyn BlockDevice + Drop>;
             match Ext4Fs::new(wrapped, origin) {
                 Ok(fs) => {
                     let fs = Arc::new(fs);
@@ -1209,7 +1209,7 @@ pub mod host {
             NotFound, AlreadyExists, NotDirectory, IsDirectory,
             InvalidArgument, IoError, NotImplemented,
         }
-        pub trait FileSystem: Send + Sync {
+        pub trait FileSystem: Send + Sync + Drop {
             fn name(&self) -> &str;
         }
         static MOUNTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -1256,6 +1256,7 @@ pub mod host {
 
         macro_rules! paged {
             ($name:ident) => {
+                #[derive(Drop)]
                 pub struct $name { data: Vec<u8>, cursor: u64 }
                 impl $name {
                     pub fn new(data: Vec<u8>) -> Self { Self { data, cursor: 0 } }
@@ -1279,6 +1280,7 @@ pub mod host {
         }
         macro_rules! stream_writer {
             ($name:ident) => {
+                #[derive(Drop)]
                 pub struct $name {
                     files: super::FileMap, path: String,
                     buf: Vec<u8>, expected: u64,
@@ -1313,6 +1315,7 @@ pub mod host {
                     use std::sync::{Arc, Mutex};
                     paged!($paged);
                     stream_writer!($writer);
+                    #[derive(Drop)]
                     pub struct $fs {
                         files: FileMap, dirs: DirSet,
                         origin: String, write_enabled: bool,
@@ -1399,7 +1402,7 @@ pub mod host {
         pub fn set_ext4_fail(v: bool) { *EXT4_FAIL.lock() = v; }
 
         impl fat32::Fat32Fs {
-            pub fn new(_dev: Box<dyn super::storage::BlockDevice>)
+            pub fn new(_dev: Box<dyn super::storage::BlockDevice + Drop>)
                 -> Result<Self, FsError> {
                 if *FAT32_FAIL.lock() { Err(FsError::IoError) }
                 else { Ok(Self::from_parts(String::new())) }
@@ -1415,14 +1418,14 @@ pub mod host {
             }
         }
         impl exfat::ExFatFs {
-            pub fn new(_dev: Box<dyn super::storage::BlockDevice>)
+            pub fn new(_dev: Box<dyn super::storage::BlockDevice + Drop>)
                 -> Result<Self, FsError> {
                 if *EXFAT_FAIL.lock() { Err(FsError::IoError) }
                 else { Ok(Self::from_parts(String::new())) }
             }
         }
         impl ext4::Ext4Fs {
-            pub fn new(_dev: Box<dyn super::storage::BlockDevice>,
+            pub fn new(_dev: Box<dyn super::storage::BlockDevice + Drop>,
                 origin: String) -> Result<Self, FsError> {
                 if *EXT4_FAIL.lock() { Err(FsError::IoError) }
                 else { Ok(Self::from_parts(origin)) }
@@ -1434,7 +1437,7 @@ pub mod host {
         use std::sync::Mutex;
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum StorageError { InvalidArgument, IoError }
-        pub trait BlockDevice: Send + Sync {
+        pub trait BlockDevice: Send + Sync + Drop {
             fn name(&self) -> &str;
             fn block_size(&self) -> usize;
             fn block_count(&self) -> u64;
