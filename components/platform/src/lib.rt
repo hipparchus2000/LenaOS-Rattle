@@ -1,3 +1,4 @@
+// LENAOS-LINK: e002e6a4-56c5-551b-a4ad-7795bf78dc47 component=platform area=platform
 //! platform — platform core: clipboard, locale/layout, settings, display, ACPI power, IPP printing, HCI/L2CAP packets, S3, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

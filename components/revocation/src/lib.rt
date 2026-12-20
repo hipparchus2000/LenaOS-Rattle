@@ -1,3 +1,4 @@
+// LENAOS-LINK: 6061fb9a-092e-506e-9c2c-ddd1faea3da0 component=revocation area=revocation
 //! revocation — TLS revocation: CRL/OCSP verification and fetching, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

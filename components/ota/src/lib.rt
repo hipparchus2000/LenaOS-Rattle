@@ -1,3 +1,4 @@
+// LENAOS-LINK: 82afe438-0231-562b-98db-edadd9390bf0 component=ota area=ota
 //! Signed OTA verify/apply/rollback, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

@@ -1,3 +1,4 @@
+// LENAOS-LINK: a76f143c-aafe-5176-877a-8c97206b001d component=scheduler area=scheduler
 //! Scheduled inference jobs (Settings-pane backend:
 //! schedule specs, /JOBS.TXT persistence, tick from
 //! the main loops, run-now, `jobs` serial command),

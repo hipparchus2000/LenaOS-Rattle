@@ -1,3 +1,4 @@
+// LENAOS-LINK: bd54bd36-ba0d-5258-a24f-a87e24559557 component=sha1 area=sha1
 //! SHA-1, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle, and no
 //! server session is to be used until confident offline

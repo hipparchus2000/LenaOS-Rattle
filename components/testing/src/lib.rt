@@ -1,3 +1,4 @@
+// LENAOS-LINK: b9907fed-55d3-582c-8674-8eda56f29c04 component=testing area=testing
 //! Kernel test framework and suites, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause

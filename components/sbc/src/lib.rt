@@ -1,3 +1,4 @@
+// LENAOS-LINK: 3df05a45-5075-56f2-b8e2-99637af68e90 component=sbc area=sbc
 //! SBC encoder for A2DP, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (compiles/proves next VM session; offline

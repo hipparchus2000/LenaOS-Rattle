@@ -1,3 +1,4 @@
+// LENAOS-LINK: 575d3adc-16e8-5458-a54a-1b0c0bf7ed58 component=opus area=opus
 //! Opus packet layer (RFC 6716 section 3, RFC 7845 OpusHead), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).

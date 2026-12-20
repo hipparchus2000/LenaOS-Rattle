@@ -1,3 +1,4 @@
+// LENAOS-LINK: b505b452-0579-5210-9eaf-89bb5c8259b1 component=pcm area=pcm
 //! PCM plumbing for voice, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (compiles/proves next VM session; offline

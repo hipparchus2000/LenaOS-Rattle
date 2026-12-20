@@ -1,3 +1,4 @@
+// LENAOS-LINK: 993508d4-42ac-5bf9-9661-1f4028f3e73c component=vorbis area=vorbis
 //! Vorbis I audio decoder, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (compiles/proves next VM session; offline

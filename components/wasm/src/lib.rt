@@ -1,3 +1,4 @@
+// LENAOS-LINK: 1f56b675-d8b6-5335-b206-5d40d1448ed6 component=wasm area=wasm
 //! WebAssembly engine (binary parser + type validator +
 //! fuel/depth-bounded interpreter), translated Rust ->
 //! Rattle.

@@ -1,3 +1,4 @@
+// LENAOS-LINK: 5e967284-b37a-51a5-842b-be69b3e3b871 component=ttf area=ttf
 //! TrueType/OpenType rasteriser, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (compiles/proves next VM session; offline

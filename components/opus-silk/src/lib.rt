@@ -1,3 +1,4 @@
+// LENAOS-LINK: 29d4da61-1b89-553e-8819-de1e107c8421 component=opus-silk area=opus-silk
 //! SILK layer decoding (RFC 6716 section 4.2),
 //! translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle

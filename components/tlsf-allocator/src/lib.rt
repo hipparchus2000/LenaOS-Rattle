@@ -1,3 +1,4 @@
+// LENAOS-LINK: 9d22924d-5725-58bc-b74c-57ee071ea8ce component=tlsf-allocator area=tlsf-allocator
 //! LenaOS/Rattle slice 2 — TLSF allocator core, translated as-is.
 //!
 //! STATUS: UNVERIFIED. Body compiled UNPROVED on the 19 Dec

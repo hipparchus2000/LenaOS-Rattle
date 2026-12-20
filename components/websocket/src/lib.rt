@@ -1,3 +1,4 @@
+// LENAOS-LINK: ebbec45e-0670-5260-b00a-6014f9e8e0bf component=websocket area=websocket
 //! WebSocket client transport, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Contract clause
