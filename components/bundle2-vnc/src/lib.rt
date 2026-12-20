@@ -149,11 +149,9 @@ pub(crate) fn convert_pixels(pixels: &[u32], fmt: &PixelFormat, out: &mut Vec<u8
             out.extend_from_slice(&p.to_le_bytes());
         }
         return;
-        #[cfg(test)]
         for &p in pixels {
             out.extend_from_slice(&p.to_le_bytes());
         }
-        #[cfg(test)]
         return;
     }
     let scale = |v: u32, max: u16| -> u32 {

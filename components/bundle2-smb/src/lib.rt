@@ -768,7 +768,7 @@ fn create(conn: &mut ConnState, req: &Header, body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn with_file<T>(id: u64, f: impl FnOnce(&mut OpenFile) -> T) -> Option<T> {
+fn with_file<T>(id: u64, f: impl FnOnce(&mut OpenFile) -> T + Drop) -> Option<T> {
     let mut st = STATE.lock();
     st.files.iter_mut().find(|x| x.id == id).map(f)
 }

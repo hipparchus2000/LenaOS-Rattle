@@ -403,8 +403,9 @@ const TWO_LEVEL_SUFFIXES: &[&str] = &[
 /// Registrable domain ("site" without scheme) for a host:
 /// the host itself for IPs, localhost and single labels;
 /// otherwise eTLD+1 per the small suffix list above.
-pub fn registrable_domain(host: &str) -> String {
+pub fn registrable_domain(host: &str) -> String
     ensures { result.len() <= host.len() }
+{
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() || is_ip(&host) || !host.contains('.') {
         return host;
@@ -977,7 +978,7 @@ pub mod host {
         pub mod permissions {
             use std::sync::Mutex;
             static BROKER_CALLS: Mutex<u64> = Mutex::new(0);
-            pub fn with_system_broker<F: FnOnce() -> R, R>(f: F) -> R {
+            pub fn with_system_broker<F: FnOnce() -> R + Drop, R>(f: F) -> R {
                 *BROKER_CALLS.lock() += 1;
                 f()
             }
