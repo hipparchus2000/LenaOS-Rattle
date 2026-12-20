@@ -104,5 +104,17 @@ fn main() {
     assert_eq!(render_resources(&rt,&mut rlines),8); checks+=1;
     assert!(rlines[0].as_str().starts_with("resources: 7 entries guid=4f1bacd2")); checks+=1;
     assert!(rlines[6].as_str().contains("name=Settings")&&rlines[6].as_str().contains("read-only=true")); checks+=1;
+    let mut nav=FileManagerNav::new();
+    assert_eq!(nav.open(&rt,1,Click::Primary),NavAction::Launch(1)); checks+=1;
+    assert_eq!(nav.open(&rt,1,Click::Context),NavAction::OpenResources(1)); checks+=1;
+    assert_eq!(nav.back(),Some(0)); checks+=1;
+    let mut ws=WindowSet::new();
+    let wa=ws.open(10).unwrap(); let wb=ws.open(10).unwrap(); let wc=ws.open(11).unwrap();
+    assert_eq!(ws.taskbar_count(),3); checks+=1;
+    assert!(ws.minimise(wc)); assert_eq!(ws.active(),Some(wb)); checks+=1;
+    assert!(ws.focus(wa)); assert_eq!(ws.active(),Some(wa)); checks+=1;
+    assert!(context_menu_items(ResourceKind::SystemWebApp)&menu::DELETE==0); checks+=1;
+    assert!(context_menu_choose(ResourceKind::Document,menu::RENAME)); checks+=1;
+    assert!(!context_menu_choose(ResourceKind::SystemWebApp,menu::DELETE)); checks+=1;
     println!("folder-model differential: {checks}/{checks} checks passed");
 }

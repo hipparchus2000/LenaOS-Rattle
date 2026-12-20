@@ -122,3 +122,23 @@ real device DMA fault-tested), tab root is boot proof not
 per-tab runtime switching, Rattle unverified as Rattle
 until paid compile/proof session (keep machine up until
 all verified, Jeff 20 Dec).
+
+## Slice 9 (per-tab runtime, permanent VT-d gate, shell model)
+
+TabRuntime: per-tab certified roots, focus = CR3 switch decision
+(flush on tab change), stale generation refused, reload bumps
+generation, close/crash of active tab returns to kernel root.
+VT-d permanent gate: TE stays on only when every present DMA
+device is assigned with mappings and faults are under the limit;
+otherwise rollback (QEMU INCLUDE_PCI_ALL unassigned case).
+DmaFaultLog: isolate unassigned, quarantine assigned domain,
+disable translation on fault storm. Folder file-manager nav
+(launch vs Resources vs folder, history/back), per-app WindowSet
+(many windows, taskbar, minimise/restore/focus), right-click
+context menus identical desktop/file-manager with read-only
+system entries refusing rename/delete. Mahjong tile faces drawn
+(ivory tile, suit stripe) behind labels in browser render.
+Differential app-isolation 151/151, folder-model 68/68,
+preflight clean. Honest limits: tab runtime decisions boot-proved,
+not yet driven by live browser tab focus; VT-d permanent only
+when assignment is complete; Rattle unverified until paid session.

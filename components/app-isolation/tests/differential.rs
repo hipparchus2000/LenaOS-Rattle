@@ -221,5 +221,20 @@ fn main() {
     assert_eq!(vtd_fault_record_index(0x300),3); checks+=1;
     assert!(!unsafe{vtd_disable_translation(0xFED90000,10)}); checks+=1;
     assert!(!unsafe{vtd_read_fault(0xFED90000,cap8)}.present); checks+=1;
+    let mut tr=TabRuntime::new();
+    assert!(tr.register(1,0x100000,1)); checks+=1;
+    assert!(tr.register(2,0x110000,1)); checks+=1;
+    assert_eq!(tr.focus(1,1).unwrap().root_phys,0x100000); checks+=1;
+    assert!(tr.focus(2,1).unwrap().flush_tlb); checks+=1;
+    assert!(tr.focus(1,99).is_none()); checks+=1;
+    assert_eq!(tr.reload(1,0x130000),Some(2)); checks+=1;
+    assert!(tr.focus(1,2).is_some()); checks+=1;
+    assert!(tr.close(1)); checks+=1;
+    assert_eq!(vtd_permanent_decision(2,2,3,0,16),VtdPermanent::KeepEnabled); checks+=1;
+    assert_eq!(vtd_permanent_decision(3,2,3,0,16),VtdPermanent::RollbackUnassigned); checks+=1;
+    assert_eq!(vtd_permanent_decision(2,2,0,0,16),VtdPermanent::RollbackNoMappings); checks+=1;
+    let mut fl=DmaFaultLog::new();
+    assert_eq!(fl.on_fault(true,0x18,5,None,16),DmaFaultAction::ClearAndIsolate); checks+=1;
+    assert_eq!(fl.on_fault(true,0xF8,6,Some(3),16),DmaFaultAction::ClearAndQuarantineDomain); checks+=1;
     println!("app-isolation differential: {checks}/{checks} passed");
 }
