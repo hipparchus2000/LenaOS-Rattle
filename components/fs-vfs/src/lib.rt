@@ -69,7 +69,7 @@ impl Permissions {
 
     /// Convert to mode bits
     pub fn to_mode(&self) -> u16
-    ensures { result <= 0o777 }
+    ensures { result ≤ 0o777 }
 {
         let mut mode = 0;
         if self.owner_read { mode |= 0o400; }
@@ -288,7 +288,7 @@ impl INode {
 }
 
 /// Filesystem trait
-pub trait FileSystem: Send + Sync {
+pub trait FileSystem: Send + Sync + Drop {
     /// Get filesystem name
     fn name(&self) -> &str;
     /// Get root inode
@@ -317,7 +317,7 @@ pub struct MountPoint {
     /// Mount path
     pub path: String,
     /// Filesystem
-    pub fs: Arc<dyn FileSystem>,
+    pub fs: Arc<dyn FileSystem + Drop>,
 }
 
 // (lazy_static replacement: host lazy statics, D2)
@@ -349,7 +349,7 @@ pub fn init() {
 }
 
 /// Mount a filesystem
-pub fn mount(path: &str, fs: Arc<dyn FileSystem>) -> FsResult<()> {
+pub fn mount(path: &str, fs: Arc<dyn FileSystem + Drop>) -> FsResult<()> {
     let mut mounts = MOUNTS.lock();
     
     // Check if path is already mounted

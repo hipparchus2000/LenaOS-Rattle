@@ -307,7 +307,7 @@ impl Element {
     pub fn count_descendants(&self) -> usize {
         let mut count = 1; // Self
         for child in &self.children {
-            if let Node::Element(ref elem) = child {
+            if let Node::Element(elem) = child {
                 count += elem.count_descendants();
             }
         }
@@ -375,7 +375,7 @@ impl<'a> Tokenizer<'a> {
 
     #[total]
     fn peek(&self) -> Option<u8>
-        ensures { self.pos ≥ length self.input → result ≡ None }
+        ensures { self.pos ≥ length self.now.input → result ≡ None }
     {
         self.input.get(self.pos).copied()
     }
@@ -1289,7 +1289,7 @@ fn normalize_head_body(root: &mut Element, orphans: &mut Vec<Node>) {
 /// Parse HTML document
 pub fn parse(input: &[u8]) -> Result<Document, BrowserError>
     ensures { (d : types.Document) → result ≡ Ok d → d.root.tag ≡ [ 104, 116, 109, 108 ] }
-    ensures { (d : types.Document) → result ≡ Ok d → length d.root.children ≡ 2 }
+    ensures { (d : types.Document) → result ≡ Ok d → length (d.now.root).children ≡ 2 }
 {
     // A UTF-8 BOM is an encoding signature, not content.
     let input = input.strip_prefix(&[0xEF, 0xBB, 0xBF])
@@ -1308,7 +1308,7 @@ pub fn init() {
 
 /// Create a simple test document
 pub fn create_test_document() -> Document
-    ensures { (d : types.Document) → result ≡ d → length d.root.children ≡ 2 }
+    ensures { (d : types.Document) → result ≡ d → length (d.now.root).children ≡ 2 }
 {
     let mut html = Element::new("html");
     let mut head = Element::new("head");
@@ -1381,7 +1381,7 @@ pub fn element_at_in_mut<'a>(elem: &'a mut Element, rel: &str) -> Option<&'a mut
 
 /// The element at an absolute path from the document root.
 pub fn element_at<'a>(doc: &'a Document, path: &str) -> Option<&'a Element>
-    ensures { length path ≡ 0 → result ≡ Some doc.root }
+    ensures { length (path.now) ≡ 0 → result ≡ Some doc.root }
 {
     element_at_in(&doc.root, path)
 }
@@ -1404,7 +1404,7 @@ pub fn set_attr(elem: &mut Element, name: &str, value: &str) {
 
 /// All text under an element, recursively.
 pub fn text_content(elem: &Element) -> String
-    ensures { length elem.children ≡ 0 → length result ≡ 0 }
+    ensures { length (elem.now.children) ≡ 0 → length result.now ≡ 0 }
 {
     let mut out = String::new();
     for child in &elem.children {
@@ -1518,7 +1518,7 @@ fn escape_attr(s: &str) -> String {
 /// parsing it wrapped in `<html><body>...</body></html>` and taking
 /// the body's children.
 pub fn parse_fragment(html: &str) -> Vec<Node>
-    ensures { length html ≡ 0 → length result ≡ 0 }
+    ensures { length (html.now) ≡ 0 → length result.now ≡ 0 }
 {
     let wrapped = std::format!("<html><body>{}</body></html>", html);
     match parse(wrapped.as_bytes()) {

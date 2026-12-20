@@ -218,7 +218,7 @@ const KEYCODE_TO_ASCII_SHIFT: [u8; 128] = [
 
 #[total]
 fn keycode_to_ascii(keycode: u8, shift: bool, caps: bool) -> u8
-    ensures { keycode >= 128 ⇒ result ≡ 0 }
+    ensures { 128 ≤ keycode ⇒ result ≡ 0 }
 {
     if keycode >= 0x80 {
         return 0;

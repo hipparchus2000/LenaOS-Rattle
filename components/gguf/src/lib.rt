@@ -159,7 +159,7 @@ pub enum MetaValue {
 impl MetaValue {
     /// Short printable form for the summary listing.
     pub fn short(&self) -> String
-        ensures { 1 ≤ length result }
+        ensures { 1 ≤ length result.now }
     {
         match self {
             MetaValue::Uint(v) => std::format!("{}", v),
@@ -192,7 +192,7 @@ impl TensorInfo {
     /// Number of elements (product of dimensions), saturating.
     #[total]
     pub fn n_elements(&self) -> u64
-        ensures { length self.dims ≡ 0 → result ≡ 1 }
+        ensures { length self.now.dims ≡ 0 → result ≡ 1 }
     {
         self.dims.iter().fold(1u64, |a, &d| a.saturating_mul(d))
     }
@@ -319,14 +319,14 @@ impl GgufFile {
     /// Look up a metadata value by key.
     #[total]
     pub fn get(&self, key: &str) -> Option<&MetaValue>
-        ensures { length self.metadata ≡ 0 → result ≡ None }
+        ensures { length self.now.metadata ≡ 0 → result ≡ None }
     {
         self.metadata.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     #[total]
     pub fn get_u32(&self, key: &str) -> Option<u32>
-        ensures { length self.metadata ≡ 0 → result ≡ None }
+        ensures { length self.now.metadata ≡ 0 → result ≡ None }
     {
         match self.get(key)? {
             MetaValue::Uint(v) => Some(*v as u32),
@@ -336,7 +336,7 @@ impl GgufFile {
 
     #[total]
     pub fn get_string(&self, key: &str) -> Option<&str>
-        ensures { length self.metadata ≡ 0 → result ≡ None }
+        ensures { length self.now.metadata ≡ 0 → result ≡ None }
     {
         match self.get(key)? {
             MetaValue::Str(s) => Some(s.as_str()),
@@ -348,7 +348,7 @@ impl GgufFile {
     /// tensor has an unknown type).
     #[total]
     pub fn total_tensor_bytes(&self) -> Option<u64>
-        ensures { length self.tensors ≡ 0 → result ≡ Some 0 }
+        ensures { length self.now.tensors ≡ 0 → result ≡ Some 0 }
     {
         let mut total = 0u64;
         for t in &self.tensors {

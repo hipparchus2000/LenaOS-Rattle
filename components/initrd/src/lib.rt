@@ -426,7 +426,7 @@ impl InitRamFs {
     }
 
     pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length buf.old }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
     {
         let inodes = self.inodes.borrow();
         let data = inodes.get(&inode.as_u64())
@@ -440,7 +440,7 @@ impl InitRamFs {
     }
 
     pub fn fs_write(&self, inode: INode, offset: u64, buf: &[u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≡ length buf.old }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≡ length (buf.now.old) }
     {
         let mut inodes = self.inodes.borrow_mut();
         let data = inodes.get_mut(&inode.as_u64())

@@ -568,7 +568,7 @@ fn split_path_query(pq: &str) -> (String, String) {
 
 /// RFC 3986 §5.2.4 remove_dot_segments, for absolute paths.
 fn normalize_dot_segments(path: &str) -> String
-    ensures { result.len() >= 1 }
+    ensures { 1 ≤ length result.now }
 {
     let mut out: Vec<&str> = Vec::new();
     for seg in path.split('/') {

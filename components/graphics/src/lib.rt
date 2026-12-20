@@ -513,7 +513,7 @@ fn integer_sqrt(n: i32) -> i32 {
 pub mod colors {
     /// RGB to u32 color
     pub const fn rgb(r: u8, g: u8, b: u8) -> u32
-        ensures { result >> 24 == 0xFF }
+        ensures { result >> 24 ≡ 0xFF }
     {
         0xFF000000 | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32)
     }

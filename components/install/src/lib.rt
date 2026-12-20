@@ -90,7 +90,7 @@ impl BlockDevice for IndexedDisk {
         "indexed"
     }
     fn block_size(&self) -> usize
-        ensures { result == 512 }
+        ensures { result ≡ 512 }
     {
         512
     }
@@ -822,7 +822,7 @@ pub mod host {
             #[derive(Drop)]
             pub struct Fat32Fs;
             impl Fat32Fs {
-                pub fn new(_dev: Box<dyn BlockDevice>) -> Result<Self, FsError> {
+                pub fn new(_dev: Box<dyn BlockDevice + Drop>) -> Result<Self, FsError> {
                     *MOUNTS.lock() += 1;
                     if *MOUNT_FAIL.lock() { Err(FsError::Io) } else { Ok(Self) }
                 }
@@ -857,7 +857,7 @@ pub mod host {
             #[derive(Drop)]
             pub struct ExFatFs;
             impl ExFatFs {
-                pub fn new(_dev: Box<dyn BlockDevice>) -> Result<Self, FsError> {
+                pub fn new(_dev: Box<dyn BlockDevice + Drop>) -> Result<Self, FsError> {
                     if *MOUNT_FAIL.lock() { Err(FsError::Io) } else { Ok(Self) }
                 }
                 pub fn write_file(&self, path: &str, data: &[u8]) -> Result<(), FsError> {

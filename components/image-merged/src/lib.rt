@@ -220,7 +220,7 @@ pub fn decode_animation(data: &[u8]) -> Option<Animation> {
 
 #[total]
 fn is_svg(data: &[u8]) -> bool
-    ensures { data.len() ≡ 0 ⇒ result ≡ false }
+    ensures { length (data.now) ≡ 0 ⇒ result ≡ false }
 {
     // Optional BOM / whitespace / XML prolog / doctype / comments
     // before the <svg root.
@@ -4658,7 +4658,7 @@ fn predict_b(mode: u8, above: &[i32; 8], left: &[i32; 4], x: i32) -> [u8; 16] {
 
 #[total]
 fn clamp128(v: i32) -> i32
-    ensures { result >= -128 && result <= 127 }
+    ensures { result >= -128 × result ≤ 127 }
 {
     v.clamp(-128, 127)
 }

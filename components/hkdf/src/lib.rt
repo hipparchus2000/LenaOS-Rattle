@@ -64,7 +64,7 @@ use sha256::{self, DIGEST_SIZE};
 /// HKDF-Extract using SHA-256
 #[total]
 pub fn extract(salt: &[u8], ikm: &[u8]) -> [u8; DIGEST_SIZE]
-    ensures { length result ≡ DIGEST_SIZE }
+    ensures { length result.now ≡ DIGEST_SIZE }
 {
     sha256::hmac(salt, ikm)
 }
@@ -73,7 +73,7 @@ pub fn extract(salt: &[u8], ikm: &[u8]) -> [u8; DIGEST_SIZE]
 #[total]
 pub fn expand(prk: &[u8; DIGEST_SIZE], info: &[u8], out_len: usize) -> Vec<u8>
     requires { out_len ≤ 255 * DIGEST_SIZE }
-    ensures { length result ≡ out_len }
+    ensures { length result.now ≡ out_len }
 {
     let n = (out_len + DIGEST_SIZE - 1) / DIGEST_SIZE;
     let mut okm = Vec::with_capacity(out_len);
@@ -95,7 +95,7 @@ pub fn expand(prk: &[u8; DIGEST_SIZE], info: &[u8], out_len: usize) -> Vec<u8>
 #[total]
 pub fn derive(salt: &[u8], ikm: &[u8], info: &[u8], out_len: usize) -> Vec<u8>
     requires { out_len ≤ 255 * DIGEST_SIZE }
-    ensures { length result ≡ out_len }
+    ensures { length result.now ≡ out_len }
 {
     let prk = extract(salt, ikm);
     expand(&prk, info, out_len)
@@ -125,8 +125,8 @@ pub mod labels {
 /// server would have accepted our Finished.
 #[total]
 fn make_label(label: &[u8], context: &[u8], length: u16) -> Vec<u8>
-    requires { length label ≤ 249 × length context ≤ 255 }
-    ensures { length result ≡ 2 + 1 + 6 + length label + 1 + length context }
+    requires { length (label.now) ≤ 249 × length (context.now) ≤ 255 }
+    ensures { length result.now ≡ 2 + 1 + 6 + length (label.now) + 1 + length (context.now) }
 {
     const TLS13_PREFIX: &[u8] = b"tls13 ";
     let mut result =
@@ -155,8 +155,8 @@ pub fn expand_label(
     context: &[u8],
     length: u16,
 ) -> Vec<u8>
-    requires { length label ≤ 249 × length context ≤ 255 × length ≤ 255 * DIGEST_SIZE }
-    ensures { length result ≡ length }
+    requires { length (label.now) ≤ 249 × length (context.now) ≤ 255 × length ≤ 255 * DIGEST_SIZE }
+    ensures { length result.now ≡ length }
 {
     let hkdf_label = make_label(label, context, length);
     expand(secret, &hkdf_label, length as usize)
@@ -165,8 +165,8 @@ pub fn expand_label(
 /// TLS 1.3 Derive-Secret
 #[total]
 pub fn derive_secret(secret: &[u8; DIGEST_SIZE], label: &[u8], messages: &[u8]) -> [u8; DIGEST_SIZE]
-    requires { length label ≤ 249 }
-    ensures { length result ≡ DIGEST_SIZE }
+    requires { length (label.now) ≤ 249 }
+    ensures { length result.now ≡ DIGEST_SIZE }
 {
     let hash = sha256::hash(messages);
     let result = expand_label(secret, label, &hash, DIGEST_SIZE as u16);
