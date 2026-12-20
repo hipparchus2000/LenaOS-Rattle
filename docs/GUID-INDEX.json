@@ -564,6 +564,18 @@
   "tests": "components/fat32-write/tests/differential.rs"
  },
  {
+  "guid": "4f1bacd2-7512-51ed-b4a5-00bbadb07275",
+  "component": "folder-model",
+  "area": "folder-model",
+  "requirement": "folder-model \u2014 folder model / Resources / crash dumps / system webapps core",
+  "design": "components/folder-model/README.md",
+  "fs": "UNIMPLEMENTED",
+  "urs": "UNIMPLEMENTED",
+  "rust": "kernel/src/common/process/folder_model.rs",
+  "rattle": "components/folder-model/src/lib.rt",
+  "tests": "components/folder-model/tests/differential.rs"
+ },
+ {
   "guid": "3f6da6d3-bba4-53c5-983b-1fb32014840b",
   "component": "fs-boot-disk",
   "area": "fs-boot-disk",

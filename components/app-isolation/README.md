@@ -86,3 +86,41 @@ ver=0x10 cap=0xd2008c22260206 ecap=0xf00f4a gsts=0x0.
 Shell command live exercise blocked by first-boot setup
 wizard on the test image; renderer unit-tested, command
 compile-wired in main.rs dispatch.
+
+Slice 7 (20 Dec 2026): live domain roots + VT-d root/context
+tables, arch only, no live enable without tables/mappings.
+Per-domain CR3: build_domain_root copies the kernel half
+(PML4 256..512) verbatim from the live kernel root and takes
+the user half (0..256) from the domain alone — shell user
+mappings are never inherited, user-accessible kernel entries,
+stale non-present entries and an empty kernel half are
+refused; validate_domain_root re-checks bit-identical kernel
+half + non-empty user half; install_user_pml4 cannot write
+the kernel half. certify_domain_root mints the only token
+the live switch accepts; LiveSwitchGate is browser-tab-first
+(driver/app/system kinds refused until a tab switch is
+proven), live_switch_plan requires a valid previous CR3 for
+rollback, execute_live_switch/return_from_domain are real
+CR3 load+readback on x86_64 bare metal with reload-previous
+rollback on mismatch (host/Rattle stub refuses, gate
+unproven). VT-d: VtdRootTable (256 bus entries) and
+VtdContextTable (256 devfn entries) builders/validators —
+pass-through TT, DID 0, reserved bits and stale entries
+refused, FPD left 0 so faults report; second-level PTE/index
+builders (write-only DMA refused, intermediate levels R|W);
+DriverDomainAssignments (one owner per device, DID =
+domain+1, mapping counts, revoke-by-domain).
+certify_vtd_tables mints VtdTablesProof only when root +
+context tables validate, context count matches present
+buses, every assigned driver domain has a context entry and
+>=1 second-level mapping, and INCLUDE_PCI_ALL is either
+fully assigned or explicitly fault-isolated;
+vtd_enable_translation_proven accepts only that proof,
+bounded polls, refuses to swap root under live translation,
+and rolls TE back off on timeout or pending faults.
+Differential 132/132, LenaOS unit 31/31, boot self-test
+23/23, preflight clean (2 clauses), kernel build clean.
+Not yet wired into boot/shell (arch only per slice scope):
+no domain root frame is allocated or switched to at runtime
+yet, and VT-d translation has not been enabled on QEMU or
+hardware; unverified as Rattle.

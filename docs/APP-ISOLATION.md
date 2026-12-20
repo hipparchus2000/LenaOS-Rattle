@@ -56,11 +56,32 @@ GUIDs (app-isolation GUID `542ee481-9099-59c5-a5d3-7f77efb7e9e0`).
    GrantSet capability permissions, BackupRestorePlan.
    Differential 92/92, unit 25/25, preflight/GUID clean.
 
+## Slice 7 (done, arch only)
+
+Live domain roots + VT-d root/context tables. Domain PML4 =
+kernel half (256..512) copied verbatim from the live kernel
+root + domain-owned user half (0..256); certified roots only
+reach CR3, LiveSwitchGate is browser-tab-first until a tab
+switch is proven, load+readback with rollback to the
+previous CR3. VT-d root (256 bus) / context (256 devfn) /
+second-level table builders and validators (pass-through,
+DID 0, write-only DMA refused); translation enables only
+from a VtdTablesProof certifying validated tables, a context
+entry and >=1 DMA mapping per assigned driver domain, and
+explicit fault-isolation under INCLUDE_PCI_ALL — bounded
+polls, TE rolled back on timeout/pending faults. No live
+enable without tables/mappings, and not yet wired into
+boot/shell runtime or QEMU-verified. Differential 132/132,
+unit 31/31, boot self-test 23/23, preflight clean, kernel
+build clean.
+
 ## Next slices
 
-1. Per-domain CR3 switch with live domain roots (kernel half
-   shared), browser tab first; VT-d root/context tables then
-   enable translation for driver domains.
-2. Crash-dump folders, system webapps, folder-model/Resources.
+1. Wire slice 7 into runtime: allocate a browser-tab domain
+   root frame, switch live in QEMU and back; allocate VT-d
+   root/context/second-level frames for a driver domain and
+   enable translation in QEMU (q35+intel-iommu), fault-test
+   an unassigned device.
+2. Folder-model/Resources + crash-dump folders + system-webapps core done (components/folder-model, GUID 4f1bacd2-7512-51ed-b4a5-00bbadb07275, differential 56/56, preflight clean); wire into shell/file manager next. Buglist/lint audit docs/BUGLIST-LINT-2026-12-20.md; protected-path read fixed both sides.
 3. Rattle compile/proof session (paid 32 GiB) after backup
    restore test on real image.
