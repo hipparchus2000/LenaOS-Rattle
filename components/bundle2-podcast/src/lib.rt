@@ -264,7 +264,7 @@ pub fn parse_opml(xml: &str) -> Vec<String> {
 }
 
 pub fn make_opml(feeds: &[Feed]) -> String
-    ensures { result.len() > 0 }
+    ensures { length result.now > 0 }
 {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\"><head><title>LenaOS podcasts</title></head><body>\n",

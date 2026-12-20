@@ -1400,7 +1400,7 @@ pub fn poll() {
 
 /// Fresh connection state for the selftest.
 pub fn test_conn() -> ConnState
-    ensures { result.session_id == 0 }
+    ensures { result.session_id ≡ 0 }
 {
     ConnState { buf: Vec::new(), session_id: 0, tree_id: 0, dialect: 0, session_stage: 0 }
 }

@@ -330,7 +330,7 @@ pub fn wifi_assessment() -> Vec<String> {
 // =====================================================================
 
 pub fn hex(bytes: &[u8]) -> String
-    ensures { result.len() == bytes.len() * 2 }
+    ensures { length result.now ≡ length (bytes.now) * 2 }
 {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {

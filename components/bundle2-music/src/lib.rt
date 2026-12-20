@@ -276,7 +276,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// Match score 0..1000 for a spoken query against a field value.
 pub fn match_score(query: &str, value: &str) -> u32
-    ensures { result <= 1000 }
+    ensures { result ≤ 1000 }
 {
     let q = normalise(query);
     let v = normalise(value);

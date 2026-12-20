@@ -92,7 +92,7 @@ impl State {
 static STATE: Mutex<State> = Mutex::new(State::new());
 
 pub fn default_enabled() -> bool
-    ensures { result == false }
+    ensures { result ≡ false }
 {
     false
 }

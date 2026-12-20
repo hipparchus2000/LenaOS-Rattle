@@ -33,7 +33,7 @@ struct Tally {
 }
 impl Tally {
     fn check(&mut self, name: &str, ok: bool)
-    ensures { self.new.pass + self.new.fail == self.old.pass + self.old.fail + 1 }
+    ensures { self.new.pass + self.new.fail ≡ self.old.pass + self.old.fail + 1 }
 {
         if ok {
             self.pass += 1;

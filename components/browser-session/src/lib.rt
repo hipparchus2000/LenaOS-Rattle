@@ -118,7 +118,7 @@ pub struct BrowserConfig {
 impl BrowserConfig {
     /// Create default browser configuration
     pub fn default() -> Self
-        ensures { result.viewport_width == 1024 }
+        ensures { result.viewport_width ≡ 1024 }
     {
         Self {
             user_agent: String::from("LenaOS/1.0 Browser"),
@@ -5687,6 +5687,7 @@ pub mod host {
         }
         #[derive(Drop)]
         pub struct AnimFrame { pub duration_ms: u32, pub image: Image }
+        #[derive(Drop)]
         pub struct Animation { pub width: u32, pub height: u32,
             pub frames: Vec<AnimFrame>, pub loop_count: u32 }
         // Scripted boundary: "IMG" + w,h bytes = still; "ANIM" +

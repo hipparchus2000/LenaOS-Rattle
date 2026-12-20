@@ -513,7 +513,7 @@ pub fn dismiss_toasts() {
 /// Toast stack geometry: top-right cards. Returns rects matching
 /// draw_toasts so click-to-dismiss lines up.
 pub fn toast_rects(screen_w: i32, count: usize) -> Vec<(i32, i32, i32, i32)>
-    ensures { result.len() == count }
+    ensures { length result.now ≡ count }
 {
     (0..count)
         .map(|i| (screen_w - 356, 36 + i as i32 * 76, 340, 68))

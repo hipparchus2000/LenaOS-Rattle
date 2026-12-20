@@ -492,7 +492,7 @@ pub fn osk_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
 
 /// The always-visible keyboard toggle button (bottom-right).
 pub fn osk_button_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32)
-    ensures { result.2 == 56 }
+    ensures { result.field-2 ≡ 56 }
 {
     (screen_w - 64, screen_h - 64, 56, 56)
 }
