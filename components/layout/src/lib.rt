@@ -3255,7 +3255,7 @@ fn parse_relative_selector_list(s: &str) -> Vec<(Combinator, Selector)> {
 
 /// matchMedia() helper against the fixed 1024x768 viewport.
 pub fn media_matches_str(query: &str) -> bool
-    ensures { length query ≡ 0 → result ≡ true }
+    ensures { length (query.now) ≡ 0 → result ≡ true }
 {
     media_matches_str_vp(query, 1024.0, 768.0)
 }
@@ -6705,7 +6705,7 @@ pub fn layout(
 }
 
 #[derive(Clone, Copy, Drop)]
-struct Dimensions {
+pub struct Dimensions {
     width: f32,
     /// Definite containing height, if any (for % heights).
     height: Option<f32>,
@@ -6740,7 +6740,7 @@ impl Dimensions {
 /// block and determines its static position. Offsets/sizes
 /// are relative to the container's border box.
 #[derive(Debug, Clone, Drop)]
-struct GridCb {
+pub struct GridCb {
     col_off: Vec<f32>,
     col_w: Vec<f32>,
     row_off: Vec<f32>,
@@ -6768,7 +6768,7 @@ struct GridCb {
 /// Containing block for absolutely positioned descendants
 /// (padding box of nearest positioned ancestor, absolute coords).
 #[derive(Clone, Copy, Drop)]
-struct AbsCb {
+pub struct AbsCb {
     x: f32,
     y: f32,
     width: f32,
@@ -6797,8 +6797,7 @@ fn va_atomic_needed(b: &LayoutBox) -> bool {
         && b.children.iter().any(|c| c.text.is_none() && c.box_type != BoxType::None)
 }
 
-type FetchedImages =
-    [(String, std::sync::Arc<Image>)];
+type FetchedImages = Vec<(String, std::sync::Arc<Image>)>;
 
 /// Resolve background url(...) layers from the document's
 /// fetched images (keyed by url text as written).
@@ -29873,8 +29872,8 @@ pub fn layout_grid(
     // equally to fit).
     let mut spanning_base = vec![0.0f32; ncols];
     let spanners: Vec<usize> = placement.iter().enumerate()
-        .filter(|(pi, &(_, _, _, _, cs))| {
-            cs > 1 && subgrid_col_contribs[*pi].is_none()
+        .filter(|(pi, (_, _, _, _, cs))| {
+            *cs > 1 && subgrid_col_contribs[*pi].is_none()
         })
         .map(|(pi, _)| pi)
         .collect();
@@ -30021,12 +30020,12 @@ pub fn layout_grid(
             let mut remaining = deficit;
             loop {
                 let open: Vec<usize> = group.iter().enumerate()
-                    .filter(|(k, &ci)| {
-                        col_w[ci] + inc[*k]
-                            < tracks[ci].max.max(col_w[ci]) - 0.01
-                            && match tracks[ci].kind {
+                    .filter(|(k, ci)| {
+                        col_w[**ci] + inc[*k]
+                            < tracks[**ci].max.max(col_w[**ci]) - 0.01
+                            && match tracks[**ci].kind {
                                 TrackKind::Fixed(v) => {
-                                    col_w[ci] + inc[*k] < v - 0.01
+                                    col_w[**ci] + inc[*k] < v - 0.01
                                 }
                                 _ => true,
                             }
@@ -30845,8 +30844,8 @@ pub fn layout_grid(
     // outright, as a max-content row's share does.
     // Subgrid items already contributed per track above.
     let row_spanners: Vec<usize> = placement.iter().enumerate()
-        .filter(|(pi, &(_, _, _, rs, _))| {
-            rs > 1 && subgrid_row_contribs[*pi].is_none()
+        .filter(|(pi, (_, _, _, rs, _))| {
+            *rs > 1 && subgrid_row_contribs[*pi].is_none()
         })
         .map(|(pi, _)| pi)
         .collect();
@@ -30976,12 +30975,12 @@ pub fn layout_grid(
             let mut remaining = deficit;
             loop {
                 let open: Vec<usize> = group.iter().enumerate()
-                    .filter(|(k, &ri)| {
-                        let cap = match eff_row_tracks[ri].kind {
-                            TrackKind::Fixed(v) => v.max(row_h[ri]),
-                            _ => eff_row_tracks[ri].max.max(row_h[ri]),
+                    .filter(|(k, ri)| {
+                        let cap = match eff_row_tracks[**ri].kind {
+                            TrackKind::Fixed(v) => v.max(row_h[**ri]),
+                            _ => eff_row_tracks[**ri].max.max(row_h[**ri]),
                         };
-                        row_h[ri] + inc[*k] < cap - 0.01
+                        row_h[**ri] + inc[*k] < cap - 0.01
                     })
                     .map(|(k, _)| k)
                     .collect();
@@ -33357,8 +33356,8 @@ pub fn lanes_size_tracks(
                 loop {
                     let open_all: Vec<usize> = targets.iter()
                         .enumerate()
-                        .filter(|(k, &li)| {
-                            base0[li] + inc[*k] < caps[*k] - 0.01
+                        .filter(|(k, li)| {
+                            base0[**li] + inc[*k] < caps[*k] - 0.01
                         })
                         .map(|(k, _)| k).collect();
                     if open_all.is_empty() || deficit <= 0.01 {
@@ -33609,8 +33608,8 @@ pub fn lanes_size_tracks(
             {
                 let sizing_caps: f32 = group_content.iter()
                     .enumerate()
-                    .filter(|(_, &li)| {
-                        tracks[li].sizing_min_content
+                    .filter(|(_, li)| {
+                        tracks[**li].sizing_min_content
                     })
                     .map(|(k, _)| caps[k]).sum();
                 for &li in &group_content {
@@ -33650,8 +33649,8 @@ pub fn lanes_size_tracks(
             loop {
                 let open_all: Vec<usize> = group_content.iter()
                     .enumerate()
-                    .filter(|(k, &li)| lane_w[li] < caps[*k] - 0.01)
-                    .map(|(_, &li)| li).collect();
+                    .filter(|(k, li)| lane_w[**li] < caps[*k] - 0.01)
+                    .map(|(_, li)| *li).collect();
                 if open_all.is_empty() || deficit <= 0.01 {
                     break;
                 }
@@ -33887,8 +33886,8 @@ pub fn lanes_size_tracks(
 
                         let sizing_caps: f32 = targets.iter()
                             .enumerate()
-                            .filter(|(_, &li)| {
-                                tracks[li].sizing_min_content
+                            .filter(|(_, li)| {
+                                tracks[**li].sizing_min_content
                             })
                             .map(|(k, _)| caps[k]).sum();
                         for &li in &targets {
@@ -33926,8 +33925,8 @@ pub fn lanes_size_tracks(
                     loop {
                         let open: Vec<usize> = targets.iter()
                             .enumerate()
-                            .filter(|(k, &li)| {
-                                cur(li, &out) + inc[*k]
+                            .filter(|(k, li)| {
+                                cur(**li, &out) + inc[*k]
                                     < caps[*k] - 0.01
                             })
                             .map(|(k, _)| k).collect();
@@ -37382,7 +37381,7 @@ pub fn layout_grid_lanes(
         }
         let min_start = starts.iter().copied().fold(f32::MAX, f32::min);
         let chosen = candidates.iter().zip(&starts)
-            .find(|(_, &s)| s <= min_start + tolerance + 0.01)
+            .find(|(_, s)| **s <= min_start + tolerance + 0.01)
             .map(|(&lane, &s)| (lane, s))
             .unwrap_or((candidates[0], starts[0]));
         // Dense packing does not replace the auto-placement
@@ -37414,14 +37413,14 @@ pub fn layout_grid_lanes(
             let auto_min = auto_starts.iter().copied()
                 .fold(f32::MAX, f32::min);
             let auto_chosen = auto_cands.iter().zip(&auto_starts)
-                .find(|(_, &s)| s <= auto_min + tolerance + 0.01)
+                .find(|(_, s)| **s <= auto_min + tolerance + 0.01)
                 .map(|(&lane, &s)| (lane, s))
                 .unwrap_or((auto_cands[0], auto_starts[0]));
             let auto_w = lane_span_w_of(auto_chosen.0, &lane_w);
             let same: Vec<(usize, f32)> = candidates.iter()
                 .zip(&starts)
-                .filter(|(&lane, _)| {
-                    (lane_span_w_of(lane, &lane_w) - auto_w).abs() <= 0.01
+                .filter(|(lane, _)| {
+                    (lane_span_w_of(**lane, &lane_w) - auto_w).abs() <= 0.01
                 })
                 .map(|(&lane, &s)| (lane, s))
                 .collect();
