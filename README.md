@@ -1491,3 +1491,170 @@ builtin_object_get + typed/dataview/blob/stream methods,
 26229–~28500 suggested, split at a clean boundary),
 then the remaining JS slices completing 4b, then 4c
 media codecs (19,350), 4d other pure engines (8,669).
+
+20 Dec 2026 (offline, browser tranche 4b slice 11 — JS
+programme slice 11): js lines 26229–28486 added to
+`components/js` (audio helpers/context,
+`builtin_object_get`, typed/dataview/blob/stream methods,
+collection/dataset/classList/text-node/mutation helpers,
+`is_xml_name`/`validate_qualified_name`, and
+collection/classlist/character-data/text-node methods;
+suggested end ~28500, nearest clean boundary at or before
+it is `native_text_node_method`'s close at 28486, 28487
+blank; slice map in `components/js/README.md`). Audio,
+Date/typed-array/ArrayBuffer/Blob/Response property
+access, typed/dataview/blob/stream methods, live
+collections, dataset/classList, text nodes,
+mutation-observer attribute records and
+set/remove/toggleAttribute mutation are real now;
+`tagName` is HTML-uppercase (`is_html_element` real — the
+earlier lowercase pin was stub-shaped). But 4 native
+handlers still return Undefined (style/FileReader/
+DOMParser/XMLSerializer) and insertion helpers
+(`take_node`/`dom_insert` and friends) and
+selection/range/tree-walker/canvas helpers are still
+stubbed, so appendChild/append/insertBefore
+return/validate but do not insert here, and fetch/XHR
+reject at the network boundary. 39 components still under
+`components/`. All UNVERIFIED as Rattle; bodies verified
+by stripped-Rust differential tests (js 409/409: 131
+slice-1 + 45 slice-2 + 37 slice-3 + 31 slice-4 + 23
+slice-5 + 27 slice-6 + 27 slice-7 + 20 slice-8 + 20
+slice-9 + 24 slice-10 + 24 new; stub-shaped pins honestly
+re-pinned as collections/attributes/text/typed/Date/
+byteLength/audio/stream behaviour became real).
+Later-line stubs are marked (D3): 4 native handlers
+returning Undefined, shift_sibling_wrappers/
+detach_text_wrapper inert, take_node None, dom_insert
+inert, node_index_of None, element_matches_detached
+false, make_selection/make_range/make_tree_walker/
+canvas_context bare, exec_command false; host edges are
+the documented boundaries, now including slice 11's
+`browser::image` inflate/http_deflate reduced to
+stored-block DEFLATE only (own stored output round-trips,
+real compressed data rejected), so the component compiles
+standalone stripped. No `unsafe` in the slice (74
+documented non-verbatim lines: 11 D1, 3 D2, 60 D6; 2,184
+of 2,258 lines byte-verbatim). Findings pinned in
+component README/tests, fixes are Jeff's call:
+`AudioContext.createBuffer` ignores its arguments
+(length/duration always 0; decodeAudioData resolves an
+empty buffer, currentTime never advances, state always
+"running"), an invalid Date's `toISOString()` is
+"Invalid Date" rather than a throw (timezone offset 0,
+local getters are UTC), and `classList.value` is the raw
+attribute with duplicates while `classList.length`
+deduplicates. Local-only: this and the previous
+twenty-eight tranches are unpushed (twenty-nine in all;
+remote main still 55afc246; push approval expired,
+awaiting Jeff — not retried, no server used). Next: JS
+slice 12 from source line 28488
+(shift_sibling_wrappers/take_node/dom_insert +
+selection/range/tree-walker/canvas +
+FileReader/DOMParser/XMLSerializer/style tail,
+28488–30326 suggested whole, completing js.rs, split at
+a clean boundary if needed), then 4c media codecs
+(19,350), 4d other pure engines (8,669).
+
+20 Dec 2026 (offline, browser tranche 4b slice 12 — JS
+programme slice 12, FINAL): js lines 28488–30326 added to
+`components/js` (insertion helpers
+`shift_sibling_wrappers`/`take_node`/`dom_insert`/
+`detach_text_wrapper`/`node_index_of`/
+`element_matches_detached`, selection/range/tree-walker/
+canvas, and the selection/range/walker/canvas/FileReader/
+DOMParser/XMLSerializer/style native methods — the whole
+remainder; slice map in `components/js/README.md`).
+**js.rs is converted complete: all 30,326 lines, slices
+1–12, zero D3 later-slice stubs remain in the JS
+component**, so appendChild/append/insertBefore actually
+insert and selection/range/tree-walker/canvas/style/
+FileReader/DOMParser/XMLSerializer are real; fetch/XHR
+still reject at the network boundary. 39 components
+still under `components/`. All UNVERIFIED as Rattle;
+bodies verified by stripped-Rust differential tests
+(js 433/433: 131 slice-1 + 45 slice-2 + 37 slice-3 + 31
+slice-4 + 23 slice-5 + 27 slice-6 + 27 slice-7 + 20
+slice-8 + 20 slice-9 + 24 slice-10 + 24 slice-11 + 24
+new; stub-shaped pins honestly re-pinned as insertion/
+style/selection/range/canvas behaviour became real).
+No later-line stubs remain; host edges are the documented
+boundaries, now including slice 12's
+`layout::measure_text_width` reduced to the fallback
+advance (font_size × 0.6 per char) and `html::Document`'s
+empty reduced scripts/stylesheets/fetched_images fields,
+so the component compiles standalone stripped. No
+`unsafe` in the slice (46 documented non-verbatim lines:
+17 D1, 1 D2, 28 D6; 1,793 of 1,839 lines byte-verbatim).
+Findings pinned in component README/tests, fixes are
+Jeff's call: `Selection.containsNode` is always false
+and `getRangeAt` with no range throws a plain string;
+`Range.surroundContents` duplicates the text; TreeWalker
+firstChild/nextSibling step the flat snapshot (filter
+ignored); canvas `getLineDash` always `[]`,
+`isPointInPath` always false, `createPattern` always
+null; execCommand returns true for recognised-but-not-
+applied commands; FileReader result/readyState are set
+synchronously; XMLSerializer on a text node emits the
+unescaped `#text` form. Local-only: this and the
+previous twenty-nine tranches are unpushed (thirty in
+all; remote main still 55afc246; push approval expired,
+awaiting Jeff — not retried, no server used). Next in
+the conversion inventory: 4c media codecs (19,350),
+then 4d other pure engines (8,669) — tranche 4b
+(JS+WASM) is complete with this slice.
+
+20 Dec 2026 (offline, browser tranche 4c slice 1 — media
+codecs, small foundational pieces first): four whole files
+landed as four new components — `components/imdct-fft`
+(`imdct_fft.rs`, 253 lines: mixed-radix 2/3/5 FFT + DCT-IV
+wrapper), `components/opus-range` (`opus_range.rs`, 389:
+RFC 6716 §4.1 range decoder, raw bits, tell/tell_frac),
+`components/opus` (`opus.rs`, 513: TOC/packing codes 0–3,
+OpusHead, inventory) and `components/opus-celt-alloc`
+(`opus_celt_alloc.rs`, 320: CELT TF/spread/dynalloc/trim) —
+1,475 source lines in all, every inventory figure
+re-measured exact from `~/workspace/lenaos-beta101/slice6-docs`
+(md5s in each component README). 43 components now under
+`components/`. All UNVERIFIED as Rattle; bodies verified by
+stripped-Rust differential tests (imdct-fft 21/21 against
+direct DFT/DCT-IV definitions, opus-range 27/27, opus
+29/29, opus-celt-alloc 15/15 — 92 checks in all, the alloc
+suite building the sibling opus-range as `mod opus_range`
+as hkdf builds sha256). No `unsafe` in any of the four
+sources (grep; none added). Verbatim line checks: imdct-fft
+206/211 body lines byte-verbatim (5 non-verbatim: 1 D1,
+2 D6, 2 D4), opus-range 332/336 (1 D6, 3 D4), opus 436/440
+(2 D4, 2 D6), opus-celt-alloc 246/250 (2 D2, 2 D4). The one
+boundary is `NB_EBANDS = 21` duplicated from the later 4c
+file `opus_celt_energy.rs`; `RangeDecoder` is the real
+sibling component from this same slice, not a stub.
+Findings pinned in component READMEs/tests, fixes are
+Jeff's call: **an Opus code 3 packet with frame count
+49..=63 panics** (48-entry frames array, duration check too
+late) instead of erroring; **`icdf` does not validate ftb**
+(ftb 32 shift masked in the -O build, no error flag) and
+**`bits(32)` leaves the raw-bit window uncleared**, so the
+next raw read repeats bytes; `bit_logp(0)` is always true
+and free; FFT size contracts are `debug_assert`-only
+(`FftPlan::new(0)` twiddle panics, `new(7)` computes via
+the direct fallback, short buffers panic, odd-plan DCT-IV
+truncates N); CELT alloc has no parameter validation
+(band/LM/end/channels=0 panic, channels=3 silently reads
+the next caps row, `start > end` still decodes
+spread/trim, starved frames default with negative
+bits_remaining and no error). Local-only: this and the
+previous thirty tranches are unpushed (thirty-one in all;
+remote main still 55afc246; push approval expired, awaiting
+Jeff — not retried, no server used). Tranche 4c progress:
+4 of 16 files done (1,475 of 19,350 lines, re-measured
+total exact); remaining 12 files / 17,875 lines —
+image.rs 3,592, vp8.rs 2,348, vorbis.rs 1,763,
+opus_silk.rs 1,524, opus_celt_pvq.rs 1,453, video.rs 1,417,
+opus_silk_synth.rs 1,377, opus_hybrid.rs 1,174,
+opus_celt_energy.rs 933, opus_celt_synth.rs 924,
+webm.rs 751, opus_celt_rate.rs 619. Next suggested slice:
+4c slice 2, `opus_celt_energy.rs` (933, removes the
+NB_EBANDS boundary, next CELT symbol stage) plus
+`opus_celt_rate.rs` (619) if it fits whole — 1,552 lines —
+then 4d other pure engines (8,669) after 4c.

@@ -1,4 +1,4 @@
-# js — JavaScript engine (programme slices 1–10: core types + `impl JsContext` + promises/tokenizer/AST/parser + evaluator core + spread/member/DOM wrappers + window/style/events/native builtins + DOM helpers/WASM bridge/custom elements + DOM methods/window/postMessage + execute/init/Stage-70 web-API/native constructors, lines 1–26227)
+# js — JavaScript engine (programme slices 1–12 COMPLETE: all 30,326 lines of js.rs — core types + `impl JsContext` + promises/tokenizer/AST/parser + evaluator core + spread/member/DOM wrappers + window/style/events/native builtins + DOM helpers/WASM bridge/custom elements + DOM methods/window/postMessage + execute/init/Stage-70 web-API/native constructors + audio/builtin-object/typed/stream/collection/classlist/text-node/mutation + insertion/selection/range/tree-walker/canvas/FileReader/DOMParser/XMLSerializer/style tail, lines 1–30326; zero D3 stubs remain)
 
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
@@ -6,21 +6,69 @@ this is a Rust-dialect translation with contract clauses in the
 documented shape. Never present this as verified.
 Converted offline; no server was used. The differential tests
 *have* been run against the contract-stripped Rust (recipe in
-the test header): 385/385 passed 20 Dec 2026 with
+the test header): 433/433 passed 20 Dec 2026 with
 `~/.cargo/bin/rustc --edition 2021 -O` (131 slice-1 checks +
 45 slice-2 checks + 37 slice-3 checks + 31 slice-4 checks +
 23 slice-5 checks + 27 slice-6 checks + 27 slice-7 checks +
-20 slice-8 checks + 20 slice-9 checks + 24 slice-10 checks;
-stub-shaped pins honestly re-pinned as member
-access/binding/arguments, then window/native, then
+20 slice-8 checks + 20 slice-9 checks + 24 slice-10 checks +
+24 slice-11 checks + 24 slice-12 checks; stub-shaped pins
+honestly re-pinned as
+member access/binding/arguments, then window/native, then
 Map/Set/RegExp/Symbol/Promise/prototype-method, then
-DOM-method, then web-API/native-constructor behaviour
+DOM-method, then web-API/native-constructor, then
+audio/builtin-object/collection/classlist, then
+insertion/selection/range/canvas/style behaviour
 became real). That proves the
 translated bodies behave as the vectors expect — including
 the finding pins below; it proves nothing about the Rattle
 contracts.
 
-**Headline findings.** Slice 10: storage/URL/history/
+**Headline findings.** Slice 12 (final — js.rs complete,
+zero D3 stubs): insertion actually inserts
+(appendChild/append/insertBefore/prepend, reparenting),
+selection/range/tree-walker/canvas and the
+style/FileReader/DOMParser/XMLSerializer handlers are
+real. Findings: **`Selection.containsNode` is always
+false** and **`getRangeAt` with no range throws a plain
+string**, not a DOMException; **`Range.surroundContents`
+duplicates the text** (copies it into the new parent,
+never removes the original); **TreeWalker
+firstChild/nextSibling just step the flat snapshot**
+(same kind as nextNode, filter ignored); **canvas
+`getLineDash` always `[]`, `isPointInPath` always
+false, `createPattern` always null**; **execCommand
+returns true for recognised-but-not-applied commands**
+(undo etc.) and for bold with no selection;
+**FileReader result/readyState are set synchronously**
+(only load/loadend defer to microtasks);
+**XMLSerializer on a text node emits the unescaped
+`#text` element form**. Boundary-shaped: DOMParser
+(no HTML parser here — text/html yields an empty html
+element, text/xml a parsererror root) and canvas
+measureText width (reduced layout fallback advance,
+0.6 × font size per char). Slice 11: audio,
+`builtin_object_get` (Date/typed-array/ArrayBuffer/Blob/
+Response property access), typed/dataview/blob/stream
+methods, live collections, dataset/classList, text nodes,
+mutation-observer attribute records and
+set/remove/toggleAttribute mutation are real now;
+`tagName` is HTML-uppercase (`is_html_element` real — the
+earlier lowercase pin was stub-shaped, not a source
+finding). Findings: **`AudioContext.createBuffer` ignores
+its arguments** (length/duration always 0, sampleRate
+44100, one channel; decodeAudioData resolves an empty
+buffer, currentTime never advances, state always
+`"running"`); **an invalid Date's `toISOString()` is
+`"Invalid Date"`** (JS throws RangeError),
+`getTimezoneOffset()` is 0 and local getters are UTC;
+**`classList.value` is the raw attribute, duplicates
+included, while `classList.length` deduplicates**.
+(Insertion, the style/FileReader/DOMParser/
+XMLSerializer handlers and selection/range/tree-walker/
+canvas were stub-shaped at slice 11; slice 12 made
+them real.) Boundary-shaped: image inflate is
+stored-block DEFLATE only (own stored output round-trips,
+real compressed data rejected). Slice 10: storage/URL/history/
 location, encodeURIComponent/atob, Date statics,
 typed-array construction, the Error family
 (`new Error('x').message` is `'x'`) and the other native
@@ -135,8 +183,9 @@ now; a Promise executor is still never run and
 mixed types stringified** (`'10'<9` true, `null<1` false) and
 **NaN compares Equal** (`NaN>=NaN` true); **`({}).__proto__`
 is null and `[1].__proto__` undefined**, `'toString' in {}`
-false, `[] instanceof Object` false; **DOM `tagName` is
-lowercase** (`"body"`, JS `"BODY"`). Member/index access,
+false, `[] instanceof Object` false; DOM `tagName` read
+lowercase while `is_html_element` was stubbed (slice 11:
+HTML-uppercase `"BODY"`). Member/index access,
 destructuring, parameters and arguments are real now, so
 **the prelude runs to completion** and defines its globals
 (count 268 → 300 at slice 5, 301 at slice 6; it overwrites `URL.createObjectURL` with an
@@ -234,21 +283,21 @@ Math/Object/JSON, Map/Set/RegExp, `[].push`,
 `Promise.resolve`, `parseInt`, a settling Promise
 executor — and the prelude eval inside `install_builtins`
 runs to completion (global count 312).
-**But 12 native handlers still return Undefined**
-(collection/classlist/character-data/symbol-iterator/
-text-node/style plus slice 10's new stream/mutation-
-observer/FileReader/DOMParser/XMLSerializer/empty-array
-stubs) and insertion/attribute-mutation/collection/
-dataset/classList helpers and `builtin_object_get` are
-still D3 stubs, so `appendChild`/`setAttribute` do not
-mutate the tree here, collections have no length, and
-Date/typed-array/ArrayBuffer property access is
-stub-shaped undefined (pinned as such), and fetch/XHR
-reject at the network boundary. Slice 10 landed
-execute/init + the Stage 70 web-API first part +
-`native_ctor` whole (23938–26227; the suggested end
-~26200 straddles `native_ctor` 25605–26227, so the slice
-extends to its close). `prelude.js` itself is copied verbatim to
+Slice 12 landed the whole remainder (28488–30326:
+insertion helpers, selection/range/tree-walker/canvas,
+FileReader/DOMParser/XMLSerializer/style tail), so
+**js.rs is converted complete — all 30,326 lines,
+slices 1–12, zero D3 stubs remain** and
+`appendChild`/`append`/`insertBefore` actually insert.
+Fetch/XHR still reject at the network boundary.
+Slice 11 landed audio +
+`builtin_object_get` + typed/dataview/blob/stream methods
++ collection/dataset/classList/text-node/mutation helpers
++ collection/classlist/character-data/text-node methods
+(26229–28486; suggested end ~28500, nearest clean
+boundary at or before it is `native_text_node_method`'s
+close at 28486).
+`prelude.js` itself is copied verbatim to
 `src/prelude.js` for the `include_str!`.
 
 Browser tranche 4b (20 Dec 2026): the JS engine as a Rattle
@@ -278,55 +327,19 @@ is deleted and replaced verbatim when its slice lands.
 | 19599–21685 | DOM helpers + WASM bridge + custom elements: DomScope, take/rekey wrappers, dom_append/remove_child, Attr/NamedNodeMap, compare/normalize/equality, validate_insert, XML/PI helpers, namespace lookup, custom-element upgrade/subtree, wasm_to_js/js_to_wasm, native_wasm_prim, wasm_host_call, native_custom_elements (21686 blank) | **done (slice 8)** |
 | 21687–23936 | `native_dom_method` whole (21687–23806) + percent_decode_str (23808), native_post_message (23838), native_add/remove_event_listener (23875/23899), native_window_method (23912) | **done (slice 9)** |
 | 23938–26227 | execute/init (23938–23948) + Stage 70 web-API first part (storage 23956+, url_object 24102, search_params 24147, b64/webapi 24254+, text codec/history 24417+, typed arrays 24508+, Date 24654+, LenaOS broker 24976+, clipboard/beacon/performance/crypto/css/computed/event 25163+, FormData/WebSocket methods 25431+, dom_exception_code 25576) + `native_ctor` whole (25605–26227) | **done (slice 10)** |
-| 26229–30326 | audio (26229+), `builtin_object_get` 26332, typed/dataview/blob/stream methods, collection/classlist/character-data/text-node/mutation helpers 27965+, FileReader/DOMParser/XMLSerializer/style tail | planned |
+| 26229–28486 | audio (`native_empty_array` 26229, `make_audio_context` 26301), `builtin_object_get` 26332, typed/dataview/blob/stream methods (26460–26977), classList/dataset/collection/mutation/text-node helpers (26981–27885), `is_xml_name`/`validate_qualified_name` (27891/27907), collection/symbol-iterator/mutation-observer/classlist/character-data/text-node methods (27965–28486) | **done (slice 11)** |
+| 28488–30326 | `shift_sibling_wrappers` 28492, `take_node`/`dom_insert`/`detach_text_wrapper`/`node_index_of`/`element_matches_detached`, selection/range/tree-walker/canvas (28806–29300), selection/range/walker/canvas methods, FileReader/DOMParser/XMLSerializer/style tail (30168–30326) | **done (slice 12, final)** |
 
-Each planned range splits further at clean function
-boundaries as needed, like layout. Exact next boundary:
-**line 26229** (`native_empty_array`; 26228 blank).
-Suggested next range: slice 11 = 26229–~28500 (audio
-helpers/context, `builtin_object_get` — which makes
-Date/typed-array/ArrayBuffer/collection property access
-real — typed/dataview/blob/stream methods, then
-collection/classlist/character-data methods from 27965
-— split at the nearest clean function boundary at or
-before the suggested end, verified in source) — the
-watchdog chains it; not started here.
-
-Later-slice stubs (D3, all marked in `src/lib.rt`):
-12 `native_*` handlers returning `Undefined`
-(collection/classlist/character-data/symbol-iterator/
-text-node/style methods, plus slice 10's references
-`native_empty_array` — real body returns `[]` —
-`native_stream_method`, `native_mutation_observer_method`,
-`native_filereader_method`, `native_parser_method`,
-`native_serializer_method`), `make_audio_context` a bare
-object, `JsContext::{deliver_mutations, make_selection,
-queue_attribute_mutation}` inert/bare, and the
-later-slice helpers slices 4–7 call: `builtin_object_get`
-(so Date/typed-array/ArrayBuffer property access is
-undefined here), collection/dataset/classList/text-node/
-mutation helpers (`collection_wrapper`,
-`child_collection_wrapper`, `set_interface_proto`,
-`scoped_descendants`, `collection_get`, `class_list_get`,
-`dataset_set`, `path_is_connected`, `form_owner`,
-`all_child_wrappers`, `detach_all_children`,
-`queue_child_list_mutation`, `set_attr_mutating`,
-`text_wrapper`, `text_node_text`/`set`/`get`,
-`style_set_css_text`, `class_list`,
-`collection_entries`/`collection_named`, `dataset_get`,
-`element_namespace`, `is_html_element`), slice 8's
-references: `shift_sibling_wrappers`/`detach_text_wrapper`
-inert, `JsContext::{child_wrapper_at, html_attr_name,
-is_comment_path, remove_attr_mutating}` None/identity/
-false/None (so `removeNamedItem` does not remove), and
-slice 9's references: `is_xml_name` a minimal functional
-name check, `validate_qualified_name` accepting with no
-prefix, `take_node` None, `dom_insert` 0 inert
-(appendChild/append/prepend/insertBefore-style insertion
-does not insert), `node_index_of` None,
-`element_matches_detached` false, and
-`JsContext::{make_range, make_tree_walker,
-canvas_context}` bare objects / `exec_command` false. Boundary types/services (D2)
+**js.rs conversion is complete**: all 30,326 lines,
+slices 1–12, zero D3 later-slice stubs remain in the
+JS component (the last 4 native handlers, insertion
+helpers and selection/range/tree-walker/canvas helpers
+landed in slice 12). Next conversion-inventory item
+after JS (completing tranche 4b JS+WASM): 4c media
+codecs (19,350 lines), then 4d other pure engines
+(8,669) — per the root README inventory; not started
+here, the watchdog chains it.
+Boundary types/services (D2)
 are separate: reduced `html::Document`/`Element`/`Node`
 (slice 5: the fields this slice reads, minimal functional
 helpers, no HTML parser — `parse` fails, `parse_fragment`
@@ -380,43 +393,77 @@ collection reads/writes (null/false to JS; notify
 allowed, compose inert, mail_drafts empty), the platform
 clipboard a process-global string, and websocket
 `connect` always failing (new WebSocket queues
-`__ws_fail`: error + close 1006 async).
+`__ws_fail`: error + close 1006 async), and (slice 11)
+`browser::image` inflate/http_deflate reduced to
+stored-block DEFLATE only (no Huffman/LZ77; real engine
+is components/image), so transform_bytes/gunzip
+round-trip this component's own deflate_stored output
+and reject real compressed data, and (slice 12)
+`layout::measure_text_width` reduced to the fallback
+advance (font_size × 0.6 per char; real proportional
+metrics are components/layout's) and `html::Document`
+gaining empty reduced `scripts`/`stylesheets`/
+`fetched_images` fields for `element_matches_detached`'s
+scratch document.
 
 ## Provenance
 
 - Source: `kernel/src/common/browser/js.rs` in LenaOS
   (read from `~/workspace/lenaos-beta101/slice6-docs`),
   30,326 lines, md5 29d6b97b38eb076672bb4218d9472ae4
-  re-verified at slice 10. Converted so far: lines
-  1–26227. `prelude.js` (3,232 lines, 108,348 bytes,
+  re-verified at slice 12. Converted: lines
+  1–30326 (complete). `prelude.js` (3,232 lines, 108,348 bytes,
   same folder) copied verbatim to `src/prelude.js`,
-  md5-checked identical. No `unsafe` in lines 1–26227
+  md5-checked identical. No `unsafe` in lines 1–28486
   (verified by grep); none added.
-- Slice 10 converted lines 23938–26227 verbatim (2,290
-  lines; suggested end ~26200 straddles `native_ctor`
-  25605–26227, so the slice extends to its close, 26228
-  blank, next boundary 26229 `native_empty_array`).
-  Extraction was mechanical; a line check confirms every
-  source line in range is verbatim in `src/lib.rt` apart
-  from 105 documented non-verbatim lines (30 `alloc::` →
-  `std::` D1, 23 `crate::` host paths → boundary names
-  D2, 52 visibility widenings D6).
-  No `unsafe` in the slice (grep). Slice 9 had converted
-  21687–23936 (2,250 lines, 39 non-verbatim).
+- Slice 12 converted lines 28488–30326 verbatim (1,839
+  lines, the whole remainder). Extraction was
+  mechanical; a line check confirms 1,793 of 1,839 source
+  lines are byte-verbatim in `src/lib.rt`, the other 46
+  documented non-verbatim (17 `alloc::` → `std::` D1,
+  1 `crate::browser::layout::` → `layout::` boundary D2,
+  28 visibility widenings D6). No `unsafe` in the slice
+  (grep; none in lines 1–30326). Slice 11 had converted
+  26229–28486 (2,258 lines, 74 non-verbatim).
 - Deviations: D1 `alloc::` → `std::` everywhere. D2 host
   edges as the marked BOUNDARY blocks (above). D3
-  later-slice stubs (above). D4 2 ensures clauses
+  later-slice stubs (none remain; slice 12 landed the
+  last). D4 2 ensures clauses
   (`canonical_index` bound, `random` in [0,1)) + 13
   `#[total]` from slice 1; ECMAScript conformance is
   **not** claimed. D6 visibility widenings for the tests
   (38 in slice 1; 6 in slice 2; 20 in slice 3; 4 in
   slice 4; 4 in slice 5; 5 in slice 6; 10 in slice 7;
-  16 in slice 8; 6 in slice 9; 52 in slice 10).
+  16 in slice 8; 6 in slice 9; 52 in slice 10;
+  60 in slice 11; 28 in slice 12).
   (D5 unused;
   numbering follows layout.)
 
 ## Limits and bugs preserved (honest list)
 
+- **Insertion/selection/range/canvas/FileReader/
+  DOMParser/XMLSerializer/style (slice 12, final):**
+  containsNode always false; getRangeAt throws a plain
+  string; surroundContents duplicates the text;
+  TreeWalker firstChild/nextSibling step the flat
+  snapshot, filter ignored; getLineDash `[]`,
+  isPointInPath false, createPattern null; execCommand
+  true for recognised-but-not-applied commands;
+  FileReader result synchronous; XMLSerializer text
+  node unescaped `#text` form. Boundary-shaped:
+  DOMParser (empty html / parsererror), measureText
+  fallback width. Zero D3 stubs remain.
+- **Audio/builtin-object/collection (slice 11):**
+  `createBuffer` ignores its arguments (length/duration
+  0), decodeAudioData resolves empty, currentTime 0 /
+  state always `"running"`; invalid Date `toISOString()`
+  is `"Invalid Date"` not a throw, timezone offset 0,
+  local getters are UTC; `classList.value` raw with
+  duplicates while length deduplicates. (Insertion,
+  style/FileReader/DOMParser/XMLSerializer handlers and
+  selection/range/tree-walker/canvas were stub-shaped
+  at slice 11; slice 12 made them real.)
+  Boundary-shaped: stored-block-only inflate.
 - **Web-API/native constructors (slice 10):**
   encodeURIComponent == encodeURI (both encode `!'()*`,
   encodeURI encodes `/`), decodeURI decodes `%2F`, atob
@@ -427,10 +474,10 @@ clipboard a process-global string, and websocket
   fromCodePoint length 1, fromCharCode(-1) NUL,
   `Object(5)` is `{}`, DOMException default name
   `"DOMException"`, Uint8Clamped round_js rounding,
-  deterministic crypto UUIDs. Stub-shaped here:
-  Date/typed/ArrayBuffer property access, stream/
-  mutation-observer/FileReader/DOMParser/XMLSerializer/
-  audio handlers, 12 native handlers Undefined.
+  deterministic crypto UUIDs. (Date/typed/ArrayBuffer
+  property access and stream/mutation-observer/audio
+  handlers were stub-shaped at slice 10; slice 11 made
+  them real.)
   Boundary-shaped: localStorage in-memory only, no RTC,
   broker file/collection failure, global clipboard,
   reduced CSS media/supports, WebSocket connect failure,
@@ -442,9 +489,11 @@ clipboard a process-global string, and websocket
   animate finished stub, document.write appends to
   body. appendChild validates (throws) — slice 8's
   dom_append_child silent behaviour is not JS-visible
-  that way. Stub-shaped here: appendChild/append/
-  insertBefore do not insert, set/remove/toggleAttribute
-  do not mutate, collections have no length,
+  that way. Stub-shaped at slice 9 (slice 11 made
+  attribute mutation and collections real; insertion
+  still stub): appendChild/append/insertBefore do not
+  insert, set/remove/toggleAttribute did not mutate,
+  collections had no length,
   createRange/getContext bare, execCommand false,
   postMessage origin `""` without a base (real with one,
   slice 10).
@@ -494,7 +543,8 @@ clipboard a process-global string, and websocket
   `compare_values` mixed types stringified and NaN Equal;
   `({}).__proto__` null, `[1].__proto__` undefined,
   `'toString' in {}` false, `[] instanceof Object` false;
-  DOM `tagName` lowercase; prelude runs to completion
+  DOM `tagName` lowercase while `is_html_element` was
+  stubbed (slice 11: HTML-uppercase); prelude runs to completion
   (global count 301 at slice 6, overwrites
   `URL.createObjectURL` anonymous, adds
   `navigator.serviceWorker`).
@@ -560,11 +610,11 @@ clipboard a process-global string, and websocket
 
 ## Files
 
-- `src/lib.rt` — the translation (29,147 lines), findings
+- `src/lib.rt` — the translation (33,293 lines), findings
   in its header.
 - `src/prelude.js` — verbatim copy of the source prelude
   (3,232 lines), for the `include_str!`; not translated.
-- `tests/differential.rs` — 385 checks: slice 1 (131)
+- `tests/differential.rs` — 433 checks: slice 1 (131)
   constants/registry, `Value` conversions, fmt/parse,
   float helpers, equality, JsObject/Scope/Function,
   GraphNode, state types; slice 2 (45) construction and
@@ -662,8 +712,42 @@ clipboard a process-global string, and websocket
   beacon/performance/crypto, CSS/matchMedia BOUNDARY,
   event methods, FormData, WebSocket BOUNDARY fail,
   LenaOS broker BOUNDARY, native_ctor misc + STUB
-  handlers, Array/Object ctor FINDING.
-  Run against stripped Rust, 385/385 passed.
+  handlers, Array/Object ctor FINDING; slice 11 (24)
+  AudioContext/node/param, FINDING createBuffer ignores
+  args + decode, builtin_object_get typed props, typed
+  methods/callbacks/iterators, DataView endian +
+  RangeError, Date getters/setters + FINDING invalid
+  toISOString, Blob slice/text/arrayBuffer, stream
+  reader/tee, transform_bytes/crc/adler BOUNDARY stored
+  inflate, collections length/item/namedItem/iterator/
+  forEach, dataset, classList + FINDING value raw,
+  classList invalid token, MutationObserver attributes,
+  text node data/append/substring/splitText,
+  is_xml_name/validate_qualified_name direct,
+  takeRecords/Response body, is_html/namespace/form
+  direct, collection_entries identity, native direct,
+  appendChild inserts + style method real (slice 12
+  re-pin); slice 12 (24) appendChild/insertBefore/
+  append/prepend insertion + reparenting, style
+  set/get/removeProperty, selection snapshot/
+  selectAllChildren/collapse + FINDING getRangeAt
+  string-throw/containsNode false, range
+  selectNodeContents/selectNode/extract/delete +
+  FINDING surroundContents duplicates, tree walker
+  elements/text + FINDING firstChild/nextSibling flat
+  stepping, canvas defaults/identity/gradient/
+  BOUNDARY measureText + FINDING getLineDash/
+  isPointInPath/createPattern, canvas_paint/mat_mul
+  direct, FINDING execCommand recognised-true,
+  FINDING FileReader synchronous result + onload
+  microtask, BOUNDARY DOMParser, XMLSerializer
+  element + FINDING text-node form,
+  node_index_of/element_matches_detached direct,
+  native direct.
+  (Earlier STUB pins honestly re-pinned as slices
+  11–12 made them real; tagName lowercase pin was
+  stub-shaped.)
+  Run against stripped Rust, 433/433 passed.
   `tests/lib.rs` and `tests/prelude.js` are generated by
   the recipe and deleted afterwards.
 
@@ -687,7 +771,7 @@ clipboard a process-global string, and websocket
    misparse, number-token splits, array/object `+` NaN,
    primitive instanceof, switch completion, sorted
    own_keys, stringified/NaN compare, __proto__ null/
-   undefined, lowercase tagName, Math.round negatives, sign(-0), JSON.parse leniency, structuredClone function, el.style inline attribute, Object.prototype.toString.call, array
+   undefined, Math.round negatives, sign(-0), JSON.parse leniency, structuredClone function, el.style inline attribute, Object.prototype.toString.call, array
    thisArg/holes/sort/flat, substring negatives, replace
    function stringified, Number radix, parseInt 0b,
    Symbol description, Set string seed, bound name,
@@ -698,7 +782,14 @@ clipboard a process-global string, and websocket
    UTF-8, storage.length a function, URLSearchParams
    %20, invalid URL not throwing, history empty-stack,
    fromCodePoint length, Object(5) {}, DOMException
-   default name) get
+   default name, createBuffer ignoring its arguments,
+   invalid-Date toISOString string, classList.value raw
+   duplicates, containsNode always false, getRangeAt
+   string throw, surroundContents duplicating text,
+   walker firstChild/nextSibling flat stepping,
+   getLineDash/isPointInPath/createPattern constants,
+   execCommand recognised-true, FileReader synchronous
+   result, XMLSerializer text-node form) get
    fixed in the
    LenaOS source first — then re-translate and invert the
    finding pins — or proved as-is. A JS engine oracle

@@ -1,5 +1,5 @@
-// Differential vectors for src/lib.rt (JS slices 1-10:
-// source lines 1-26227). UNVERIFIED as Rattle; expected
+// Differential vectors for src/lib.rt (JS slices 1-12
+// COMPLETE: source lines 1-30326, all of js.rs). UNVERIFIED as Rattle; expected
 // results are hand-computed from ECMAScript conversion/
 // equality/grammar rules, the source's stated registration
 // tables, caps and ordinary mathematics, NOT by echoing
@@ -32,7 +32,9 @@
 // stringified ('10'<9 true, null<1 false) and NaN
 // compares Equal (NaN>=NaN true), ({}).__proto__ is
 // null / [1].__proto__ undefined, 'toString' not in {},
-// DOM tagName is lowercase, and the prelude runs to
+// DOM tagName was lowercase while is_html_element was
+// stubbed (slice 11: HTML-uppercase, re-pinned), and
+// the prelude runs to
 // completion (global count 300 at slice 5, 301 at
 // slice 6, URL.createObjectURL overwritten anonymous,
 // navigator.serviceWorker); slice 6 -- Math.round
@@ -82,14 +84,23 @@
 // String.fromCodePoint(0x1F600).length is 1 and
 // fromCharCode(-1) is NUL, Object(5) is {}, DOMException
 // default name is 'DOMException', crypto.randomUUID is
-// driven by the fixed-seed random (slice 2).
-// Stub-shaped checks are labelled STUB (12 native
-// handlers return Undefined incl. the new stream/
-// mutation-observer/FileReader/DOMParser/XMLSerializer
-// stubs, Date/typed-array/ArrayBuffer property access
-// via builtin_object_get undefined, DOM
-// methods/collections inert)
-// and boundary checks
+// driven by the fixed-seed random (slice 2); slice 11
+// -- AudioContext.createBuffer ignores its arguments
+// (length/duration 0), invalid Date toISOString is
+// "Invalid Date" not a throw, classList.value is the
+// raw attribute (duplicates) while length deduplicates;
+// slice 12 -- Selection.containsNode always false,
+// getRangeAt throws a plain string, surroundContents
+// duplicates the text, TreeWalker firstChild/
+// nextSibling step the flat snapshot, canvas
+// getLineDash []/isPointInPath false/createPattern
+// null, execCommand true for recognised-but-not-
+// applied commands, FileReader result synchronous,
+// XMLSerializer text node unescaped #text form.
+// No stub-shaped checks remain (zero D3 stubs; earlier
+// STUB pins honestly re-pinned as slices 11-12 made
+// insertion/style/selection/range/canvas real);
+// boundary checks
 // BOUNDARY (en-GB locale, principal keeps only the URL,
 // std-clock ticks, inert websocket stream, no HTML
 // parser/layout/cookie jar). NOT run against Rattle.
@@ -100,10 +111,11 @@
 //     tests/differential.rs -o /tmp/diff-js \
 //     && timeout 90 /tmp/diff-js
 // (Delete tests/lib.rs and tests/prelude.js afterwards;
-// both are generated. 385/385 passed 20 Dec 2026:
+// both are generated. 433/433 passed 20 Dec 2026:
 // 131 slice-1 + 45 slice-2 + 37 slice-3 + 31 slice-4
 // + 23 slice-5 + 27 slice-6 + 27 slice-7 + 20 slice-8
-// + 20 slice-9 + 24 slice-10,
+// + 20 slice-9 + 24 slice-10 + 24 slice-11
+// + 24 slice-12,
 // stub-shaped
 // pins honestly re-pinned as native behaviour became
 // real.)
@@ -162,7 +174,7 @@ fn dom9_ctx() -> JsContext {
     root.children.push(html::Node::Element(html::Element::new("head")));
     root.children.push(html::Node::Element(body));
     JsContext::with_dom(Arc::new(spin::Mutex::new(
-        html::Document { root, doctype: Some(String::from("html")) })))
+        html::Document { root, doctype: Some(String::from("html")), scripts: Vec::new(), stylesheets: Vec::new(), fetched_images: Vec::new() })))
 }
 
 fn main() {
@@ -820,7 +832,7 @@ fn main() {
     root_el.children.push(html::Node::Element(head_el));
     root_el.children.push(html::Node::Element(body_el));
     let mut dom_ctx = JsContext::with_dom(Arc::new(spin::Mutex::new(
-        html::Document { root: root_el, doctype: Some(String::from("html")) })));
+        html::Document { root: root_el, doctype: Some(String::from("html")), scripts: Vec::new(), stylesheets: Vec::new(), fetched_images: Vec::new() })));
     check!("with_dom window/document identity + bound listeners",
         same_obj(&dom_ctx.get("window"), &dom_ctx.get("globalThis"))
         && is_obj(&dom_ctx.get("document"))
@@ -1651,13 +1663,14 @@ fn main() {
         && ok("typeof navigator.serviceWorker", "object")
         && ok("Symbol.iterator", "Symbol(Symbol.iterator)"));
     // DOM (with_dom tree built above: html>head+body>div#x).
-    // FINDING: tagName is the stored lowercase tag, not
-    // the HTML-uppercase form.
-    check!("DOM document/body/head/title/doctype, FINDING tagName case",
+    // Slice 11: is_html_element is real now, so tagName
+    // is the HTML-uppercase form (the lowercase pin was
+    // stub-shaped, not a source finding).
+    check!("DOM document/body/head/title/doctype, tagName upper (slice 11)",
         ok_dom(&mut dom_ctx, "document.title", "T")
-        && ok_dom(&mut dom_ctx, "document.body.tagName", "body")
-        && ok_dom(&mut dom_ctx, "document.head.tagName", "head")
-        && ok_dom(&mut dom_ctx, "document.documentElement.tagName", "html")
+        && ok_dom(&mut dom_ctx, "document.body.tagName", "BODY")
+        && ok_dom(&mut dom_ctx, "document.head.tagName", "HEAD")
+        && ok_dom(&mut dom_ctx, "document.documentElement.tagName", "HTML")
         && ok_dom(&mut dom_ctx, "document.doctype.name", "html")
         && ok_dom(&mut dom_ctx, "document.readyState", "complete")
         && ok_dom(&mut dom_ctx, "document.body.textContent", "hi"));
@@ -1665,20 +1678,18 @@ fn main() {
         ok_dom(&mut dom_ctx, "document.cookie", "")
         && dom_ctx.eval_code("document.body.innerHTML", false)
             .map(|v| v.to_string().contains("hi")).unwrap_or(false));
-    // Slice 9 re-pin: native_dom_method is real now, so
-    // getElementById finds div#x; collection_wrapper is
-    // still a D3 stub, so children is a bare object with
-    // no length.
-    check!("DOM getElementById real, STUB collections",
+    // Slice 11 re-pin: collection_wrapper is real now,
+    // so children has a live length.
+    check!("DOM getElementById + collections real (slice 11)",
         ok_dom(&mut dom_ctx, "typeof document.getElementById", "function")
-        && ok_dom(&mut dom_ctx, "document.getElementById('x').tagName", "div")
+        && ok_dom(&mut dom_ctx, "document.getElementById('x').tagName", "DIV")
         && ok_dom(&mut dom_ctx, "typeof document.body.children", "object")
-        && ok_dom(&mut dom_ctx, "document.body.children.length", "undefined")
+        && ok_dom(&mut dom_ctx, "document.body.children.length", "1")
         && ok_dom(&mut dom_ctx, "window.document===document", "true"));
     // Element wrapper read/write through to the tree.
     let div_w = dom_ctx.element_wrapper("1/0");
     let div_reads = dom_ctx.get_member(&div_w, "tagName")
-            .map(|v| v.to_string()).ok().as_deref() == Some("div")
+            .map(|v| v.to_string()).ok().as_deref() == Some("DIV")
         && dom_ctx.get_member(&div_w, "id")
             .map(|v| v.to_string()).ok().as_deref() == Some("x")
         && dom_ctx.get_member(&div_w, "textContent")
@@ -1909,11 +1920,11 @@ fn main() {
     root6.children.push(html::Node::Element(html::Element::new("head")));
     root6.children.push(html::Node::Element(body6));
     let mut dom6 = JsContext::with_dom(Arc::new(spin::Mutex::new(
-        html::Document { root: root6, doctype: Some(String::from("html")) })));
+        html::Document { root: root6, doctype: Some(String::from("html")), scripts: Vec::new(), stylesheets: Vec::new(), fetched_images: Vec::new() })));
     dom6.set_viewport(800.0, 600.0);
     check!("window named access + viewport (dom_window_get)",
         ok_dom(&mut dom6, "window.innerWidth", "800")
-        && ok_dom(&mut dom6, "window.x.tagName", "div")
+        && ok_dom(&mut dom6, "window.x.tagName", "DIV")
         && ok_dom(&mut dom6, "window.document===document", "true"));
     // FINDING: el.style reads only JS-written
     // computed_styles, not the inline style attribute;
@@ -1961,7 +1972,7 @@ fn main() {
         matches!(dispatch6, Ok((true, true)))
         && ok_dom(&mut dom6, "globalThis.__c", "1")
         && ok_dom(&mut dom6, "globalThis.__b", "1")
-        && ok_dom(&mut dom6, "globalThis.__l", "click:div:true"));
+        && ok_dom(&mut dom6, "globalThis.__l", "click:DIV:true"));
     // Slice 10: constructed events go through the real
     // native_ctor into make_typed_event.
     check!("new Event/MouseEvent fields real (native_ctor slice 10)",
@@ -2162,7 +2173,7 @@ fn main() {
     root8.children.push(html::Node::Element(html::Element::new("head")));
     root8.children.push(html::Node::Element(body8));
     let mut dom8 = JsContext::with_dom(Arc::new(spin::Mutex::new(
-        html::Document { root: root8, doctype: Some(String::from("html")) })));
+        html::Document { root: root8, doctype: Some(String::from("html")), scripts: Vec::new(), stylesheets: Vec::new(), fetched_images: Vec::new() })));
     check!("NamedNodeMap length/index/item/named identity",
         ok_dom(&mut dom8, "document.body.id='b1'; document.body.attributes.length+','+document.body.attributes[0].name+','+document.body.attributes[0].value+','+document.body.attributes.item(0).name", "1,id,b1,id")
         && ok_dom(&mut dom8, "document.body.attributes[0]===document.body.attributes.getNamedItem('id')", "true")
@@ -2175,14 +2186,13 @@ fn main() {
     check!("getNamedItemNS/removeNamedItemNS real removal",
         ok_dom(&mut dom8, "document.body.attributes.getNamedItemNS(null,'id').value+','+document.body.attributes.getNamedItemNS('urn:x','id')", "b2,null")
         && ok_dom(&mut dom8, "let r=document.body.attributes.removeNamedItemNS(null,'id'); r.name+':'+r.value+','+document.body.attributes.length+','+document.body.id+','+r.ownerElement", "id:b2,0,,null"));
-    // STUB: removeNamedItem goes through remove_attr_mutating
-    // (27612, later slice), so it returns the Attr but the
-    // attribute stays; the missing-name error is real.
-    check!("STUB removeNamedItem inert, missing throws",
-        ok_dom(&mut dom8, "document.body.id='b3'; document.body.attributes.removeNamedItem('id').value+','+document.body.attributes.length+','+document.body.id", "b3,1,b3")
+    // Slice 11: remove_attr_mutating is real, so
+    // removeNamedItem really removes.
+    check!("removeNamedItem real removal, missing throws (slice 11)",
+        ok_dom(&mut dom8, "document.body.id='b3'; document.body.attributes.removeNamedItem('id').value+','+document.body.attributes.length+','+document.body.id", "b3,0,")
         && ok_dom(&mut dom8, "try{document.body.attributes.removeNamedItem('nope')}catch(e){e.name}", "NotFoundError"));
     check!("setNamedItem self null, non-Attr TypeError",
-        ok_dom(&mut dom8, "document.body.attributes.setNamedItem(document.body.attributes[0])", "null")
+        ok_dom(&mut dom8, "document.body.id='b3'; document.body.attributes.setNamedItem(document.body.attributes[0])", "null")
         && ok_dom(&mut dom8, "try{document.body.attributes.setNamedItem({})}catch(e){e.name+':'+e.message}", "TypeError:parameter 1 is not of type 'Attr'"));
     check!("customElements define/get and validation errors",
         ok_dom(&mut dom8, "customElements.get('x-foo')", "undefined")
@@ -2290,17 +2300,17 @@ fn main() {
     // stay stub-shaped, pinned as such. ----
     let mut d9 = dom9_ctx();
     check!("getElementById found/missing/empty",
-        ok_dom(&mut d9, "document.getElementById('x').tagName+','+document.getElementById('nope')+','+document.getElementById('')", "div,null,null")
+        ok_dom(&mut d9, "document.getElementById('x').tagName+','+document.getElementById('nope')+','+document.getElementById('')", "DIV,null,null")
         && ok_dom(&mut d9, "document.getElementById('y').textContent", "hi"));
     // BOUNDARY: selector matching is the reduced compound
     // form (tag/#id/.class/[attr], no combinators).
     check!("querySelector BOUNDARY compound + scoped excludes self",
-        ok_dom(&mut d9, "document.querySelector('span').id+','+document.querySelector('#x').tagName+','+document.querySelector('.cls').tagName+','+document.querySelector('nope')", "y,div,div,null")
+        ok_dom(&mut d9, "document.querySelector('span').id+','+document.querySelector('#x').tagName+','+document.querySelector('.cls').tagName+','+document.querySelector('nope')", "y,DIV,DIV,null")
         && ok_dom(&mut d9, "document.body.querySelector('span').id+','+document.body.querySelector('body')", "y,null"));
-    check!("STUB querySelectorAll/getElementsBy*/children collections",
-        ok_dom(&mut d9, "document.querySelectorAll('.cls').length+','+document.getElementsByTagName('div').length+','+document.getElementsByClassName('cls').length+','+document.body.children.length", "undefined,undefined,undefined,undefined"));
+    check!("querySelectorAll/getElementsBy*/children collections real (slice 11)",
+        ok_dom(&mut d9, "document.querySelectorAll('.cls').length+','+document.getElementsByTagName('div').length+','+document.getElementsByClassName('cls').length+','+document.body.children.length", "2,1,2,2"));
     check!("createElement lowercases, invalid name throws",
-        ok_dom(&mut d9, "let e=document.createElement('DIV'); e.tagName+','+e.nodeType", "div,1")
+        ok_dom(&mut d9, "let e=document.createElement('DIV'); e.tagName+','+e.nodeType", "DIV,1")
         && ok_dom(&mut d9, "try{document.createElement('1bad')}catch(e){e.name}", "InvalidCharacterError"));
     // STUB: appendChild validates (real) then inserts via
     // dom_insert (28599, later slice; inert here), so it
@@ -2308,19 +2318,19 @@ fn main() {
     // slice-8 dom_append_child silent-invalid behaviour is
     // therefore not what JS appendChild does: self/invalid/
     // document appends throw here.
-    check!("STUB appendChild returns child, does not insert; validation throws",
-        ok_dom(&mut d9, "let e=document.createElement('section'); (document.body.appendChild(e)===e)+','+document.body.innerHTML.includes('section')", "true,false")
+    // Slice 12: dom_insert is real, so appendChild inserts.
+    check!("appendChild inserts real (slice 12); validation throws",
+        ok_dom(&mut d9, "let e=document.createElement('section'); (document.body.appendChild(e)===e)+','+document.body.innerHTML.includes('section')", "true,true")
         && ok_dom(&mut d9, "try{document.body.appendChild(document.body)}catch(e){e.name}", "HierarchyRequestError")
         && ok_dom(&mut d9, "try{document.body.appendChild({})}catch(e){e.name}", "TypeError")
         && ok_dom(&mut d9, "try{document.appendChild(document.createElement('div'))}catch(e){e.name}", "HierarchyRequestError"));
-    // STUB: set/remove/toggleAttribute mutate via
-    // set/remove_attr_mutating (later slice; inert here);
-    // get/has/getAttributeNames are real.
-    check!("STUB set/remove/toggleAttribute inert, get/has/names real",
-        ok_dom(&mut d9, "let e=document.getElementById('x'); e.setAttribute('data-a','1'); e.getAttribute('data-a')+','+e.hasAttribute('id')+','+e.getAttribute('id')+','+e.getAttributeNames()", "null,true,x,id,class")
+    // Slice 11: set/remove_attr_mutating are real, so
+    // set/remove/toggleAttribute mutate the tree.
+    check!("set/remove/toggleAttribute mutate real (slice 11)",
+        ok_dom(&mut d9, "let e=document.getElementById('x'); e.setAttribute('data-a','1'); e.getAttribute('data-a')+','+e.hasAttribute('id')+','+e.getAttribute('id')+','+e.getAttributeNames()", "1,true,x,id,class,data-a")
         && ok_dom(&mut d9, "try{document.body.setAttribute('a b','1')}catch(e){e.name}", "InvalidCharacterError")
-        && ok_dom(&mut d9, "let e=document.getElementById('x'); e.removeAttribute('id'); document.getElementById('x').tagName", "div")
-        && ok_dom(&mut d9, "document.getElementById('x').toggleAttribute('hidden')+','+document.getElementById('x').hasAttribute('hidden')", "true,false"));
+        && ok_dom(&mut d9, "let e=document.getElementById('x'); e.toggleAttribute('hidden')+','+e.hasAttribute('hidden')+','+e.toggleAttribute('hidden')+','+e.hasAttribute('hidden')", "true,true,false,false")
+        && ok_dom(&mut d9, "let e=document.getElementById('x'); e.removeAttribute('id'); e.getAttribute('id')+','+document.getElementById('x')", "null,null"));
     let mut d9 = dom9_ctx();
     check!("removeChild real",
         ok_dom(&mut d9, "let e=document.getElementById('x'); e.removeChild(e.firstChild); e.textContent+','+document.getElementById('y')", ",null"));
@@ -2332,12 +2342,11 @@ fn main() {
         ok_dom(&mut d9, "document.getElementById('y').compareDocumentPosition(document.body)+','+document.body.compareDocumentPosition(document.getElementById('y'))+','+document.body.compareDocumentPosition(document.body)", "10,20,0")
         && ok_dom(&mut d9, "document.getElementById('y').getRootNode().nodeType+','+document.body.isEqualNode(document.body)+','+document.body.isSameNode(document.body)", "9,true,true"));
     check!("cloneNode deep/shallow",
-        ok_dom(&mut d9, "let e=document.getElementById('x').cloneNode(true); e.tagName+','+e.textContent+','+e.id+','+(e===document.getElementById('x'))", "div,hi,x,false")
+        ok_dom(&mut d9, "let e=document.getElementById('x').cloneNode(true); e.tagName+','+e.textContent+','+e.id+','+(e===document.getElementById('x'))", "DIV,hi,x,false")
         && ok_dom(&mut d9, "let e=document.getElementById('x').cloneNode(false); e.textContent+','+e.id", ",x"));
-    // STUB: a created text node's textContent reads via
-    // text_node_text (later slice; empty here).
-    check!("createTextNode/Comment/Fragment/Attribute, STUB text read",
-        ok_dom(&mut d9, "document.createTextNode('hello').nodeType+','+document.createTextNode('hello').textContent+','+document.createComment('c').nodeType+','+document.createDocumentFragment().nodeType", "3,,8,11")
+    // Slice 11: text_node_text is real.
+    check!("createTextNode/Comment/Fragment/Attribute, text read real",
+        ok_dom(&mut d9, "document.createTextNode('hello').nodeType+','+document.createTextNode('hello').textContent+','+document.createComment('c').nodeType+','+document.createDocumentFragment().nodeType", "3,hello,8,11")
         && ok_dom(&mut d9, "let a=document.createAttribute('title'); a.name+','+a.value", "title,"));
     let mut d9 = dom9_ctx();
     check!("add/removeEventListener + dispatchEvent",
@@ -2371,9 +2380,10 @@ fn main() {
         ok_dom(&mut d9, "document.write('<b>bold</b>'); document.body.textContent", "hipara<b>bold</b>"));
     // STUB: createRange/make_tree_walker/canvas_context/
     // exec_command are later-slice helpers (bare/false).
-    check!("STUB createRange/execCommand/getContext",
-        ok_dom(&mut d9, "document.createRange()+','+document.execCommand('bold')", "[object Object],false")
-        && ok_dom(&mut d9, "document.createElement('canvas').getContext('2d')", "[object Object]"));
+    // Slice 12: make_range/exec_command/canvas_context real.
+    check!("createRange/execCommand/getContext real (slice 12)",
+        ok_dom(&mut d9, "document.createRange().collapsed+','+document.execCommand('bold')", "true,true")
+        && ok_dom(&mut d9, "document.createElement('canvas').getContext('2d').fillStyle", "#000000"));
     // FINDING: hasFocus/queryCommandSupported are hard-coded
     // true, getAnimations always [], animate a finished stub.
     check!("FINDING hasFocus/queryCommandSupported true, animations stub",
@@ -2457,11 +2467,11 @@ fn main() {
         loc_empty
         && ok_dom(&mut wloc, "location.href+','+location.protocol+','+location.host+','+location.hostname+','+location.port+','+location.pathname+','+location.search+','+location.hash+','+location.origin",
             "https://example.test:8443/dir/page?q=1#frag,https:,example.test:8443,example.test,8443,/dir/page,?q=1,#frag,https://example.test:8443"));
-    check!("TextEncoder/Decoder real, STUB typed length undefined",
+    check!("TextEncoder/Decoder real, typed length real (slice 11)",
         ok_dom(&mut w, "new TextEncoder().encode('hi')+','+typeof new TextEncoder().encode('hi')+','+new TextEncoder().encode('hi').length",
-            "104,105,object,undefined")
+            "104,105,object,2")
         && ok_dom(&mut w, "new TextDecoder().decode([104,105])", "hi"));
-    check!("typed arrays direct get/set/clamp + STUB index/length",
+    check!("typed arrays direct get/set/clamp + index/length real (slice 11)",
         typed_elem_size(0) == 1 && typed_elem_size(3) == 2
         && typed_elem_size(7) == 4 && typed_elem_size(8) == 8
         && TYPED_ARRAY_NAMES.len() == 11
@@ -2478,8 +2488,8 @@ fn main() {
             typed_values(&t) == vec![3.0, 0.0, 255.0, 0.0]
         }
         && ok_dom(&mut w, "typeof Uint8Array+','+new Uint8Array([300,-1])[0]+','+new Uint8Array(3).length+','+Uint8Array.of(1,2)",
-            "function,undefined,undefined,1,2"));
-    check!("Date statics/iso/string real, STUB Date methods undefined",
+            "function,44,3,1,2"));
+    check!("Date statics/iso/string + methods real (slice 11)",
         ok_dom(&mut w, "Date.parse('2026-01-02T03:04:05Z')+','+Date.UTC(2026,0,2)+','+Date.parse('garbage')",
             "1767323045000,1767312000000,NaN")
         && date_to_iso(0.0) == "1970-01-01T00:00:00.000Z"
@@ -2490,8 +2500,8 @@ fn main() {
         && ms_from_civil(1970, 0, 1, 0, 0, 0, 0) == 0.0
         && ok_dom(&mut w, "JSON.stringify(new Date(0))",
             "\"1970-01-01T00:00:00.000Z\"")
-        && ok_dom(&mut w, "typeof new Date(0).getTime+','+typeof new Date(0).toISOString",
-            "undefined,undefined"));
+        && ok_dom(&mut w, "typeof new Date(0).getTime+','+new Date(0).getTime()+','+new Date(0).toISOString()",
+            "function,0,1970-01-01T00:00:00.000Z"));
     check!("Error family/Aggregate/DOMException ctor real",
         ok_dom(&mut w, "new Error('x').message+','+new Error('x').name+','+new TypeError('y').stack",
             "x,Error,TypeError: y")
@@ -2508,13 +2518,13 @@ fn main() {
             "0,A")
         && ok_dom(&mut w, "Number.isInteger(3)+','+Number.isInteger(3.5)+','+Number.isNaN('x')+','+Number.isFinite('1')+','+Number.parseInt('42')+','+Number.isSafeInteger(9007199254740992)",
             "true,false,false,false,42,false"));
-    check!("Blob/File/ArrayBuffer/DataView ctor, STUB byteLength/getUint8",
+    check!("Blob/File/ArrayBuffer/DataView ctor, byteLength/getUint8 real (slice 11)",
         ok_dom(&mut w, "new Blob(['hi'],{type:'text/plain'}).size+','+new Blob(['hi'],{type:'text/plain'}).type+','+new Blob(['hi']).type",
             "2,text/plain,")
         && ok_dom(&mut w, "new File(['hi'],'f.txt').name+','+new File(['hi'],'f.txt').size",
             "f.txt,2")
         && ok_dom(&mut w, "new ArrayBuffer(4).byteLength+','+typeof new DataView(new ArrayBuffer(8)).getUint8",
-            "undefined,undefined")
+            "4,function")
         && bytes_of_value(&mut w, &s("hi")) == b"hi".to_vec());
     let mut wurl = JsContext::new();
     check!("URL.createObjectURL/revokeObjectURL real",
@@ -2578,24 +2588,377 @@ fn main() {
             "null,0,false,null")
         && ok_dom(&mut w, "LenaOS.composeEmail('a','b','c')+','+LenaOS.notify('t','b')+','+LenaOS.mailDrafts()",
             "true,true,null"));
-    check!("native_ctor Response/Headers/streams/observers, STUB handlers",
+    check!("native_ctor Response/Headers/streams/observers real, STUB tail handlers",
         ok_dom(&mut w, "new Response('hi').status+','+new Response('hi',{status:404}).ok+','+new Headers({A:'b'}).get('a')",
             "200,false,b")
-        && ok_dom(&mut w, "typeof ReadableStream+','+new ReadableStream().getReader()+','+typeof new AudioContext()",
-            "function,undefined,object")
+        && ok_dom(&mut w, "typeof ReadableStream+','+typeof new ReadableStream().getReader()+','+new AudioContext().sampleRate",
+            "function,object,44100")
         && ok_dom(&mut w, "try{new CompressionStream('zip')}catch(e){e.name}",
             "TypeError")
-        && ok_dom(&mut w, "new IntersectionObserver(()=>{}).takeRecords()+','+typeof new MutationObserver(()=>{}).observe",
-            "undefined,function")
+        && ok_dom(&mut w, "new IntersectionObserver(()=>{}).takeRecords().length+','+typeof new MutationObserver(()=>{}).observe",
+            "0,function")
         && ok_dom(&mut w, "try{new MutationObserver(42)}catch(e){e.name}",
             "TypeError")
         && ok_dom(&mut w, "typeof new FileReader().readAsText+','+new FileReader().readyState+','+typeof new DOMParser().parseFromString+','+typeof new XMLSerializer().serializeToString+','+new Image(10,20).tagName",
-            "function,0,function,function,img"));
+            "function,0,function,function,IMG"));
     check!("Array/Object ctor FINDING Object(5) is {}",
         ok_dom(&mut w, "Array(3).length+','+Array(1,2)+','+Object(5)+','+typeof Object()+','+Object('x')",
             "3,1,2,[object Object],object,[object Object]")
         && ok_dom(&mut w, "try{Array(-1)}catch(e){e.name}",
             "RangeError"));
+
+
+    // ---- slice 11: audio + builtin_object_get + typed/
+    // dataview/blob/stream methods + collection/dataset/
+    // classList/text-node/mutation helpers + collection/
+    // classlist/character-data/text-node methods
+    // (26229-28486). Insertion (dom_insert/take_node) and
+    // style/FileReader/DOMParser/XMLSerializer handlers
+    // remain D3 stubs (later slice), pinned as such. ----
+    check!("AudioContext/node/param real (slice 11)",
+        ok_dom(&mut w, "let ac=new AudioContext(); ac.sampleRate+','+ac.state+','+ac.currentTime+','+ac.createOscillator().frequency.value+','+ac.createGain().gain.value",
+            "44100,running,0,440,1")
+        && ok_dom(&mut w, "let ac=new AudioContext(); let o=ac.createOscillator(); (o.connect(ac.destination)===ac.destination)+','+o.type",
+            "true,sine"));
+    let mut wau = JsContext::new();
+    let _ = wau.eval_code(
+        "globalThis.__au=''; new AudioContext().decodeAudioData().then(b=>{globalThis.__au=b.duration+','+b.getChannelData(0).length}); 1",
+        false);
+    wau.drain_microtasks();
+    // FINDING: createBuffer ignores its arguments --
+    // length/duration are always 0.
+    check!("audio buffer FINDING createBuffer ignores args, decode resolves",
+        ok_dom(&mut w, "let ac=new AudioContext(); let b=ac.createBuffer(1,44100,44100); b.length+','+b.duration+','+b.sampleRate+','+b.numberOfChannels",
+            "0,0,44100,1")
+        && ok_dom(&mut wau, "globalThis.__au", "0,0"));
+    check!("builtin_object_get typed props/index real",
+        ok_dom(&mut w, "let a=new Uint8Array([3,1,2]); a.length+','+a.byteLength+','+a.byteOffset+','+a.BYTES_PER_ELEMENT+','+a[0]+','+a[9]+','+a.at(-1)",
+            "3,3,0,1,3,undefined,2")
+        && ok_dom(&mut w, "let a=new Int16Array(2); a.byteLength+','+a.buffer.byteLength",
+            "4,4"));
+    check!("typed methods set/subarray/slice/fill/sort/join real",
+        ok_dom(&mut w, "let a=new Int16Array([1,2]); a.set([9],1); a[1]+','+a.subarray(1).length+','+a.slice(0,1)[0]+','+a.fill(7)[0]",
+            "9,1,1,7")
+        && ok_dom(&mut w, "let a=new Uint8Array([3,1,2]); a.sort(); a.join('-')+','+a.indexOf(1)+','+a.includes(9)+','+a.reverse()[0]",
+            "1-2-3,0,false,3")
+        && ok_dom(&mut w, "try{new Uint8Array(2).set([1,2,3])}catch(e){e.name}",
+            "RangeError"));
+    check!("typed callbacks/iterators/reduce real",
+        ok_dom(&mut w, "let a=new Uint8Array([1,2,3]); [...a]+','+[...a.keys()]+','+a.map(x=>x*2)+','+a.filter(x=>x>1)+','+a.reduce((s,x)=>s+x,0)",
+            "1,2,3,0,1,2,2,4,6,2,3,6")
+        && ok_dom(&mut w, "let a=new Uint8Array([1,2,3]); a.find(x=>x>1)+','+a.findIndex(x=>x>1)+','+a.every(x=>x>0)+','+a.some(x=>x>9)",
+            "2,1,true,false"));
+    check!("DataView get/set endian + RangeError real",
+        ok_dom(&mut w, "let b=new ArrayBuffer(4); let v=new DataView(b); v.setUint8(0,255); v.getUint8(0)+','+v.byteLength+','+b.byteLength+','+b.slice(0,2).byteLength+','+b.resizable",
+            "255,4,4,2,false")
+        && ok_dom(&mut w, "let v=new DataView(new ArrayBuffer(8)); v.setInt16(0,258); v.getInt16(0)+','+v.getInt16(0,true)+','+v.getUint8(1)",
+            "258,513,2")
+        && ok_dom(&mut w, "try{new DataView(new ArrayBuffer(2)).getUint8(5)}catch(e){e.name}",
+            "RangeError"));
+    // FINDING: an invalid Date's toISOString is the string
+    // "Invalid Date" (JS throws RangeError).
+    check!("Date getters/setters real, FINDING invalid toISOString",
+        ok_dom(&mut w, "let d=new Date(0); d.getTime()+','+d.getUTCFullYear()+','+d.getUTCMonth()+','+d.getUTCDate()+','+d.getTimezoneOffset()",
+            "0,1970,0,1,0")
+        && ok_dom(&mut w, "let d=new Date(0); d.setTime(86400000); d.getTime()+','+d.getUTCDate()",
+            "86400000,2")
+        && ok_dom(&mut w, "new Date('garbage').getTime()+','+new Date('garbage').toISOString()",
+            "NaN,Invalid Date"));
+    let mut wbl = JsContext::new();
+    let _ = wbl.eval_code(
+        "globalThis.__bl=''; new Blob(['hi']).text().then(t=>{globalThis.__bl=t}); new Blob(['hi']).arrayBuffer().then(b=>{globalThis.__bl+=','+b.byteLength}); 1",
+        false);
+    wbl.drain_microtasks();
+    check!("Blob slice/text/arrayBuffer real",
+        ok_dom(&mut w, "new Blob(['hi']).slice(0,1).size+','+typeof new Blob(['hi']).stream",
+            "1,function")
+        && ok_dom(&mut wbl, "globalThis.__bl", "hi,2"));
+    let mut wst = JsContext::new();
+    let _ = wst.eval_code(
+        "globalThis.__st=''; let rd=new Blob(['hi']).stream().getReader(); rd.read().then(r=>{globalThis.__st=r.done+','+r.value}); 1",
+        false);
+    wst.drain_microtasks();
+    check!("stream getReader/read/tee real",
+        ok_dom(&mut wst, "globalThis.__st", "false,104,105")
+        && ok_dom(&mut w, "let s=new ReadableStream(); typeof s.getReader+','+s.tee().length+','+typeof s.pipeThrough",
+            "function,2,function"));
+    // BOUNDARY: image inflate is stored-block only, so
+    // transform_bytes round-trips its own stored output;
+    // real compressed data is rejected at the boundary.
+    check!("transform_bytes/crc32/adler32 BOUNDARY stored inflate",
+        transform_bytes(&transform_bytes(b"hello hello", "gzip", false).unwrap(),
+            "gzip", true).map(|v| String::from_utf8_lossy(&v).into_owned())
+            == Ok(String::from("hello hello"))
+        && transform_bytes(&transform_bytes(b"abc", "deflate", false).unwrap(),
+            "deflate", true).map(|v| String::from_utf8_lossy(&v).into_owned())
+            == Ok(String::from("abc"))
+        && transform_bytes(b"abc", "deflate-raw", false).map(|v| v.len())
+            == Ok(8)
+        && crc32(b"123456789") == 0xcbf43926
+        && adler32(b"Wikipedia") == 0x11e60398);
+    let mut d11 = dom9_ctx();
+    check!("collections length/item/namedItem/iterator real",
+        ok_dom(&mut d11, "document.body.children.length+','+document.body.children[0].id+','+document.body.children.item(0).tagName+','+document.body.children.namedItem('x').tagName",
+            "2,x,DIV,DIV")
+        && ok_dom(&mut d11, "[...document.body.children].length+','+typeof document.body.children[Symbol.iterator]+','+document.body.childNodes.length",
+            "2,function,2")
+        && ok_dom(&mut d11, "document.body.children===document.body.children",
+            "true"));
+    let mut d11 = dom9_ctx();
+    check!("collection forEach/entries + getElementsBy* live",
+        ok_dom(&mut d11, "globalThis.__c=''; document.querySelectorAll('.cls').forEach(e=>{globalThis.__c+=e.tagName+';'}); globalThis.__c",
+            "DIV;P;")
+        && ok_dom(&mut d11, "document.getElementsByClassName('cls').length+','+document.getElementsByTagName('span').length",
+            "2,1"));
+    let mut d11 = dom9_ctx();
+    check!("dataset get/set real (slice 11)",
+        ok_dom(&mut d11, "let e=document.getElementById('x'); e.dataset.newThing='v'; e.getAttribute('data-new-thing')+','+e.dataset.newThing",
+            "v,v"));
+    let mut d11 = dom9_ctx();
+    // FINDING: classList.length deduplicates but .value
+    // is the raw attribute, duplicates included.
+    check!("classList add/remove/toggle/replace, FINDING value raw",
+        ok_dom(&mut d11, "let e=document.getElementById('x'); e.classList.length+','+e.classList.contains('big')+','+e.classList.item(1)+','+e.classList.value",
+            "2,true,big,cls big")
+        && ok_dom(&mut d11, "let e=document.getElementById('x'); e.classList.add('new','cls'); e.className+','+e.classList.toggle('big')+','+e.className",
+            "cls big new,false,cls new")
+        && ok_dom(&mut d11, "let e=document.getElementById('x'); e.classList.replace('cls','z')+','+e.className",
+            "true,z new"));
+    let mut d11 = dom9_ctx();
+    check!("classList invalid token throws, empty token throws",
+        ok_dom(&mut d11, "try{document.getElementById('x').classList.add('a b')}catch(e){e.name}",
+            "InvalidCharacterError")
+        && ok_dom(&mut d11, "try{document.getElementById('x').classList.add('')}catch(e){e.name}",
+            "SyntaxError"));
+    let mut d11 = dom9_ctx();
+    let _ = d11.eval_code(
+        "globalThis.__mo=''; let mo=new MutationObserver(rs=>{globalThis.__mo=rs.length+':'+rs[0].type+':'+rs[0].attributeName}); mo.observe(document.getElementById('x'),{attributes:true}); document.getElementById('x').setAttribute('data-a','1'); 1",
+        false);
+    d11.drain_microtasks();
+    d11.drain_microtasks();
+    check!("MutationObserver attributes record delivered",
+        ok_dom(&mut d11, "globalThis.__mo", "1:attributes:data-a"));
+    let mut d11 = dom9_ctx();
+    check!("text node data/appendData/substringData real",
+        ok_dom(&mut d11, "let t=document.createTextNode('hello'); t.data+','+t.length+','+t.nodeType",
+            "hello,5,3")
+        && ok_dom(&mut d11, "let t=document.createTextNode('hello'); t.appendData('!'); t.data+','+t.substringData(1,3)",
+            "hello!,ell"));
+    let mut d11 = dom9_ctx();
+    check!("splitText real, character-data methods",
+        ok_dom(&mut d11, "let t=document.createTextNode('hello'); let u=t.splitText(2); t.data+','+u.data",
+            "he,llo"));
+    check!("is_xml_name/validate_qualified_name direct real",
+        is_xml_name("a:b") && is_xml_name("a}b") && !is_xml_name("1a")
+        && !is_xml_name("")
+        && validate_qualified_name(&w, &Value::Null, "p:local")
+            .is_err()
+        && validate_qualified_name(&w, &s("urn:x"), "p:local")
+            .map(|(p, l)| (p, l)).ok()
+            == Some((Some(String::from("p")), String::from("local"))));
+    check!("native_empty_array takeRecords + Response body real",
+        ok_dom(&mut w, "new IntersectionObserver(()=>{}).takeRecords().length",
+            "0")
+        && ok_dom(&mut w, "typeof new Response('hi').arrayBuffer+','+typeof new Response('hi').blob+','+new Response('hi').body",
+            "function,function,[object ReadableStream]"));
+    let mut d11 = dom9_ctx();
+    check!("is_html_element/element_namespace/form_owner direct",
+        d11.is_html_element("1/0") && d11.is_html_element("1")
+        && d11.element_namespace("1/0").as_deref() == Some("http://www.w3.org/1999/xhtml")
+        && d11.form_owner("1/0").is_none()
+        && d11.path_is_connected("1/0"));
+    let mut d11 = dom9_ctx();
+    check!("collection_entries/child_collection identity direct",
+        d11.collection_entries(&CollectionSpec::Children(
+            String::from("1"))).len() == 2
+        && ok_dom(&mut d11, "document.body.childNodes===document.body.childNodes",
+            "true"));
+    check!("native_collection_method non-collection throws direct",
+        matches!(native_collection_method(&mut w, 0,
+            Value::Undefined, vec![]), Err(JsErr::Throw(_)))
+        && matches!(native_empty_array(&mut w, 0,
+            Value::Undefined, vec![]),
+            Ok(Value::Array(a)) if a.lock().is_empty()));
+    // Slice 12: insertion and the style handler are real
+    // (getPropertyValue of an unset property is "").
+    let mut d11 = dom9_ctx();
+    check!("appendChild inserts, style method real (slice 12)",
+        ok_dom(&mut d11, "let e=document.createElement('section'); document.body.appendChild(e); document.body.children.length",
+            "3")
+        && ok_dom(&mut d11, "typeof document.body.style.getPropertyValue+','+document.body.style.getPropertyValue('color')",
+            "function,"));
+
+    // ---- slice 12: insertion/selection/range/walker/
+    // canvas/FileReader/DOMParser/XMLSerializer/style ----
+    let mut d12 = dom9_ctx();
+    check!("appendChild/insertBefore insert and reparent real",
+        ok_dom(&mut d12, "let e=document.createElement('section'); e.textContent='new'; document.body.insertBefore(e,document.body.children[0]); document.body.children[0].tagName+','+document.body.children.length+','+(e.parentNode===document.body)",
+            "SECTION,3,true")
+        && { let mut d = dom9_ctx();
+             ok_dom(&mut d, "let p=document.querySelector('p'); document.body.appendChild(p); document.body.children[0].tagName+','+document.body.children[1].tagName+','+document.body.children.length",
+            "DIV,P,2") });
+    let mut d12 = dom9_ctx();
+    check!("append/prepend text and element insertion real",
+        ok_dom(&mut d12, "document.body.append('tail'); document.body.childNodes.length+','+document.body.textContent",
+            "3,hiparatail")
+        && ok_dom(&mut d12, "let e=document.createElement('b'); e.textContent='B'; document.getElementById('x').prepend(e); document.getElementById('x').textContent",
+            "Bhi"));
+    let mut d12 = dom9_ctx();
+    check!("style setProperty/getPropertyValue/removeProperty real",
+        ok_dom(&mut d12, "document.body.style.setProperty('color','red'); document.body.style.getPropertyValue('color')+','+document.body.style.color",
+            "red,red")
+        && ok_dom(&mut d12, "document.body.style.removeProperty('color')+','+document.body.style.getPropertyValue('color')",
+            "red,"));
+    let mut d12 = dom9_ctx();
+    check!("selection empty snapshot, selectAllChildren real",
+        ok_dom(&mut d12, "let s=getSelection(); s.type+','+s.rangeCount+','+s.isCollapsed+','+s.anchorNode",
+            "None,0,true,null")
+        && ok_dom(&mut d12, "let s=getSelection(); s.selectAllChildren(document.body); s.toString()+','+getSelection().type+','+getSelection().rangeCount",
+            "hipara,Range,1"));
+    let mut d12 = dom9_ctx();
+    // FINDING: getRangeAt with no range throws a plain
+    // string, not a DOMException; containsNode is always
+    // false (kind 10 hard-coded).
+    check!("FINDING getRangeAt throws string, containsNode false",
+        ok_dom(&mut d12, "let s=getSelection(); try{s.getRangeAt(0);'no'}catch(e){typeof e+':'+e}",
+            "string:IndexSizeError: No range in selection")
+        && ok_dom(&mut d12, "let s=getSelection(); s.selectAllChildren(document.body); s.containsNode(document.body,true)",
+            "false"));
+    let mut d12 = dom9_ctx();
+    check!("selection collapse/caret snapshot real",
+        ok_dom(&mut d12, "let s=getSelection(); s.collapse(document.getElementById('y').firstChild,1); getSelection().anchorOffset+','+getSelection().type+','+getSelection().isCollapsed",
+            "1,Caret,true"));
+    let mut d12 = dom9_ctx();
+    check!("range createRange/selectNodeContents/selectNode real",
+        ok_dom(&mut d12, "let r=document.createRange(); r.collapsed+','+r.startContainer.tagName+','+r.startOffset",
+            "true,BODY,0")
+        && ok_dom(&mut d12, "let r=document.createRange(); r.selectNodeContents(document.getElementById('x')); r.toString()+','+r.collapsed+','+r.endOffset",
+            "hi,false,1")
+        && ok_dom(&mut d12, "let r=document.createRange(); r.selectNode(document.querySelector('p')); r.startOffset+','+r.endOffset+','+r.toString()",
+            "1,2,para"));
+    let mut d12 = dom9_ctx();
+    check!("range extractContents/deleteContents real",
+        ok_dom(&mut d12, "let r=document.createRange(); r.selectNodeContents(document.querySelector('p')); let f=r.extractContents(); f.textContent+','+document.querySelector('p').textContent+','+r.collapsed",
+            "para,,true")
+        && { let mut d = dom9_ctx();
+             ok_dom(&mut d, "let r=document.createRange(); r.selectNodeContents(document.getElementById('x')); r.deleteContents(); document.body.textContent",
+            "para") });
+    let mut d12 = dom9_ctx();
+    // FINDING: surroundContents copies the text into the
+    // new parent and inserts it, but never removes the
+    // original text -- the text ends up duplicated.
+    check!("FINDING surroundContents duplicates the text",
+        ok_dom(&mut d12, "let r=document.createRange(); let t=document.getElementById('y').firstChild; r.setStart(t,0); r.setEnd(t,2); r.surroundContents(document.createElement('b')); document.getElementById('y').innerHTML",
+            "<b>hi</b>hi"));
+    let mut d12 = dom9_ctx();
+    check!("tree walker nextNode elements and text real",
+        ok_dom(&mut d12, "let w=document.createTreeWalker(document.body,1); let a=[]; let n; while(n=w.nextNode())a.push(n.tagName); a.join(',')",
+            "DIV,SPAN,P")
+        && ok_dom(&mut d12, "let w=document.createTreeWalker(document.body,5); let a=[]; let n; while(n=w.nextNode())a.push(n.nodeName||n.data); a.join(',')",
+            "DIV,SPAN,#text,P,#text"));
+    let mut d12 = dom9_ctx();
+    // FINDING: firstChild/nextSibling are wired to the
+    // same kind 0 as nextNode, so they just step the
+    // flat snapshot; the filter argument is ignored.
+    check!("FINDING walker firstChild/nextSibling step flat list",
+        ok_dom(&mut d12, "let w=document.createTreeWalker(document.body,1); w.firstChild().tagName+','+w.nextSibling().tagName+','+w.previousNode().tagName",
+            "DIV,SPAN,DIV"));
+    let mut d12 = dom9_ctx();
+    check!("canvas context defaults, identity, canvas backref",
+        ok_dom(&mut d12, "let c=document.createElement('canvas'); let g=c.getContext('2d'); g.fillStyle+','+g.font+','+(g.canvas===c)+','+(c.getContext('2d')===g)",
+            "#000000,10px sans-serif,true,true"));
+    let mut d12 = dom9_ctx();
+    // BOUNDARY: measureText width is the reduced layout
+    // fallback advance (0.6 * font size per char).
+    check!("BOUNDARY canvas measureText fallback width",
+        ok_dom(&mut d12, "let g=document.createElement('canvas').getContext('2d'); Math.round(g.measureText('hello').width)+','+g.measureText('hello').actualBoundingBoxAscent",
+            "30,8"));
+    let mut d12 = dom9_ctx();
+    // FINDING: getLineDash always [], isPointInPath
+    // always false, createPattern always null.
+    check!("FINDING canvas getLineDash/isPointInPath/createPattern",
+        ok_dom(&mut d12, "let g=document.createElement('canvas').getContext('2d'); g.setLineDash([5,5]); g.getLineDash().length+','+g.isPointInPath(1,1)+','+g.createPattern(null,'repeat')",
+            "0,false,null")
+        && ok_dom(&mut d12, "let g=document.createElement('canvas').getContext('2d'); let d=g.createImageData(2,3); d.width+','+d.height+','+d.data.length",
+            "2,3,24"));
+    check!("canvas_paint/mat_mul direct real",
+        canvas_paint(&s("red")) == "red"
+        && canvas_paint(&num(3.0)) == "#000000"
+        && mat_mul([1.0, 0.0, 0.0, 1.0, 5.0, 7.0],
+                   [2.0, 0.0, 0.0, 3.0, 1.0, 1.0])
+            == [2.0, 0.0, 0.0, 3.0, 6.0, 8.0]);
+    let mut d12 = dom9_ctx();
+    // FINDING: execCommand returns true for recognised-
+    // but-not-applied commands (undo) and for bold with
+    // no selection; only unknown commands return false.
+    check!("FINDING execCommand recognised commands return true",
+        ok_dom(&mut d12, "document.execCommand('bold')+','+document.execCommand('undo')+','+document.execCommand('frobnicate')",
+            "true,true,false"));
+    let mut d12 = dom9_ctx();
+    // FINDING: FileReader result/readyState are set
+    // synchronously (JS is async); only the load event
+    // is deferred to a microtask.
+    check!("FINDING FileReader readAsText result synchronous",
+        ok_dom(&mut d12, "let fr=new FileReader(); fr.readAsText(new Blob(['hello'])); fr.readyState+','+fr.result",
+            "2,hello")
+        && ok_dom(&mut d12, "let fr=new FileReader(); fr.readAsDataURL(new Blob(['hi'],{type:'text/plain'})); fr.result",
+            "data:text/plain;base64,aGk=")
+        && ok_dom(&mut d12, "let fr=new FileReader(); fr.readAsArrayBuffer(new Blob(['abc'])); fr.result.byteLength",
+            "3"));
+    let mut d12 = dom9_ctx();
+    let _ = d12.eval_code(
+        "globalThis.__fr=''; let fr=new FileReader(); fr.onload=()=>{globalThis.__fr='loaded:'+fr.result}; fr.readAsText(new Blob(['hi'])); 1",
+        false);
+    check!("FileReader onload deferred to microtask",
+        ok_dom(&mut d12, "globalThis.__fr", "")
+        && { d12.drain_microtasks();
+             ok_dom(&mut d12, "globalThis.__fr", "loaded:hi") });
+    let mut d12 = dom9_ctx();
+    // BOUNDARY: no HTML parser here, so text/html yields
+    // an empty html element and text/xml a parsererror
+    // root (parse_fragment yields one text node, dropped).
+    check!("BOUNDARY DOMParser html empty, xml parsererror",
+        ok_dom(&mut d12, "let d=new DOMParser().parseFromString('<p>x</p>','text/html'); d.documentElement.tagName+','+d.contentType",
+            "HTML,text/html")
+        && ok_dom(&mut d12, "let d=new DOMParser().parseFromString('<root/>','text/xml'); d.documentElement.tagName+','+d.contentType",
+            "parsererror,text/xml"));
+    let mut d12 = dom9_ctx();
+    check!("XMLSerializer element real",
+        ok_dom(&mut d12, "new XMLSerializer().serializeToString(document.getElementById('x'))",
+            "<div id=\"x\" class=\"cls big\"><span id=\"y\">hi</span></div>"));
+    let mut d12 = dom9_ctx();
+    // FINDING: serialising a text node emits the #text
+    // element form, unescaped; a non-node stringifies.
+    check!("FINDING XMLSerializer text node unescaped #text form",
+        ok_dom(&mut d12, "new XMLSerializer().serializeToString(document.createTextNode('a<b'))+','+new XMLSerializer().serializeToString(42)",
+            "<#text>a<b</#text>,42"));
+    let mut d12 = dom9_ctx();
+    check!("node_index_of/element_matches_detached direct real",
+        { let v = d12.eval_code("document.querySelector('p')", false)
+              .unwrap_or(Value::Undefined);
+          node_index_of(&mut d12, &v) == Some(1) }
+        && { let v = d12.eval_code("document.createElement('section')", false)
+              .unwrap_or(Value::Undefined);
+             let path = match &v {
+                 Value::Object(o) => match &o.lock().dom {
+                     Some(DomRef::Element(p)) => p.clone(),
+                     _ => String::new(),
+                 },
+                 _ => String::new(),
+             };
+             element_matches_detached(&mut d12, &path, "section")
+                 && !element_matches_detached(&mut d12, &path, "div") });
+    let mut d12 = dom9_ctx();
+    let mut d12 = dom9_ctx();
+    check!("canvas gradient addColorStop real",
+        ok_dom(&mut d12, "let g=document.createElement('canvas').getContext('2d'); let gr=g.createLinearGradient(0,0,10,0); gr.addColorStop(0,'red'); gr.addColorStop(1,'blue'); typeof gr.addColorStop",
+            "function"));
+    check!("native selection/range/walker/canvas unknown kind direct",
+        matches!(native_walker_method(&mut d12, 0,
+            Value::Undefined, vec![]), Ok(Value::Null))
+        && matches!(native_style_method(&mut d12, 0,
+            Value::Undefined, vec![s("color")]),
+            Ok(Value::String(v)) if v.is_empty()));
 
     unsafe { println!("{}/{} passed", PASS, PASS + FAIL); }
     if unsafe { FAIL } > 0 { std::process::exit(1); }
