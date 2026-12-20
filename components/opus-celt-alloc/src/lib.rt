@@ -41,7 +41,7 @@
 //! Deviations (complete list):
 //! D2 cross-file dependencies as documented boundaries:
 //!   super::opus_range::RangeDecoder becomes
-//!   crate::opus_range::RangeDecoder -- the sibling
+//!   opus_range::RangeDecoder -- the sibling
 //!   components/opus-range landed in this same slice, so
 //!   this is a real component dependency, not a stub;
 //!   sibling linking spelling is the compile-later
@@ -51,7 +51,7 @@
 //!   NB_EBANDS was duplicated in a marked BOUNDARY block
 //!   in slice 1; opus-celt-energy landed in 4c slice 2
 //!   (20 Dec 2026), so the block is deleted and the
-//!   import restored as crate::opus_celt_energy::
+//!   import restored as opus_celt_energy::
 //!   NB_EBANDS -- a real sibling dependency now.
 //! D4 contract clauses: band_cap and boost_quanta carry
 //!   requires stating their safe domain (lm <= 3,
@@ -89,8 +89,8 @@
 //!   the table entries differ, changed or not.
 
 
-use crate::opus_celt_energy::NB_EBANDS;
-use crate::opus_range::RangeDecoder;
+use opus_celt_energy::NB_EBANDS;
+use opus_range::RangeDecoder;
 
 /// MDCT bin edges of the 21 CELT bands at the
 /// shortest frame size (2.5 ms); multiply bin counts
@@ -182,7 +182,7 @@ pub fn boost_quanta(lm: usize, channels: usize, band: usize) -> i32
 /// everything between the coarse energies and the
 /// allocation computation. Per-band arrays are
 /// valid for bands `start..end`; other entries 0.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltAllocHeader {
     /// TF resolution change per band (−3..=+3).
     pub tf_res: [i32; NB_EBANDS],

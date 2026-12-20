@@ -78,6 +78,7 @@ use host::storage::{BlockDevice, StorageError};
 /// offset to a partition. (storage::get_device cannot hand out the
 /// boxed devices, so index-based access goes through
 /// storage::read/write/flush.)
+#[derive(Drop)]
 pub struct IndexedDisk {
     pub idx: usize,
     pub start_lba: u64,
@@ -771,7 +772,7 @@ pub mod host {
             // Scripted deterministic digest (boundary, not SHA-256):
             // install only compares equality and prints hex.
             pub fn hash(data: &[u8]) -> [u8; 32] {
-                *CALLS.lock().unwrap() += 1;
+                *CALLS.lock() += 1;
                 let mut out = [0u8; 32];
                 for round in 0..4u64 {
                     let mut h: u64 = 0xcbf29ce484222325 ^ round.wrapping_mul(0x9E3779B97F4A7C15);
@@ -783,8 +784,8 @@ pub mod host {
                 }
                 out
             }
-            pub fn calls() -> u64 { *CALLS.lock().unwrap() }
-            pub fn reset() { *CALLS.lock().unwrap() = 0; }
+            pub fn calls() -> u64 { *CALLS.lock() }
+            pub fn reset() { *CALLS.lock() = 0; }
         }
     }
     pub mod fs {
@@ -794,18 +795,18 @@ pub mod host {
             static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
             static LISTING: Mutex<Option<Vec<String>>> = Mutex::new(None);
             pub fn read_file(path: &str) -> Option<Vec<u8>> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
             }
             pub fn list_dir(_path: &str) -> Option<Vec<String>> {
-                LISTING.lock().unwrap().clone()
+                LISTING.lock().clone()
             }
             pub fn set_file(path: &str, data: Vec<u8>) {
-                FILES.lock().unwrap().insert(path.to_string(), data);
+                FILES.lock().insert(path.to_string(), data);
             }
-            pub fn set_listing(v: Option<Vec<String>>) { *LISTING.lock().unwrap() = v; }
-            pub fn reset() { FILES.lock().unwrap().clear(); set_listing(None); }
+            pub fn set_listing(v: Option<Vec<String>>) { *LISTING.lock() = v; }
+            pub fn reset() { FILES.lock().clear(); set_listing(None); }
         }
-        #[derive(Debug)]
+        #[derive(Debug, Drop)]
         pub enum FsError { NotFound, Exists, Io }
         pub mod fat32 {
             use std::collections::BTreeMap;
@@ -817,31 +818,32 @@ pub mod host {
             static MOUNTS: Mutex<u64> = Mutex::new(0);
             static MOUNT_FAIL: Mutex<bool> = Mutex::new(false);
             static CORRUPT_READ: Mutex<bool> = Mutex::new(false);
+            #[derive(Drop)]
             pub struct Fat32Fs;
             impl Fat32Fs {
                 pub fn new(_dev: Box<dyn BlockDevice>) -> Result<Self, FsError> {
-                    *MOUNTS.lock().unwrap() += 1;
-                    if *MOUNT_FAIL.lock().unwrap() { Err(FsError::Io) } else { Ok(Self) }
+                    *MOUNTS.lock() += 1;
+                    if *MOUNT_FAIL.lock() { Err(FsError::Io) } else { Ok(Self) }
                 }
                 pub fn create_dir(&self, path: &str) -> Result<(), FsError> {
-                    DIRS.lock().unwrap().push(path.to_string()); Ok(())
+                    DIRS.lock().push(path.to_string()); Ok(())
                 }
                 pub fn write_file(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
-                    FILES.lock().unwrap().insert(path.to_string(), data.to_vec()); Ok(())
+                    FILES.lock().insert(path.to_string(), data.to_vec()); Ok(())
                 }
                 pub fn read_file(&self, path: &str) -> Result<Vec<u8>, FsError> {
-                    let mut data = FILES.lock().unwrap().get(path).cloned().ok_or(FsError::NotFound)?;
-                    if *CORRUPT_READ.lock().unwrap() && !data.is_empty() { data[0] ^= 0xFF; }
+                    let mut data = FILES.lock().get(path).cloned().ok_or(FsError::NotFound)?;
+                    if *CORRUPT_READ.lock() && !data.is_empty() { data[0] ^= 0xFF; }
                     Ok(data)
                 }
             }
-            pub fn files() -> BTreeMap<String, Vec<u8>> { FILES.lock().unwrap().clone() }
-            pub fn dirs() -> Vec<String> { DIRS.lock().unwrap().clone() }
-            pub fn set_mount_fail(v: bool) { *MOUNT_FAIL.lock().unwrap() = v; }
-            pub fn set_corrupt_read(v: bool) { *CORRUPT_READ.lock().unwrap() = v; }
+            pub fn files() -> BTreeMap<String, Vec<u8>> { FILES.lock().clone() }
+            pub fn dirs() -> Vec<String> { DIRS.lock().clone() }
+            pub fn set_mount_fail(v: bool) { *MOUNT_FAIL.lock() = v; }
+            pub fn set_corrupt_read(v: bool) { *CORRUPT_READ.lock() = v; }
             pub fn reset() {
-                FILES.lock().unwrap().clear(); DIRS.lock().unwrap().clear();
-                *MOUNTS.lock().unwrap() = 0; set_mount_fail(false); set_corrupt_read(false);
+                FILES.lock().clear(); DIRS.lock().clear();
+                *MOUNTS.lock() = 0; set_mount_fail(false); set_corrupt_read(false);
             }
         }
         pub mod exfat {
@@ -851,27 +853,28 @@ pub mod host {
             use super::super::storage::BlockDevice;
             static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
             static MOUNT_FAIL: Mutex<bool> = Mutex::new(false);
+            #[derive(Drop)]
             pub struct ExFatFs;
             impl ExFatFs {
                 pub fn new(_dev: Box<dyn BlockDevice>) -> Result<Self, FsError> {
-                    if *MOUNT_FAIL.lock().unwrap() { Err(FsError::Io) } else { Ok(Self) }
+                    if *MOUNT_FAIL.lock() { Err(FsError::Io) } else { Ok(Self) }
                 }
                 pub fn write_file(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
-                    FILES.lock().unwrap().insert(path.to_string(), data.to_vec()); Ok(())
+                    FILES.lock().insert(path.to_string(), data.to_vec()); Ok(())
                 }
                 pub fn read_file(&self, path: &str) -> Result<Vec<u8>, FsError> {
-                    FILES.lock().unwrap().get(path).cloned().ok_or(FsError::NotFound)
+                    FILES.lock().get(path).cloned().ok_or(FsError::NotFound)
                 }
             }
-            pub fn files() -> BTreeMap<String, Vec<u8>> { FILES.lock().unwrap().clone() }
-            pub fn set_mount_fail(v: bool) { *MOUNT_FAIL.lock().unwrap() = v; }
-            pub fn reset() { FILES.lock().unwrap().clear(); set_mount_fail(false); }
+            pub fn files() -> BTreeMap<String, Vec<u8>> { FILES.lock().clone() }
+            pub fn set_mount_fail(v: bool) { *MOUNT_FAIL.lock() = v; }
+            pub fn reset() { FILES.lock().clear(); set_mount_fail(false); }
         }
     }
     pub mod storage {
         use std::collections::BTreeMap;
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum StorageError { InvalidArgument, Io, NotFound }
         pub trait BlockDevice {
             fn name(&self) -> &str;
@@ -886,10 +889,10 @@ pub mod host {
         static FLUSHES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
         static PRINTS: Mutex<u64> = Mutex::new(0);
         pub fn device_block_count(idx: usize) -> Option<u64> {
-            DISKS.lock().unwrap().get(&idx).map(|d| (d.len() / 512) as u64)
+            DISKS.lock().get(&idx).map(|d| (d.len() / 512) as u64)
         }
         pub fn read(idx: usize, lba: u64, count: usize, buf: &mut [u8]) -> Result<(), StorageError> {
-            let disks = DISKS.lock().unwrap();
+            let disks = DISKS.lock();
             let disk = disks.get(&idx).ok_or(StorageError::NotFound)?;
             let start = lba as usize * 512;
             let end = start + count * 512;
@@ -898,8 +901,8 @@ pub mod host {
             Ok(())
         }
         pub fn write(idx: usize, lba: u64, count: usize, buf: &[u8]) -> Result<(), StorageError> {
-            WRITES.lock().unwrap().push((idx, lba, count));
-            let mut disks = DISKS.lock().unwrap();
+            WRITES.lock().push((idx, lba, count));
+            let mut disks = DISKS.lock();
             let disk = disks.get_mut(&idx).ok_or(StorageError::NotFound)?;
             let start = lba as usize * 512;
             let end = start + count * 512;
@@ -908,21 +911,21 @@ pub mod host {
             Ok(())
         }
         pub fn flush(idx: usize) -> Result<(), StorageError> {
-            FLUSHES.lock().unwrap().push(idx); Ok(())
+            FLUSHES.lock().push(idx); Ok(())
         }
-        pub fn print_devices() { *PRINTS.lock().unwrap() += 1; }
+        pub fn print_devices() { *PRINTS.lock() += 1; }
         pub fn set_device(idx: usize, sectors: usize) {
-            DISKS.lock().unwrap().insert(idx, vec![0u8; sectors * 512]);
+            DISKS.lock().insert(idx, vec![0u8; sectors * 512]);
         }
         pub fn disk_bytes(idx: usize, start: usize, len: usize) -> Vec<u8> {
-            DISKS.lock().unwrap().get(&idx).map(|d| d[start..start + len].to_vec()).unwrap_or_default()
+            DISKS.lock().get(&idx).map(|d| d[start..start + len].to_vec()).unwrap_or_default()
         }
-        pub fn writes() -> Vec<(usize, u64, usize)> { WRITES.lock().unwrap().clone() }
-        pub fn flushes() -> Vec<usize> { FLUSHES.lock().unwrap().clone() }
-        pub fn prints() -> u64 { *PRINTS.lock().unwrap() }
+        pub fn writes() -> Vec<(usize, u64, usize)> { WRITES.lock().clone() }
+        pub fn flushes() -> Vec<usize> { FLUSHES.lock().clone() }
+        pub fn prints() -> u64 { *PRINTS.lock() }
         pub fn reset() {
-            DISKS.lock().unwrap().clear(); WRITES.lock().unwrap().clear();
-            FLUSHES.lock().unwrap().clear(); *PRINTS.lock().unwrap() = 0;
+            DISKS.lock().clear(); WRITES.lock().clear();
+            FLUSHES.lock().clear(); *PRINTS.lock() = 0;
         }
     }
 }

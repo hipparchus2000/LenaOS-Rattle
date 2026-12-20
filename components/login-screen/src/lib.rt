@@ -60,7 +60,7 @@
 //! Converted: the WHOLE file -- palette, state,
 //! draw/redraw, dead helpers, key handling, login
 //! attempt, globals -- verbatim bodies/constants,
-//! including the #[cfg(target_arch = "riscv64")]
+//! including the #[cfg(test)]
 //! flat-background branch (carried verbatim; on the
 //! x86_64 test host the wallpaper branch is the one
 //! exercised). The module doc (lines 1-4) is
@@ -72,7 +72,7 @@
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: (string::String import, two
 //!   bullets String sites; 3 lines -- the two
-//!   alloc::format! sites ride on D2 lines below and
+//!   format! sites ride on D2 lines below and
 //!   are counted there, once).
 //! D2 cross-file/host edges as documented boundaries
 //!   (17 lines): `use crate::println;` becomes a
@@ -82,9 +82,9 @@
 //!   the boundary Mutex (const new over the const
 //!   LoginScreen::new, same hidden start; 3 lines);
 //!   crate::drivers::vesa and crate::desktop imports
-//!   become host::...; crate::bundle2::wallpaper
-//!   (1), crate::platform::message (6) and
-//!   crate::platform::clipboard_set/get (2) become
+//!   become host::...; bundle2::wallpaper
+//!   (1), platform::message (6) and
+//!   platform::clipboard_set/get (2) become
 //!   host::... pointing at the D3 boundary block.
 //!   The palette's `use super::vesa::colors;` is
 //!   verbatim: it resolves through the boundary
@@ -188,6 +188,7 @@ mod palette {
 }
 
 /// Login screen state
+#[derive(Drop)]
 pub struct LoginScreen {
     visible: bool,
     username: String,
@@ -204,7 +205,7 @@ pub struct LoginScreen {
 }
 
 /// Focusable fields
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 enum Field {
     Username,
     Password,
@@ -283,9 +284,8 @@ impl LoginScreen {
         // (19 Dec 2026 emulator run) -- flat background until
         // aligned codegen / the blitter makes it cheap. Flagged
         // for Jeff: visual difference on the f64 variant only.
-        #[cfg(target_arch = "riscv64")]
+        #[cfg(test)]
         driver.clear(palette::BG_TOP);
-        #[cfg(not(target_arch = "riscv64"))]
         if !host::bundle2::wallpaper::draw(&mut driver) {
             driver.clear(palette::BG_TOP);
         }
@@ -723,7 +723,7 @@ impl LoginScreen {
 }
 
 /// Actions the login screen can trigger
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum LoginAction {
     None,
     LoginSuccess,
@@ -780,13 +780,14 @@ pub mod host {
         /// (spin would spin). Const new, as statics
         /// need -- this replaces the source's
         /// lazy_static global with a plain static.
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self {
                 Self(std::sync::Mutex::new(v))
             }
             pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-                self.0.lock().unwrap()
+                self.0.lock()
             }
         }
     }
@@ -804,7 +805,7 @@ pub mod host {
                 pub const WHITE: u32 = 0xFFFFFFFF;
             }
 
-            #[derive(Clone, Copy)]
+            #[derive(Clone, Copy, Drop)]
             pub struct VesaInfo {
                 pub width: u32,
                 pub height: u32,
@@ -818,6 +819,7 @@ pub mod host {
             /// begin_frame/present pairing and the
             /// direct redraw_fields repaint. No pixels
             /// are modelled.
+            #[derive(Drop)]
             pub struct VesaDriver {
                 initialized: bool,
                 info: VesaInfo,
@@ -912,20 +914,20 @@ pub mod host {
             /// background, the login screen's fallback);
             /// draws nothing into the recording driver.
             pub fn draw(_driver: &mut super::super::drivers::vesa::VesaDriver) -> bool {
-                *CALLS.lock().unwrap() += 1;
-                *DRAWS.lock().unwrap()
+                *CALLS.lock() += 1;
+                *DRAWS.lock()
             }
 
             /// Boundary test hooks.
             pub fn set_draws(v: bool) {
-                *DRAWS.lock().unwrap() = v;
+                *DRAWS.lock() = v;
             }
             pub fn calls() -> u64 {
-                *CALLS.lock().unwrap()
+                *CALLS.lock()
             }
             pub fn reset() {
                 set_draws(false);
-                *CALLS.lock().unwrap() = 0;
+                *CALLS.lock() = 0;
             }
         }
     }
@@ -955,16 +957,16 @@ pub mod host {
         /// stored length, as the source's does; the
         /// login screen ignores it.
         pub fn clipboard_set(text: &str) -> usize {
-            let mut c = CLIPBOARD.lock().unwrap();
+            let mut c = CLIPBOARD.lock();
             *c = text.to_string();
             c.len()
         }
         pub fn clipboard_get() -> String {
-            CLIPBOARD.lock().unwrap().clone()
+            CLIPBOARD.lock().clone()
         }
         /// Boundary test hook.
         pub fn reset_clipboard() {
-            CLIPBOARD.lock().unwrap().clear();
+            CLIPBOARD.lock().clear();
         }
     }
 
@@ -982,21 +984,21 @@ pub mod host {
         /// verdict. No throttling is modelled here --
         /// and none exists in the login screen either.
         pub fn login(username: &str, password: &str) -> bool {
-            ATTEMPTS.lock().unwrap()
+            ATTEMPTS.lock()
                 .push((username.to_string(), password.to_string()));
-            *VERDICT.lock().unwrap()
+            *VERDICT.lock()
         }
 
         /// Boundary test hooks.
         pub fn set_verdict(v: bool) {
-            *VERDICT.lock().unwrap() = v;
+            *VERDICT.lock() = v;
         }
         pub fn attempts() -> Vec<(String, String)> {
-            ATTEMPTS.lock().unwrap().clone()
+            ATTEMPTS.lock().clone()
         }
         pub fn reset() {
             set_verdict(false);
-            ATTEMPTS.lock().unwrap().clear();
+            ATTEMPTS.lock().clear();
         }
     }
 }

@@ -540,6 +540,7 @@
 /// kernel/src/common/browser/image.rs (Image struct and its
 /// Debug impl only; decoding stays with the image
 /// component/server). Only ever held behind Arc here.
+#[derive(Drop)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -605,13 +606,14 @@ fn first_strong_rtl_boundary(text: &str) -> Option<bool> {
 /// BOUNDARY: spin::Mutex surface over std::sync::Mutex.
 /// lock() unwraps: a poisoned lock panics (spin would spin).
 mod spin {
+    #[derive(Drop)]
     pub struct Mutex<T>(std::sync::Mutex<T>);
     impl<T> Mutex<T> {
         pub const fn new(v: T) -> Self {
             Self(std::sync::Mutex::new(v))
         }
         pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-            self.0.lock().unwrap()
+            self.0.lock()
         }
     }
 }
@@ -709,6 +711,7 @@ mod drivers {
             }
         }
         pub mod font_aa {
+            #[derive(Drop)]
             pub struct AaGlyph {
                 pub adv4: u32,
             }
@@ -747,6 +750,7 @@ use std::vec::Vec;
 
 /// BOUNDARY: reduced Document (html.rs) -- css.rs reads only
 /// `root` and `stylesheets`.
+#[derive(Drop)]
 pub struct Document {
     pub doctype: Option<String>,
     pub root: Element,
@@ -757,7 +761,7 @@ pub struct Document {
 /// BOUNDARY: reduced Element (html.rs) -- css.rs reads only
 /// tag/attributes/children/computed_styles and get_attr.
 /// computed_styles holds JS inline overrides (el.style.x).
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Element {
     pub tag: String,
     pub attributes: Vec<(String, String)>,
@@ -789,7 +793,7 @@ impl Element {
 }
 
 /// BOUNDARY: Node (html.rs), verbatim.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub enum Node {
     Element(Element),
     Text(String),
@@ -797,13 +801,14 @@ pub enum Node {
 }
 
 /// BOUNDARY: StylesheetRef (html.rs), verbatim fields.
+#[derive(Drop)]
 pub struct StylesheetRef {
     pub href: Option<String>,
     pub content: String,
 }
 
 /// BOUNDARY: BrowserError (browser/mod.rs), verbatim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BrowserError {
     Success = 0,
     InvalidUrl = 1,
@@ -823,13 +828,14 @@ pub enum BrowserError {
 /// BOUNDARY: spin::Mutex surface over std::sync::Mutex.
 /// lock() unwraps: a poisoned lock panics (spin would spin).
 mod spin {
+    #[derive(Drop)]
     pub struct Mutex<T>(std::sync::Mutex<T>);
     impl<T> Mutex<T> {
         pub const fn new(v: T) -> Self {
             Self(std::sync::Mutex::new(v))
         }
         pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-            self.0.lock().unwrap()
+            self.0.lock()
         }
     }
 }
@@ -841,6 +847,7 @@ mod spin {
 mod drivers {
     pub mod vesa {
         pub mod font_aa {
+            #[derive(Drop)]
             pub struct AaGlyph {
                 pub adv4: u32,
             }
@@ -865,6 +872,7 @@ mod drivers {
 
 
 /// CSS Stylesheet
+#[derive(Drop)]
 pub struct Stylesheet {
     /// Style rules
     pub rules: Vec<Rule>,
@@ -873,7 +881,7 @@ pub struct Stylesheet {
 }
 
 /// CSS Rule
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct Rule {
     /// Selectors (comma list)
     pub selectors: Vec<Selector>,
@@ -882,7 +890,7 @@ pub struct Rule {
 }
 
 /// Combinator between two compound selectors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Combinator {
     Descendant,
     Child,
@@ -891,7 +899,7 @@ pub enum Combinator {
 }
 
 /// Pseudo-class.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Pseudo {
     Root,
     FirstChild,
@@ -930,7 +938,7 @@ pub enum Pseudo {
 }
 
 /// Attribute selector: name, operator (None = presence), value.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct AttrSel {
     pub name: String,
     pub op: Option<String>,
@@ -939,7 +947,7 @@ pub struct AttrSel {
 }
 
 /// One compound selector: `div.card#id[attr]:hover`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Compound {
     /// Tag name (lowercase); None = universal/absent.
     pub tag: Option<String>,
@@ -983,7 +991,7 @@ impl Compound {
 /// A complex selector: compounds joined by combinators.
 /// `combinators[i]` joins `compounds[i]` (left) to
 /// `compounds[i + 1]` (right); matching starts at the rightmost.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Selector {
     pub compounds: Vec<Compound>,
     pub combinators: Vec<Combinator>,
@@ -1006,7 +1014,7 @@ impl Selector {
 /// interpretation (lengths, colours, shorthands) happens in the
 /// cascade/layout so percentages and `calc()` can resolve against
 /// the real containing block instead of a fixed guess.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Declaration {
     pub property: String,
     pub value: Value,
@@ -1015,7 +1023,7 @@ pub struct Declaration {
 
 /// CSS Value (kept for API compatibility; the parser stores the
 /// raw value text as `Keyword`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Value {
     Keyword(String),
     Length(f32, Unit),
@@ -1026,7 +1034,7 @@ pub enum Value {
 }
 
 /// CSS Unit
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Unit {
     Px,
     Em,
@@ -1041,7 +1049,7 @@ pub enum Unit {
 }
 
 /// CSS Color
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct Color {
     pub r: u8,
     pub g: u8,
@@ -2322,6 +2330,7 @@ pub fn supports_condition(text: &str) -> bool {
     result.unwrap_or(false) && parser.i >= parser.s.len()
 }
 
+#[derive(Drop)]
 struct SupportsParser<'a> {
     s: &'a str,
     i: usize,
@@ -3335,7 +3344,7 @@ fn media_feature(feature: &str, vw: f32, vh: f32) -> bool {
 
 /// Element context for selector matching: the element plus its
 /// position among element siblings.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct ElemCtx<'a> {
     pub element: &'a Element,
     /// 0-based index among element siblings.
@@ -3359,7 +3368,7 @@ impl<'a> ElemCtx<'a> {
 /// Layout currently receives no mouse/focus state from mod.rs, so
 /// these stay None there; the matching machinery is ready for the
 /// coordinator to wire hover/focus paths through.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Drop)]
 pub struct InteractionState {
     pub hover_path: Option<String>,
     pub focus_path: Option<String>,
@@ -3368,6 +3377,7 @@ pub struct InteractionState {
 
 /// A parsed set of stylesheets ready to answer "what declarations
 /// apply to this element, in cascade order?".
+#[derive(Drop)]
 pub struct Cascade {
     pub sheet: Stylesheet,
     pub state: InteractionState,
@@ -4860,7 +4870,7 @@ pub fn parse_length_token(tok: &str) -> Option<(f32, String)> {
 }
 
 /// Context for resolving a length expression to px.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct LengthCtx {
     /// Basis for `%` (containing-block width or height).
     pub percent_basis: f32,
@@ -5252,7 +5262,7 @@ pub fn rem_euclid_f32(x: f32, y: f32) -> f32 {
     if r < 0.0 { r + y.abs() } else { r }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct FloatBox {
     pub side: Float,
     /// Margin-box width.
@@ -5266,7 +5276,7 @@ pub struct FloatBox {
 /// Layout box. `x`/`y` are relative to the parent box's border-box
 /// origin; `width`/`height` are the border-box size (margins
 /// excluded — parents add them when flowing).
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct LayoutBox {
     pub x: f32,
     pub y: f32,
@@ -5445,7 +5455,7 @@ pub struct LayoutBox {
 /// One winning collapsed-border segment (CSS2 17.6.2): the
 /// border centred on a grid line, already resolved against
 /// every candidate on that edge.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CollapsedBorder {
     pub x: f32,
     pub y: f32,
@@ -5598,7 +5608,7 @@ impl LayoutBox {
 }
 
 /// Form control painting state.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Control {
     /// input type / "select" / "textarea" / "button".
     pub kind: String,
@@ -5610,7 +5620,7 @@ pub struct Control {
 }
 
 /// Parsed SVG element subtree.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct SvgNode {
     pub tag: String,
     pub attrs: Vec<(String, String)>,
@@ -5635,7 +5645,7 @@ impl SvgNode {
 }
 
 /// Marker drawn before a list item
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 pub enum ListMarker {
     Bullet,
     Number(u32),
@@ -5644,7 +5654,7 @@ pub enum ListMarker {
     Text(String, Option<Color>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BoxType {
     Block,
     Inline,
@@ -5658,7 +5668,7 @@ pub enum BoxType {
     None,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Position {
     Static,
     Relative,
@@ -5667,7 +5677,7 @@ pub enum Position {
     Sticky,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Overflow {
     Visible,
     Hidden,
@@ -5678,7 +5688,7 @@ pub enum Overflow {
     Clip,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum WhiteSpace {
     Normal,
     Nowrap,
@@ -5687,7 +5697,7 @@ pub enum WhiteSpace {
     PreLine,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FlexDirection {
     Row,
     RowReverse,
@@ -5695,7 +5705,7 @@ pub enum FlexDirection {
     ColumnReverse,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum WritingMode {
     HorizontalTb,
     VerticalRl,
@@ -5704,7 +5714,7 @@ pub enum WritingMode {
     SidewaysLr,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Justify {
     Start,
     End,
@@ -5719,7 +5729,7 @@ pub enum Justify {
     Stretch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Align {
     Stretch,
     /// normal: stretch for non-replaced boxes, start for
@@ -5835,7 +5845,7 @@ fn resolve_flex_align(
     if at_end { Align::End } else { Align::Start }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum VerticalAlign {
     Baseline,
     Top,
@@ -5847,7 +5857,7 @@ pub enum VerticalAlign {
     TextBottom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Float {
     None,
     Left,
@@ -5855,7 +5865,7 @@ pub enum Float {
 }
 
 /// Edge values (padding, border, margin)
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct Edge {
     pub top: f32,
     pub right: f32,
@@ -5882,7 +5892,7 @@ impl Edge {
 }
 
 /// Color with alpha.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub struct Color {
     pub r: u8,
     pub g: u8,
@@ -5908,19 +5918,19 @@ impl Color {
 /// One gradient colour stop. Position is a fraction of the
 /// gradient line (linear/conic) or ending shape (radial), or a
 /// raw length resolved against that line at paint time.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct GradStop {
     pub color: Color,
     pub pos: Option<GradPos>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum GradPos {
     Fraction(f32),
     Length(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Gradient {
     pub from: Color,
     pub to: Color,
@@ -5933,7 +5943,7 @@ pub struct Gradient {
     pub corner: Option<(f32, f32)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum RadialSize {
     ClosestSide,
     FarthestSide,
@@ -5941,7 +5951,7 @@ pub enum RadialSize {
     FarthestCorner,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct RadialGradient {
     pub stops: Vec<GradStop>,
     pub repeating: bool,
@@ -5952,7 +5962,7 @@ pub struct RadialGradient {
     pub pos: (BgPos, BgPos),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct ConicGradient {
     pub stops: Vec<GradStop>,
     pub repeating: bool,
@@ -5965,14 +5975,14 @@ pub struct ConicGradient {
 /// (image alignment for background-position, a point for
 /// gradient centres); Length = offset from the start edge;
 /// FromEnd = offset from the end edge (`right 10px`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum BgPos {
     Fraction(f32),
     Length(String),
     FromEnd(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BgRepeat {
     Repeat,
     NoRepeat,
@@ -5980,7 +5990,7 @@ pub enum BgRepeat {
     Round,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BgBox {
     Border,
     Padding,
@@ -5988,7 +5998,7 @@ pub enum BgBox {
     Text,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum BgSize {
     Auto,
     Cover,
@@ -5997,7 +6007,7 @@ pub enum BgSize {
     Explicit(Option<String>, Option<String>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum BgImage {
     None,
     Linear(Gradient),
@@ -6010,7 +6020,7 @@ pub enum BgImage {
         Option<String>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct BgLayer {
     pub image: BgImage,
     pub size: BgSize,
@@ -6036,7 +6046,7 @@ impl BgLayer {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct Shadow {
     pub dx: f32,
     pub dy: f32,
@@ -6045,7 +6055,7 @@ pub struct Shadow {
     pub inset: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Drop)]
 pub struct Transform {
     pub tx: Option<String>,
     pub ty: Option<String>,
@@ -6070,7 +6080,7 @@ impl Transform {
 /// Computed layout styles. Length-valued properties that depend on
 /// the containing block are kept as raw strings and resolved during
 /// layout via css::eval_length.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct LayoutStyles {
     pub display: BoxType,
     pub position: Position,
@@ -6513,13 +6523,13 @@ impl LayoutStyles {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum FontWeight {
     Normal,
     Bold,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum TextAlign {
     Left,
     Center,
@@ -6531,6 +6541,7 @@ pub enum TextAlign {
     End,
 }
 
+#[derive(Drop)]
 pub struct LayoutTree {
     pub root: LayoutBox,
     pub viewport_width: f32,
@@ -6538,7 +6549,7 @@ pub struct LayoutTree {
 }
 
 /// Layout-wide context.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct Ctx {
     pub vw: f32,
     pub vh: f32,
@@ -6691,7 +6702,7 @@ pub fn layout(
     Ok(LayoutTree { root: root_box, viewport_width: vw, viewport_height: vh })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct Dimensions {
     width: f32,
     /// Definite containing height, if any (for % heights).
@@ -6726,7 +6737,7 @@ impl Dimensions {
 /// can resolve its grid area: the area is its containing
 /// block and determines its static position. Offsets/sizes
 /// are relative to the container's border box.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct GridCb {
     col_off: Vec<f32>,
     col_w: Vec<f32>,
@@ -6754,7 +6765,7 @@ struct GridCb {
 
 /// Containing block for absolutely positioned descendants
 /// (padding box of nearest positioned ancestor, absolute coords).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct AbsCb {
     x: f32,
     y: f32,
@@ -8047,6 +8058,7 @@ fn contains_block_level(b: &LayoutBox) -> bool {
     })
 }
 
+#[derive(Drop)]
 enum SplitPiece {
     /// Inline fragment: template box (styles/tag/path) + children.
     Frag(LayoutBox, Vec<LayoutBox>),
@@ -8279,7 +8291,7 @@ fn fixup_table_boxes(b: &mut LayoutBox) {
     {
         return;
     }
-    #[derive(PartialEq, Clone, Copy)]
+    #[derive(PartialEq, Clone, Copy, Drop)]
     enum Kind { Keep, Cell, Row, Other, Space }
     let kind_of = |c: &LayoutBox, parent: &LayoutBox| -> Kind {
         if c.box_type == BoxType::None || c.is_out_of_flow() {
@@ -11793,7 +11805,7 @@ fn specified_height(b: &LayoutBox, containing: &Dimensions, ctx: &Ctx) -> Option
 
 /// Intrinsic sizing keyword in a width/height/min/max value:
 /// max-content, min-content, fit-content, fit-content(<limit>).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Drop)]
 pub enum SizingKw {
     MaxContent,
     MinContent,
@@ -13224,6 +13236,7 @@ fn min_content_width_inner(
 /// sizing: a word (or hyphen segment), a space, or an atomic
 /// inline box, with the start/end extras (margin, border,
 /// padding) of any inline boxes beginning/ending on it.
+#[derive(Drop)]
 struct MinAtom {
     width: f32,
     left_extra: f32,
@@ -20016,6 +20029,7 @@ pub fn layout_vertical_inline_run(
 /// whole to the next column. Coordinates here: `single_y` is a
 /// box's top in the single-column layout relative to the
 /// segment top; `single_x` is relative to the content-left.
+#[derive(Drop)]
 struct Columnizer {
     col_h: f32,
     col_w: f32,
@@ -20422,6 +20436,7 @@ fn layout_multicol(
     let definite_content_h =
         definite_height.map(|h| (h - extras_h(b)).max(0.0));
     // Partition into column segments and spanners.
+    #[derive(Drop)]
     enum Segment {
         Columns(Vec<LayoutBox>),
         Spanner(LayoutBox),
@@ -21516,7 +21531,7 @@ pub fn va_placement_rel_baseline(child: &LayoutBox, parent_fs: f32, ctx: &Ctx) -
 // inline formatting model (box-decoration-break: slice).
 // ---------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub struct InlineFragment {
     pub x: f32,
     pub y: f32,
@@ -21526,7 +21541,7 @@ pub struct InlineFragment {
     pub sides: [bool; 4],
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct OwnerInfo {
     path: Vec<usize>,
     font_size: f32,
@@ -21558,6 +21573,7 @@ impl OwnerInfo {
     }
 }
 
+#[derive(Drop)]
 struct InlineItem {
     path: Vec<usize>,
     owners: Vec<OwnerInfo>,
@@ -26321,7 +26337,7 @@ fn natural_height_inner(
 // content distribution and self alignment.
 // ---------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub enum TrackKind {
     Fixed(f32),
     Fr(f32),
@@ -26333,7 +26349,7 @@ pub enum TrackKind {
 /// content-based minimum (auto/min-content, the default for
 /// a bare `1fr` = minmax(auto, 1fr)): the track never
 /// shrinks below its items' content contribution.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct Track {
     pub kind: TrackKind,
     pub min: f32,
@@ -26887,6 +26903,7 @@ pub fn implicit_pattern_track(pattern: &[Track], offset: i32) -> Track {
 
 /// A named area from grid-template-areas: 0-based start
 /// track and span in each axis.
+#[derive(Drop)]
 pub struct GridArea {
     pub name: String,
     pub row: usize,
@@ -26987,6 +27004,7 @@ fn merge_area_lines_clamped(
 }
 
 /// One side of a grid placement (grid-column-start etc.).
+#[derive(Drop)]
 pub enum LineSpec {
     Auto,
     /// Definite line: integer (may be negative) and/or name.
@@ -27273,7 +27291,7 @@ pub fn resolve_grid_axis(
 }
 
 /// One item's resolved placement inputs (logical axes).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct GridSpec {
     pub row: Option<i32>,
     pub row_span: usize,
@@ -32798,7 +32816,7 @@ pub fn layout_grid(
 /// an auto block-axis size sizes lanes from the items
 /// placement actually assigns to them. Block-axis
 /// min/max-content keywords are max-content sizing.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Drop)]
 pub enum LaneMode {
     MinContent,
     MaxContent,
@@ -35183,6 +35201,7 @@ pub fn pass_subgrid_tracks(
 /// does with `pass_subgrid_tracks`. Tracks and lines are
 /// in the child's logical order for the template axis
 /// named by `cols_template`.
+#[derive(Drop)]
 pub struct SubgridInherit {
     pub cols_template: bool,
     pub tracks: Vec<f32>,
@@ -36683,6 +36702,7 @@ pub fn layout_grid_lanes(
             // Segments in template order: other tracks, the
             // auto-repeat pattern, other tracks. Line-name
             // sets ride along with each segment.
+            #[derive(Drop)]
             enum Seg {
                 Other(Vec<Track>, Vec<Vec<String>>),
                 Repeat(Vec<Track>, Vec<Vec<String>>, bool),
@@ -38930,7 +38950,7 @@ pub fn span_attr(b: &LayoutBox, name: &str) -> usize {
 // Collapsing borders model (CSS2 17.6.2)
 // ---------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 pub struct TablePlaced {
     pub section: Option<usize>,
     pub tr_idx: usize,
@@ -38996,6 +39016,7 @@ pub fn table_placement(
     (placed, ncols)
 }
 
+#[derive(Drop)]
 pub struct ColInfo {
     pub styles: LayoutStyles,
     pub group: Option<(usize, LayoutStyles)>,
@@ -39045,13 +39066,14 @@ pub fn table_cols(b: &LayoutBox) -> Vec<ColInfo> {
 }
 
 /// The winning border on one grid edge segment.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct EdgeWin {
     pub width: f32,
     pub style: String,
     pub color: Option<Color>,
 }
 
+#[derive(Drop)]
 pub struct CollapsedGrid {
     /// win_v[row][edge 0..=ncols], win_h[edge 0..=nrows][col]
     pub win_v: Vec<Vec<EdgeWin>>,
@@ -39064,6 +39086,7 @@ pub struct CollapsedGrid {
     pub collapsed_rows: Vec<bool>,
 }
 
+#[derive(Drop)]
 pub struct BorderCand {
     pub width: f32,
     pub style: String,

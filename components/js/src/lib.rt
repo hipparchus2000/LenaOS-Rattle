@@ -562,13 +562,14 @@ use std::vec::Vec;
 // (as in components/css). lock() unwraps: a poisoned lock
 // panics (spin would spin).
 pub mod spin {
+    #[derive(Drop)]
     pub struct Mutex<T>(std::sync::Mutex<T>);
     impl<T> Mutex<T> {
         pub const fn new(v: T) -> Self {
             Self(std::sync::Mutex::new(v))
         }
         pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-            self.0.lock().unwrap()
+            self.0.lock()
         }
     }
     // spin::Mutex is Debug; the derives in this slice need it.
@@ -584,7 +585,7 @@ use spin::Mutex;
 // kernel/src/common/browser/mod.rs (BrowserError) so this
 // component compiles standalone; the browser server owns
 // the real type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum BrowserError {
     Success = 0,
     InvalidUrl = 1,
@@ -616,7 +617,7 @@ pub enum BrowserError {
 // Arc here (CanvasOp::image). Clone is derived here
 // because CanvasOp derives Clone; the source Image is
 // likewise Clone.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -654,7 +655,7 @@ impl core::fmt::Debug for Image {
 // source behaviour. The real types and parser are the html
 // component's, wired in when the DOM slice lands.
 pub mod html {
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Drop)]
     pub struct Document {
         pub root: Element,
         pub doctype: Option<String>,
@@ -666,13 +667,13 @@ pub mod html {
         pub stylesheets: Vec<String>,
         pub fetched_images: Vec<(String, std::sync::Arc<super::Image>)>,
     }
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Drop)]
     pub enum Node {
         Element(Element),
         Text(String),
         Comment(String),
     }
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Drop)]
     pub struct Element {
         pub tag: String,
         pub attributes: Vec<(String, String)>,
@@ -1013,7 +1014,7 @@ pub mod html {
 // (boundary-shaped). Cookies are inert: document.cookie
 // reads empty and writes are dropped.
 pub mod layout {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
     pub enum BoxType {
         Block,
         Inline,
@@ -1022,25 +1023,25 @@ pub mod layout {
         Grid,
         InlineGrid,
     }
-    #[derive(Debug, Clone, Copy, Default)]
+    #[derive(Debug, Clone, Copy, Default, Drop)]
     pub struct Edges {
         pub left: f32,
         pub right: f32,
         pub top: f32,
         pub bottom: f32,
     }
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, Drop)]
     pub struct Transform {
         pub origin_x: f32,
         pub origin_y: f32,
         pub sx: f32,
         pub sy: f32,
     }
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Drop)]
     pub struct Styles {
         pub transform: Transform,
     }
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Drop)]
     pub struct LayoutBox {
         pub dom_path: Option<String>,
         pub x: f32,
@@ -1059,7 +1060,7 @@ pub mod layout {
         pub styles: Styles,
         pub children: Vec<LayoutBox>,
     }
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Drop)]
     pub struct LayoutTree {
         pub root: LayoutBox,
     }
@@ -1102,7 +1103,7 @@ pub mod cookies {
 // boundary-shaped). split_top_level/split_value_tokens are
 // copied verbatim from components/css.
 pub mod css {
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Drop)]
     pub struct ElemCtx<'a> {
         pub element: &'a super::html::Element,
         pub index: usize,
@@ -1111,10 +1112,11 @@ pub mod css {
         pub type_count: usize,
         pub path: &'a str,
     }
-    #[derive(Default, Clone)]
+    #[derive(Default, Clone, Drop)]
     pub struct InteractionState {
         pub focus_path: Option<String>,
     }
+    #[derive(Drop)]
     pub struct Cascade {
         pub state: InteractionState,
     }
@@ -1158,7 +1160,7 @@ pub mod css {
             Vec::new()
         }
     }
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, Drop)]
     pub struct Color {
         pub r: u8,
         pub g: u8,
@@ -1370,14 +1372,14 @@ const MAX_BUDGET: u32 = 200_000;
 /// Char indices into the searched text (not byte indices).
 pub type Caps = Vec<Option<(usize, usize)>>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Match {
     pub start: usize,
     pub end: usize,
     pub groups: Caps,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 enum ClassItem {
     Ch(char),
     Range(char, char),
@@ -1389,13 +1391,13 @@ enum ClassItem {
     Property { name: String, negated: bool },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct ClassData {
     negated: bool,
     items: Vec<ClassItem>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 enum Node {
     Char(char),
     AnyChar,
@@ -1438,7 +1440,7 @@ fn scalar_or_never(v: u32) -> char
     char::from_u32(v).unwrap_or('\u{10ffff}')
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct JsRegex {
     pub pattern: String,
     pub global: bool,
@@ -1915,6 +1917,7 @@ fn seq_states(
     }
 }
 
+#[derive(Drop)]
 struct Parser {
     chars: Vec<char>,
     pos: usize,
@@ -2325,7 +2328,7 @@ pub use js_regex::JsRegex;
 // only in this slice (WsEntry::stream); the wire transport
 // is the network server's.
 pub mod websocket {
-    #[derive(Debug)]
+    #[derive(Debug, Drop)]
     pub struct WsStream {
         // BOUNDARY (D2, slice 10): negotiated subprotocol;
         // connect() below always fails (no transport wired
@@ -2338,7 +2341,7 @@ pub mod websocket {
     // transport itself (poll_message) is the network
     // server's, so the boundary stream never yields a
     // message here.
-    #[derive(Debug)]
+    #[derive(Debug, Drop)]
     pub enum WsMessage {
         Text(String),
         Binary(Vec<u8>),
@@ -2380,12 +2383,12 @@ pub mod websocket {
 // to its String/Vec fields (tier omitted). Field type only
 // in this slice (JsContext::principal); the permissions
 // server owns the real type and principal_for_url.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Tier {
     Store,
     Other,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Principal {
     pub tier: Tier,
     pub user: String,
@@ -2465,14 +2468,14 @@ pub mod wasm {
     // keeps the module/globals it is handed; run_start is a
     // no-op and call_func traps, so instance bookkeeping in
     // the bridge is real but no WASM executes.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
     pub enum ValueType {
         I32,
         I64,
         F32,
         F64,
     }
-    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Drop)]
     pub enum Value {
         I32(i32),
         I64(i64),
@@ -2489,7 +2492,7 @@ pub mod wasm {
             }
         }
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
     pub enum ExportKind {
         Func,
         Table,
@@ -2506,24 +2509,24 @@ pub mod wasm {
             }
         }
     }
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Drop)]
     pub struct Export {
         pub kind: ExportKind,
         pub idx: u32,
     }
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Drop)]
     pub struct Import {
         pub module: String,
         pub name: String,
         pub kind: ExportKind,
         pub global_type: Option<(ValueType, bool)>,
     }
-    #[derive(Debug, Clone, Default)]
+    #[derive(Debug, Clone, Default, Drop)]
     pub struct FuncType {
         pub params: Vec<ValueType>,
         pub results: Vec<ValueType>,
     }
-    #[derive(Debug, Clone, Default)]
+    #[derive(Debug, Clone, Default, Drop)]
     pub struct Module {
         pub export_order: Vec<String>,
         pub exports: std::collections::BTreeMap<String, Export>,
@@ -2535,7 +2538,7 @@ pub mod wasm {
             self.func_types.get(func_idx as usize)
         }
     }
-    #[derive(Debug, Clone, Default)]
+    #[derive(Debug, Clone, Default, Drop)]
     pub struct Memory {
         pub data: Vec<u8>,
     }
@@ -2546,7 +2549,7 @@ pub mod wasm {
             old
         }
     }
-    #[derive(Debug)]
+    #[derive(Debug, Drop)]
     pub struct Runtime {
         pub module: Module,
         pub memories: Vec<Memory>,
@@ -2610,10 +2613,11 @@ pub fn principal_for_url(url: &str) -> Principal {
 }
 pub fn enter_actor(_p: &Principal) {}
 pub fn exit_actor() {}
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub enum WriteCaller {
     App,
 }
+#[derive(Drop)]
 pub struct CallerGuard;
 pub fn as_caller(_c: WriteCaller) -> CallerGuard {
     CallerGuard
@@ -2643,6 +2647,7 @@ pub mod timer {
         None
     }
 }
+#[derive(Drop)]
 pub struct Locale;
 impl Locale {
     pub fn name(&self) -> &'static str {
@@ -2732,11 +2737,11 @@ pub mod image {
 // reduced to status/body. The browser/network servers own
 // the real ones.
 pub fn resolve_url(_base: &str, src: &str) -> String { String::from(src) }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub enum HttpVersion {
     Http11,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Response {
     pub version: HttpVersion,
     pub status: u16,
@@ -2752,7 +2757,7 @@ pub struct Response {
 // never configured and DHCP never starts, and no file
 // exists, so http_request always returns Err -- fetch/XHR/
 // module load reject exactly as at the slice-6 stub.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 pub enum HttpMethod {
     Get,
     Put,
@@ -2761,7 +2766,7 @@ pub enum HttpMethod {
     Options,
     Patch,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct HttpRequest {
     pub method: HttpMethod,
     pub body: Vec<u8>,
@@ -2791,6 +2796,7 @@ impl HttpRequest {
 pub fn http_send(_req: &HttpRequest) -> Result<Response, ()> {
     Err(())
 }
+#[derive(Drop)]
 pub struct NetConfig;
 impl NetConfig {
     pub fn is_configured(&self) -> bool {
@@ -2833,7 +2839,7 @@ pub fn with_system_broker<T>(f: impl FnOnce() -> T) -> T {
 pub const STORAGE_QUOTA: usize = 5 * 1024 * 1024;
 pub const MAX_WEBSOCKETS: usize = 8;
 pub fn clipboard_set(text: &str) {
-    *clipboard_cell().lock().unwrap() = String::from(text);
+    *clipboard_cell().lock() = String::from(text);
 }
 fn clipboard_cell() -> &'static std::sync::Mutex<String> {
     static CELL: std::sync::OnceLock<std::sync::Mutex<String>> =
@@ -2841,7 +2847,7 @@ fn clipboard_cell() -> &'static std::sync::Mutex<String> {
     CELL.get_or_init(|| std::sync::Mutex::new(String::new()))
 }
 pub fn clipboard_get() -> String {
-    clipboard_cell().lock().unwrap().clone()
+    clipboard_cell().lock().clone()
 }
 pub mod perm {
     use super::Principal;
@@ -2937,6 +2943,7 @@ pub fn next_born() -> u64 {
 /// registered node it could not mark, breaking detached
 /// cycles. Registration is one weak push per allocation;
 /// dead weaks are pruned at each sweep.
+#[derive(Drop)]
 struct CycleRegistry {
     scopes: Vec<std::sync::Weak<Scope>>,
     objects: Vec<std::sync::Weak<Mutex<JsObject>>>,
@@ -3004,7 +3011,7 @@ fn register_function(function: &Arc<Function>) {
 /// alias is visible through the others — the old clone-by-value
 /// `Object` broke that (e.g. pushing to an array inside a function
 /// never stuck, and closures could not share state).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Value {
     Undefined,
     Null,
@@ -3024,7 +3031,7 @@ pub enum Value {
 /// `JsContext::detached` under keys like `"d3"` until appended.
 /// What a live NodeList/HTMLCollection reflects. Entries are
 /// recomputed on every read, so the collection is live.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum CollectionSpec {
     ChildNodes(String),
     Children(String),
@@ -3084,7 +3091,7 @@ impl CollectionSpec {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum DomRef {
     Document,
     Window,
@@ -3109,7 +3116,7 @@ pub enum DomRef {
 /// element type (see `typed_elem_size`); 255 is a DataView.
 /// The buffer is shared: views over one ArrayBuffer see each
 /// other's writes, as in JS.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct TypedData {
     pub elem: u8,
     pub buffer: Arc<Mutex<Vec<u8>>>,
@@ -3123,7 +3130,7 @@ pub struct TypedData {
 /// `args` its numeric arguments, `text` its string argument
 /// (fillText/strokeText), and `style` the relevant style at call
 /// time (fillStyle for fill*, strokeStyle for stroke*).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CanvasOp {
     pub kind: String,
     pub args: Vec<f64>,
@@ -3146,7 +3153,7 @@ pub struct CanvasOp {
 /// Event fields for `dispatch_event_at` / `dispatch_key` — the
 /// input slices (mod/desktop) fill what they have; the rest
 /// default. `bubbles` defaults true for the usual UI events.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct EventInit {
     pub type_: String,
     pub bubbles: bool,
@@ -3200,7 +3207,7 @@ impl EventInit {
 }
 
 /// JavaScript object
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct JsObject {
     pub properties: BTreeMap<String, Value>,
     /// DOM node this object wraps, if any.
@@ -3344,7 +3351,7 @@ pub type NativeFn = fn(&mut JsContext, u32, Value, Vec<Value>) -> Result<Value, 
 
 /// JavaScript function: user-defined (params + body + captured
 /// scope) or native (a Rust function pointer).
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct Function {
     pub name: String,
     /// Arc-shared: cloning a function (hoist, bind, proxy) or
@@ -3525,7 +3532,7 @@ impl Function {
 /// Stage 61 (regex): a compiled regular expression plus its
 /// mutable `lastIndex` (char index into the searched string;
 /// real JS counts UTF-16 code units — identical for BMP text).
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct RegExpData {
     pub compiled: JsRegex,
     pub last_index: usize,
@@ -3535,7 +3542,7 @@ pub struct RegExpData {
 /// object. `ready_state`: 0 UNSENT, 1 OPENED, 2 HEADERS_RECEIVED,
 /// 3 LOADING, 4 DONE. `async_flag` is false for sync XHR (its
 /// handlers fire synchronously inside send()).
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct XhrData {
     pub method: String,
     pub url: String,
@@ -3566,7 +3573,7 @@ impl XhrData {
 
 /// Stage 61 (classes): one class body, shared by declarations and
 /// class expressions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct ClassDef {
     /// Explicit constructor (params, body, is_async — always false;
     /// an async constructor is a parse error in real JS too).
@@ -3577,7 +3584,7 @@ pub struct ClassDef {
     pub fields: Vec<(String, Option<Expr>, bool, bool)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 pub enum MethodKind {
     Method,
     Static,
@@ -3587,7 +3594,7 @@ pub enum MethodKind {
     StaticSetter,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct ClassMethod {
     pub name: String,
     pub kind: MethodKind,
@@ -3606,7 +3613,7 @@ pub struct ClassMethod {
 /// (`JsObject::promise`) whose `then` / `catch` / `finally` are
 /// native functions stored as properties; the state lives here so
 /// settling it from any native function only needs the shared Arc.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum PromiseState {
     Pending,
     Fulfilled,
@@ -3614,7 +3621,7 @@ pub enum PromiseState {
 }
 
 /// One `.then` registration: handlers plus the promise they settle.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct PromiseHandler {
     pub on_fulfilled: Option<Value>,
     pub on_rejected: Option<Value>,
@@ -3623,13 +3630,13 @@ pub struct PromiseHandler {
 
 /// Stage 63 (await): one settled await, recorded by await-node
 /// id in the running async function's slot map.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum AwaitSlot {
     Fulfilled(Value),
     Rejected(Value),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct AsyncResume {
     pub func: Arc<Function>,
     pub scope: Arc<Scope>,
@@ -3648,7 +3655,7 @@ pub struct AsyncResume {
     pub module: Option<Arc<Mutex<ModuleRecord>>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct PromiseInner {
     pub state: PromiseState,
     pub value: Value,
@@ -3669,7 +3676,7 @@ impl PromiseInner {
 /// `due_ms` is in PIT ticks (1 ms each); `interval_ms` is Some for
 /// repeating timers. Fired by `pump_timers`, which the desktop and
 /// serial event loops call (there is no background thread).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct JsTimer {
     pub id: u32,
     pub due_ms: u64,
@@ -3681,19 +3688,19 @@ pub struct JsTimer {
 /// Stage 61 — Map entries in insertion order (a Vec, not a hash
 /// map: keys can be any JS value, and lookup is linear — fine at
 /// the sizes real pages use here).
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct MapData {
     pub entries: Vec<(Value, Value)>,
 }
 
 /// Stage 61 — Set items in insertion order.
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct SetData {
     pub items: Vec<Value>,
 }
 
 /// Stage 61 — iterator state: items left to yield, in order.
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct IteratorData {
     pub items: Vec<Value>,
     pub pos: usize,
@@ -3716,7 +3723,7 @@ pub struct IteratorData {
 /// loops and local state replay identically); a body that reads
 /// outside state (globals, `Date.now`, `Math.random`) between
 /// yields can observe the replay — see the module docs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum GenSlot {
     /// Value sent by `next(v)` — the value of that `yield`
     /// expression when the body replays past it.
@@ -3732,7 +3739,7 @@ pub enum GenSlot {
 /// replay), one slot per consumed yield, and whether it finished
 /// (`started` distinguishes a first `next()` — whose argument is
 /// ignored — from later ones).
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct GeneratorData {
     pub func: Arc<Function>,
     pub this_val: Value,
@@ -3747,7 +3754,7 @@ pub struct GeneratorData {
 /// every trap access on this proxy throws. The flag is an Arc so
 /// the revoke function (which only holds the proxy value) flips
 /// the same flag every clone of the proxy sees.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct ProxyData {
     pub target: Value,
     pub handler: Value,
@@ -3763,6 +3770,7 @@ impl ProxyData {
 /// Stage 63 (generators) — the run in progress on this context:
 /// the slots of the generator being replayed and how many yields
 /// this replay has evaluated so far.
+#[derive(Drop)]
 pub struct GenRun {
     pub slots: Vec<GenSlot>,
     pub count: usize,
@@ -3774,13 +3782,13 @@ pub struct GenRun {
 /// evaluating. A module still Evaluating hands out its partial
 /// namespace to a circular import (its not-yet-declared exports
 /// read as undefined) — the standard cycle behaviour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum ModuleState {
     Evaluating,
     Evaluated,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct ModuleRecord {
     pub url: String,
     pub exports: BTreeMap<String, Value>,
@@ -3803,7 +3811,7 @@ pub fn same_value_zero(a: &Value, b: &Value) -> bool {
 /// Stage 61 — a queued microtask: promise reactions and
 /// `queueMicrotask` callbacks, run in order after the current script
 /// block / event handler / timer callback finishes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Microtask {
     /// Run a `.then` handler (or propagate the settlement when the
     /// handler is absent) and settle `next` with the outcome.
@@ -3827,7 +3835,7 @@ pub enum Microtask {
 }
 
 /// One queued MutationRecord.
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct MutationRecordData {
     pub type_: String,
     pub target: Value,
@@ -3840,7 +3848,7 @@ pub struct MutationRecordData {
     pub old_value: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct MutationRegistration {
     pub target_path: String,
     pub child_list: bool,
@@ -3852,6 +3860,7 @@ pub struct MutationRegistration {
     pub attribute_filter: Option<Vec<String>>,
 }
 
+#[derive(Drop)]
 pub struct MutationObserverState {
     pub id: u64,
     pub callback: Value,
@@ -3862,7 +3871,7 @@ pub struct MutationObserverState {
 }
 
 /// Shared state for one `Promise.all` / `allSettled` call.
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct AllState {
     pub results: Vec<Value>,
     pub remaining: usize,
@@ -3872,7 +3881,7 @@ pub struct AllState {
 }
 
 /// Shared state for one `Promise.any` call.
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct AnyState {
     pub remaining: usize,
     pub next: Arc<Mutex<PromiseInner>>,
@@ -3881,7 +3890,7 @@ pub struct AnyState {
 /// A lexical scope: variables plus a link to the enclosing scope.
 /// Shared by `Arc` so a closure keeps its defining scope alive and
 /// mutations are visible to every holder.
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct Scope {
     pub vars: Mutex<BTreeMap<String, Value>>,
     pub consts: Mutex<std::collections::BTreeSet<String>>,
@@ -3949,7 +3958,7 @@ impl Scope {
 /// run for it (a yield is not leaving the `try`). `GenReturn` is a
 /// `generator.return(v)` unwinding: `try/finally` DOES run for it,
 /// like a throw, and it carries the return value.
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub enum JsErr {
     Browser(BrowserError),
     Throw(Value),
@@ -3965,7 +3974,7 @@ impl From<BrowserError> for JsErr {
 }
 
 /// How a statement finished: normally, or by unwinding the stack.
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub enum Flow {
     /// Fell through; the value is the statement's value (usually
     /// `Undefined`, the last expression value for a block).
@@ -4647,6 +4656,7 @@ pub fn make_array(items: Vec<Value>) -> Value {
 /// across all `<script>` blocks of that page, in order.
 /// One live WebSocket: JS object + wire transport. Polled from
 /// `pump_timers` (the desktop/browser poll loop), never blocking.
+#[derive(Drop)]
 pub struct WsEntry {
     obj: Value,
     stream: Option<websocket::WsStream>,
@@ -4674,6 +4684,7 @@ pub fn scope_release_stats() -> (u64, u64, u64) {
     )
 }
 
+#[derive(Drop)]
 pub struct JsContext {
     /// Global scope (bottom of the chain).
     pub global: Arc<Scope>,
@@ -4881,6 +4892,7 @@ pub const JS_PROGRESS_MS: u64 = 5_000;
 /// One node in the JS reference graph (scope / object / array /
 /// function / auxiliary record), shared by `release_scope`
 /// accounting and the detached-cycle sweep.
+#[derive(Drop)]
 pub enum GraphNode {
     Scope(Arc<Scope>),
     Object(Arc<Mutex<JsObject>>),
@@ -6887,6 +6899,7 @@ impl JsContext {
     /// number of nodes cleared, for the navigate log.
     /// The context must not be used afterwards.
     pub fn teardown(&mut self) -> usize {
+        #[derive(Drop)]
         enum Work {
             Value(Value),
             Scope(Arc<Scope>),
@@ -7776,6 +7789,7 @@ impl JsContext {
         // What the body loop ended with: settled (the promise was
         // fulfilled / rejected, or the body ran out), or suspended
         // on a pending promise.
+        #[derive(Drop)]
         enum Outcome {
             Settled,
             Suspended { id: u32, promise: Value },
@@ -8060,7 +8074,7 @@ impl JsContext {
 }
 
 /// Token types
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Token {
     Identifier(String),
     Number(f64),
@@ -8103,6 +8117,7 @@ pub const KEYWORDS: &[&str] = &[
 ];
 
 /// Tokenizer
+#[derive(Drop)]
 pub struct Tokenizer<'a> {
     input: &'a [u8],
     pos: usize,
@@ -8681,7 +8696,7 @@ impl<'a> Tokenizer<'a> {
 /// (holes are `Hole`); `Rest` collects the remainder (array
 /// items after it, or object properties not bound by earlier
 /// entries); `Default` applies when the value is undefined.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Pattern {
     Name(String),
     Object(Vec<(String, Pattern)>),
@@ -8697,14 +8712,14 @@ pub enum Pattern {
 /// Stage 63 (spread / destructuring): one declarator of a
 /// var / let / const statement — a plain name or a pattern
 /// (patterns always have an initializer).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Declarator {
     Name(String, Option<Expr>),
     Pattern(Pattern, Expr),
 }
 
 /// Statement types
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Statement {
     /// var / let / const declarators: plain names or
     /// destructuring patterns (Stage 63 spread).
@@ -8781,7 +8796,7 @@ pub enum Statement {
 }
 
 /// Expression types
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum Expr {
     Identifier(String),
     Number(f64),
@@ -8871,7 +8886,7 @@ pub enum Expr {
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum ChainStep {
     Member(String, bool),
     Index(Box<Expr>, bool),
@@ -8891,6 +8906,7 @@ pub fn has_use_strict(stmts: &[Statement]) -> bool {
 }
 
 /// Parser
+#[derive(Drop)]
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -18619,6 +18635,7 @@ fn json_stringify(v: &Value, depth: usize) -> Option<String> {
 
 /// Minimal JSON parser (objects, arrays, strings with escapes,
 /// numbers, true/false/null).
+#[derive(Drop)]
 struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -22483,6 +22500,7 @@ fn native_array_method(ctx: &mut JsContext, kind: u32, this: Value, args: Vec<Va
 // close (21685; 21686 blank); native_dom_method (21687-
 // 23808) is the next slice, deliberately not split.
 /// ---- DOM native methods ----
+#[derive(Drop)]
 pub enum DomScope {
     Doc,
     Elem(String),
@@ -26981,6 +26999,7 @@ pub fn origin_of(url: &str) -> String {
     }
 }
 
+#[derive(Drop)]
 pub struct UrlParts {
     pub scheme: String,
     pub host: String,

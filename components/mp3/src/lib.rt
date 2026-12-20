@@ -128,7 +128,7 @@ use std::vec::Vec;
 // ---------------------------------------------------------------------
 
 /// Basic stream information returned by [`probe`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
 pub struct Mp3Info {
     pub sample_rate: u32,
     pub channels: u32,
@@ -218,6 +218,7 @@ pub fn decode(data: &[u8]) -> Result<(Vec<i16>, u32, u32), &'static str> {
 /// Streaming decoder over an in-memory MP3 stream. Each call to
 /// [`Decoder::next_frame`] yields one frame of interleaved PCM
 /// (1152 samples per channel for MPEG-1, 576 for MPEG-2/2.5).
+#[derive(Drop)]
 pub struct Decoder<'a> {
     data: &'a [u8],
     pos: usize,
@@ -415,7 +416,7 @@ fn pow2_quarter(q: i32) -> f32 {
 // Frame header
 // ---------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 enum Version {
     Mpeg1,
     Mpeg2,
@@ -428,7 +429,7 @@ impl Version {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Drop)]
 struct Header {
     version: Version,
     crc: bool,
@@ -578,6 +579,7 @@ fn is_info_frame(hdr: &Header, frame: &[u8]) -> bool {
 // and set `overrun`, never panic.
 // ---------------------------------------------------------------------
 
+#[derive(Drop)]
 struct BitReader<'a> {
     data: &'a [u8],
     pos: usize, // bit position
@@ -1093,7 +1095,7 @@ fn build_windows() -> [[f32; 36]; 4] {
 // Granule decoding
 // ---------------------------------------------------------------------
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct Granule {
     part2_3_length: u32,
     big_values: u32,
@@ -1411,6 +1413,7 @@ fn read_huffman(hdr: &Header, g: &mut Granule, granule_start: usize, br: &mut Bi
 
 /// Per-frequency-line metadata for a granule, plus the mapping from
 /// transmitted order to frequency order.
+#[derive(Drop)]
 struct LineMap {
     /// transmitted index -> frequency line
     freq_of: [usize; 576],

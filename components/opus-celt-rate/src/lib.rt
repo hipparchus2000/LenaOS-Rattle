@@ -115,9 +115,9 @@
 //!   0..=8, pvq_bits >= 0 and fine_priority in {0,1}
 //!   throughout the valid domain.
 
-use crate::opus_celt_alloc::EBANDS;
-use crate::opus_celt_energy::NB_EBANDS;
-use crate::opus_range::RangeDecoder;
+use opus_celt_alloc::EBANDS;
+use opus_celt_energy::NB_EBANDS;
+use opus_range::RangeDecoder;
 
 /// Allocation accounting resolution: all bit counts
 /// in this module are in 1/8-bit units.
@@ -189,7 +189,7 @@ pub const BAND_ALLOCATION: [[u8; NB_EBANDS]; 11] = [
 /// The result of the allocation computation for one
 /// CELT frame. Per-band arrays are valid for bands
 /// `start..end`; other entries 0.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltAllocation {
     /// Bands `start..coded_bands` carry PVQ shape;
     /// bands `coded_bands..end` are skipped (fine
@@ -600,7 +600,7 @@ fn interp_bits2pulses(
 }
 
 /// One frame's fine-energy refinement.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltFineEnergy {
     /// Raw refinement value per channel/band, in
     /// `[0, 2**ebits)`; 0 where `ebits` is 0.

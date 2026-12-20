@@ -37,6 +37,7 @@ const DHCP_RELEASE: u8 = 7;
 
 /// DHCP packet
 #[repr(C)]
+#[derive(Drop)]
 struct DhcpPacket {
     op: u8,
     htype: u8,
@@ -66,7 +67,7 @@ const OPT_SERVER_ID: u8 = 54;
 const OPT_END: u8 = 255;
 
 /// Current DHCP state
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 enum DhcpState {
     Idle,
     Selecting,
@@ -74,11 +75,11 @@ enum DhcpState {
     Bound,
 }
 
-static mut DHCP_STATE: DhcpState = DhcpState::Idle;
-static mut DHCP_XID: u32 = 0;
-static mut DHCP_LEASE_END_MS: u64 = 0;
-static mut DHCP_RENEW_AT_MS: u64 = 0;
-static mut DHCP_SERVER: Ipv4Address = Ipv4Address::unspecified();
+static DHCP_STATE: std::sync::Mutex<DhcpState> = std::sync::Mutex::new(DhcpState::Idle);
+static DHCP_XID: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+static DHCP_LEASE_END_MS: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+static DHCP_RENEW_AT_MS: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+static DHCP_SERVER: std::sync::Mutex<Ipv4Address> = std::sync::Mutex::new(Ipv4Address::unspecified());
 
 /// Our MAC, for DHCP chaddr / client-id. The old code used a hardcoded
 /// 52:54:00:12:34:56 that matched nothing, so the server's OFFER was
@@ -150,8 +151,8 @@ pub fn start_dhcp() -> bool {
     println!("[dhcp] Starting DHCP discovery...");
 
     unsafe {
-        DHCP_STATE = DhcpState::Selecting;
-        DHCP_XID = host::crypto::rng::random_u64() as u32;
+        *DHCP_STATE.lock() = DhcpState::Selecting;
+        *DHCP_XID.lock() = host::crypto::rng::random_u64() as u32;
     }
 
     // Bind DHCP client port
@@ -172,11 +173,11 @@ pub fn start_dhcp() -> bool {
         if host::drivers::timer::elapsed_ms() - last_send > backoff {
             last_send = host::drivers::timer::elapsed_ms();
             backoff = (backoff * 2).min(8000);
-            let st = unsafe { DHCP_STATE };
+            let st = *DHCP_STATE.lock();
             match st {
                 DhcpState::Selecting => { let _ = send_discover(); }
                 DhcpState::Requesting => {
-                    if let Some(offer) = unsafe { (*(&raw const LAST_OFFER)).as_ref() } {
+                    if let Some(offer) = LAST_OFFER.lock().as_ref() {
                         let o = DhcpOffer { ip: offer.ip, server: offer.server,
                             subnet_mask: offer.subnet_mask, gateway: offer.gateway,
                             dns: offer.dns, dns2: offer.dns2 };
@@ -186,7 +187,7 @@ pub fn start_dhcp() -> bool {
                 _ => {}
             }
         }
-        let bound = unsafe { matches!(DHCP_STATE, DhcpState::Bound) };
+        let bound = matches!(*DHCP_STATE.lock(), DhcpState::Bound);
         if bound {
             return true;
         }
@@ -211,7 +212,7 @@ fn send_discover() -> Result<(), NetError> {
     
     // XID
     unsafe {
-        packet[4..8].copy_from_slice(&DHCP_XID.to_be_bytes());
+        packet[4..8].copy_from_slice(&*DHCP_XID.lock().to_be_bytes());
     }
     
     // secs, flags
@@ -289,7 +290,7 @@ fn send_request(offer: &DhcpOffer) {
     packet[3] = 0; // Hops
     
     unsafe {
-        packet[4..8].copy_from_slice(&DHCP_XID.to_be_bytes());
+        packet[4..8].copy_from_slice(&*DHCP_XID.lock().to_be_bytes());
     }
     
     packet[8..12].copy_from_slice(&[0, 0, 0x80, 0x00]); // Broadcast
@@ -332,12 +333,13 @@ fn send_request(offer: &DhcpOffer) {
     println!("[dhcp] Sent REQUEST for {:?}", offer.ip);
 
     unsafe {
-        DHCP_STATE = DhcpState::Requesting;
+        *DHCP_STATE.lock() = DhcpState::Requesting;
     }
 }
 
 /// DHCP offer
-static mut LAST_OFFER: Option<DhcpOffer> = None;
+static LAST_OFFER: std::sync::Mutex<Option<DhcpOffer>> = std::sync::Mutex::new(None);
+#[derive(Drop)]
 struct DhcpOffer {
     ip: Ipv4Address,
     server: Ipv4Address,
@@ -353,7 +355,7 @@ pub fn process_dhcp_packet(data: &[u8]) {
         return;
     }
 
-    let state = unsafe { DHCP_STATE };
+    let state = *DHCP_STATE.lock();
 
     match state {
         DhcpState::Selecting => {
@@ -361,7 +363,7 @@ pub fn process_dhcp_packet(data: &[u8]) {
             if let Some(offer) = parse_offer(data) {
                 println!("[dhcp] Received OFFER from {:?}", offer.server);
                 unsafe {
-                    LAST_OFFER = Some(DhcpOffer { ip: offer.ip, server: offer.server,
+                    *LAST_OFFER.lock() = Some(DhcpOffer { ip: offer.ip, server: offer.server,
                         subnet_mask: offer.subnet_mask, gateway: offer.gateway,
                         dns: offer.dns, dns2: offer.dns2 });
                 }
@@ -373,7 +375,7 @@ pub fn process_dhcp_packet(data: &[u8]) {
             if parse_ack(data) {
                 println!("[dhcp] Received ACK - configuration complete");
                 unsafe {
-                    DHCP_STATE = DhcpState::Bound;
+                    *DHCP_STATE.lock() = DhcpState::Bound;
                 }
             }
         }
@@ -387,7 +389,7 @@ fn valid_reply(data: &[u8]) -> bool {
     if data[28..34] != *our_mac().as_bytes() { return false; }
     if data[16..20] == [0, 0, 0, 0] { return false; }
     let xid = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
-    unsafe { xid == DHCP_XID }
+    unsafe { xid == *DHCP_XID.lock() }
 }
 
 /// Parse DHCP offer
@@ -396,7 +398,7 @@ fn parse_offer(data: &[u8]) -> Option<DhcpOffer> {
     // Check XID
     let xid = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
     unsafe {
-        if xid != DHCP_XID {
+        if xid != *DHCP_XID.lock() {
             return None;
         }
     }
@@ -492,7 +494,7 @@ fn parse_ack(data: &[u8]) -> bool {
     // Check XID
     let xid = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
     unsafe {
-        if xid != DHCP_XID {
+        if xid != *DHCP_XID.lock() {
             return false;
         }
     }
@@ -576,8 +578,8 @@ fn parse_ack(data: &[u8]) -> bool {
     if message_type == DHCP_NAK {
         println!("[dhcp] Received NAK; restarting discovery");
         unsafe {
-            DHCP_STATE = DhcpState::Selecting;
-            DHCP_XID = host::crypto::rng::random_u64() as u32;
+            *DHCP_STATE.lock() = DhcpState::Selecting;
+            *DHCP_XID.lock() = host::crypto::rng::random_u64() as u32;
         }
         let _ = send_discover();
         return false;
@@ -587,10 +589,10 @@ fn parse_ack(data: &[u8]) -> bool {
     }
     let now = host::drivers::timer::elapsed_ms();
     unsafe {
-        DHCP_SERVER = server_ip;
+        *DHCP_SERVER.lock() = server_ip;
         if lease_secs > 0 {
-            DHCP_LEASE_END_MS = now + lease_secs as u64 * 1000;
-            DHCP_RENEW_AT_MS = now + lease_secs as u64 * 500; // T1 = lease/2
+            *DHCP_LEASE_END_MS.lock() = now + lease_secs as u64 * 1000;
+            *DHCP_RENEW_AT_MS.lock() = now + lease_secs as u64 * 500; // T1 = lease/2
         }
     }
 
@@ -611,7 +613,7 @@ fn parse_ack(data: &[u8]) -> bool {
 pub fn is_bound() -> bool {
     ensures { result == true || result == false }
     unsafe {
-        matches!(DHCP_STATE, DhcpState::Bound)
+        matches!(*DHCP_STATE.lock(), DhcpState::Bound)
     }
 }
 
@@ -620,21 +622,21 @@ pub fn is_bound() -> bool {
 pub fn tick() {
     let now = host::drivers::timer::elapsed_ms();
     unsafe {
-        if !matches!(DHCP_STATE, DhcpState::Bound) {
+        if !matches!(*DHCP_STATE.lock(), DhcpState::Bound) {
             return;
         }
-        if DHCP_LEASE_END_MS != 0 && now >= DHCP_LEASE_END_MS {
+        if *DHCP_LEASE_END_MS.lock() != 0 && now >= *DHCP_LEASE_END_MS.lock() {
             println!("[dhcp] lease expired; restarting discovery");
-            DHCP_LEASE_END_MS = 0;
-            DHCP_STATE = DhcpState::Selecting;
-            DHCP_XID = host::crypto::rng::random_u64() as u32;
+            *DHCP_LEASE_END_MS.lock() = 0;
+            *DHCP_STATE.lock() = DhcpState::Selecting;
+            *DHCP_XID.lock() = host::crypto::rng::random_u64() as u32;
             let _ = send_discover();
-        } else if DHCP_RENEW_AT_MS != 0 && now >= DHCP_RENEW_AT_MS {
+        } else if *DHCP_RENEW_AT_MS.lock() != 0 && now >= *DHCP_RENEW_AT_MS.lock() {
             println!("[dhcp] renewing lease (T1)");
-            DHCP_RENEW_AT_MS = 0;
-            DHCP_STATE = DhcpState::Requesting;
-            if let Some(offer) = (*(&raw const LAST_OFFER)).as_ref() {
-                let o = DhcpOffer { ip: offer.ip, server: DHCP_SERVER,
+            *DHCP_RENEW_AT_MS.lock() = 0;
+            *DHCP_STATE.lock() = DhcpState::Requesting;
+            if let Some(offer) = LAST_OFFER.lock().as_ref() {
+                let o = DhcpOffer { ip: offer.ip, server: *DHCP_SERVER.lock(),
                     subnet_mask: offer.subnet_mask, gateway: offer.gateway,
                     dns: offer.dns, dns2: offer.dns2 };
                 send_request(&o);
@@ -649,7 +651,7 @@ pub fn tick() {
 pub mod host {
     pub mod net {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
         pub struct MacAddress([u8; 6]);
         impl MacAddress {
             pub const fn new(bytes: [u8; 6]) -> Self { Self(bytes) }
@@ -667,7 +669,7 @@ pub mod host {
                 buf
             }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Ipv4Address([u8; 4]);
         impl Ipv4Address {
             pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
@@ -687,26 +689,27 @@ pub mod host {
                 (self.as_u32() & netmask.as_u32()) == (other.as_u32() & netmask.as_u32())
             }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Port(pub u16);
         impl Port {
             pub const fn new(num: u16) -> Self { Self(num) }
             pub fn as_u16(&self) -> u16 { self.0 }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum EtherType { Ipv4 = 0x0800, Arp = 0x0806, Ipv6 = 0x86DD }
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
+        #[derive(Drop)]
         pub enum IpProtocol { Icmp = 1, Tcp = 6, Udp = 17 }
         impl IpProtocol {
             pub fn from_u8(val: u8) -> Option<Self> {
                 match val { 1 => Some(Self::Icmp), 6 => Some(Self::Tcp), 17 => Some(Self::Udp), _ => None }
             }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum NetError { Success = 0, NoDevice = 1, Busy = 2, NoBuffer = 3, PacketTooLarge = 4,
             Checksum = 5, Timeout = 6, NotConnected = 7, ConnectionRefused = 8, ConnectionReset = 9, Unknown = 255 }
-        #[derive(Debug, Clone, Copy)]
+        #[derive(Debug, Clone, Copy, Drop)]
         pub struct NetworkConfig {
             pub ip: Ipv4Address, pub netmask: Ipv4Address, pub gateway: Ipv4Address,
             pub dns: Ipv4Address, pub dns2: Ipv4Address,
@@ -727,37 +730,37 @@ pub mod host {
         static POLLS: Mutex<u64> = Mutex::new(0);
         pub static IN_PACKET_PROCESSING: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
-        pub fn get_config() -> NetworkConfig { *CONFIG.lock().unwrap() }
-        pub fn set_config(c: NetworkConfig) { *CONFIG.lock().unwrap() = c; }
-        pub fn default_interface() -> Option<usize> { *IFACE.lock().unwrap() }
-        pub fn default_mac() -> Option<MacAddress> { *MAC.lock().unwrap() }
+        pub fn get_config() -> NetworkConfig { *CONFIG.lock() }
+        pub fn set_config(c: NetworkConfig) { *CONFIG.lock() = c; }
+        pub fn default_interface() -> Option<usize> { *IFACE.lock() }
+        pub fn default_mac() -> Option<MacAddress> { *MAC.lock() }
         pub fn send_packet(idx: usize, data: &[u8]) -> Result<usize, NetError> {
-            SENT.lock().unwrap().push((idx, data.to_vec()));
-            match *SEND_VERDICT.lock().unwrap() {
+            SENT.lock().push((idx, data.to_vec()));
+            match *SEND_VERDICT.lock() {
                 Some(r) => r,
                 None => Ok(data.len()),
             }
         }
         static INJECT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-        pub fn queue_inject(p: Vec<u8>) { INJECT.lock().unwrap().push(p); }
+        pub fn queue_inject(p: Vec<u8>) { INJECT.lock().push(p); }
         pub fn poll() -> usize {
-            *POLLS.lock().unwrap() += 1;
-            let mut q = INJECT.lock().unwrap();
+            *POLLS.lock() += 1;
+            let mut q = INJECT.lock();
             if q.is_empty() { return 0; }
             let p = q.remove(0);
             drop(q);
             super::super::process_dhcp_packet(&p);
             1
         }
-        pub fn set_interface(v: Option<usize>) { *IFACE.lock().unwrap() = v; }
-        pub fn set_mac(v: Option<MacAddress>) { *MAC.lock().unwrap() = v; }
-        pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock().unwrap() = v; }
-        pub fn sent() -> Vec<(usize, Vec<u8>)> { SENT.lock().unwrap().clone() }
-        pub fn polls() -> u64 { *POLLS.lock().unwrap() }
+        pub fn set_interface(v: Option<usize>) { *IFACE.lock() = v; }
+        pub fn set_mac(v: Option<MacAddress>) { *MAC.lock() = v; }
+        pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock() = v; }
+        pub fn sent() -> Vec<(usize, Vec<u8>)> { SENT.lock().clone() }
+        pub fn polls() -> u64 { *POLLS.lock() }
         pub fn reset() {
-            set_config(NetworkConfig::empty()); SENT.lock().unwrap().clear();
+            set_config(NetworkConfig::empty()); SENT.lock().clear();
             set_send_verdict(None); set_interface(None); set_mac(None);
-            *POLLS.lock().unwrap() = 0;
+            *POLLS.lock() = 0;
             IN_PACKET_PROCESSING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
 
@@ -770,15 +773,15 @@ pub mod host {
             static SEND_FAIL: Mutex<bool> = Mutex::new(false);
             static RX: Mutex<Vec<(Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
             pub fn bind(port: Port) -> Result<(), ()> {
-                if *BIND_FAIL.lock().unwrap() { return Err(()); }
-                BOUND.lock().unwrap().push(port); Ok(())
+                if *BIND_FAIL.lock() { return Err(()); }
+                BOUND.lock().push(port); Ok(())
             }
             pub fn send_to(local: Port, remote: Ipv4Address, rport: Port, data: &[u8]) -> Result<usize, ()> {
-                SENT.lock().unwrap().push((local, remote, rport, data.to_vec()));
-                if *SEND_FAIL.lock().unwrap() { Err(()) } else { Ok(data.len()) }
+                SENT.lock().push((local, remote, rport, data.to_vec()));
+                if *SEND_FAIL.lock() { Err(()) } else { Ok(data.len()) }
             }
             pub fn receive_from(_local: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
-                let mut rx = RX.lock().unwrap();
+                let mut rx = RX.lock();
                 if rx.is_empty() { return None; }
                 let (ip, port, data) = rx.remove(0);
                 let len = buf.len().min(data.len());
@@ -786,15 +789,15 @@ pub mod host {
                 Some((ip, port, len))
             }
             pub fn queue_rx(ip: Ipv4Address, port: Port, data: Vec<u8>) {
-                RX.lock().unwrap().push((ip, port, data));
+                RX.lock().push((ip, port, data));
             }
-            pub fn set_bind_fail(v: bool) { *BIND_FAIL.lock().unwrap() = v; }
-            pub fn set_send_fail(v: bool) { *SEND_FAIL.lock().unwrap() = v; }
-            pub fn bound() -> Vec<Port> { BOUND.lock().unwrap().clone() }
-            pub fn sent() -> Vec<(Port, Ipv4Address, Port, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn set_bind_fail(v: bool) { *BIND_FAIL.lock() = v; }
+            pub fn set_send_fail(v: bool) { *SEND_FAIL.lock() = v; }
+            pub fn bound() -> Vec<Port> { BOUND.lock().clone() }
+            pub fn sent() -> Vec<(Port, Ipv4Address, Port, Vec<u8>)> { SENT.lock().clone() }
             pub fn reset() {
-                BOUND.lock().unwrap().clear(); SENT.lock().unwrap().clear();
-                RX.lock().unwrap().clear(); set_bind_fail(false); set_send_fail(false);
+                BOUND.lock().clear(); SENT.lock().clear();
+                RX.lock().clear(); set_bind_fail(false); set_send_fail(false);
             }
         }
 
@@ -807,21 +810,21 @@ pub mod host {
             static WALL: Mutex<Option<u64>> = Mutex::new(None);
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-            pub fn elapsed_ms() -> u64 { *NOW.lock().unwrap() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().unwrap().push(ms); *NOW.lock().unwrap() += ms; }
-            pub fn set_now(v: u64) { *NOW.lock().unwrap() = v; }
-            pub fn advance(ms: u64) { *NOW.lock().unwrap() += ms; }
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
-            pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn elapsed_ms() -> u64 { *NOW.lock() }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            pub fn set_now(v: u64) { *NOW.lock() = v; }
+            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
+            pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
-                SET_WALL.lock().unwrap().push((unix, synced));
-                *WALL.lock().unwrap() = Some(unix);
+                SET_WALL.lock().push((unix, synced));
+                *WALL.lock() = Some(unix);
             }
-            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().unwrap().clone() }
-            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().unwrap().clone() }
+            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().clone() }
+            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().clone() }
             pub fn reset() {
                 set_now(0); set_wall(None);
-                SET_WALL.lock().unwrap().clear(); SLEEPS.lock().unwrap().clear();
+                SET_WALL.lock().clear(); SLEEPS.lock().clear();
             }
         }
     }
@@ -831,10 +834,10 @@ pub mod host {
         static SEQ: Mutex<Vec<u64>> = Mutex::new(Vec::new());
         static NEXT: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
         pub fn random_u64() -> u64 {
-            let mut s = SEQ.lock().unwrap();
+            let mut s = SEQ.lock();
             if !s.is_empty() { return s.remove(0); }
             drop(s);
-            let mut n = NEXT.lock().unwrap();
+            let mut n = NEXT.lock();
             *n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             *n >> 11
         }
@@ -844,8 +847,8 @@ pub mod host {
                 chunk.copy_from_slice(&v[..chunk.len()]);
             }
         }
-        pub fn script(vals: &[u64]) { *SEQ.lock().unwrap() = vals.to_vec(); }
-        pub fn reset() { SEQ.lock().unwrap().clear(); *NEXT.lock().unwrap() = 0x9E3779B97F4A7C15; }
+        pub fn script(vals: &[u64]) { *SEQ.lock() = vals.to_vec(); }
+        pub fn reset() { SEQ.lock().clear(); *NEXT.lock() = 0x9E3779B97F4A7C15; }
     }
 
     pub mod crypto {

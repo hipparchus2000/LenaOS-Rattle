@@ -50,7 +50,7 @@ pub mod http {} // sibling not in this component
 // host logging edge: std println! (D2)
 
 /// MAC address (48-bit)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct MacAddress([u8; 6]);
 
 impl MacAddress {
@@ -98,7 +98,7 @@ fn hex_nibble(n: u8) -> u8 {
 }
 
 /// IPv4 address
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
 pub struct Ipv4Address([u8; 4]);
 
 impl Ipv4Address {
@@ -170,7 +170,7 @@ impl Ipv4Address {
 }
 
 /// IPv6 address
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct Ipv6Address([u8; 16]);
 
 impl Ipv6Address {
@@ -193,14 +193,14 @@ impl Ipv6Address {
 }
 
 /// IP address (v4 or v6)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub enum IpAddress {
     V4(Ipv4Address),
     V6(Ipv6Address),
 }
 
 /// Port number
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
 pub struct Port(u16);
 
 impl Port {
@@ -214,7 +214,7 @@ impl Port {
 }
 
 /// Socket address (IP + port)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
 pub struct SocketAddr {
     pub ip: IpAddress,
     pub port: Port,
@@ -235,7 +235,7 @@ impl SocketAddr {
 
 /// Ethernet frame types
 #[repr(u16)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum EtherType {
     Ipv4 = 0x0800,
     Arp = 0x0806,
@@ -255,7 +255,7 @@ impl EtherType {
 
 /// IP protocol types
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum IpProtocol {
     Icmp = 1,
     Tcp = 6,
@@ -292,7 +292,7 @@ pub trait NetworkInterface: Send + Sync {
 }
 
 /// Network error
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum NetError {
     /// Success
     Success = 0,
@@ -428,9 +428,9 @@ pub fn poll() -> usize {
     // Stage 75: claim the Pi 3 SMSC95xx USB-Ethernet once USB
     // enumeration has discovered it (enumeration happens after
     // net::init, in the shell/desktop poll loops).
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(test)]
     drivers::smsc95xx::try_register();
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(test)]
     drivers::cdc_ecm::try_register();
     dhcp::tick();
     let count = interface_count();
@@ -500,7 +500,7 @@ fn process_packet_inner(data: &[u8]) {
 }
 
 /// Network configuration
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct NetworkConfig {
     /// IP address
     pub ip: Ipv4Address,
@@ -590,6 +590,7 @@ pub fn print_stats() {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
@@ -598,6 +599,7 @@ pub mod host {
                 self.0.lock().unwrap_or_else(|e| e.into_inner())
             }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<Mutex<T>>,
@@ -616,6 +618,7 @@ pub mod host {
                 self.cell.get_or_init(|| Mutex::new((self.init)()))
             }
         }
+        #[derive(Drop)]
         pub struct Lazy<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<T>,
@@ -633,50 +636,50 @@ pub mod host {
     pub mod drivers {
         use std::sync::Mutex;
         static INITS: Mutex<u32> = Mutex::new(0);
-        pub fn init() { *INITS.lock().unwrap() += 1; }
-        pub fn inits() -> u32 { *INITS.lock().unwrap() }
-        pub fn reset() { *INITS.lock().unwrap() = 0; }
+        pub fn init() { *INITS.lock() += 1; }
+        pub fn inits() -> u32 { *INITS.lock() }
+        pub fn reset() { *INITS.lock() = 0; }
         pub mod smsc95xx { pub fn try_register() {} }
         pub mod cdc_ecm { pub fn try_register() {} }
     }
     pub mod dhcp {
         use std::sync::Mutex;
         static TICKS: Mutex<u32> = Mutex::new(0);
-        pub fn tick() { *TICKS.lock().unwrap() += 1; }
-        pub fn ticks() -> u32 { *TICKS.lock().unwrap() }
-        pub fn reset() { *TICKS.lock().unwrap() = 0; }
+        pub fn tick() { *TICKS.lock() += 1; }
+        pub fn ticks() -> u32 { *TICKS.lock() }
+        pub fn reset() { *TICKS.lock() = 0; }
     }
     pub mod ip {
         use std::sync::Mutex;
         static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
         pub fn process_ipv4_packet(data: &[u8]) {
-            PACKETS.lock().unwrap().push(data.to_vec());
+            PACKETS.lock().push(data.to_vec());
         }
-        pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().unwrap().clone() }
-        pub fn reset() { PACKETS.lock().unwrap().clear(); }
+        pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().clone() }
+        pub fn reset() { PACKETS.lock().clear(); }
     }
     pub mod arp {
         use super::super::MacAddress;
         use std::sync::Mutex;
         static PACKETS: Mutex<Vec<([u8; 6], Vec<u8>)>> = Mutex::new(Vec::new());
         pub fn process_arp_packet(src: MacAddress, data: &[u8]) {
-            PACKETS.lock().unwrap().push((*src.as_bytes(), data.to_vec()));
+            PACKETS.lock().push((*src.as_bytes(), data.to_vec()));
         }
-        pub fn packets() -> Vec<([u8; 6], Vec<u8>)> { PACKETS.lock().unwrap().clone() }
-        pub fn reset() { PACKETS.lock().unwrap().clear(); }
+        pub fn packets() -> Vec<([u8; 6], Vec<u8>)> { PACKETS.lock().clone() }
+        pub fn reset() { PACKETS.lock().clear(); }
     }
     pub mod tcp {
         use std::sync::Mutex;
         static PRINTS: Mutex<u32> = Mutex::new(0);
-        pub fn print_stats() { *PRINTS.lock().unwrap() += 1; }
-        pub fn prints() -> u32 { *PRINTS.lock().unwrap() }
-        pub fn reset() { *PRINTS.lock().unwrap() = 0; }
+        pub fn print_stats() { *PRINTS.lock() += 1; }
+        pub fn prints() -> u32 { *PRINTS.lock() }
+        pub fn reset() { *PRINTS.lock() = 0; }
     }
     pub mod udp {
         use std::sync::Mutex;
         static PRINTS: Mutex<u32> = Mutex::new(0);
-        pub fn print_stats() { *PRINTS.lock().unwrap() += 1; }
-        pub fn prints() -> u32 { *PRINTS.lock().unwrap() }
-        pub fn reset() { *PRINTS.lock().unwrap() = 0; }
+        pub fn print_stats() { *PRINTS.lock() += 1; }
+        pub fn prints() -> u32 { *PRINTS.lock() }
+        pub fn reset() { *PRINTS.lock() = 0; }
     }
 }

@@ -43,21 +43,21 @@ use host::net::{Ipv4Address, Port, tcp, udp};
 // host logging edge: std println! (D2)
 
 /// Socket domain
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum SocketDomain {
     Inet = 2,   // IPv4
     Inet6 = 10, // IPv6
 }
 
 /// Socket type
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum SocketType {
     Stream = 1, // TCP
     Dgram = 2,  // UDP
 }
 
 /// Socket protocol
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum SocketProtocol {
     Default = 0,
     Tcp = 6,
@@ -65,7 +65,7 @@ pub enum SocketProtocol {
 }
 
 /// Socket state
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum SocketState {
     Created,
     Bound,
@@ -76,6 +76,7 @@ pub enum SocketState {
 }
 
 /// Socket structure
+#[derive(Drop)]
 pub struct Socket {
     /// Socket file descriptor
     pub fd: usize,
@@ -585,7 +586,7 @@ fn format_u16(n: u16) -> [u8; 5] {
 }
 
 /// Network error types
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum NetError {
     Success = 0,
     InvalidSocket = 1,
@@ -609,6 +610,7 @@ pub enum NetError {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
@@ -617,6 +619,7 @@ pub mod host {
                 self.0.lock().unwrap_or_else(|e| e.into_inner())
             }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<Mutex<T>>,
@@ -635,6 +638,7 @@ pub mod host {
                 self.cell.get_or_init(|| Mutex::new((self.init)()))
             }
         }
+        #[derive(Drop)]
         pub struct Lazy<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<T>,
@@ -650,7 +654,7 @@ pub mod host {
         }
     }
     pub mod net {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct Ipv4Address([u8; 4]);
         impl Ipv4Address {
             pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
@@ -671,7 +675,7 @@ pub mod host {
                 buf
             }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub struct Port(u16);
         impl Port {
             pub const fn new(num: u16) -> Self { Self(num) }
@@ -679,26 +683,27 @@ pub mod host {
         }
         use std::sync::Mutex;
         static POLLS: Mutex<u32> = Mutex::new(0);
-        pub fn poll() -> usize { *POLLS.lock().unwrap() += 1; 0 }
-        pub fn polls() -> u32 { *POLLS.lock().unwrap() }
-        pub fn reset_polls() { *POLLS.lock().unwrap() = 0; }
+        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        pub fn polls() -> u32 { *POLLS.lock() }
+        pub fn reset_polls() { *POLLS.lock() = 0; }
         pub mod tcp {
             use super::{Ipv4Address, Port};
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct ConnectionId {
                 pub local_addr: Ipv4Address,
                 pub local_port: Port,
                 pub remote_addr: Ipv4Address,
                 pub remote_port: Port,
             }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum TcpState {
                 Closed, Listen, SynSent, SynReceived, Established,
                 FinWait1, FinWait2, CloseWait, LastAck, TimeWait,
             }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct TcpError;
+            #[derive(Drop)]
             struct State {
                 listen_fail: bool, listens: Vec<u16>,
                 accept_queue: Vec<ConnectionId>,
@@ -714,18 +719,18 @@ pub mod host {
                 send_fail: false, closes: 0,
             });
             pub fn listen(port: Port) -> Result<(), TcpError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.listens.push(port.as_u16());
                 if s.listen_fail { Err(TcpError) } else { Ok(()) }
             }
             pub fn accept(_port: Port) -> Option<ConnectionId> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 if s.accept_queue.is_empty() { None }
                 else { Some(s.accept_queue.remove(0)) }
             }
             pub fn connect(addr: Ipv4Address, port: Port)
                 -> Result<ConnectionId, TcpError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.connects.push((addr, port.as_u16()));
                 if s.connect_fail { return Err(TcpError); }
                 let local_port = Port::new(s.next_local_port);
@@ -736,51 +741,52 @@ pub mod host {
                 })
             }
             pub fn state(_id: ConnectionId) -> Option<TcpState> {
-                STATE.lock().unwrap().state
+                STATE.lock().state
             }
             pub fn send(_id: ConnectionId, data: &[u8]) -> Result<usize, TcpError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 if s.send_fail { return Err(TcpError); }
                 s.sent.extend_from_slice(data);
                 Ok(data.len())
             }
             pub fn receive(_id: ConnectionId, buf: &mut [u8])
                 -> Result<usize, TcpError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 let n = buf.len().min(s.recv.len());
                 buf[..n].copy_from_slice(&s.recv[..n]);
                 s.recv.drain(..n);
                 Ok(n)
             }
             pub fn close(_id: ConnectionId) -> Result<(), TcpError> {
-                STATE.lock().unwrap().closes += 1; Ok(())
+                STATE.lock().closes += 1; Ok(())
             }
             pub fn reset() {
-                *STATE.lock().unwrap() = State {
+                *STATE.lock() = State {
                     listen_fail: false, listens: Vec::new(), accept_queue: Vec::new(),
                     connect_fail: false, connects: Vec::new(), next_local_port: 49152,
                     state: None, recv: Vec::new(), sent: Vec::new(),
                     send_fail: false, closes: 0,
                 };
             }
-            pub fn set_state(v: Option<TcpState>) { STATE.lock().unwrap().state = v; }
-            pub fn set_connect_fail(v: bool) { STATE.lock().unwrap().connect_fail = v; }
-            pub fn set_listen_fail(v: bool) { STATE.lock().unwrap().listen_fail = v; }
+            pub fn set_state(v: Option<TcpState>) { STATE.lock().state = v; }
+            pub fn set_connect_fail(v: bool) { STATE.lock().connect_fail = v; }
+            pub fn set_listen_fail(v: bool) { STATE.lock().listen_fail = v; }
             pub fn queue_accept(id: ConnectionId) {
-                STATE.lock().unwrap().accept_queue.push(id);
+                STATE.lock().accept_queue.push(id);
             }
             pub fn queue_recv(data: &[u8]) {
-                STATE.lock().unwrap().recv.extend_from_slice(data);
+                STATE.lock().recv.extend_from_slice(data);
             }
-            pub fn sent() -> Vec<u8> { STATE.lock().unwrap().sent.clone() }
-            pub fn listens() -> Vec<u16> { STATE.lock().unwrap().listens.clone() }
-            pub fn closes() -> u32 { STATE.lock().unwrap().closes }
+            pub fn sent() -> Vec<u8> { STATE.lock().sent.clone() }
+            pub fn listens() -> Vec<u16> { STATE.lock().listens.clone() }
+            pub fn closes() -> u32 { STATE.lock().closes }
         }
         pub mod udp {
             use super::{Ipv4Address, Port};
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub struct UdpError;
+            #[derive(Drop)]
             struct State {
                 bind_fail: bool, binds: Vec<u16>,
                 sent: Vec<(u16, Ipv4Address, u16, Vec<u8>)>,
@@ -792,42 +798,42 @@ pub mod host {
                 recv: Vec::new(), closes: Vec::new(),
             });
             pub fn bind(port: Port) -> Result<(), UdpError> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 s.binds.push(port.as_u16());
                 if s.bind_fail { Err(UdpError) } else { Ok(()) }
             }
             pub fn send_to(local: Port, addr: Ipv4Address, port: Port, data: &[u8])
                 -> Result<usize, UdpError> {
-                STATE.lock().unwrap().sent.push((
+                STATE.lock().sent.push((
                     local.as_u16(), addr, port.as_u16(), data.to_vec(),
                 ));
                 Ok(data.len())
             }
             pub fn receive_from(_local: Port, buf: &mut [u8])
                 -> Option<(Ipv4Address, Port, usize)> {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 if s.recv.is_empty() { return None; }
                 let (addr, port, data) = s.recv.remove(0);
                 let n = buf.len().min(data.len());
                 buf[..n].copy_from_slice(&data[..n]);
                 Some((addr, port, n))
             }
-            pub fn close(port: Port) { STATE.lock().unwrap().closes.push(port.as_u16()); }
+            pub fn close(port: Port) { STATE.lock().closes.push(port.as_u16()); }
             pub fn reset() {
-                *STATE.lock().unwrap() = State {
+                *STATE.lock() = State {
                     bind_fail: false, binds: Vec::new(), sent: Vec::new(),
                     recv: Vec::new(), closes: Vec::new(),
                 };
             }
-            pub fn set_bind_fail(v: bool) { STATE.lock().unwrap().bind_fail = v; }
+            pub fn set_bind_fail(v: bool) { STATE.lock().bind_fail = v; }
             pub fn queue_recv(addr: Ipv4Address, port: Port, data: &[u8]) {
-                STATE.lock().unwrap().recv.push((addr, port, data.to_vec()));
+                STATE.lock().recv.push((addr, port, data.to_vec()));
             }
             pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> {
-                STATE.lock().unwrap().sent.clone()
+                STATE.lock().sent.clone()
             }
-            pub fn binds() -> Vec<u16> { STATE.lock().unwrap().binds.clone() }
-            pub fn closes() -> Vec<u16> { STATE.lock().unwrap().closes.clone() }
+            pub fn binds() -> Vec<u16> { STATE.lock().binds.clone() }
+            pub fn closes() -> Vec<u16> { STATE.lock().closes.clone() }
         }
     }
     pub mod drivers {
@@ -835,14 +841,14 @@ pub mod host {
             use std::sync::Mutex;
             static ELAPSED: Mutex<u64> = Mutex::new(0);
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-            pub fn elapsed_ms() -> u64 { *ELAPSED.lock().unwrap() }
+            pub fn elapsed_ms() -> u64 { *ELAPSED.lock() }
             pub fn sleep_ms(ms: u64) {
-                *ELAPSED.lock().unwrap() += ms;
-                SLEEPS.lock().unwrap().push(ms);
+                *ELAPSED.lock() += ms;
+                SLEEPS.lock().push(ms);
             }
-            pub fn set_elapsed(v: u64) { *ELAPSED.lock().unwrap() = v; }
-            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().unwrap().clone() }
-            pub fn reset() { *ELAPSED.lock().unwrap() = 0; SLEEPS.lock().unwrap().clear(); }
+            pub fn set_elapsed(v: u64) { *ELAPSED.lock() = v; }
+            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().clone() }
+            pub fn reset() { *ELAPSED.lock() = 0; SLEEPS.lock().clear(); }
         }
     }
 }

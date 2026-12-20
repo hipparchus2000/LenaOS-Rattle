@@ -89,10 +89,10 @@
 //!   or k == 0 returns without panicking while a
 //!   short iy buffer panics.
 
-use crate::opus_celt_alloc::{EBANDS, SPREAD_AGGRESSIVE};
-use crate::opus_celt_energy::NB_EBANDS;
-use crate::opus_celt_rate::{BITRES, LOG_N};
-use crate::opus_range::RangeDecoder;
+use opus_celt_alloc::{EBANDS, SPREAD_AGGRESSIVE};
+use opus_celt_energy::NB_EBANDS;
+use opus_celt_rate::{BITRES, LOG_N};
+use opus_range::RangeDecoder;
 
 /// MDCT bins per channel at the longest frame size:
 /// `EBANDS[21] << 3` = 100 << 3. Band `i` at frame
@@ -122,7 +122,7 @@ const LOG_MAX_PSEUDO: i32 = 6;
 /// the range-decoder usage after the last band;
 /// the anti-collapse flag (when reserved) and
 /// energy finalisation continue from exactly there.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltShape {
     pub coeffs: [[f32; MAX_BINS]; 2],
     pub collapse_masks: [[u8; NB_EBANDS]; 2],
@@ -628,6 +628,7 @@ fn isqrt32(x: u32) -> u32 {
 }
 
 /// Result of `compute_theta` (decode side).
+#[derive(Drop)]
 struct Theta {
     imid: i32,
     iside: i32,
@@ -644,6 +645,7 @@ struct Theta {
 /// `remaining_bits` is the running 1/8-bit budget
 /// the rebalance rules read; `seed` is the
 /// folding/noise LCG state.
+#[derive(Drop)]
 struct Ctx<'d, 'buf> {
     dec: &'d mut RangeDecoder<'buf>,
     spread: usize,

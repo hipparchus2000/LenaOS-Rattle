@@ -89,12 +89,12 @@
 //!   opus-celt-energy's live-decoder entry, a later
 //!   4c file for the full hybrid path).
 
-use crate::imdct_fft::{fft_plus, C32, FftPlan};
-use crate::opus::{Mode, PacketInfo};
-use crate::opus_celt_alloc::EBANDS;
-use crate::opus_celt_energy::{CeltCoarseFrame, CeltEnergyDecoder, Postfilter, NB_EBANDS, E_MEANS_Q4};
-use crate::opus_celt_pvq::CeltShape;
-use crate::opus_range::RangeDecoder;
+use imdct_fft::{fft_plus, C32, FftPlan};
+use opus::{Mode, PacketInfo};
+use opus_celt_alloc::EBANDS;
+use opus_celt_energy::{CeltCoarseFrame, CeltEnergyDecoder, Postfilter, NB_EBANDS, E_MEANS_Q4};
+use opus_celt_pvq::CeltShape;
+use opus_range::RangeDecoder;
 
 /// CELT overlap in 48 kHz samples (2.5 ms), fixed for
 /// every frame size.
@@ -588,7 +588,7 @@ pub fn imdct_block(
 
 // ---------- stateful synthesis ----------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Drop)]
 struct PfParams {
     period: usize,
     gain: f32,
@@ -616,7 +616,7 @@ impl PfParams {
 /// Synthesis state carried across frames: overlap
 /// tails, post-filter history/parameters, de-emphasis
 /// memory, and the anti-collapse previous energies.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltSynth {
     tail: [[f32; OVERLAP]; 2],
     pf_hist: [[f32; PF_HISTORY]; 2],
@@ -884,7 +884,7 @@ impl CeltSynth {
 }
 
 /// One decoded CELT frame's PCM.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltPcmFrame {
     /// Planar samples at 48 kHz; `..samples` valid
     /// per channel, channel 1 copies channel 0 for
@@ -910,7 +910,7 @@ pub struct CeltPcmFrame {
 /// hybrid packets error by name and produce nothing
 /// (use `opus_hybrid::OpusPcmDecoder` for those);
 /// the caller decides whether that is fatal or a gap.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltPcmDecoder {
     energy: CeltEnergyDecoder,
     synth: CeltSynth,
@@ -955,7 +955,7 @@ impl CeltPcmDecoder {
         packet: &[u8],
         out: &mut std::vec::Vec<f32>,
     ) -> Result<usize, &'static str> {
-        let info = crate::opus::parse_packet(packet)?;
+        let info = opus::parse_packet(packet)?;
         match info.mode {
             Mode::CeltOnly => {}
             Mode::SilkOnly => {

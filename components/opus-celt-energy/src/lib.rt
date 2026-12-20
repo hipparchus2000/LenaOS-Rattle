@@ -104,14 +104,14 @@
 //!   (Err strings), not panics -- the standalone entry
 //!   points' documented behaviour, preserved.
 
-use crate::opus::{Bandwidth, Mode, PacketInfo};
-use crate::opus_celt_alloc::{decode_alloc_header, CeltAllocHeader};
-use crate::opus_celt_pvq::{decode_shape, CeltShape};
-use crate::opus_celt_rate::{
+use opus::{Bandwidth, Mode, PacketInfo};
+use opus_celt_alloc::{decode_alloc_header, CeltAllocHeader};
+use opus_celt_pvq::{decode_shape, CeltShape};
+use opus_celt_rate::{
     compute_allocation, decode_fine_energy, CeltAllocation, CeltFineEnergy,
 };
-use crate::opus_celt_synth::{anti_collapse, finalise_energy, CeltPcmFrame, CeltSynth};
-use crate::opus_range::RangeDecoder;
+use opus_celt_synth::{anti_collapse, finalise_energy, CeltPcmFrame, CeltSynth};
+use opus_range::RangeDecoder;
 
 
 /// CELT bands in the normal (non-custom) mode.
@@ -204,7 +204,7 @@ pub const E_PROB_MODEL: [[[u8; 42]; 2]; 4] = [
 
 /// Post-filter parameters (pitch comb filter applied
 /// after the IMDCT; decoded here, not yet applied).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Drop)]
 pub struct Postfilter {
     /// Pitch period in 48 kHz samples.
     pub pitch: u32,
@@ -220,7 +220,7 @@ pub struct Postfilter {
 /// entries are 0. On a silence frame `qi` is the
 /// -1 fallback for every coded band and the energies
 /// are the reference silence value -28 (relative).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltCoarseFrame {
     pub silence: bool,
     pub postfilter: Option<Postfilter>,
@@ -261,7 +261,7 @@ impl CeltCoarseFrame {
 /// the PVQ folding/noise LCG seed (the reference
 /// `rng`). One per Opus stream; `reset` on stream
 /// restart / configuration switch.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct CeltEnergyDecoder {
     old: [[f32; NB_EBANDS]; 2],
     seed: u32,
@@ -820,7 +820,7 @@ impl CeltEnergyDecoder {
             if channels == 1 {
                 self.old[1] = self.old[0];
             }
-            let mut pcm_buf = [[0.0f32; crate::opus_celt_synth::MAX_FRAME_SAMPLES]; 2];
+            let mut pcm_buf = [[0.0f32; opus_celt_synth::MAX_FRAME_SAMPLES]; 2];
             let samples = synth.synthesise(&out, &shape, &energy_rel, &mut pcm_buf);
             Some(CeltPcmFrame {
                 pcm: pcm_buf,

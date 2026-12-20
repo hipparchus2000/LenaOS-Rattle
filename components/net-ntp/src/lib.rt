@@ -87,7 +87,7 @@ pub fn sync(server: Option<Ipv4Address>) -> Option<u64> {
 pub mod host {
     pub mod net {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drop)]
         pub struct MacAddress([u8; 6]);
         impl MacAddress {
             pub const fn new(bytes: [u8; 6]) -> Self { Self(bytes) }
@@ -105,7 +105,7 @@ pub mod host {
                 buf
             }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Ipv4Address([u8; 4]);
         impl Ipv4Address {
             pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
@@ -125,26 +125,27 @@ pub mod host {
                 (self.as_u32() & netmask.as_u32()) == (other.as_u32() & netmask.as_u32())
             }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Port(pub u16);
         impl Port {
             pub const fn new(num: u16) -> Self { Self(num) }
             pub fn as_u16(&self) -> u16 { self.0 }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum EtherType { Ipv4 = 0x0800, Arp = 0x0806, Ipv6 = 0x86DD }
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
+        #[derive(Drop)]
         pub enum IpProtocol { Icmp = 1, Tcp = 6, Udp = 17 }
         impl IpProtocol {
             pub fn from_u8(val: u8) -> Option<Self> {
                 match val { 1 => Some(Self::Icmp), 6 => Some(Self::Tcp), 17 => Some(Self::Udp), _ => None }
             }
         }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum NetError { Success = 0, NoDevice = 1, Busy = 2, NoBuffer = 3, PacketTooLarge = 4,
             Checksum = 5, Timeout = 6, NotConnected = 7, ConnectionRefused = 8, ConnectionReset = 9, Unknown = 255 }
-        #[derive(Debug, Clone, Copy)]
+        #[derive(Debug, Clone, Copy, Drop)]
         pub struct NetworkConfig {
             pub ip: Ipv4Address, pub netmask: Ipv4Address, pub gateway: Ipv4Address,
             pub dns: Ipv4Address, pub dns2: Ipv4Address,
@@ -165,27 +166,27 @@ pub mod host {
         static POLLS: Mutex<u64> = Mutex::new(0);
         pub static IN_PACKET_PROCESSING: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
-        pub fn get_config() -> NetworkConfig { *CONFIG.lock().unwrap() }
-        pub fn set_config(c: NetworkConfig) { *CONFIG.lock().unwrap() = c; }
-        pub fn default_interface() -> Option<usize> { *IFACE.lock().unwrap() }
-        pub fn default_mac() -> Option<MacAddress> { *MAC.lock().unwrap() }
+        pub fn get_config() -> NetworkConfig { *CONFIG.lock() }
+        pub fn set_config(c: NetworkConfig) { *CONFIG.lock() = c; }
+        pub fn default_interface() -> Option<usize> { *IFACE.lock() }
+        pub fn default_mac() -> Option<MacAddress> { *MAC.lock() }
         pub fn send_packet(idx: usize, data: &[u8]) -> Result<usize, NetError> {
-            SENT.lock().unwrap().push((idx, data.to_vec()));
-            match *SEND_VERDICT.lock().unwrap() {
+            SENT.lock().push((idx, data.to_vec()));
+            match *SEND_VERDICT.lock() {
                 Some(r) => r,
                 None => Ok(data.len()),
             }
         }
-        pub fn poll() -> usize { *POLLS.lock().unwrap() += 1; 0 }
-        pub fn set_interface(v: Option<usize>) { *IFACE.lock().unwrap() = v; }
-        pub fn set_mac(v: Option<MacAddress>) { *MAC.lock().unwrap() = v; }
-        pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock().unwrap() = v; }
-        pub fn sent() -> Vec<(usize, Vec<u8>)> { SENT.lock().unwrap().clone() }
-        pub fn polls() -> u64 { *POLLS.lock().unwrap() }
+        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        pub fn set_interface(v: Option<usize>) { *IFACE.lock() = v; }
+        pub fn set_mac(v: Option<MacAddress>) { *MAC.lock() = v; }
+        pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock() = v; }
+        pub fn sent() -> Vec<(usize, Vec<u8>)> { SENT.lock().clone() }
+        pub fn polls() -> u64 { *POLLS.lock() }
         pub fn reset() {
-            set_config(NetworkConfig::empty()); SENT.lock().unwrap().clear();
+            set_config(NetworkConfig::empty()); SENT.lock().clear();
             set_send_verdict(None); set_interface(None); set_mac(None);
-            *POLLS.lock().unwrap() = 0;
+            *POLLS.lock() = 0;
             IN_PACKET_PROCESSING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
 
@@ -198,15 +199,15 @@ pub mod host {
             static SEND_FAIL: Mutex<bool> = Mutex::new(false);
             static RX: Mutex<Vec<(Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
             pub fn bind(port: Port) -> Result<(), ()> {
-                if *BIND_FAIL.lock().unwrap() { return Err(()); }
-                BOUND.lock().unwrap().push(port); Ok(())
+                if *BIND_FAIL.lock() { return Err(()); }
+                BOUND.lock().push(port); Ok(())
             }
             pub fn send_to(local: Port, remote: Ipv4Address, rport: Port, data: &[u8]) -> Result<usize, ()> {
-                SENT.lock().unwrap().push((local, remote, rport, data.to_vec()));
-                if *SEND_FAIL.lock().unwrap() { Err(()) } else { Ok(data.len()) }
+                SENT.lock().push((local, remote, rport, data.to_vec()));
+                if *SEND_FAIL.lock() { Err(()) } else { Ok(data.len()) }
             }
             pub fn receive_from(_local: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
-                let mut rx = RX.lock().unwrap();
+                let mut rx = RX.lock();
                 if rx.is_empty() { return None; }
                 let (ip, port, data) = rx.remove(0);
                 let len = buf.len().min(data.len());
@@ -214,15 +215,15 @@ pub mod host {
                 Some((ip, port, len))
             }
             pub fn queue_rx(ip: Ipv4Address, port: Port, data: Vec<u8>) {
-                RX.lock().unwrap().push((ip, port, data));
+                RX.lock().push((ip, port, data));
             }
-            pub fn set_bind_fail(v: bool) { *BIND_FAIL.lock().unwrap() = v; }
-            pub fn set_send_fail(v: bool) { *SEND_FAIL.lock().unwrap() = v; }
-            pub fn bound() -> Vec<Port> { BOUND.lock().unwrap().clone() }
-            pub fn sent() -> Vec<(Port, Ipv4Address, Port, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn set_bind_fail(v: bool) { *BIND_FAIL.lock() = v; }
+            pub fn set_send_fail(v: bool) { *SEND_FAIL.lock() = v; }
+            pub fn bound() -> Vec<Port> { BOUND.lock().clone() }
+            pub fn sent() -> Vec<(Port, Ipv4Address, Port, Vec<u8>)> { SENT.lock().clone() }
             pub fn reset() {
-                BOUND.lock().unwrap().clear(); SENT.lock().unwrap().clear();
-                RX.lock().unwrap().clear(); set_bind_fail(false); set_send_fail(false);
+                BOUND.lock().clear(); SENT.lock().clear();
+                RX.lock().clear(); set_bind_fail(false); set_send_fail(false);
             }
         }
 
@@ -235,21 +236,21 @@ pub mod host {
             static WALL: Mutex<Option<u64>> = Mutex::new(None);
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-            pub fn elapsed_ms() -> u64 { *NOW.lock().unwrap() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().unwrap().push(ms); *NOW.lock().unwrap() += ms; }
-            pub fn set_now(v: u64) { *NOW.lock().unwrap() = v; }
-            pub fn advance(ms: u64) { *NOW.lock().unwrap() += ms; }
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
-            pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn elapsed_ms() -> u64 { *NOW.lock() }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            pub fn set_now(v: u64) { *NOW.lock() = v; }
+            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
+            pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
-                SET_WALL.lock().unwrap().push((unix, synced));
-                *WALL.lock().unwrap() = Some(unix);
+                SET_WALL.lock().push((unix, synced));
+                *WALL.lock() = Some(unix);
             }
-            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().unwrap().clone() }
-            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().unwrap().clone() }
+            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().clone() }
+            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().clone() }
             pub fn reset() {
                 set_now(0); set_wall(None);
-                SET_WALL.lock().unwrap().clear(); SLEEPS.lock().unwrap().clear();
+                SET_WALL.lock().clear(); SLEEPS.lock().clear();
             }
         }
     }
@@ -259,10 +260,10 @@ pub mod host {
         static SEQ: Mutex<Vec<u64>> = Mutex::new(Vec::new());
         static NEXT: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
         pub fn random_u64() -> u64 {
-            let mut s = SEQ.lock().unwrap();
+            let mut s = SEQ.lock();
             if !s.is_empty() { return s.remove(0); }
             drop(s);
-            let mut n = NEXT.lock().unwrap();
+            let mut n = NEXT.lock();
             *n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             *n >> 11
         }
@@ -272,8 +273,8 @@ pub mod host {
                 chunk.copy_from_slice(&v[..chunk.len()]);
             }
         }
-        pub fn script(vals: &[u64]) { *SEQ.lock().unwrap() = vals.to_vec(); }
-        pub fn reset() { SEQ.lock().unwrap().clear(); *NEXT.lock().unwrap() = 0x9E3779B97F4A7C15; }
+        pub fn script(vals: &[u64]) { *SEQ.lock() = vals.to_vec(); }
+        pub fn reset() { SEQ.lock().clear(); *NEXT.lock() = 0x9E3779B97F4A7C15; }
     }
 
     pub mod crypto {
@@ -291,12 +292,12 @@ pub mod host {
             static VERDICT: Mutex<Option<Ipv4Address>> = Mutex::new(None);
             static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
             pub fn resolve(host: &str) -> Option<Ipv4Address> {
-                ASKED.lock().unwrap().push(host.to_string());
-                *VERDICT.lock().unwrap()
+                ASKED.lock().push(host.to_string());
+                *VERDICT.lock()
             }
-            pub fn set_verdict(v: Option<Ipv4Address>) { *VERDICT.lock().unwrap() = v; }
-            pub fn asked() -> Vec<String> { ASKED.lock().unwrap().clone() }
-            pub fn reset() { set_verdict(None); ASKED.lock().unwrap().clear(); }
+            pub fn set_verdict(v: Option<Ipv4Address>) { *VERDICT.lock() = v; }
+            pub fn asked() -> Vec<String> { ASKED.lock().clone() }
+            pub fn reset() { set_verdict(None); ASKED.lock().clear(); }
         }
 
     }
