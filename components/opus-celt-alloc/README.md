@@ -7,8 +7,12 @@ documented shape. Never present this slice as verified.
 Converted offline; no server was used.
 The differential tests *have* been run against the
 contract-stripped Rust (recipe in the test header, which
-builds the sibling opus-range component as `mod opus_range`
-exactly as hkdf builds sha256): 15/15 passed 20 Dec 2026
+builds the seven other CELT sibling components (recipe updated
+in slice 3 when pvq/synth landed; re-run 15/15 then) —
+originally the sibling opus/opus-range/opus-celt-energy/
+opus-celt-rate components as modules exactly as hkdf builds
+sha256): 15/15 passed 20 Dec 2026 (re-run after 4c slice 2
+removed the NB_EBANDS boundary, see below)
 with `~/.cargo/bin/rustc --edition 2021 -O`. That proves the
 translated bodies behave as the vectors expect — including
 the finding pins below; it proves nothing about the Rattle
@@ -61,10 +65,12 @@ userspace library for LenaOS in userspace within Unix/Linux
   sibling `components/opus-range` landed in this same
   slice (a real dependency, not a stub; sibling linking
   spelling is the compile-later question shared with
-  hkdf/tls-server), and `NB_EBANDS = 21` is duplicated in a
-  marked BOUNDARY block from `opus_celt_energy.rs` line 101,
-  a later 4c file; delete the block and restore the import
-  when opus-celt-energy lands. D4 requires/ensures on
+  hkdf/tls-server). `NB_EBANDS = 21` was duplicated in a
+  marked BOUNDARY block in slice 1; opus-celt-energy landed
+  in 4c slice 2 (20 Dec 2026), so the block is deleted and
+  the import restored as `crate::opus_celt_energy::NB_EBANDS`
+  — a real sibling dependency now, and the test recipe
+  builds the energy/rate/opus siblings too. D4 requires/ensures on
   `band_cap`/`boost_quanta` stating the safe domain
   (LM ≤ 3, channels 1..=2, band ≤ 20); RFC conformance is
   **not** claimed. (D1/D3/D5/D6 unused.)
@@ -84,7 +90,8 @@ userspace library for LenaOS in userspace within Unix/Linux
 
 ## Files
 
-- `src/lib.rt` — the translation (352 lines).
+- `src/lib.rt` — the translation (345 lines).
 - `tests/differential.rs` — 15 checks; strip recipe (with
-  the opus-range sibling) in its header. Generated
+  the opus/opus-range/opus-celt-energy/opus-celt-rate
+  siblings) in its header. Generated
   `tests/lib.rs` deleted after each run.

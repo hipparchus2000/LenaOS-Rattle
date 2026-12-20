@@ -1658,3 +1658,923 @@ webm.rs 751, opus_celt_rate.rs 619. Next suggested slice:
 NB_EBANDS boundary, next CELT symbol stage) plus
 `opus_celt_rate.rs` (619) if it fits whole — 1,552 lines —
 then 4d other pure engines (8,669) after 4c.
+
+20 Dec 2026 (offline, browser tranche 4c slice 2 — media
+codecs, CELT energy/allocation stage pair): two whole files
+landed as two new components — `components/opus-celt-energy`
+(`opus_celt_energy.rs`, 933 lines: frame header gates, coarse
+Laplace energies, prediction state, PLC decay, stage chain
+through alloc/fine/shape/PCM entry points) and
+`components/opus-celt-rate` (`opus_celt_rate.rs`, 619:
+allocation computation with skip/intensity/dual-stereo,
+prototype bisection/interpolation, fine/PVQ split, and
+fine-energy decoding) — 1,552 source lines in all, inventory
+figures re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5s in each
+component README). Landing energy removes slice 1's
+`NB_EBANDS = 21` boundary duplication in opus-celt-alloc
+(import restored there; its README/test recipe updated and
+re-run). 45 components now under `components/`. All
+UNVERIFIED as Rattle; bodies verified by stripped-Rust
+differential tests (opus-celt-energy 17/17, opus-celt-rate
+14/14 including a 1,728-combination invariant sweep, and
+opus-celt-alloc re-run 15/15 — 46 checks in all, each suite
+building the cyclic opus/opus-range/alloc/energy/rate
+siblings as modules as hkdf builds sha256). No `unsafe` in
+either source (grep; none added). Verbatim line checks:
+opus-celt-energy 834/843 body lines byte-verbatim (9
+non-verbatim: 4 D2, 3 D3, 2 D4, plus the marked D3 stub
+block), opus-celt-rate 526/531 (3 D2, 2 D4). Boundaries:
+opus/opus-range/opus-celt-alloc/opus-celt-rate are real
+siblings (cyclic graph, as in the source); the one D3 stub
+block is opus_celt_pvq (1,453) + opus_celt_synth (924),
+later 4c files, so stage >= 3 returns zero shape
+coefficients and stage >= 4 a zero-sample PCM frame while
+stages 0–2 (coarse/alloc/fine) are real. Findings pinned in
+component READMEs/tests, fixes are Jeff's call: **no
+parameter validation on the direct entry points**
+(decode_coarse_energy panics on LM >= 4 / channels == 3 /
+end > 21, energy_abs on channel/band out of range;
+compute_allocation does not panic on LM >= 4, channels == 3
+or alloc_trim = 99, panics on start == end, channels == 0
+and end > 21, and start > end panics in stereo but returns
+coded_bands = end in mono); **energies are never clamped**
+(all-0xff qi +28..+53, reconstructed energies to +90, carried
+into later frames by the prediction state); starved budgets
+and totals fall back silently with no error flag (all-0xff
+frame is silence at the -28 floor); **decode_fine_energy
+does not validate ebits** (31 wraps to f = 2**31 - 1 and a
+-1.5 correction, 32 to f = -1, >= 33 errors but still
+corrects); zero/negative caps still yield fine bits. Pushed
+state, correcting the tail of the entries above: JS slices
+11–12, the JS differential tests/READMEs and tranche 4c
+slice 1 were pushed and verified at remote main 87bbe46
+earlier today; this slice 2 (energy, rate, and the
+opus-celt-alloc boundary removal) is local-only, saved on
+disk awaiting Jeff's push approval — not retried unattended,
+no server used. Tranche 4c progress: 6 of 16 files done
+(3,027 of 19,350 lines); remaining 10 files / 16,323 lines —
+image.rs 3,592, vp8.rs 2,348, vorbis.rs 1,763,
+opus_silk.rs 1,524, opus_celt_pvq.rs 1,453, video.rs 1,417,
+opus_silk_synth.rs 1,377, opus_hybrid.rs 1,174,
+opus_celt_synth.rs 924, webm.rs 751. Next suggested slice:
+4c slice 3, `opus_celt_pvq.rs` (1,453) plus
+`opus_celt_synth.rs` (924) — 2,377 lines — which removes
+energy's D3 stub block and completes the CELT decode chain,
+then 4d other pure engines (8,669) after 4c.
+
+20 Dec 2026 (offline, browser tranche 4c slice 3 — media
+codecs, CELT shape/synthesis pair, CELT decode chain
+complete): two whole files landed as two new components —
+`components/opus-celt-pvq` (`opus_celt_pvq.rs`, 1,453 lines:
+PVQ band-shape decoding, pulse cache, theta splits,
+unranking, spreading rotation, stereo) and
+`components/opus-celt-synth` (`opus_celt_synth.rs`, 924:
+anti-collapse, energy finalisation, denormalisation, FFT
+IMDCT/overlap-add, post-filter, de-emphasis, PCM decoder) —
+2,377 source lines in all, inventory figures re-measured
+exact from `~/workspace/lenaos-beta101/slice6-docs` (md5s in
+each component README). Landing them removes
+opus-celt-energy's D3 stub block (stage >= 3 shape and
+stage >= 4 PCM are real; its README/test recipe updated and
+re-run, as were the opus-celt-alloc/opus-celt-rate recipes
+that build energy). 47 components now under `components/`.
+All UNVERIFIED as Rattle; bodies verified by stripped-Rust
+differential tests (opus-celt-pvq 17/17, opus-celt-synth
+16/16 including FFT-vs-direct IMDCT, and re-runs
+opus-celt-energy 17/17, opus-celt-alloc 15/15,
+opus-celt-rate 14/14 — 79 checks in all, each suite
+building the eight cyclic CELT siblings as modules as hkdf
+builds sha256). No `unsafe` in either source (grep; none
+added). Verbatim line checks: opus-celt-pvq 1,346/1,352
+body lines byte-verbatim (6 non-verbatim: 4 D2, 2 D4),
+opus-celt-synth 873/889 (7 D1 alloc:: -> std::, 7 D2,
+2 D4). Boundaries: all eight CELT siblings are real
+components (cyclic graph, as in the source); no D3 stubs
+remain in the CELT chain. Findings pinned in component
+READMEs/tests, fixes are Jeff's call: **decode_shape
+validates almost nothing** (lm >= 4 / end > 21 panic, but
+channels == 0, channels == 3, spread == 9 and
+coded_bands > end decode as given); zero-pulse bands are
+noise-filled, not silent (zero-bit mono LM3 shape: all 800
+bins non-zero, norm ~sqrt(21) — silence is the -28 energy
+floor at denormalisation); helper domains unchecked
+(get_pulses(-5) = -5, pvq_codebook_size saturates at
+u32::MAX, log2_frac(0) = -8, bitexact_cos(32767) = -36540
+outside Q15, decode_pulses n/k == 0 no panic, short iy
+panics); **synth direct entry points likewise**
+(finalise_energy/anti_collapse panic on channels == 3 /
+end > 21 / lm >= 4, negative bits_left finalises nothing,
+imdct_block n == 0/7 compute, short out panics,
+window_rise has no bounds check, sqrt_f32(negative) = 0,
+exp2_f32 clamps to +-60; SILK/hybrid packets error by
+name). Pushed state: remote main still 87bbe46 (JS
+complete + 4c slice 1, verified earlier today); slice 2
+(energy, rate, alloc boundary removal) and this slice 3
+(pvq, synth, energy stub removal, alloc/rate recipe
+updates) are local-only, saved on disk awaiting Jeff's
+push approval — not retried unattended, no server used.
+Tranche 4c progress: 8 of 16 files done (5,404 of 19,350
+lines); remaining 8 files / 13,946 lines — image.rs
+3,592, vp8.rs 2,348, vorbis.rs 1,763, opus_silk.rs 1,524,
+video.rs 1,417, opus_silk_synth.rs 1,377, opus_hybrid.rs
+1,174, webm.rs 751. Next suggested slice: 4c slice 4,
+`opus_silk.rs` (1,524) plus `opus_silk_synth.rs` (1,377)
+— 2,901 lines — completing the SILK chain next to the
+finished CELT chain, then opus_hybrid (1,174) joining
+them, then 4d other pure engines (8,669) after 4c.
+
+20 Dec 2026 (offline, browser tranche 4c slice 4 — media
+codecs, SILK bitstream/synthesis pair, SILK chain complete
+next to the finished CELT chain): two whole files landed as
+two new components — `components/opus-silk`
+(`opus_silk.rs`, 1,524 lines: header VAD/LBRR flags, LBRR
+and regular frames interleaved mid/side, stereo weights,
+mid-only, frame type, gains, NLSF stage 1/2, LSF
+interpolation, voiced LTP, LCG seed, excitation
+rate/pulse-count/shell/LSB/sign decoding, every PDF table)
+and `components/opus-silk-synth` (`opus_silk_synth.rs`,
+1,377: NLSF reconstruction/stabilisation, LSF
+interpolation, NLSF-to-LPC with range/prediction-gain
+limiting, excitation dequantization, LTP/LPC synthesis,
+stereo unmixing, resampling to 48 kHz, FEC recovery,
+concealed-audio advance, resampler priming) — 2,901 source
+lines in all, inventory figures re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5s in each
+component README). 49 components now under `components/`.
+All UNVERIFIED as Rattle; bodies verified by stripped-Rust
+differential tests (opus-silk 21/21 including an invariant
+sweep, opus-silk-synth 20/20, and sanity re-runs of the
+unaffected opus 29/29 and opus-range 27/27 siblings — 97
+checks in all, each suite building its siblings as modules
+as hkdf builds sha256; generated tests/lib.rs deleted,
+none remain). No `unsafe` in either source (grep; none
+added). Verbatim line checks: opus-silk 1,451/1,455 body
+lines byte-verbatim (4 non-verbatim: 2 D2, 2 D4),
+opus-silk-synth 1,292/1,299 (1 D1 alloc:: -> std::, 4 D2,
+2 D4). Boundaries: opus/opus-range are real siblings from
+slice 1 and opus-silk is this same slice; no D3 stub is
+carried — the later opus_hybrid file (slice 5) joins SILK
+to CELT through decode_silk_layer/
+decode_frame_with_decoder on the shared range decoder, and
+until then hybrid packets decode their SILK layer and stop
+at the CELT section (opus-silk) or error by name in the
+single-mode PCM decoder (opus-silk-synth), exactly as the
+source does. Findings pinned in component READMEs/tests,
+fixes are Jeff's call: **starved/corrupt SILK frames decode
+on with no error flag** (1-byte 0xff WB frame tell 688
+bits, 100-byte 0xff tell 2981 bits against an 800-bit
+frame, range_error false; all-0xff LBRR saturates at
+log-gains 63, stage-2 +10, extra LSBs 10, pulse magnitudes
+in the thousands); **gain_q16 does not clamp its domain**
+(-1 -> 69632, 64 -> 1979711488, log2lin saturates at
+3967/0, i32 extremes wrap: MAX -> 0, MIN -> MAX); **pub
+packet/frame fields are trusted** (frame_count > 12 and a
+crafted LBRR subframes == 0 panic in opus-silk; crafted
+frame_samples/subframes/stage1/pitch lags panic in
+synth_packet, zero voiced gains give non-finite PCM,
+intervals == 0 is Ok(0) and extra intervals append before
+erroring); **synth direct entry points likewise**
+(reconstruct_nlsf_q15 stage1 >= 32 and lpc_from_nlsf_q15
+order 11/15/17 panic, order 0/1/2/9/10 compute, extreme
+residuals still stabilise); **PCM output overshoots
+[-1, 1]** (all-0xff WB mono peak 1.08, resampler overshoot;
+all-zero packet near-silence at max 0.00043, not silence;
+a DTX second frame errors after the first frame's 960
+samples are appended). Pushed state: remote main still
+87bbe46 (JS complete + 4c slice 1, verified earlier
+today); slices 2 (energy, rate, alloc boundary removal),
+3 (pvq, synth, energy stub removal, alloc/rate recipe
+updates) and this slice 4 (opus-silk, opus-silk-synth)
+are local-only, saved on disk awaiting Jeff's push
+approval — not retried unattended, no server used.
+Cumulative exact ready-to-push scope, 22 files: README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/{README.md,
+src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}. Tranche 4c progress: 10 of 16
+files done (8,305 of 19,350 lines); remaining 6 files /
+11,045 lines — image.rs 3,592, vp8.rs 2,348, vorbis.rs
+1,763, video.rs 1,417, opus_hybrid.rs 1,174, webm.rs 751.
+Next suggested slice: 4c slice 5, `opus_hybrid.rs` (1,174)
+joining the finished SILK and CELT chains, then the
+remaining 4c files, then 4d other pure engines (8,669)
+after 4c.
+
+20 Dec 2026 (offline, browser tranche 4c slice 5 — media
+codecs, hybrid join plus WebM demuxer, Opus chain complete):
+two whole files landed as two new components —
+`components/opus-hybrid` (`opus_hybrid.rs`, 1,174 lines: the
+unified Opus PCM decoder joining the finished SILK and CELT
+chains — hybrid crossover on the shared range decoder,
+redundancy cross-fade, LBRR FEC recovery, PLC/DTX
+concealment, mode-transition resets) and `components/webm`
+(`webm.rs`, 751: EBML/Matroska demuxer, lacing, VP8-only
+with VP9/AV1/H.264 rejected by name, audio frame refs) —
+1,925 source lines in all, inventory figures re-measured
+exact from `~/workspace/lenaos-beta101/slice6-docs` (md5s in
+each component README). Hybrid packets no longer stop at the
+CELT section: every mode decodes to PCM through
+OpusPcmDecoder, no D3 stub remains in the Opus chain, and
+the opus-silk/opus-silk-synth/opus-celt-synth boundary notes
+were updated (their suites re-run). 51 components now under
+`components/`. All UNVERIFIED as Rattle; bodies verified by
+stripped-Rust differential tests (opus-hybrid 20/20 including
+a 32-configuration sweep, webm 14/14 on hand-built EBML
+fixtures, and re-runs opus-silk 21/21, opus-silk-synth 20/20,
+opus-celt-synth 16/16 — 91 checks in all, each suite building
+its siblings as modules as hkdf builds sha256; generated
+tests/lib.rs deleted, none remain). No `unsafe` in either
+source (grep; none added). Verbatim line checks: opus-hybrid
+1,002/1,018 body lines byte-verbatim (16 non-verbatim: 1 D1,
+13 D2, 2 D4), webm 716/719 (2 D1, 1 D4). Boundaries: all ten
+Opus siblings are real components; webm has no cross-file
+dependencies. Findings pinned in component READMEs/tests,
+fixes are Jeff's call: **starved hybrid frames decode on
+with no error flag** (1-byte frame yields the full 960
+samples; all-0xff full-band hybrid peaks at 1.08, outside
+[-1, 1], no clipping); **decode_plc silently clamps
+channels to 1..=2** (0 mono, 3 stereo) instead of erroring;
+PLC without history is counted silence, DTX is
+comfort/silence not a transition, FEC errors by name
+appending nothing; **webm truncation errors by the first
+missing piece** (cut inside Segment reports "no Segment"),
+keyframe_at_or_before assumes timestamp order, and
+frame_bytes trusts the pub FrameRef fields (crafted
+out-of-range ref yields empty, not an error). Pushed state:
+remote main still 87bbe46 (JS complete + 4c slice 1,
+verified earlier today); slices 2 (energy, rate, alloc
+boundary removal), 3 (pvq, synth, energy stub removal,
+alloc/rate recipe updates), 4 (opus-silk, opus-silk-synth)
+and this slice 5 (opus-hybrid, webm, silk/silk-synth/
+celt-synth boundary-note updates) are local-only, saved on
+disk awaiting Jeff's push approval — not retried unattended,
+no server used. Cumulative exact ready-to-push scope, 28
+files: README.md; components/opus-celt-energy/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-celt-synth/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk-synth/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,tests/differential.rs}.
+Tranche 4c progress: 12 of 16 files done (10,230 of 19,350
+lines); remaining 4 files / 9,120 lines — image.rs 3,592,
+vp8.rs 2,348, vorbis.rs 1,763, video.rs 1,417. Next
+suggested slice: 4c slice 6, `vorbis.rs` (1,763) alone (the
+other audio codec, next to the finished Opus chain), then
+video.rs (1,417) joining webm/vp8, then 4d other pure
+engines (8,669) after 4c.
+
+20 Dec 2026 (offline, browser tranche 4c slice 6 — media
+codecs, Vorbis alone, the other audio codec next to the
+finished Opus chain): one whole file landed as one new
+component — `components/vorbis` (`vorbis.rs`, 1,763 lines:
+identification/comment/setup headers in Ogg three-packet and
+WebM A_VORBIS CodecPrivate forms, codebooks, floor 1
+synthesis with floor 0 parsed and named unsupported at
+decode, residues 0/1/2, mappings/coupling, modes, FFT/direct
+IMDCT, window/overlap-add to interleaved f32 PCM) — inventory
+figure re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5 in the component
+README). 52 components now under `components/`. All
+UNVERIFIED as Rattle; bodies verified by stripped-Rust
+differential tests (vorbis 28/28 on hand-built headers, direct
+and FFT IMDCT tails against the spec formula in f64, and an
+imdct-fft re-run 21/21 — 49 checks in all, the vorbis suite
+building the imdct-fft sibling as a module as hkdf builds
+sha256; generated tests/lib.rs deleted, none remain).
+Preflight (`tools/preflight/preflight.py vorbis`) clean:
+1 clause, 0 errors/warnings — contract-layer lint only, not
+proof. No `unsafe` in the source (grep; none added). Verbatim
+line check: vorbis 1,714/1,724 body lines byte-verbatim (10
+non-verbatim: 8 D1, 1 D2, 1 D4). Boundaries: imdct-fft is the
+real sibling from slice 1; no D3 stub is carried. Findings
+pinned in component README/tests, fixes are Jeff's call:
+**a setup header of 1–6 bytes starting with 0x05 panics**
+(the signature check slices data[1..7]) instead of erroring,
+while empty/wrong-byte headers error cleanly; **PCM is never
+clipped to [-1, 1]** (max floor over unit residue peaks 15.29,
+large codebook minimum ~1957); trailing bytes ignored in
+headers and packets, split_codec_private accepts empty parts,
+vendor lossy UTF-8 with comment bodies counted not kept; a
+sparse-unused codebook parses (silent packets decode, nonzero
+floors fail at the classbook); residue ranges clamp to the
+half-block and an oversized partition silently skips residue;
+floor-1 y above the multiplier range accepted; failed packets
+advance neither counters nor overlap state, reset() keeps
+counters. Pushed state: remote main still 87bbe46 (JS
+complete + 4c slice 1, verified earlier today); slices 2
+(energy, rate, alloc boundary removal), 3 (pvq, synth, energy
+stub removal, alloc/rate recipe updates), 4 (opus-silk,
+opus-silk-synth), 5 (opus-hybrid, webm, silk/silk-synth/
+celt-synth boundary-note updates) and this slice 6 (vorbis)
+are local-only, saved on disk awaiting Jeff's push approval —
+not retried unattended, no server used. Cumulative exact
+ready-to-push scope, 31 files: README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-celt-alloc/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-pvq/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-synth/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/{README.md,
+src/lib.rt,tests/differential.rs}; components/webm/{README.md,
+src/lib.rt,tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs}. Tranche 4c
+progress: 13 of 16 files done (11,993 of 19,350 lines);
+remaining 3 files / 7,357 lines — image.rs 3,592, vp8.rs
+2,348, video.rs 1,417. Next suggested slice: 4c slice 7,
+`image.rs` (3,592) alone with a small D3 stub for vp8's
+decode_alpha/decode_vp8 (image and vp8 are cyclic; vp8 needs
+image's Image/check_dims/decode_vp8l_sized, a wider surface),
+then vp8.rs removing the stub, then video.rs (1,417) joining
+webm/vp8/opus/vorbis/image, then 4d other pure engines
+(8,669) after 4c.
+
+20 Dec 2026 (offline, browser tranche 4c slice 7 — media
+codecs, image alone with the small D3 vp8 stub): one whole
+file landed as one new component — `components/image`
+(`image.rs`, 3,592 lines: DEFLATE inflate plus zlib/gzip/
+HTTP-deflate bodies, PNG types 0/2/3/4/6 at bit depths
+1/2/4/8/16 with all filters/Adam7/PLTE+tRNS,
+baseline/extended/progressive JPEG, GIF with animation
+compositing, WebP container with VP8L lossless stills and
+animated frames, bounded SVG rasteriser with intrinsic
+size/ratio rules; pixels 0xAARRGGBB, caps 4096 per dimension
+and 1,048,576 pixels) — inventory figure re-measured exact
+from `~/workspace/lenaos-beta101/slice6-docs` (md5 in the
+component README). Image and vp8 are cyclic, so the three
+`crate::vp8` call sites (decode_alpha once, decode_vp8 twice)
+resolve to a small marked D3 stub module at the end of
+`src/lib.rt` erroring by name; slice 8 lands vp8 (which needs
+image's wider Image/check_dims/decode_vp8l_sized surface,
+widened pub as D6 here) and deletes the stub. Until then lossy
+WebP errors through the stub; VP8L is real and complete. 53
+components now under `components/`. All UNVERIFIED as Rattle;
+bodies verified by stripped-Rust differential tests (image
+51/51 on hand-built PNGs, embedded Pillow PNG/JPEG/GIF/WebP
+fixtures, Python zlib/gzip bodies, SVG cases and a
+truncation/byte-flip sweep, and a webm sanity re-run 14/14 —
+65 checks in all; generated tests/lib.rs deleted, none
+remain). Preflight (`tools/preflight/preflight.py image`)
+clean: 1 clause, 0 errors/warnings — contract-layer lint
+only, not proof. No `unsafe` in the source (grep; none
+added). Verbatim line check: image 3,555/3,565 body lines
+byte-verbatim (10 non-verbatim: 4 D1, 3 D2, 1 D4, 2 D6), plus
+the appended D3 stub module. Findings pinned in component
+README/tests, fixes are Jeff's call: **checksums are uneven**
+(PNG CRCs and zlib Adler-32 unverified, gzip CRC verified,
+multi-member gzip concatenates, trailing junk after gzip
+errors; trailing garbage after PNG IEND ignored and
+PNG/JPEG/GIF missing a final trailer byte still decode, a
+truncated WebP chunk errors by size); **format_name does not
+know SVG** ("unknown", describe inherits it) though decode
+accepts it; **GIF canvas comes from the frames, not the
+logical screen** (header width 0 decodes at frame size, 0-1cs
+delays clamp to 100 ms); SVG text/paths not rendered,
+missing/percentage dims give the concrete 300x150 default as
+intrinsic size, zero width kept as intrinsic 0 with no ratio,
+negative width absent, em/in units convert, oversized dims
+error; 16-bit PNG samples scale by the high byte; caps fail
+closed (1024x1024 exactly at the pixel cap decodes); and a
+measured robustness sweep (every truncation and single-byte
+0x00/0x80/0xff flip of the fixtures through the public entry
+points) found no panics. Pushed state: remote main still
+87bbe46 (JS complete + 4c slice 1, verified earlier today);
+slices 2 (energy, rate, alloc boundary removal), 3 (pvq,
+synth, energy stub removal, alloc/rate recipe updates), 4
+(opus-silk, opus-silk-synth), 5 (opus-hybrid, webm,
+silk/silk-synth/celt-synth boundary-note updates), 6 (vorbis)
+and this slice 7 (image) are local-only, saved on disk
+awaiting Jeff's push approval — not retried unattended, no
+server used. Cumulative exact ready-to-push scope, 34 files:
+README.md; components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-celt-alloc/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-pvq/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-synth/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/{README.md,
+src/lib.rt,tests/differential.rs}; components/webm/{README.md,
+src/lib.rt,tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this scope.)
+Tranche 4c progress: 14 of 16 files done (15,585 of 19,350
+lines); remaining 2 files / 3,765 lines — vp8.rs 2,348,
+video.rs 1,417. Next suggested slice: 4c slice 8, `vp8.rs`
+(2,348) alone, removing image's D3 stub and making lossy WebP
+real, then video.rs (1,417) joining webm/vp8/opus/vorbis/
+image, then 4d other pure engines (8,669) after 4c.
+
+20 Dec 2026 (offline, browser tranche 4c slice 8 — media
+codecs, vp8 alone, lossy WebP real): one whole file landed as
+one new component — `components/vp8` (`vp8.rs`, 2,348 lines:
+VP8 key frames (lossy WebP) and inter frames (WebM video) —
+boolean entropy decoder, segmentation/loop-filter/quantiser
+header, intra prediction (16x16 and 4x4 B_PRED), inter
+prediction against last/golden/altref references with
+nearest/near/zero/new/split motion vectors and sixtap or
+bilinear sub-pixel interpolation, DCT tokens in 1/2/4/8
+partitions, dequantisation, inverse WHT + DCT, normal/simple
+loop filter, YUV 4:2:0 to RGB with libwebp fancy chroma
+upsampling, stateful Vp8Decoder, and decode_alpha for the
+WebP ALPH chunk) — inventory figure re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5 in the component
+README). Landing it deletes image's D3 stub: lossy WebP
+(VP8 stills, ALPH + VP8, animated lossy frames) decodes
+through the real sibling, image's header/README/test recipe
+updated and its lossy check re-pinned from stub-error to real
+decoding. 54 components now under `components/`. All
+UNVERIFIED as Rattle; bodies verified by stripped-Rust
+differential tests (vp8 26/26 on embedded Pillow/libwebp
+lossy fixtures and an ffmpeg/libvpx key+inter stream, and an
+image re-run 51/51 — 77 checks in all, each suite building
+the cyclic image/vp8 siblings as modules as hkdf builds
+sha256; generated tests/lib.rs deleted, none remain).
+Measured correctness: libwebp fixtures byte-exact at sampled
+pixels; the libvpx stream byte-exact against libvpx YUV
+planes through the libwebp conversion (all 6 frames, every
+pixel). Preflight (`tools/preflight/preflight.py vp8 image`)
+clean: 2 clauses, 0 errors/warnings — contract-layer lint
+only, not proof. No `unsafe` in the source (grep; none
+added). Verbatim line check: vp8 2,315/2,319 body lines
+byte-verbatim (4 non-verbatim: 2 D1, 1 D2, 1 D4). Boundaries:
+image is the real sibling from slice 7; no D3 stub remains in
+either component. Findings pinned in component README/tests,
+fixes are Jeff's call: **starved/corrupt frames decode on
+with no error flag** (boolean decoder reads zeroes past the
+buffer — key frame truncated to its 10-byte header, 3-byte
+inter frame, huge first-partition size and trailing junk all
+decode Ok with garbage pixels), **version and scale bits
+unvalidated** (versions 0-7 identical, scale bits masked),
+**resized key frame then old-size inter frame decodes at the
+new dimensions**, **decode_alpha width 0 / height > 1 /
+horizontal filter panics** (raw trailing bytes and header
+high bits ignored, 0x0 Ok). Pushed state: remote main still
+87bbe46 (JS complete + 4c slice 1, verified earlier today);
+slices 2 (energy, rate, alloc boundary removal), 3 (pvq,
+synth, energy stub removal, alloc/rate recipe updates), 4
+(opus-silk, opus-silk-synth), 5 (opus-hybrid, webm,
+silk/silk-synth/celt-synth boundary-note updates), 6
+(vorbis), 7 (image) and this slice 8 (vp8, image stub
+removal/header/README/recipe updates) are local-only, saved
+on disk awaiting Jeff's push approval — not retried
+unattended, no server used. Cumulative exact ready-to-push
+scope, 37 files: README.md; components/opus-celt-energy/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-rate/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-alloc/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-pvq/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-synth/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk-synth/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-hybrid/{README.md,src/lib.rt,
+tests/differential.rs}; components/webm/{README.md,
+src/lib.rt,tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,
+tests/differential.rs}; components/vp8/{README.md,
+src/lib.rt,tests/differential.rs}. (tools/preflight/ is
+separate local work, not in this scope.) Tranche 4c
+progress: 15 of 16 files done (17,933 of 19,350 lines);
+remaining 1 file / 1,417 lines — video.rs. Next suggested
+slice: 4c slice 9, `video.rs` (1,417) alone, joining
+webm/vp8/opus/vorbis/image and completing 4c, then 4d other
+pure engines (8,669) after 4c.
+
+20 Dec 2026 (offline, browser tranche 4c slice 9 — media
+codecs, video alone, tranche 4c complete): one whole file
+landed as one new component — `components/video`
+(`video.rs`, 1,417 lines: the <video> player state machine
+joining webm demux, vp8 key/inter/invisible decoding with
+exact seek by re-decode from the key frame at or before the
+target, opus head/inventory and one-shot PCM across
+CELT/SILK/hybrid with DTX counted, vorbis one-shot PCM at
+native rate, and the streaming A/V-sync path — 48 kHz stereo
+i16 timeline queue, 240 ms target / 400 ms hold / 120 ms
+drop-late, OpusHead pre-skip and gain, seek warmup, LBRR FEC
+recovery, PLC/DTX concealment, Vorbis resampled to 48 kHz,
+counted silence, audio_generation flush signalling — plus
+play/pause/toggle/seek/poll/loop and native-controls hit
+geometry) — inventory figure re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5 in the
+component README). No sibling header/README/test recipe named
+video as a later file, so no sibling files changed. 55
+components now under `components/`. All UNVERIFIED as Rattle;
+bodies verified by stripped-Rust differential tests (video
+53/53 on hand-built WebM fixtures carrying the libvpx
+key+inter frames, synthetic Opus packets and a minimal
+Vorbis CodecPrivate, and re-runs webm 14/14, vp8 26/26,
+vorbis 28/28, opus-hybrid 20/20 — 141 checks in all, the
+video suite building all fifteen siblings as modules as hkdf
+builds sha256; generated tests/lib.rs deleted, none remain).
+Preflight (`tools/preflight/preflight.py video`) clean:
+1 clause, 0 errors/warnings — contract-layer lint only, not
+proof. No `unsafe` in the source (grep; none added).
+Verbatim line check: video 1,351/1,362 body lines
+byte-verbatim (11 non-verbatim: 8 D1, 2 D2, 1 D4).
+Boundaries: image, opus, opus-celt-synth, opus-hybrid,
+vorbis, vp8 and webm are all real siblings; no D3 stub is
+carried. Findings pinned in component README/tests, fixes
+are Jeff's call: **width/height report the track header, not
+the decoded image** (320x240 header over 64x48 frames, 0x0
+with no header); **a future first frame displays at position
+0 and an inter-first file constructs Ok** with error set and
+no image; **invisible frames decode only when the next shown
+frame is due** and out-of-order timestamps display by file
+order; **zero-duration playback never ends or loops**, loop
+wraps by one modulo, is_paused() is true when Ended, tick
+regression is credited; **one-shot Opus ignores pre-skip/
+gain and reports the last packet's channels** (stereo-then-
+mono labelled mono), empty A_OPUS refs return Some(Ok) with
+0 channels while has_opus_audio() is false; **streaming gaps
+pad by allocating the whole gap** (packet at 10 s: first
+240 ms take_audio counts 476,160 silence frames, no
+timestamp cap); **corrupt Opus framing resumes on the next
+take_audio with audio_error retained**, underrun counter
+never observed to move; **Vorbis streaming consumes the
+packet at the position as warmup and never flushes the
+tail** (one-shot 1,280 samples, streaming 1,248 at 48 kHz),
+bad Vorbis CodecPrivate still has_vorbis_audio() true with
+empty streaming; muted/NaN volume submit counted silence,
+over-buffered sink holds but stale audio still drops first,
+controls_hit NaN box returns PlayPause. Pushed state: remote
+main still 87bbe46 (JS complete + 4c slice 1, verified
+earlier today); slices 2 (energy, rate, alloc boundary
+removal), 3 (pvq, synth, energy stub removal, alloc/rate
+recipe updates), 4 (opus-silk, opus-silk-synth), 5
+(opus-hybrid, webm, silk/silk-synth/celt-synth boundary-note
+updates), 6 (vorbis), 7 (image), 8 (vp8, image stub
+removal/header/README/recipe updates) and this slice 9
+(video) are local-only, saved on disk awaiting Jeff's push
+approval — not retried unattended, no server used.
+Cumulative exact ready-to-push scope, 40 files: README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-celt-alloc/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-pvq/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-synth/{README.md,
+src/lib.rt,tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/{README.md,
+src/lib.rt,tests/differential.rs}; components/webm/{README.md,
+src/lib.rt,tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,tests/differential.rs};
+components/vp8/{README.md,src/lib.rt,tests/differential.rs};
+components/video/{README.md,src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this scope;
+fixing its 27 reported errors remains queued within the
+Rattle stream before GUID linking.) Tranche 4c progress:
+16 of 16 files done (19,350 of 19,350 lines) — tranche 4c
+complete. Next suggested slice: tranche 4d other pure
+engines (8,669 lines in the inventory, of which i18n's 279
+are already done, leaving 8 files / 8,390 lines — mp3 1,705,
+pcm 520, tts 844, hid_report 585, bidi 647, ttf 1,277,
+pdf 2,348, sbc 464), starting with the smallest pure codecs
+(sbc.rs 464 or pcm.rs 520) or pdf.rs (2,348) alone by
+appetite; not started here.
+
+20 Dec 2026 (offline, tranche 4d slice 1 — other pure
+engines, the small pure codecs/parsers): three whole
+files landed as three new components — `components/sbc`
+(`sbc.rs`, 464 lines: A2DP SBC encoder, mandatory subset
+16/32/44.1/48 kHz mono/stereo 16 blocks 8 subbands
+loudness/SNR, fitted 80-tap pseudo-QMF analysis, scale
+factors, spec bit allocation, CRC-8, quantised packing,
+pending leftover PCM, parse_header, selftest),
+`components/pcm` (`pcm.rs`, 520: RMS/peak, FNV-1a
+checksum, linear resample to stereo 48 kHz, 31-tap FIR
+decimation to 16 kHz mono, USB-capture deinterleave/
+resample, VAD state machine, vad_trim, WAV encoder,
+vad_selftest) and `components/hid-report`
+(`hid_report.rs`, 585: USB boot keyboard/mouse report
+parser, ASCII tables, UK/US layout, AltGr/dead-key/
+Ctrl+Shift+U IME, press/release diffing, mouse tracking
+with configurable clamp bounds) — 1,569 source lines in
+all, inventory figures re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5s in each
+component README). 58 components now under `components/`.
+All UNVERIFIED as Rattle; bodies verified by
+stripped-Rust differential tests (sbc 18/18, pcm 19/19
+building the ai-math sibling as a module as hkdf builds
+sha256, hid-report 18/18 — 55 checks in all, including
+both in-source selftests whole; generated tests/lib.rs
+deleted, none remain). Preflight
+(`tools/preflight/preflight.py sbc pcm hid-report`)
+clean: 3 clauses, 0 errors/warnings — contract-layer
+lint only, not proof. No `unsafe` in any source (grep;
+none added). Verbatim line checks: sbc 435/442 body
+lines byte-verbatim (7 non-verbatim: 5 D1, 1 D2, 1 D4),
+pcm 489/507 (9 D1, 8 D2, 1 D4), hid-report 558/559
+(1 D4). Boundaries: pcm's ai-math is the real sibling;
+super::SAMPLE_RATE is the literal 48_000; sbc/pcm
+println! is std (host logging edge); no D3 stub is
+carried. (piper's D5 duplicated pcm helpers now have
+this canonical home; de-duplicating them is a
+compile-later linking question, not done here.)
+Findings pinned in component READMEs/tests, fixes are
+Jeff's call: **sbc config is trusted, not validated,
+and blocks/subbands are only half-used** (unknown rate
+encodes as 48 kHz; blocks=4/subbands=4 panics, blocks=32
+consumes 512 interleaved samples but encodes the first
+256 into 110 bytes where frame_length() says 208,
+blocks=0 panics; bitpool 0/54/255 encode, mono 255
+allocates 36 bits to one subband past the u32
+quantiser; parse_header verifies no CRC and maps
+joint/dual to 2 channels); **the VAD enforces neither
+frame size nor threshold** (two 1-sample loud frames
+trigger, NaN never triggers, negative triggers on
+silence), the FIR decimator overshoots at the edges
+(4000 in, 4495 out), deinterleave truncates/clamps and
+panics on an absurd channel count, WAV rate is
+unvalidated (0 writes, near-u32::MAX wraps byte-rate);
+**HID extended/navigation keys land in unicode with
+ascii 0**, not the documented ascii delivery, and the
+UK #/~ remap is unreachable behind its ascii-0 table
+entry, phantom state overwrites pressed_keys before
+detection (six keycode-1 releases, held keys never
+released), duplicate keycodes press twice (Caps Lock
+toggles twice), release ascii uses current shift/caps,
+absorbed IME keys still release, keypad/F-keys are
+ascii 0 with Num Lock inert. Pushed state: remote main
+still 87bbe46 (JS complete + 4c slice 1, verified
+earlier today); 4c slices 2 (energy, rate, alloc
+boundary removal), 3 (pvq, synth, energy stub removal,
+alloc/rate recipe updates), 4 (opus-silk,
+opus-silk-synth), 5 (opus-hybrid, webm, silk/
+silk-synth/celt-synth boundary-note updates), 6
+(vorbis), 7 (image), 8 (vp8, image stub removal/
+header/README/recipe updates), 9 (video) and this 4d
+slice 1 (sbc, pcm, hid-report) are local-only, saved on
+disk awaiting Jeff's push approval — not retried
+unattended, no server used. Cumulative exact
+ready-to-push scope, 49 files: README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/{README.md,
+src/lib.rt,tests/differential.rs}; components/image/
+{README.md,src/lib.rt,tests/differential.rs};
+components/vp8/{README.md,src/lib.rt,
+tests/differential.rs}; components/video/{README.md,
+src/lib.rt,tests/differential.rs}; components/sbc/
+{README.md,src/lib.rt,tests/differential.rs};
+components/pcm/{README.md,src/lib.rt,
+tests/differential.rs}; components/hid-report/
+{README.md,src/lib.rt,tests/differential.rs}.
+(tools/preflight/ is separate local work, not in this
+scope; fixing its 27 reported errors remains queued
+within the Rattle stream before GUID linking.) Tranche
+4d progress: 4 of 9 files done (1,848 of 8,669 lines,
+counting i18n's 279 already done); remaining 5 files /
+6,821 lines — mp3 1,705, tts 844, bidi 647, ttf 1,277,
+pdf 2,348. Next suggested slice: 4d slice 2, bidi.rs
+(647) + tts.rs (844) as the next small pure pair, then
+mp3.rs (1,705), ttf.rs (1,277) and pdf.rs (2,348)
+alone; not started here.
+
+20 Dec 2026 (offline, tranche 4d slice 2 — other pure
+engines, bidi + tts): two whole files landed as two new
+components — `components/bidi` (`bidi.rs`, 647 lines:
+bounded UAX #9 for one line — W1–W7/N1/N2 resolution,
+I1/I2 implicit levels, L2 reordering, bracket mirroring,
+explicit embeddings/overrides/isolates, Arabic shaping
+to Presentation Forms-B with lam-alef ligatures, atom-
+level ordering for inline layout) and `components/tts`
+(`tts.rs`, 844: phonemise — English letter-to-sound
+rules, 213-entry exception dictionary, number/ordinal/
+currency/percent expansion, punctuation pauses, crude
+stress — and synthesise, a Klatt-style cascade formant
+synth at 22050 Hz mono) — 1,491 source lines in all,
+inventory figures re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5s in each
+component README). 60 components now under `components/`.
+All UNVERIFIED as Rattle; bodies verified by
+stripped-Rust differential tests (bidi 13/13, tts 10/10
+building the ai-math sibling as a module as hkdf builds
+sha256 — 23 checks in all; generated tests/lib.rs
+deleted, none remain). Preflight
+(`tools/preflight/preflight.py bidi tts`) clean:
+2 clauses, 0 errors/warnings — contract-layer lint only,
+not proof. No `unsafe` in either source (grep; none
+added). Verbatim line checks: bidi 617/622 body lines
+byte-verbatim (5 non-verbatim: 3 D1, 1 D2, 1 D4) plus
+the appended D5 table, tts 824/829 (3 D1, 1 D2, 1 D4).
+Boundaries: bidi's generated `arabic_forms.rs` table
+(41 lines) is duplicated verbatim as D5 so shaping is
+real, not stubbed — layout's identity `shape_arabic`
+stub can now use this sibling, and piper's D5 copy of
+the tts phonemise chain can now be reconciled with the
+canonical tts component; neither reconciliation is done
+in this slice. tts's ai-math is the real sibling; no D3
+stub is carried. Findings pinned in component
+READMEs/tests, fixes are Jeff's call: **phonemise
+panics on non-ASCII letters** (tokeniser keeps any
+alphanumeric, word scanner slices by byte index —
+"café", Arabic text and a lone "£" all panic; emoji are
+safe separators), unparseable numbers vanish silently
+(23-digit overflow, "1.2.3", digits in "123abc"), commas
+anywhere ignored ("1,00" is a hundred), ".5"/"5." read
+as "five", a trillion reads "thousand billion", ordinal
+suffixes unchecked ("2th" is "second"), money reads
+fraction then unit with no pence, pauses stack (comma
+plus word gap 4 SIL against the doc's 3, ellipsis 15),
+stress on every word but short exceptions, synthesise
+peak-normalises any non-empty utterance to exactly
+24000 and is deterministic; **bidi isolates are treated
+as embeddings with FSI by paragraph direction** (source-
+documented), letters outside the 36-row forms table
+stay unshaped, lam-alef split by a vowel mark does not
+ligature, ZWNJ/ZWJ are kept in visual output, has_rtl
+counts a lone RLM, atom_class is first-strong-wins
+("1a" is L) and unknown atom bytes are neutral.
+Pushed state: remote main still 87bbe46 (JS complete +
+4c slice 1, verified earlier today); 4c slices 2
+(energy, rate, alloc boundary removal), 3 (pvq, synth,
+energy stub removal, alloc/rate recipe updates), 4
+(opus-silk, opus-silk-synth), 5 (opus-hybrid, webm,
+silk/silk-synth/celt-synth boundary-note updates), 6
+(vorbis), 7 (image), 8 (vp8, image stub removal/header/
+README/recipe updates), 9 (video), 4d slice 1 (sbc, pcm,
+hid-report) and this 4d slice 2 (bidi, tts) are
+local-only, saved on disk awaiting Jeff's push approval
+— not retried unattended, no server used. Cumulative
+exact ready-to-push scope, 55 files: README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/{README.md,
+src/lib.rt,tests/differential.rs}; components/image/
+{README.md,src/lib.rt,tests/differential.rs};
+components/vp8/{README.md,src/lib.rt,
+tests/differential.rs}; components/video/{README.md,
+src/lib.rt,tests/differential.rs}; components/sbc/
+{README.md,src/lib.rt,tests/differential.rs};
+components/pcm/{README.md,src/lib.rt,
+tests/differential.rs}; components/hid-report/
+{README.md,src/lib.rt,tests/differential.rs};
+components/bidi/{README.md,src/lib.rt,
+tests/differential.rs}; components/tts/{README.md,
+src/lib.rt,tests/differential.rs}. (tools/preflight/ is
+separate local work, not in this scope; fixing its 27
+reported errors remains queued within the Rattle stream
+before GUID linking.) Tranche 4d progress: 6 of 9 files
+done (3,339 of 8,669 lines, counting i18n's 279 already
+done); remaining 3 files / 5,330 lines — mp3 1,705,
+ttf 1,277, pdf 2,348. Next suggested slice: 4d slice 3,
+mp3.rs (1,705) alone (pure, only an alloc import), then
+ttf.rs (1,277, font_data/spin/boot-disk edges) and
+pdf.rs (2,348, image/driver edges) alone; not started
+here.
+
+20 Dec 2026 (offline, tranche 4d slice 3 — other pure
+engines, mp3 alone): one whole file landed as one new
+component — `components/mp3` (`mp3.rs`, 1,705 lines:
+MPEG-1/2/2.5 Layer III decoder, CBR/VBR, mono/stereo/
+dual/joint stereo with MS and intensity in both
+MPEG-1 and LSF forms, long/short/mixed/start/stop
+blocks, scfsi, the bit reservoir, ID3v2 skipping,
+Xing/Info and VBRI info-frame skipping,
+resynchronisation over junk, probe/decode plus the
+streaming Decoder iterator, self-contained polynomial
+sin/cos and Newton pow helpers) — inventory figure
+re-measured exact from
+`~/workspace/lenaos-beta101/slice6-docs` (md5 in the
+component README). 61 components now under
+`components/`. All UNVERIFIED as Rattle; bodies
+verified by stripped-Rust differential tests (mp3
+15/15 on hand-built zeroed and bit-crafted frames —
+every sample rate and bitrate in both tables,
+ID3v2/Xing/Info/VBRI fixtures, crafted side-info
+granules with exact PCM sums, reservoir fixtures;
+generated tests/lib.rs deleted, none remain).
+Preflight (`tools/preflight/preflight.py mp3`) clean:
+1 clause, 0 errors/warnings — contract-layer lint
+only, not proof. No `unsafe` in the source (grep;
+none added). Verbatim line check: mp3 1,674/1,678
+body lines byte-verbatim (4 non-verbatim: 3 D1,
+1 D4). Boundaries: the file imports only alloc, so
+no sibling, boundary or host edge and no D3 stub is
+carried. Findings pinned in component README/tests,
+fixes are Jeff's call: **format is fixed by the first
+frame, and probe and decode can disagree** (probe
+reports a skipped Xing frame's channels — Xing stereo
++ mono audio probes as 2 channels, decodes as 1 —
+while the Decoder maps later mono/stereo/MPEG-2
+frames onto the first decoded format, dropping the
+right channel, duplicating mono, or labelling
+576-sample frames with the MPEG-1 rate; probe
+duration uses the first header for every frame and
+its average bitrate is the truncated per-frame mean,
+128+40+40 kbps probing as 69); **the confirming-sync
+check rejects a genuine first frame when junk follows
+it** (frame + junk + frame probes/decodes as one
+frame, the second; two frames then junk keeps all
+three), a lone header + junk is rejected, a single
+frame at EOF is accepted unconfirmed, a truncated
+tail is silently dropped; **info-frame main data
+still feeds the bit reservoir** though the frame is
+excluded from counts/output, and a lone Xing frame is
+no stream at all; an over-reaching reservoir
+back-pointer yields a whole silent frame, corrupt
+Huffman/side-info decodes as loud clipped garbage,
+reserved Huffman tables 4/14 decode exactly as table
+0, CRC is never validated and private/copyright/
+original/emphasis bits are ignored, an oversized
+ID3v2 tag falls back to scanning from byte 0.
+Pushed state: remote main still 87bbe46 (JS complete
++ 4c slice 1, verified earlier today); 4c slices 2
+(energy, rate, alloc boundary removal), 3 (pvq,
+synth, energy stub removal, alloc/rate recipe
+updates), 4 (opus-silk, opus-silk-synth), 5
+(opus-hybrid, webm, silk/silk-synth/celt-synth
+boundary-note updates), 6 (vorbis), 7 (image), 8
+(vp8, image stub removal/header/README/recipe
+updates), 9 (video), 4d slice 1 (sbc, pcm,
+hid-report), 4d slice 2 (bidi, tts) and this 4d
+slice 3 (mp3) are local-only, saved on disk awaiting
+Jeff's push approval — not retried unattended, no
+server used. Cumulative exact ready-to-push scope,
+58 files: README.md;
+components/opus-celt-energy/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-rate/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-alloc/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-celt-pvq/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-celt-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-silk/
+{README.md,src/lib.rt,tests/differential.rs};
+components/opus-silk-synth/{README.md,src/lib.rt,
+tests/differential.rs}; components/opus-hybrid/
+{README.md,src/lib.rt,tests/differential.rs};
+components/webm/{README.md,src/lib.rt,
+tests/differential.rs}; components/vorbis/
+{README.md,src/lib.rt,tests/differential.rs};
+components/image/{README.md,src/lib.rt,
+tests/differential.rs}; components/vp8/{README.md,
+src/lib.rt,tests/differential.rs}; components/video/
+{README.md,src/lib.rt,tests/differential.rs};
+components/sbc/{README.md,src/lib.rt,
+tests/differential.rs}; components/pcm/{README.md,
+src/lib.rt,tests/differential.rs};
+components/hid-report/{README.md,src/lib.rt,
+tests/differential.rs}; components/bidi/{README.md,
+src/lib.rt,tests/differential.rs}; components/tts/
+{README.md,src/lib.rt,tests/differential.rs};
+components/mp3/{README.md,src/lib.rt,
+tests/differential.rs}. (tools/preflight/ is
+separate local work, not in this scope; fixing its 27
+reported errors remains queued within the Rattle
+stream before GUID linking.) Tranche 4d progress:
+7 of 9 files done (5,044 of 8,669 lines, counting
+i18n's 279 already done); remaining 2 files / 3,625
+lines — ttf 1,277, pdf 2,348. Next suggested slice:
+4d slice 4, ttf.rs (1,277, font_data/spin/boot-disk
+edges) alone, then pdf.rs (2,348, image/driver edges)
+alone; not started here.

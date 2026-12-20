@@ -3,28 +3,38 @@
 // formulas worked by hand (band_cap = (caps+64)*C*N/4,
 // boost_quanta clamp, TF table) plus budget-gate defaults on
 // starved frames. This component depends on the sibling
-// components/opus-range, so the strip recipe builds that
-// component as `mod opus_range` (as hkdf builds sha256) and
-// re-exports it at the crate root so `crate::opus_range`
-// resolves unchanged. Findings pinned: no parameter
+// components opus-range and (since 4c slice 2 removed the
+// NB_EBANDS boundary duplication) opus-celt-energy, which
+// cyclically needs opus/opus-celt-rate, so the strip recipe
+// builds all of them as modules (as hkdf builds sha256) and
+// re-exports them at the crate root so `crate::opus` etc.
+// resolve unchanged. Findings pinned: no parameter
 // validation (band/lm/end/channels=0 panic, channels=3 reads
 // the next caps row), start > end still decodes spread/trim,
 // starved frames default with negative bits_remaining and no
 // error. NOT run against Rattle.
-//   { echo 'pub mod opus_range {'; \
+//   { for m in imdct-fft:imdct_fft opus:opus \
+//       opus-range:opus_range \
+//       opus-celt-pvq:opus_celt_pvq \
+//       opus-celt-synth:opus_celt_synth \
+//       opus-celt-rate:opus_celt_rate \
+//       opus-celt-energy:opus_celt_energy; do \
+//       echo "pub mod ${m#*:} {"; \
+//       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
+//         ../${m%%:*}/src/lib.rt; echo '}'; done; \
+//     echo 'pub mod opus_celt_alloc {'; \
 //     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       ../opus-range/src/lib.rt; \
-//     echo '}'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; } > tests/lib.rs
+//       src/lib.rt; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     tests/differential.rs -o /tmp/diff-opus-celt-alloc \
 //     && timeout 60 /tmp/diff-opus-celt-alloc
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
 mod lib;
-pub use lib::opus_range;
-use lib::*;
+pub use lib::{imdct_fft, opus, opus_celt_alloc, opus_celt_energy, opus_celt_pvq,
+    opus_celt_rate, opus_celt_synth, opus_range};
+use lib::opus_celt_alloc::*;
+use lib::opus_celt_energy::NB_EBANDS;
 use lib::opus_range::RangeDecoder;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -42,7 +52,7 @@ fn panics<F: FnOnce()>(f: F) -> bool { catch_unwind(AssertUnwindSafe(f)).is_err(
 
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
-    check!("NB_EBANDS boundary", NB_EBANDS == 21);
+    check!("NB_EBANDS from opus-celt-energy sibling", NB_EBANDS == 21);
     check!("EBANDS edges", EBANDS.len() == 22 && EBANDS[0] == 0 && EBANDS[21] == 100
         && EBANDS.windows(2).all(|w| w[1] > w[0]));
     check!("tables shape", TF_SELECT_TABLE.len() == 4 && SPREAD_ICDF == [25, 23, 2, 0]
