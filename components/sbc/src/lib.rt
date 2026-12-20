@@ -100,7 +100,7 @@ use std::vec::Vec;
 
 // D2: crate::println dropped; println! is std (host logging edge).
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum ChannelMode {
     Mono,
     Stereo,
@@ -121,13 +121,13 @@ impl ChannelMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum AllocMethod {
     Loudness,
     Snr,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Drop)]
 pub struct SbcConfig {
     pub sample_rate: u32,
     pub channels: ChannelMode,
@@ -299,6 +299,7 @@ const PHASE: [[f32; 2]; 8] = [
     [-0.73030, -0.73046],
 ];
 
+#[derive(Drop)]
 pub struct SbcEncoder {
     config: SbcConfig,
     /// Per-channel sample history (last 72 samples before the

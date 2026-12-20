@@ -23,7 +23,7 @@
 //! Converted: Sha1 (new/update/compress/finalize), Default,
 //! one-shot `hash` — verbatim bodies.
 //! Stubbed/omitted: `selftest()` only (its sole allocation,
-//! `alloc::vec::Vec` for the streaming check, goes with it;
+//! `Vec` for the streaming check, goes with it;
 //! its "abc"/empty/streaming vectors are in
 //! tests/differential.rs, plus the million-a it skipped).
 //! Quirks preserved: `len` uses `wrapping_add` and

@@ -94,7 +94,7 @@ pub fn ilog(x: u32) -> i32 {
 /// Range decoder over one Opus frame's bytes (one frame
 /// from `opus::PacketInfo::frame_bytes`, not a whole
 /// packet: each frame restarts the entropy coder).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct RangeDecoder<'a> {
     buf: &'a [u8],
     /// Next byte for the range coder (front of frame).

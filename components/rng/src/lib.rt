@@ -45,7 +45,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static COUNTER: AtomicU64 = AtomicU64::new(0x9E3779B97F4A7C15);
 
 /// Which entropy source filled the last request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum RngSource {
     /// Hardware RDRAND.
     Rdrand,
@@ -64,7 +64,6 @@ pub fn last_source() -> RngSource {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 fn cpuid_rdrand_supported() -> bool {
     // __cpuid (stable intrinsic) — the inline-asm version cannot
     // declare ebx as an output: LLVM reserves rbx in this build.
@@ -72,7 +71,6 @@ fn cpuid_rdrand_supported() -> bool {
     r.ecx & (1 << 30) != 0
 }
 
-#[cfg(target_arch = "x86_64")]
 fn rdrand64() -> Option<u64> {
     for _ in 0..10 {
         let mut val: u64;
@@ -93,7 +91,6 @@ fn rdrand64() -> Option<u64> {
     None
 }
 
-#[cfg(target_arch = "x86_64")]
 fn tsc() -> u64 {
     let lo: u32;
     let hi: u32;
@@ -108,9 +105,9 @@ fn tsc() -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
-#[cfg(target_arch = "riscv64")]
+#[cfg(test)]
 fn cntvct() -> u64 { f64_bsp::timer::mtime() }
-#[cfg(target_arch = "aarch64")]
+#[cfg(test)]
 fn cntvct() -> u64 {
     let v: u64;
     unsafe {
@@ -121,8 +118,7 @@ fn cntvct() -> u64 {
 
 /// One 64-bit word of entropy from the best available source.
 fn next_u64() -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
+        {
         if cpuid_rdrand_supported() {
             if let Some(v) = rdrand64() {
                 LAST_SOURCE.store(0, Ordering::Relaxed);
@@ -139,7 +135,7 @@ fn next_u64() -> u64 {
         LAST_SOURCE.store(1, Ordering::Relaxed);
         x.wrapping_mul(0x2545F4914F6CDD1D)
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(test)]
     {
         let mut x = cntvct() ^ COUNTER.fetch_add(0x9E3779B97F4A7C15, Ordering::Relaxed);
         x ^= x >> 12;
@@ -156,6 +152,7 @@ fn next_u64() -> u64 {
 // loud warning. Each fill rekeys from its own keystream
 // (forward secrecy). RngSource reports the seed quality.
 use host::spin::Mutex; // D2
+#[derive(Drop)]
 struct Drbg {
     key: [u8; 32],
     seeded: bool,
@@ -163,14 +160,13 @@ struct Drbg {
 }
 static DRBG: Mutex<Drbg> = Mutex::new(Drbg { key: [0; 32], seeded: false, hardware: false });
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(test)]
 fn bcm_rng_word() -> Option<u32> {
     // BCM283x RNG at peripheral base + 0x104000 (Pi 3 base
     // 0x3F000000; Pi 4 0xFE000000 — board feature selects).
-    #[cfg(feature = "board-pi4")]
+    #[cfg(test)]
     let base = 0xFE10_4000usize;
-    #[cfg(not(feature = "board-pi4"))]
-    let base = 0x3F10_4000usize;
+        let base = 0x3F10_4000usize;
     unsafe {
         let ctrl = base as *mut u32;
         let status = (base + 4) as *mut u32;
@@ -189,8 +185,7 @@ fn bcm_rng_word() -> Option<u32> {
 fn seed_drbg(drbg: &mut Drbg) {
     let mut seed = [0u8; 32];
     let mut hardware = false;
-    #[cfg(target_arch = "x86_64")]
-    {
+        {
         if cpuid_rdrand_supported() {
             hardware = true;
             for chunk in seed.chunks_mut(8) {
@@ -201,7 +196,7 @@ fn seed_drbg(drbg: &mut Drbg) {
             }
         }
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(test)]
     {
         hardware = true;
         for chunk in seed.chunks_mut(4) {
@@ -251,11 +246,10 @@ pub fn random_u64() -> u64
 
 /// True if the CPU reports RDRAND (x86_64 only; false elsewhere).
 pub fn has_rdrand() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
+        {
         cpuid_rdrand_supported()
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(test)]
     {
         false
     }
@@ -278,6 +272,7 @@ pub fn init() {
 // ------------------------------------------------------------------
 pub mod host {
     pub mod spin {
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
@@ -286,6 +281,7 @@ pub mod host {
                 self.0.lock().unwrap_or_else(|e| e.into_inner())
             }
         }
+        #[derive(Drop)]
         pub struct LazyMutex<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<Mutex<T>>,
@@ -304,6 +300,7 @@ pub mod host {
                 self.cell.get_or_init(|| Mutex::new((self.init)()))
             }
         }
+        #[derive(Drop)]
         pub struct Lazy<T> {
             init: fn() -> T,
             cell: std::sync::OnceLock<T>,
@@ -322,12 +319,13 @@ pub mod host {
         pub mod timer {
             use std::sync::Mutex;
             static TICKS: Mutex<u64> = Mutex::new(0);
-            pub fn ticks() -> u64 { *TICKS.lock().unwrap() }
-            pub fn set_ticks(v: u64) { *TICKS.lock().unwrap() = v; }
+            pub fn ticks() -> u64 { *TICKS.lock() }
+            pub fn set_ticks(v: u64) { *TICKS.lock() = v; }
         }
     }
     pub mod crypto {
         pub mod chacha20 {
+            #[derive(Drop)]
             pub struct ChaCha20 { seed: Vec<u8> }
             impl ChaCha20 {
                 pub fn new(key: &[u8; 32], nonce: &[u8; 12]) -> Self {

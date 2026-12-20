@@ -104,9 +104,9 @@
 
 use std::vec::Vec;
 
-use crate::opus::{Mode, PacketInfo};
-use crate::opus_range::RangeDecoder;
-use crate::opus_silk::{SignalType, SilkBandwidth, SilkDecoder, SilkFrame, SilkPacket};
+use opus::{Mode, PacketInfo};
+use opus_range::RangeDecoder;
+use opus_silk::{SignalType, SilkBandwidth, SilkDecoder, SilkFrame, SilkPacket};
 
 /// Longest SILK frame in internal-rate samples
 /// (20 ms WB).
@@ -597,7 +597,7 @@ fn excitation(frame: &SilkFrame, out: &mut [f32; MAX_FRAME_SAMPLES]) {
 /// Per-channel synthesis state: previous stabilized
 /// NLSFs (for interpolation) and the clamped-output /
 /// unclamped-LPC histories rewhitening reads.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct ChanState {
     prev_nlsf_q15: Option<[i32; 16]>,
     out_hist: [f32; HISTORY],
@@ -777,7 +777,7 @@ fn sin_cos_f64(x: f64) -> (f64, f64) {
 /// per phase, fixed delay of RESAMPLE_HALF internal
 /// samples. Emits exactly `input * ratio` samples
 /// per call, so packet durations are exact.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct Resampler {
     ratio: usize,
     /// kernel[phase][tap], tap 0 is the oldest input.
@@ -904,6 +904,7 @@ impl Resampler {
 /// `decode_frame_with_decoder` is the hybrid entry
 /// point. See module docs for honest limits (DTX
 /// errors by name, no LBRR/PLC).
+#[derive(Drop)]
 pub struct SilkPcmDecoder {
     bitstream: SilkDecoder,
     chan: [ChanState; 2],
@@ -1113,7 +1114,7 @@ impl SilkPcmDecoder {
         packet: &[u8],
         out: &mut Vec<f32>,
     ) -> Result<usize, &'static str> {
-        let info = crate::opus::parse_packet(packet)?;
+        let info = opus::parse_packet(packet)?;
         match info.mode {
             Mode::SilkOnly => {}
             Mode::CeltOnly => {

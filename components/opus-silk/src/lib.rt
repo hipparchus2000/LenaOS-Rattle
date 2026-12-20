@@ -93,13 +93,13 @@
 //!   hybrid over 20 ms and non-SILK durations error by
 //!   name, not panics.
 
-use crate::opus::{Bandwidth, Mode, PacketInfo};
-use crate::opus_range::RangeDecoder;
+use opus::{Bandwidth, Mode, PacketInfo};
+use opus_range::RangeDecoder;
 
 /// SILK internal bandwidth. Hybrid packets (super-wide
 /// / full) run SILK at wideband; the CELT section
 /// carries everything above.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum SilkBandwidth {
     Narrow, // 8 kHz internal, LPC order 10
     Medium, // 12 kHz internal, LPC order 10
@@ -142,7 +142,7 @@ impl SilkBandwidth {
 }
 
 /// Signal type from the frame-type symbol (§4.2.7.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum SignalType {
     Inactive,
     Unvoiced,
@@ -152,7 +152,7 @@ pub enum SignalType {
 /// One decoded SILK frame (regular or LBRR, one
 /// channel, one 10/20 ms interval): side information
 /// plus the signed excitation pulse vector.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct SilkFrame {
     /// 0 = mono/mid, 1 = side.
     pub channel: usize,
@@ -240,7 +240,7 @@ pub struct SilkFrame {
 }
 
 /// One Opus frame's whole SILK layer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct SilkPacket {
     pub bandwidth: SilkBandwidth,
     pub stereo: bool,
@@ -303,7 +303,7 @@ impl SilkPacket {
 
 /// Stateful SILK bitstream decoder (see module docs
 /// for exactly which state is kept).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Drop)]
 pub struct SilkDecoder {
     prev_log_gain: [Option<i32>; 2],
     prev_stereo_weights_q13: Option<[i32; 2]>,
@@ -562,7 +562,7 @@ impl SilkDecoder {
 
 /// Per-channel, per-type (LBRR/regular) sequence state
 /// within one Opus frame.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Drop)]
 struct SeqState {
     prev_log_gain: Option<i32>,
     prev_lag: Option<i32>,
@@ -571,6 +571,7 @@ struct SeqState {
     coded_any: bool,
 }
 
+#[derive(Drop)]
 struct FrameCtx {
     bandwidth: SilkBandwidth,
     stereo: bool,

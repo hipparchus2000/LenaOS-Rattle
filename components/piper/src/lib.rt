@@ -174,7 +174,7 @@ const MAX_IDS: usize = 220;
 /// shapes piper reads are distinguished; everything else is
 /// `Other` (get_u32/get_string return None for it, as in
 /// gguf.rs for non-Uint/non-Str values).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub enum MetaValue {
     Uint(u64),
     Str(String),
@@ -183,7 +183,7 @@ pub enum MetaValue {
 
 /// D1: one tensor as the host read it: descriptor plus raw
 /// little-endian bytes (GGUF dims innermost-first).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct HostTensor {
     pub name: String,
     pub dims: Vec<u64>,
@@ -202,7 +202,7 @@ impl HostTensor {
 }
 
 /// D1: a parsed GGUF model handed over by the host.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct HostModel {
     pub metadata: Vec<(String, MetaValue)>,
     pub tensors: Vec<HostTensor>,
@@ -236,6 +236,7 @@ impl HostModel {
 
 /// D1: `GgufStream` reduced to what piper touches: the parsed
 /// model, file size, and RAM-cache accounting.
+#[derive(Drop)]
 pub struct ModelStream {
     pub parsed: HostModel,
     pub file_size: u64,
@@ -265,7 +266,7 @@ impl ModelStream {
 
 /// D1: the StreamError subset reachable through
 /// read_f32_tensor; Display strings verbatim from stream.rs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum StreamError {
     BadTensorIndex,
     UnknownTensorType,
@@ -1112,6 +1113,7 @@ pub mod pcm {
 }
 
 /// D1/D3/D4: everything the linking server owns.
+#[derive(Drop)]
 pub struct Host<'a> {
     /// Open + parse a GGUF model by path (GgufStream::open).
     pub load_model: &'a dyn Fn(&str) -> Result<HostModel, String>,
@@ -1133,7 +1135,7 @@ pub struct Host<'a> {
 /// D2: the two lazy_static caches as explicit state. The
 /// host owns one PiperState and serialises access (the
 /// source's spin::Mutex locking is not preserved).
-#[derive(Default)]
+#[derive(Default, Drop)]
 pub struct PiperState {
     /// Stage 77 resident model: (path, opened Piper).
     model_cache: Option<(String, Piper)>,
@@ -1406,6 +1408,7 @@ pub fn softplus(x: f32) -> f32 {
 // (GGUF dims innermost-first give the same byte order).
 // ----------------------------------------------------------------
 
+#[derive(Drop)]
 pub struct Piper {
     pub stream: ModelStream,
     /// D3: watchdog_kick() call count (observability only).
@@ -2200,6 +2203,7 @@ impl Piper {
 // ----------------------------------------------------------------
 
 #[allow(dead_code)] // ids/durations/frames: report + future callers
+#[derive(Drop)]
 pub struct SynthOut {
     pub pcm: Vec<i16>,
     pub sample_rate: u32,

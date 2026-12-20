@@ -68,7 +68,7 @@
 //!   becomes a comment (std println!, host logging
 //!   edge); spin::Mutex becomes host::spin::Mutex;
 //!   crate::fs::boot_disk, crate::drivers::timer,
-//!   crate::platform::permissions and crate::ai::ask
+//!   platform::permissions and crate::ai::ask
 //!   become host::... pointing at the D3 boundary
 //!   block. The permissions sibling is NOT pulled in
 //!   for with_system_broker: the real broker elevates
@@ -139,7 +139,7 @@ const MAX_RESULT_CHARS: usize = 800;
 const MIN_INTERVAL_SECS: u64 = 5;
 const MAX_INTERVAL_SECS: u64 = 366 * 86400;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Schedule {
     Every(u64),
     /// Weekday mask, bit 0 = Monday .. bit 6 = Sunday.
@@ -379,7 +379,7 @@ pub fn fmt_time(unix: u64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}", y, m, d, hh, mm)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Job {
     pub id: u32,
     pub name: String,
@@ -985,13 +985,14 @@ pub mod host {
         /// std::sync::Mutex (users pattern). lock()
         /// unwraps: a poisoned lock panics (spin
         /// would spin). Const new, as statics need.
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self {
                 Self(std::sync::Mutex::new(v))
             }
             pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-                self.0.lock().unwrap()
+                self.0.lock()
             }
         }
     }
@@ -1001,7 +1002,7 @@ pub mod host {
             use std::collections::BTreeMap;
             use std::sync::Mutex;
 
-            #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+            #[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
             pub enum WriteCaller {
                 System,
                 User,
@@ -1011,10 +1012,11 @@ pub mod host {
             /// RAII write-caller elevation, as the
             /// source's `let _sys = as_caller(...)`
             /// binding implies: dropping restores.
+            #[derive(Drop)]
             pub struct CallerGuard(WriteCaller);
             impl Drop for CallerGuard {
                 fn drop(&mut self) {
-                    *CALLER.lock().unwrap() = self.0;
+                    *CALLER.lock() = self.0;
                 }
             }
 
@@ -1028,7 +1030,7 @@ pub mod host {
 
             pub fn as_caller(c: WriteCaller) -> CallerGuard {
                 let prev = std::mem::replace(
-                    &mut *CALLER.lock().unwrap(),
+                    &mut *CALLER.lock(),
                     c,
                 );
                 CallerGuard(prev)
@@ -1036,28 +1038,28 @@ pub mod host {
             /// Boundary test hook: caller recorded at
             /// the last write_file.
             pub fn last_write_caller() -> Option<WriteCaller> {
-                *LAST_WRITE_CALLER.lock().unwrap()
+                *LAST_WRITE_CALLER.lock()
             }
             /// Boundary test hook: make write_file fail
             /// (the source's save-error paths).
             pub fn set_write_ok(ok: bool) {
-                *WRITE_OK.lock().unwrap() = ok;
+                *WRITE_OK.lock() = ok;
             }
             /// Boundary test hook: wipe the stub disk.
             pub fn reset() {
-                FILES.lock().unwrap().clear();
-                *CALLER.lock().unwrap() = WriteCaller::User;
-                *WRITE_OK.lock().unwrap() = true;
-                *LAST_WRITE_CALLER.lock().unwrap() = None;
+                FILES.lock().clear();
+                *CALLER.lock() = WriteCaller::User;
+                *WRITE_OK.lock() = true;
+                *LAST_WRITE_CALLER.lock() = None;
             }
 
             pub fn read_file(path: &str) -> Option<Vec<u8>> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
             }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
-                *LAST_WRITE_CALLER.lock().unwrap() =
-                    Some(*CALLER.lock().unwrap());
-                if !*WRITE_OK.lock().unwrap() {
+                *LAST_WRITE_CALLER.lock() =
+                    Some(*CALLER.lock());
+                if !*WRITE_OK.lock() {
                     return false;
                 }
                 FILES
@@ -1067,7 +1069,7 @@ pub mod host {
                 true
             }
             pub fn is_file(path: &str) -> bool {
-                FILES.lock().unwrap().contains_key(path)
+                FILES.lock().contains_key(path)
             }
         }
     }
@@ -1083,21 +1085,21 @@ pub mod host {
             /// BOUNDARY: RTC/NTP wall clock, None until
             /// set (jobs wait, by design).
             pub fn wall_clock_unix() -> Option<u64> {
-                *WALL.lock().unwrap()
+                *WALL.lock()
             }
             pub fn wall_clock_trusted() -> bool {
-                *TRUSTED.lock().unwrap()
+                *TRUSTED.lock()
             }
             pub fn elapsed_ms() -> u64 {
-                *ELAPSED_MS.lock().unwrap()
+                *ELAPSED_MS.lock()
             }
             /// Boundary test hooks.
             pub fn set_wall(now: Option<u64>, trusted: bool) {
-                *WALL.lock().unwrap() = now;
-                *TRUSTED.lock().unwrap() = trusted;
+                *WALL.lock() = now;
+                *TRUSTED.lock() = trusted;
             }
             pub fn set_elapsed_ms(ms: u64) {
-                *ELAPSED_MS.lock().unwrap() = ms;
+                *ELAPSED_MS.lock() = ms;
             }
             pub fn reset() {
                 set_wall(None, false);
@@ -1117,15 +1119,15 @@ pub mod host {
             /// see the header for why it is stubbed
             /// here). Records entry, calls through.
             pub fn with_system_broker<R>(f: impl FnOnce() -> R) -> R {
-                *ENTRIES.lock().unwrap() += 1;
+                *ENTRIES.lock() += 1;
                 f()
             }
             /// Boundary test hooks.
             pub fn entries() -> u64 {
-                *ENTRIES.lock().unwrap()
+                *ENTRIES.lock()
             }
             pub fn reset() {
-                *ENTRIES.lock().unwrap() = 0;
+                *ENTRIES.lock() = 0;
             }
         }
     }
@@ -1149,30 +1151,30 @@ pub mod host {
                 table_path: &str,
                 prompt: &str,
             ) -> Result<String, String> {
-                CALLS.lock().unwrap().push((
+                CALLS.lock().push((
                     model_path.to_string(),
                     table_path.to_string(),
                     prompt.to_string(),
                 ));
-                if *PANIC.lock().unwrap() {
+                if *PANIC.lock() {
                     panic!("boundary ask_once panic (stub-induced)");
                 }
-                ANSWER.lock().unwrap().clone()
+                ANSWER.lock().clone()
             }
             /// Boundary test hooks.
             pub fn set_answer(r: Result<String, String>) {
-                *ANSWER.lock().unwrap() = r;
+                *ANSWER.lock() = r;
             }
             pub fn set_panic(p: bool) {
-                *PANIC.lock().unwrap() = p;
+                *PANIC.lock() = p;
             }
             pub fn calls() -> Vec<(String, String, String)> {
-                CALLS.lock().unwrap().clone()
+                CALLS.lock().clone()
             }
             pub fn reset() {
                 set_answer(Ok(String::new()));
                 set_panic(false);
-                CALLS.lock().unwrap().clear();
+                CALLS.lock().clear();
             }
         }
     }

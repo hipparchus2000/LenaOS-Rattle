@@ -143,14 +143,14 @@ const MAX_BUDGET: u32 = 200_000;
 /// Char indices into the searched text (not byte indices).
 pub type Caps = Vec<Option<(usize, usize)>>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Match {
     pub start: usize,
     pub end: usize,
     pub groups: Caps,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 enum ClassItem {
     Ch(char),
     Range(char, char),
@@ -162,13 +162,13 @@ enum ClassItem {
     Property { name: String, negated: bool },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 struct ClassData {
     negated: bool,
     items: Vec<ClassItem>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 enum Node {
     Char(char),
     AnyChar,
@@ -211,7 +211,7 @@ fn scalar_or_never(v: u32) -> char
     char::from_u32(v).unwrap_or('\u{10ffff}')
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct Regex {
     pub pattern: String,
     pub global: bool,
@@ -688,6 +688,7 @@ fn seq_states(
     }
 }
 
+#[derive(Drop)]
 struct Parser {
     chars: Vec<char>,
     pos: usize,

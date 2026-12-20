@@ -89,7 +89,7 @@ pub const MAX_PACKET_SAMPLES_48K: u32 = 5760;
 pub const MAX_FRAMES_PER_PACKET: usize = 48;
 
 /// Which of the two Opus sub-codecs a configuration uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Mode {
     /// Configurations 0..=11 (speech, ≤ 16 kHz internal).
     SilkOnly,
@@ -100,7 +100,7 @@ pub enum Mode {
 }
 
 /// Audio bandwidth of a configuration (RFC 6716 Table 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum Bandwidth {
     Narrow,    // 4 kHz audio
     Medium,    // 6 kHz
@@ -129,7 +129,7 @@ impl Bandwidth {
 /// of every frame inside the packet. Ranges are
 /// `(start, len)` offsets into the packet slice passed to
 /// `parse_packet`; frame payloads are not copied.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct PacketInfo {
     /// TOC configuration number, 0..=31.
     pub config: u8,
@@ -378,7 +378,7 @@ pub fn parse_packet(packet: &[u8]) -> Result<PacketInfo, &'static str> {
 /// and 1 (Vorbis-style multichannel) are understood;
 /// later families (ambisonics etc.) are rejected by name
 /// rather than guessed at.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 pub struct OpusHead {
     pub version: u8,
     pub channels: u8,
@@ -472,7 +472,7 @@ pub fn parse_opus_head(data: &[u8]) -> Result<OpusHead, &'static str> {
 /// (packet/frame/sample counts, mode mix); when a PCM
 /// decoder lands it replaces the totals' role, not the
 /// parsing.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Drop)]
 pub struct OpusInventory {
     pub packets: u64,
     pub frames: u64,

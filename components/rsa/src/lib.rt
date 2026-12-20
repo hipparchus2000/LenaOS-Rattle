@@ -43,7 +43,7 @@
 //! shortened; how a sibling Rattle component is named and
 //! linked in the userspace build is a compile-later
 //! question (README checklist), not something to invent
-//! offline. `alloc::vec::Vec` becomes the userspace Vec.
+//! offline. `Vec` becomes the userspace Vec.
 //!
 //! Findings and quirks preserved (honest list; all pinned
 //! in tests/differential.rs):
@@ -99,12 +99,12 @@
 //!   dispatches to it. Not this component's problem, but
 //!   the header was not carried over as fact.
 
-use crate::bignum::BigUint;
+use bignum::BigUint;
 use crate::sha256;
 use crate::sha384;
 
 /// Which hash a signature uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum RsaHash {
     Sha256,
     Sha384,
@@ -160,7 +160,7 @@ impl RsaHash {
 }
 
 /// RSA public key (n, e).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct RsaPublicKey {
     pub n: BigUint,
     pub e: BigUint,

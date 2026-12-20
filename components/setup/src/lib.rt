@@ -25,7 +25,7 @@
 //! bundle2 service edges are boundaries below,
 //! supplied by the linking supervisor/servers. The
 //! account replacement itself is the real users
-//! sibling (crate::users::replace_all_with_admin,
+//! sibling (users::replace_all_with_admin,
 //! verbatim) and the Locale type/messages are the
 //! real locale-catalogue sibling. No syscalls here.
 //!
@@ -76,9 +76,9 @@
 //!   print); crate::fs::boot_disk (read/write) and
 //!   crate::platform / crate::drivers::vesa /
 //!   crate::drivers::timer / crate::console /
-//!   crate::desktop::ui / crate::bundle2 become
+//!   desktop::ui / crate::bundle2 become
 //!   host::... pointing at the D3 boundary block.
-//!   crate::users::replace_all_with_admin stays
+//!   users::replace_all_with_admin stays
 //!   verbatim: users is the real sibling (and brings
 //!   the real sha256 sibling with it), as
 //!   permissions/users spell crate::sha256; sibling
@@ -145,7 +145,7 @@ use std::string::String;
 /// Setup state file on the boot disk (8.3 name).
 pub const SETUP_FILE: &str = "/SETUP.TXT";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Drop)]
 pub enum SetupState {
     /// No SETUP.TXT: legacy/dev image, never set up, boots as before.
     Absent,
@@ -155,7 +155,7 @@ pub enum SetupState {
     Done,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct SetupConfig {
     pub state: SetupState,
     pub hostname: String,
@@ -316,6 +316,7 @@ pub fn save(cfg: &SetupConfig) -> bool {
 /// PS/2 and USB HID, so a real keyboard and the QEMU serial
 /// harness drive the identical path. Without a framebuffer the
 /// wizard is serial-only exactly as before.
+#[derive(Drop)]
 struct WizardUi {
     graphical: bool,
     /// timezone, hostname, admin, password, confirm.
@@ -823,7 +824,7 @@ pub fn run_wizard() -> bool {
     }
     // Create the admin, replacing ALL existing accounts (including
     // the built-in defaults). This writes /users.txt.
-    if let Err(e) = crate::users::replace_all_with_admin(&admin, &password) {
+    if let Err(e) = users::replace_all_with_admin(&admin, &password) {
         println!("[setup] ERROR: could not create admin user: {:?}; setup remains pending.", e);
         return false;
     }
@@ -1014,7 +1015,7 @@ pub mod host {
             //! write caller and settable write
             //! failure. The linking supervisor
             //! supplies one real disk server to both.
-            pub use crate::users::host::fs::boot_disk::{
+            pub use users::host::fs::boot_disk::{
                 as_caller, last_write_caller, read_file,
                 reset, set_write_ok, write_file,
                 WriteCaller,
@@ -1037,7 +1038,7 @@ pub mod host {
         /// Current locale (stub state; the real host
         /// owns it). Default en-GB.
         pub fn locale() -> Locale {
-            *CURRENT.lock().unwrap()
+            *CURRENT.lock()
         }
         /// Message lookup through the real catalogue
         /// in the current locale, as the source's
@@ -1049,19 +1050,19 @@ pub mod host {
         /// current; the default keyboard layout the
         /// source also applies is not modelled).
         pub fn apply_locale_with_defaults(loc: Locale) {
-            *CURRENT.lock().unwrap() = loc;
+            *CURRENT.lock() = loc;
         }
         pub fn clipboard_get() -> String {
-            CLIPBOARD.lock().unwrap().clone()
+            CLIPBOARD.lock().clone()
         }
         pub fn clipboard_set(text: &str) {
-            *CLIPBOARD.lock().unwrap() =
+            *CLIPBOARD.lock() =
                 String::from(text);
         }
         /// Boundary test hook: en-GB, empty clipboard.
         pub fn reset() {
-            *CURRENT.lock().unwrap() = Locale::EnGb;
-            CLIPBOARD.lock().unwrap().clear();
+            *CURRENT.lock() = Locale::EnGb;
+            CLIPBOARD.lock().clear();
         }
     }
 
@@ -1073,14 +1074,14 @@ pub mod host {
 
             /// BOUNDARY: watchdog kick, counted only.
             pub fn watchdog_kick() {
-                *KICKS.lock().unwrap() += 1;
+                *KICKS.lock() += 1;
             }
             /// Boundary test hooks.
             pub fn kicks() -> u64 {
-                *KICKS.lock().unwrap()
+                *KICKS.lock()
             }
             pub fn reset() {
-                *KICKS.lock().unwrap() = 0;
+                *KICKS.lock() = 0;
             }
         }
 
@@ -1097,7 +1098,7 @@ pub mod host {
                 }
             }
 
-            #[derive(Clone, Copy)]
+            #[derive(Clone, Copy, Drop)]
             pub struct Info {
                 pub width: u32,
                 pub height: u32,
@@ -1112,6 +1113,7 @@ pub mod host {
             /// prop_text_width is a deterministic stub
             /// metric (8px per byte per scale), not
             /// glyph metrics.
+            #[derive(Drop)]
             pub struct Driver {
                 pub initialized: bool,
                 pub width: u32,
@@ -1204,13 +1206,13 @@ pub mod host {
             /// the source's driver().lock() implies:
             /// lock() returns the guard directly (a
             /// poisoned lock panics).
-            #[derive(Clone, Copy)]
+            #[derive(Clone, Copy, Drop)]
             pub struct DriverLock(&'static Mutex<Driver>);
             impl DriverLock {
                 pub fn lock(
                     self,
                 ) -> std::sync::MutexGuard<'static, Driver> {
-                    self.0.lock().unwrap()
+                    self.0.lock()
                 }
             }
 
@@ -1219,15 +1221,15 @@ pub mod host {
             }
             /// Boundary test hooks.
             pub fn set_initialized(on: bool) {
-                DRIVER.lock().unwrap().initialized = on;
+                DRIVER.lock().initialized = on;
             }
             pub fn set_size(width: u32, height: u32) {
-                let mut d = DRIVER.lock().unwrap();
+                let mut d = DRIVER.lock();
                 d.width = width;
                 d.height = height;
             }
             pub fn reset() {
-                *DRIVER.lock().unwrap() = Driver::new();
+                *DRIVER.lock() = Driver::new();
             }
         }
     }
@@ -1263,20 +1265,20 @@ pub mod host {
         /// must feed a complete script (including
         /// the abort byte where one is wanted).
         pub fn getchar() -> Option<u8> {
-            QUEUE.lock().unwrap().pop_front()
+            QUEUE.lock().pop_front()
         }
         /// Boundary test hooks: queue input bytes.
         pub fn feed(bytes: &[u8]) {
-            QUEUE.lock().unwrap().extend(bytes.iter());
+            QUEUE.lock().extend(bytes.iter());
         }
         pub fn feed_str(text: &str) {
             feed(text.as_bytes());
         }
         pub fn queued() -> usize {
-            QUEUE.lock().unwrap().len()
+            QUEUE.lock().len()
         }
         pub fn reset() {
-            QUEUE.lock().unwrap().clear();
+            QUEUE.lock().clear();
         }
     }
 
@@ -1289,6 +1291,7 @@ pub mod host {
         //! not source behaviour.
         use std::sync::Mutex;
 
+        #[derive(Drop)]
         pub struct State {
             pub wallpaper: &'static str,
             pub notify_paired: bool,
@@ -1309,32 +1312,32 @@ pub mod host {
 
         pub mod wallpaper {
             pub fn describe() -> &'static str {
-                super::STATE.lock().unwrap().wallpaper
+                super::STATE.lock().wallpaper
             }
         }
         pub mod notify {
             pub fn paired() -> bool {
-                super::STATE.lock().unwrap().notify_paired
+                super::STATE.lock().notify_paired
             }
         }
         pub mod drive {
             pub fn settings_value() -> &'static str {
-                super::STATE.lock().unwrap().drive
+                super::STATE.lock().drive
             }
         }
         pub mod smb {
             pub fn enabled() -> bool {
-                super::STATE.lock().unwrap().smb
+                super::STATE.lock().smb
             }
         }
         pub mod wireguard {
             pub fn enabled() -> bool {
-                super::STATE.lock().unwrap().wireguard
+                super::STATE.lock().wireguard
             }
         }
         pub mod touch {
             pub fn osk_on() -> bool {
-                super::STATE.lock().unwrap().osk
+                super::STATE.lock().osk
             }
         }
 
@@ -1347,7 +1350,7 @@ pub mod host {
             wireguard: bool,
             osk: bool,
         ) {
-            *STATE.lock().unwrap() = State {
+            *STATE.lock() = State {
                 wallpaper,
                 notify_paired,
                 drive,

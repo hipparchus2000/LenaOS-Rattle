@@ -80,11 +80,11 @@
 
 use std::vec::Vec;
 
-use crate::opus::{Bandwidth, Mode, PacketInfo};
-use crate::opus_celt_energy::CeltEnergyDecoder;
-use crate::opus_celt_synth::{window_rise, CeltPcmFrame, CeltSynth};
-use crate::opus_range::RangeDecoder;
-use crate::opus_silk_synth::SilkPcmDecoder;
+use opus::{Bandwidth, Mode, PacketInfo};
+use opus_celt_energy::CeltEnergyDecoder;
+use opus_celt_synth::{window_rise, CeltPcmFrame, CeltSynth};
+use opus_range::RangeDecoder;
+use opus_silk_synth::SilkPcmDecoder;
 
 // Slice 16 removed the 4-sample SILK-half delay
 // line this module used to carry: the SILK
@@ -119,7 +119,7 @@ const PLC_QUIET_RMS: f32 = 0.003;
 const PLC_COMFORT_MAX_RMS: f32 = 0.005;
 
 /// What the most recent concealment actually did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum PlcKind {
     /// Pitch-period repeat (voiced SILK/hybrid).
     Pitch,
@@ -137,6 +137,7 @@ pub enum PlcKind {
 /// player uses; `CeltPcmDecoder` and
 /// `SilkPcmDecoder` remain as the single-mode entry
 /// points their host tests drive.
+#[derive(Drop)]
 pub struct OpusPcmDecoder {
     silk: SilkPcmDecoder,
     celt_energy: CeltEnergyDecoder,
@@ -287,7 +288,7 @@ impl OpusPcmDecoder {
         packet: &[u8],
         out: &mut Vec<f32>,
     ) -> Result<usize, &'static str> {
-        let info = crate::opus::parse_packet(packet)?;
+        let info = opus::parse_packet(packet)?;
         let channels = if info.stereo { 2 } else { 1 };
         let mut total = 0usize;
         let mut real_frames = 0usize;
@@ -380,7 +381,7 @@ impl OpusPcmDecoder {
         next_packet: &[u8],
         out: &mut Vec<f32>,
     ) -> Result<usize, &'static str> {
-        let info = crate::opus::parse_packet(next_packet)?;
+        let info = opus::parse_packet(next_packet)?;
         if info.mode == Mode::CeltOnly {
             self.fec_no_lbrr += 1;
             return Err("opus fec: CELT-only packet carries no LBRR");
@@ -488,7 +489,7 @@ impl OpusPcmDecoder {
             v /= ch as f32;
             acc += (v as f64) * (v as f64);
         }
-        crate::opus_celt_synth::sqrt_f32((acc / n as f64) as f32)
+        opus_celt_synth::sqrt_f32((acc / n as f64) as f32)
     }
 
     /// Pitch period by normalised autocorrelation of
@@ -534,8 +535,8 @@ impl OpusPcmDecoder {
                 yy += b * b;
             }
             let corr = if yy > 0.0 {
-                xy / (crate::opus_celt_synth::sqrt_f32(energy as f32) as f64
-                        * crate::opus_celt_synth::sqrt_f32(yy as f32) as f64)
+                xy / (opus_celt_synth::sqrt_f32(energy as f32) as f64
+                        * opus_celt_synth::sqrt_f32(yy as f32) as f64)
             } else {
                 0.0
             };
@@ -887,12 +888,12 @@ impl OpusPcmDecoder {
                             }
                             let bw = match info.bandwidth {
                                 Bandwidth::Narrow => {
-                                    crate::opus_silk::SilkBandwidth::Narrow
+                                    opus_silk::SilkBandwidth::Narrow
                                 }
                                 Bandwidth::Medium => {
-                                    crate::opus_silk::SilkBandwidth::Medium
+                                    opus_silk::SilkBandwidth::Medium
                                 }
-                                _ => crate::opus_silk::SilkBandwidth::Wide,
+                                _ => opus_silk::SilkBandwidth::Wide,
                             };
                             self.silk.prime_from_48k(bw, info.stereo, &tail, ch);
                         }

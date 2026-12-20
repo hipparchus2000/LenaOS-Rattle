@@ -68,19 +68,19 @@
 //!
 //! Deviations (complete list):
 //! D1 alloc:: -> std:: on the format/String/Vec
-//!   imports and ten alloc::format!/vec! sites
+//!   imports and ten format!/vec! sites
 //!   (13 lines).
 //! D2 cross-file/host edges as documented boundaries
 //!   (17 lines): `use crate::println;` becomes a
 //!   comment (std println!, host logging edge, as
 //!   sbc/pcm); crate::browser::image::{unzlib,
-//!   inflate, decode_jpeg} become crate::image::
+//!   inflate, decode_jpeg} become image::
 //!   spellings (the real image sibling, as image
 //!   spells crate::vp8 and ttf spells
-//!   crate::image::unzlib; sibling linking spelling
+//!   image::unzlib; sibling linking spelling
 //!   is the compile-later question shared with
 //!   hkdf/tls-server/image/ttf); crate::ai::math::
-//!   sqrt_f32 becomes crate::ai_math::sqrt_f32 (the
+//!   sqrt_f32 becomes ai_math::sqrt_f32 (the
 //!   real ai-math sibling, as pcm spells it);
 //!   crate::drivers::vesa::{driver, get_char_bitmap,
 //!   prop_advance} and super::{text_scale,
@@ -146,7 +146,7 @@ const MAX_OBJECTS: usize = 4096;
 const MAX_STREAM_OUT: usize = 4 * 1024 * 1024;
 const MAX_TEXT: usize = 256 * 1024;
 
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct PdfDoc {
     pub version: String,
     pub page_count: usize,
@@ -225,9 +225,9 @@ fn decode_stream(data: &[u8], dict: &[u8], stream_start: usize) -> Option<Vec<u8
         raw = &raw[..raw.len() - 1];
     }
     if find(dict, b"FlateDecode", 0).is_some() {
-        crate::image::unzlib(raw, MAX_STREAM_OUT)
+        image::unzlib(raw, MAX_STREAM_OUT)
             .ok()
-            .or_else(|| crate::image::inflate(raw, MAX_STREAM_OUT).ok())
+            .or_else(|| image::inflate(raw, MAX_STREAM_OUT).ok())
     } else if find(dict, b"Filter", 0).is_some() {
         None // unsupported filter: skip stream, do not guess
     } else {
@@ -681,7 +681,7 @@ pub fn selftest() -> (u32, u32) {
 // order (Kids tree not walked), text rotation beyond Tm
 // translation/scale is approximated.
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Drop)]
 pub struct PdfRenderStats {
     pub paths_filled: u32,
     pub paths_stroked: u32,
@@ -691,6 +691,7 @@ pub struct PdfRenderStats {
     pub fonts: Vec<String>,
 }
 
+#[derive(Drop)]
 pub struct PdfRaster {
     pub width: u32,
     pub height: u32,
@@ -698,7 +699,7 @@ pub struct PdfRaster {
     pub stats: PdfRenderStats,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct PdfObject {
     id: u32,
     dict: Vec<u8>,
@@ -926,7 +927,7 @@ fn dict_name_refs(dict: &[u8]) -> Vec<(String, u32)> {
 
 // ---- fonts ----
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Drop)]
 struct PdfFont {
     base_font: String,
     subtype: String,
@@ -1092,7 +1093,7 @@ pub fn winansi_char(b: u8) -> char {
 
 // ---- content interpreter ----
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Drop)]
 enum Operand {
     Num(f32),
     Name(String),
@@ -1396,7 +1397,7 @@ fn read_inline_image(
     (pairs, content[i..].to_vec(), content.len())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Drop)]
 struct Matrix {
     a: f32,
     b: f32,
@@ -1430,13 +1431,13 @@ impl Matrix {
     }
     fn scale_factor(&self) -> f32 {
         // Average axis scale, for line widths / font size.
-        let sx = crate::ai_math::sqrt_f32(self.a * self.a + self.b * self.b);
-        let sy = crate::ai_math::sqrt_f32(self.c * self.c + self.d * self.d);
+        let sx = ai_math::sqrt_f32(self.a * self.a + self.b * self.b);
+        let sy = ai_math::sqrt_f32(self.c * self.c + self.d * self.d);
         (sx + sy) / 2.0
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 struct GState {
     ctm: Matrix,
     fill: u32,
@@ -1445,6 +1446,7 @@ struct GState {
     clip: Vec<bool>,
 }
 
+#[derive(Drop)]
 struct Renderer {
     width: u32,
     height: u32,
@@ -1657,7 +1659,7 @@ fn decode_pdf_image(
         return None;
     }
     if filter == Some("DCTDecode") {
-        let img = crate::image::decode_jpeg(stream).ok()?;
+        let img = image::decode_jpeg(stream).ok()?;
         return Some((img.width, img.height, img.pixels, false));
     }
     let bpc = dict_get_number(dict, "BitsPerComponent")
@@ -2317,9 +2319,9 @@ fn draw_inline_image(
         }
     }
     let decoded: Option<Vec<u8>> = match filter.as_deref() {
-        Some("FlateDecode") => crate::image::unzlib(data, MAX_STREAM_OUT)
+        Some("FlateDecode") => image::unzlib(data, MAX_STREAM_OUT)
             .ok()
-            .or_else(|| crate::image::inflate(data, MAX_STREAM_OUT).ok()),
+            .or_else(|| image::inflate(data, MAX_STREAM_OUT).ok()),
         _ => Some(data.to_vec()),
     };
     match decoded.and_then(|d| decode_pdf_image(&dict, &d, filter.as_deref())) {
@@ -2483,12 +2485,13 @@ pub fn render_page_to_framebuffer(data: &[u8]) -> Result<PdfRenderStats, &'stati
 // prop_advance keeps the blank-glyph cell (space 3,
 // else 8), text_scale is 1 and high_contrast is false.
 mod host {
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Drop)]
     pub struct FramebufferInfo {
         pub width: u32,
         pub height: u32,
     }
 
+    #[derive(Drop)]
     pub struct Driver {
         info: FramebufferInfo,
     }
@@ -2525,6 +2528,7 @@ mod host {
 
     // driver().lock() shape, as in the source: a lock
     // handle whose lock() yields the driver guard.
+    #[derive(Drop)]
     pub struct DriverLock;
     pub struct DriverGuard(Driver);
 

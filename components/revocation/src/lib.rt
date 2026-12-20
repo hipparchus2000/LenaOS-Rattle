@@ -42,7 +42,7 @@ use host::crypto::{sha1, sha256};
 // host logging edge: std println!
 use host::tls::x509::{self, eku, Certificate, SigScheme};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum RevocationStatus {
     Good,
     Revoked,
@@ -51,6 +51,7 @@ pub enum RevocationStatus {
 
 // ---- minimal DER reader (bounds-checked, fail-closed) ----
 
+#[derive(Drop)]
 struct Der<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -193,7 +194,7 @@ fn serial_eq(a: &[u8], b: &[u8]) -> bool {
 
 // ---- CRL ----
 
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct Crl {
     pub issuer: Vec<u8>,
     pub this_update: u64,
@@ -277,7 +278,7 @@ pub fn crl_status(crl: &Crl, serial: &[u8], now: Option<u64>) -> Result<Revocati
 
 // ---- OCSP ----
 
-#[derive(Debug)]
+#[derive(Debug, Drop)]
 pub struct OcspVerdict {
     pub status: RevocationStatus,
     pub this_update: u64,
@@ -883,6 +884,7 @@ pub mod crypto {
             0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
             0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
             0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+        #[derive(Drop)]
         pub struct Sha256 { buf: Vec<u8> }
         impl Sha256 {
             pub fn new() -> Self { Self { buf: Vec::new() } }
@@ -1077,6 +1079,7 @@ pub mod crypto {
             mac_data.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
             poly1305(&mac_data, &poly_key)
         }
+        #[derive(Drop)]
         pub struct ChaCha20Poly1305;
         impl ChaCha20Poly1305 {
             pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
@@ -1093,29 +1096,29 @@ pub mod crypto {
 
     pub mod ecdsa {
         use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum Curve { P256, P384, P521 }
         static VERDICT: Mutex<bool> = Mutex::new(false);
         static CALLS: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
         pub fn verify(_curve: Curve, qx: &[u8], _qy: &[u8], digest: &[u8], _r: &[u8], _s: &[u8]) -> bool {
-            CALLS.lock().unwrap().push((qx.to_vec(), digest.to_vec()));
-            *VERDICT.lock().unwrap()
+            CALLS.lock().push((qx.to_vec(), digest.to_vec()));
+            *VERDICT.lock()
         }
-        pub fn set_verdict(v: bool) { *VERDICT.lock().unwrap() = v; }
-        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().unwrap().clone() }
-        pub fn reset() { set_verdict(false); CALLS.lock().unwrap().clear(); }
+        pub fn set_verdict(v: bool) { *VERDICT.lock() = v; }
+        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().clone() }
+        pub fn reset() { set_verdict(false); CALLS.lock().clear(); }
     }
     pub mod rng {
         use std::sync::Mutex;
         static STATE: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
         pub fn fill_bytes(out: &mut [u8]) {
-            let mut s = STATE.lock().unwrap();
+            let mut s = STATE.lock();
             for b in out.iter_mut() {
                 *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
                 *b = (*s >> 32) as u8;
             }
         }
-        pub fn set_seed(seed: u64) { *STATE.lock().unwrap() = if seed == 0 { 1 } else { seed }; }
+        pub fn set_seed(seed: u64) { *STATE.lock() = if seed == 0 { 1 } else { seed }; }
     }
 }
 pub mod tls {
@@ -1127,12 +1130,12 @@ pub mod tls {
             pub const CLIENT_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
             pub const OCSP_SIGNING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x09];
         }
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(Debug, Clone, PartialEq, Eq, Drop)]
         pub enum PublicKey { Rsa(Vec<u8>), Ec(Vec<u8>), Unknown }
         impl Default for PublicKey { fn default() -> Self { PublicKey::Unknown } }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
         pub enum SigScheme { RsaPkcs1Sha256, RsaPssSha256, EcdsaP256Sha256, Unknown }
-        #[derive(Debug, Clone, Default)]
+        #[derive(Debug, Clone, Default, Drop)]
         pub struct Certificate {
             pub subject: Vec<u8>,
             pub issuer: Vec<u8>,
@@ -1159,11 +1162,11 @@ pub mod tls {
         /// Host verdict: None = accept iff signature starts 0xAA
         /// (test-crafted DER), Some(v) = forced.
         pub fn verify_signature(_scheme: SigScheme, _public_key: &PublicKey, _tbs: &[u8], signature: &[u8]) -> Result<(), &'static str> {
-            let forced = *VERDICT.lock().unwrap();
+            let forced = *VERDICT.lock();
             let ok = forced.unwrap_or_else(|| signature.first() == Some(&0xAA));
             if ok { Ok(()) } else { Err("host: signature rejected") }
         }
-        pub fn set_verdict(v: Option<bool>) { *VERDICT.lock().unwrap() = v; }
+        pub fn set_verdict(v: Option<bool>) { *VERDICT.lock() = v; }
         pub fn parse_certificate(_der: &[u8]) -> Result<Certificate, &'static str> {
             Err("host: certificate parsing is x509's own component")
         }
@@ -1171,13 +1174,13 @@ pub mod tls {
 }
 pub mod net {
     use std::sync::Mutex;
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
     pub struct Ipv4Address(pub [u8; 4]);
     impl Ipv4Address {
         pub fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a, b, c, d]) }
         pub fn unspecified() -> Self { Self([0, 0, 0, 0]) }
     }
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, Drop)]
     pub struct NetworkConfig {
         pub ip: Ipv4Address,
         pub netmask: Ipv4Address,
@@ -1195,17 +1198,17 @@ pub mod net {
         dns: Ipv4Address([0, 0, 0, 0]),
         dns2: Ipv4Address([0, 0, 0, 0]),
     });
-    pub fn get_config() -> NetworkConfig { *CONFIG.lock().unwrap() }
-    pub fn set_config(c: NetworkConfig) { *CONFIG.lock().unwrap() = c; }
+    pub fn get_config() -> NetworkConfig { *CONFIG.lock() }
+    pub fn set_config(c: NetworkConfig) { *CONFIG.lock() = c; }
     pub mod dhcp {
         use std::sync::Mutex;
         static OK: Mutex<bool> = Mutex::new(false);
-        pub fn start_dhcp() -> bool { *OK.lock().unwrap() }
-        pub fn set_ok(v: bool) { *OK.lock().unwrap() = v; }
+        pub fn start_dhcp() -> bool { *OK.lock() }
+        pub fn set_ok(v: bool) { *OK.lock() = v; }
     }
     pub mod http {
         use std::sync::Mutex;
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct Request {
             pub url: String,
             pub body: Vec<u8>,
@@ -1222,22 +1225,23 @@ pub mod net {
             }
             pub fn header(&mut self, name: &str, value: &str) { self.headers.push((name.to_string(), value.to_string())); }
         }
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Drop)]
         pub struct Response { pub status: u16, pub body: Vec<u8> }
         static NEXT: Mutex<Option<Response>> = Mutex::new(None);
         static LAST: Mutex<Option<Request>> = Mutex::new(None);
+        #[derive(Drop)]
         pub struct Client;
         impl Client {
             pub fn new() -> Self { Client }
             pub fn request(&self, req: &Request) -> Result<Response, &'static str> {
-                *LAST.lock().unwrap() = Some(req.clone());
-                NEXT.lock().unwrap().take().ok_or("no host response queued")
+                *LAST.lock() = Some(req.clone());
+                NEXT.lock().take().ok_or("no host response queued")
             }
         }
         impl Default for Client { fn default() -> Self { Self::new() } }
-        pub fn set_response(status: u16, body: Vec<u8>) { *NEXT.lock().unwrap() = Some(Response { status, body }); }
-        pub fn last_request() -> Option<Request> { LAST.lock().unwrap().clone() }
-        pub fn reset() { *NEXT.lock().unwrap() = None; *LAST.lock().unwrap() = None; }
+        pub fn set_response(status: u16, body: Vec<u8>) { *NEXT.lock() = Some(Response { status, body }); }
+        pub fn last_request() -> Option<Request> { LAST.lock().clone() }
+        pub fn reset() { *NEXT.lock() = None; *LAST.lock() = None; }
     }
     pub fn reset() {
         set_config(NetworkConfig {

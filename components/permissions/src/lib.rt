@@ -74,7 +74,7 @@
 //!   pdf/sbc/pcm); `use spin::Mutex;` becomes
 //!   `use host::spin::Mutex;` (boundary block, css
 //!   pattern); crate::crypto::sha256::{hash,hmac}
-//!   become crate::sha256::... (the real sha256
+//!   become sha256::... (the real sha256
 //!   sibling, as pdf spells crate::image; sibling
 //!   linking spelling is the compile-later question
 //!   shared with earlier slices); crate::crypto::rng,
@@ -139,7 +139,7 @@ pub const MAX_NOTIFICATIONS_PER_MIN: u32 = 12;
 const GRANTS_FILE: &str = "/APPPERM.TXT";
 const KEY_FILE: &str = "/APPKEY.TXT";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 pub enum Tier {
     FirstParty,
     Store,
@@ -158,7 +158,7 @@ impl Tier {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Drop)]
 pub struct Principal {
     pub user: String,
     pub app_id: String,
@@ -330,11 +330,11 @@ pub fn short_hash(s: &str) -> String
     ensures { result.len() ≡ 8 }
 {
     // 8 chars: a FAT 8.3 directory component.
-    hex(&crate::sha256::hash(s.as_bytes())[..4])
+    hex(&sha256::hash(s.as_bytes())[..4])
 }
 
 fn hash12(s: &str) -> String {
-    hex(&crate::sha256::hash(s.as_bytes())[..6])
+    hex(&sha256::hash(s.as_bytes())[..6])
 }
 
 // ---------------- capability names ----------------
@@ -474,6 +474,7 @@ pub fn describe_capability(cap: &str) -> String {
 
 // ---------------- first-party manifest ----------------
 
+#[derive(Drop)]
 struct FirstParty {
     id: &'static str,
     name: &'static str,
@@ -646,6 +647,7 @@ fn current_username() -> String {
 
 // ---------------- principal resolution ----------------
 
+#[derive(Drop)]
 pub struct UrlParts {
     pub scheme: String,
     pub host: String,
@@ -803,6 +805,7 @@ pub fn is_protected_path(path: &str) -> bool {
     )
 }
 
+#[derive(Drop)]
 struct InstalledEntry {
     id: String,
     file: String,
@@ -968,7 +971,7 @@ pub fn principal_for_url_with_hash(url: &str, code_hash: &str) -> Principal {
 
 // ---------------- grants ----------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
 pub enum GrantMode {
     Once,
     WhileUsing,
@@ -996,7 +999,7 @@ impl GrantMode {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Grant {
     pub user: String,
     pub app_id: String,
@@ -1040,7 +1043,7 @@ fn device_key(create: bool) -> Option<Vec<u8>> {
 /// from the device key; the device key itself never leaves.
 pub fn backup_wrap_key() -> Option<Vec<u8>> {
     let key = device_key(true)?;
-    Some(crate::sha256::hmac(&key, b"lenaos-backup-schedule-v1").to_vec())
+    Some(sha256::hmac(&key, b"lenaos-backup-schedule-v1").to_vec())
 }
 
 fn grants_body(grants: &[Grant]) -> String {
@@ -1076,7 +1079,7 @@ fn load_persisted() -> Vec<Grant> {
         match device_key(false) {
             Some(key)
                 if !mac.is_empty()
-                    && mac.eq_ignore_ascii_case(&hex(&crate::sha256::hmac(
+                    && mac.eq_ignore_ascii_case(&hex(&sha256::hmac(
                         &key,
                         body.as_bytes(),
                     ))) =>
@@ -1111,7 +1114,7 @@ fn save_persisted(grants: &[Grant]) {
         println!("[permissions] no device key — grants not persisted");
         return;
     };
-    let mac = hex(&crate::sha256::hmac(&key, body.as_bytes()));
+    let mac = hex(&sha256::hmac(&key, body.as_bytes()));
     let text = format!("{}#hmac={}\n", body, mac);
     if with_system_broker(|| host::fs::boot_disk::write_file(GRANTS_FILE, text.as_bytes())) {
         *PERSISTED.lock() = Some(
@@ -1268,7 +1271,7 @@ pub fn revoke_all(p: &Principal) {
 
 // ---------------- prompts ----------------
 
-#[derive(Clone)]
+#[derive(Clone, Drop)]
 pub struct Prompt {
     pub id: u64,
     pub principal: Principal,
@@ -2012,7 +2015,7 @@ pub fn check_resolved_ip(
     Ok(())
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Drop)]
 pub struct NetworkStats {
     pub requests: u64,
     pub bytes: u64,
@@ -2442,13 +2445,14 @@ pub mod host {
         /// std::sync::Mutex (css pattern). lock()
         /// unwraps: a poisoned lock panics (spin
         /// would spin). Const new, as statics need.
+        #[derive(Drop)]
         pub struct Mutex<T>(std::sync::Mutex<T>);
         impl<T> Mutex<T> {
             pub const fn new(v: T) -> Self {
                 Self(std::sync::Mutex::new(v))
             }
             pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-                self.0.lock().unwrap()
+                self.0.lock()
             }
         }
     }
@@ -2458,7 +2462,7 @@ pub mod host {
             use std::collections::{BTreeMap, BTreeSet};
             use std::sync::Mutex;
 
-            #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+            #[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
             pub enum WriteCaller {
                 System,
                 User,
@@ -2468,10 +2472,11 @@ pub mod host {
             /// RAII write-caller elevation, as the
             /// source's `let _sys = as_caller(...)`
             /// binding implies: dropping restores.
+            #[derive(Drop)]
             pub struct CallerGuard(WriteCaller);
             impl Drop for CallerGuard {
                 fn drop(&mut self) {
-                    *CALLER.lock().unwrap() = self.0;
+                    *CALLER.lock() = self.0;
                 }
             }
 
@@ -2484,24 +2489,24 @@ pub mod host {
 
             pub fn as_caller(c: WriteCaller) -> CallerGuard {
                 let prev = std::mem::replace(
-                    &mut *CALLER.lock().unwrap(),
+                    &mut *CALLER.lock(),
                     c,
                 );
                 CallerGuard(prev)
             }
             /// Boundary test hook: current caller.
             pub fn caller() -> WriteCaller {
-                *CALLER.lock().unwrap()
+                *CALLER.lock()
             }
             /// Boundary test hook: wipe the stub disk.
             pub fn reset() {
-                FILES.lock().unwrap().clear();
-                DIRS.lock().unwrap().clear();
-                *CALLER.lock().unwrap() = WriteCaller::User;
+                FILES.lock().clear();
+                DIRS.lock().clear();
+                *CALLER.lock() = WriteCaller::User;
             }
 
             pub fn read_file(path: &str) -> Option<Vec<u8>> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
             }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
                 FILES
@@ -2511,27 +2516,27 @@ pub mod host {
                 true
             }
             pub fn delete_file(path: &str) -> bool {
-                FILES.lock().unwrap().remove(path).is_some()
+                FILES.lock().remove(path).is_some()
             }
             pub fn is_file(path: &str) -> bool {
-                FILES.lock().unwrap().contains_key(path)
+                FILES.lock().contains_key(path)
             }
             pub fn is_dir(path: &str) -> bool {
-                DIRS.lock().unwrap().contains(path)
+                DIRS.lock().contains(path)
             }
             pub fn create_dir(path: &str) -> bool {
-                DIRS.lock().unwrap().insert(path.to_string())
+                DIRS.lock().insert(path.to_string())
             }
             pub fn list_dir(path: &str) -> Option<Vec<String>> {
                 let prefix = format!("{}/", path.trim_end_matches('/'));
-                let files = FILES.lock().unwrap();
+                let files = FILES.lock();
                 let mut out: Vec<String> = files
                     .keys()
                     .filter_map(|k| k.strip_prefix(&prefix))
                     .filter(|rest| !rest.contains('/'))
                     .map(|rest| rest.to_string())
                     .collect();
-                let dirs = DIRS.lock().unwrap();
+                let dirs = DIRS.lock();
                 for d in dirs.iter() {
                     if let Some(rest) = d.strip_prefix(&prefix) {
                         if !rest.contains('/') && !out.contains(&rest.to_string()) {
@@ -2552,7 +2557,7 @@ pub mod host {
     pub mod users {
         use std::sync::Mutex;
 
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Drop)]
         pub struct User {
             pub username: String,
             pub is_admin: bool,
@@ -2561,12 +2566,12 @@ pub mod host {
         static CURRENT: Mutex<Option<User>> = Mutex::new(None);
 
         pub fn current_user() -> Option<User> {
-            CURRENT.lock().unwrap().clone()
+            CURRENT.lock().clone()
         }
         /// Boundary test hook: set/clear the session
         /// user (None = serial console, as source).
         pub fn set_current_user(u: Option<User>) {
-            *CURRENT.lock().unwrap() = u;
+            *CURRENT.lock() = u;
         }
     }
 
@@ -2579,14 +2584,14 @@ pub mod host {
             /// Source compares ticks() against a
             /// millisecond grace, so ticks are ms.
             pub fn ticks() -> u64 {
-                *NOW_MS.lock().unwrap()
+                *NOW_MS.lock()
             }
             pub fn elapsed_ms() -> u64 {
-                *NOW_MS.lock().unwrap()
+                *NOW_MS.lock()
             }
             /// Boundary test hook: set the clock.
             pub fn set_ms(ms: u64) {
-                *NOW_MS.lock().unwrap() = ms;
+                *NOW_MS.lock() = ms;
             }
         }
     }
@@ -2604,7 +2609,7 @@ pub mod host {
             /// here are predictable. The real host
             /// must supply cryptographic randomness.
             pub fn fill_bytes(buf: &mut [u8]) {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock();
                 for b in buf.iter_mut() {
                     *s ^= *s << 13;
                     *s ^= *s >> 7;
@@ -2614,7 +2619,7 @@ pub mod host {
             }
             /// Boundary test hook: reseed.
             pub fn reseed(seed: u64) {
-                *STATE.lock().unwrap() = seed;
+                *STATE.lock() = seed;
             }
         }
     }
@@ -2638,7 +2643,7 @@ pub mod host {
             }
             /// Boundary test hook: recorded clears.
             pub fn cleared_partitions() -> Vec<String> {
-                CLEARED.lock().unwrap().clone()
+                CLEARED.lock().clone()
             }
         }
     }

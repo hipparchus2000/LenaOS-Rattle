@@ -93,7 +93,7 @@ const CHUNK: usize = 64 * 1024;
 /// the trust root and the OTA state itself.
 const PROTECTED: &[&str] = &["/SETUP.TXT", "/USERS.TXT", "/OTAKEY.TXT", "/OTASTATE.TXT"];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Drop)]
 pub struct OtaState {
     pub state: String, // "good" | "pending" | "rolled-back" | "none"
     pub version: u32,
@@ -251,6 +251,7 @@ fn valid_update_path(path: &str) -> bool {
 
 /// One verified entry: metadata only. The data stays in the
 /// package file at `offset`; apply streams it from there.
+#[derive(Drop)]
 pub struct EntryMeta {
     pub path: String,
     pub size: u64,
@@ -258,6 +259,7 @@ pub struct EntryMeta {
     pub offset: u64,
 }
 
+#[derive(Drop)]
 pub struct PackageMeta {
     pub version: u32,
     pub entries: Vec<EntryMeta>,
@@ -266,6 +268,7 @@ pub struct PackageMeta {
 /// Sequential cursor over the package that hashes everything it
 /// reads into the package digest (the signed region is all but
 /// the trailing 64-byte signature).
+#[derive(Drop)]
 struct HashingReader {
     reader: host::fs::boot_disk::StreamReader,
     pos: u64,
@@ -662,6 +665,7 @@ pub mod host {
                 }
                 out
             }
+            #[derive(Drop)]
             pub struct Sha256 { buf: Vec<u8> }
             impl Sha256 {
                 pub fn new() -> Self { Self { buf: Vec::new() } }
@@ -671,19 +675,19 @@ pub mod host {
         }
         pub mod ecdsa {
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum Curve { P256 }
             static VERDICT: Mutex<bool> = Mutex::new(false);
             static CALLS: Mutex<Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
             pub fn verify(_curve: Curve, qx: &[u8; 32], qy: &[u8; 32],
                           digest: &[u8; 32], r: &[u8], s: &[u8]) -> bool {
-                CALLS.lock().unwrap().push((qx.to_vec(), digest.to_vec(), [r, s].concat()));
+                CALLS.lock().push((qx.to_vec(), digest.to_vec(), [r, s].concat()));
                 let _ = qy;
-                *VERDICT.lock().unwrap()
+                *VERDICT.lock()
             }
-            pub fn set_verdict(v: bool) { *VERDICT.lock().unwrap() = v; }
-            pub fn calls() -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> { CALLS.lock().unwrap().clone() }
-            pub fn reset() { set_verdict(false); CALLS.lock().unwrap().clear(); }
+            pub fn set_verdict(v: bool) { *VERDICT.lock() = v; }
+            pub fn calls() -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> { CALLS.lock().clone() }
+            pub fn reset() { set_verdict(false); CALLS.lock().clear(); }
         }
     }
     pub mod fs {
@@ -693,30 +697,32 @@ pub mod host {
             static FILES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
             static DIRS: Mutex<Vec<String>> = Mutex::new(Vec::new());
             static CALLERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, Drop)]
             pub enum WriteCaller { System, User }
+            #[derive(Drop)]
             pub struct CallerGuard;
             pub fn as_caller(c: WriteCaller) -> CallerGuard {
-                CALLERS.lock().unwrap().push(format!("{:?}", c));
+                CALLERS.lock().push(format!("{:?}", c));
                 CallerGuard
             }
             pub fn read_file(path: &str) -> Option<Vec<u8>> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
             }
             pub fn write_file(path: &str, data: &[u8]) -> bool {
-                FILES.lock().unwrap().insert(path.to_string(), data.to_vec());
+                FILES.lock().insert(path.to_string(), data.to_vec());
                 true
             }
-            pub fn is_file(path: &str) -> bool { FILES.lock().unwrap().contains_key(path) }
+            pub fn is_file(path: &str) -> bool { FILES.lock().contains_key(path) }
             pub fn create_dir(path: &str) -> bool {
-                DIRS.lock().unwrap().push(path.to_string()); true
+                DIRS.lock().push(path.to_string()); true
             }
             pub fn copy_file_streaming(src: &str, dst: &str) -> Option<u64> {
-                let data = FILES.lock().unwrap().get(src).cloned()?;
+                let data = FILES.lock().get(src).cloned()?;
                 let n = data.len() as u64;
-                FILES.lock().unwrap().insert(dst.to_string(), data);
+                FILES.lock().insert(dst.to_string(), data);
                 Some(n)
             }
+            #[derive(Drop)]
             pub struct StreamReader { data: Vec<u8>, pos: usize }
             impl StreamReader {
                 pub fn size(&self) -> u64 { self.data.len() as u64 }
@@ -729,16 +735,17 @@ pub mod host {
                 }
             }
             pub fn open_reader(path: &str) -> Option<StreamReader> {
-                FILES.lock().unwrap().get(path).cloned()
+                FILES.lock().get(path).cloned()
                     .map(|data| StreamReader { data, pos: 0 })
             }
+            #[derive(Drop)]
             pub struct StreamWriter { path: String, buf: Vec<u8> }
             impl StreamWriter {
                 pub fn write_chunk(&mut self, data: &[u8]) -> Result<(), ()> {
                     self.buf.extend_from_slice(data); Ok(())
                 }
                 pub fn finish(self) -> Result<(), String> {
-                    FILES.lock().unwrap().insert(self.path, self.buf); Ok(())
+                    FILES.lock().insert(self.path, self.buf); Ok(())
                 }
                 pub fn abort(self) {}
             }
@@ -746,15 +753,15 @@ pub mod host {
                 Some(StreamWriter { path: path.to_string(), buf: Vec::new() })
             }
             pub fn set_file(path: &str, data: Vec<u8>) {
-                FILES.lock().unwrap().insert(path.to_string(), data);
+                FILES.lock().insert(path.to_string(), data);
             }
-            pub fn remove(path: &str) { FILES.lock().unwrap().remove(path); }
-            pub fn files() -> BTreeMap<String, Vec<u8>> { FILES.lock().unwrap().clone() }
-            pub fn dirs() -> Vec<String> { DIRS.lock().unwrap().clone() }
-            pub fn callers() -> Vec<String> { CALLERS.lock().unwrap().clone() }
+            pub fn remove(path: &str) { FILES.lock().remove(path); }
+            pub fn files() -> BTreeMap<String, Vec<u8>> { FILES.lock().clone() }
+            pub fn dirs() -> Vec<String> { DIRS.lock().clone() }
+            pub fn callers() -> Vec<String> { CALLERS.lock().clone() }
             pub fn reset() {
-                FILES.lock().unwrap().clear(); DIRS.lock().unwrap().clear();
-                CALLERS.lock().unwrap().clear();
+                FILES.lock().clear(); DIRS.lock().clear();
+                CALLERS.lock().clear();
             }
         }
     }
@@ -766,12 +773,12 @@ pub mod host {
     pub mod storage {
         use std::sync::Mutex;
         static FLUSHES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-        #[derive(Debug)]
+        #[derive(Debug, Drop)]
         pub enum StorageError { Io }
         pub fn flush(idx: usize) -> Result<(), StorageError> {
-            FLUSHES.lock().unwrap().push(idx); Ok(())
+            FLUSHES.lock().push(idx); Ok(())
         }
-        pub fn flushes() -> Vec<usize> { FLUSHES.lock().unwrap().clone() }
-        pub fn reset() { FLUSHES.lock().unwrap().clear(); }
+        pub fn flushes() -> Vec<usize> { FLUSHES.lock().clone() }
+        pub fn reset() { FLUSHES.lock().clear(); }
     }
 }
