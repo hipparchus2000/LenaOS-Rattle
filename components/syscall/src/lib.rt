@@ -1,0 +1,633 @@
+//! System-call interface (numbering, x86_64 SYSCALL
+//! MSR setup + naked entry, handler dispatch to
+//! exit/write/read/getpid/gettid/yield/sleep),
+//! translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (compiles/proves next VM session; offline
+//! conversion, no server). Contract clauses are
+//! single-line `requires`/`ensures` in the documented
+//! shape (as in components/setup/users); exact AnTT
+//! syntax to be confirmed against the real toolchain.
+//! Clauses claim only the plain structural bound
+//! stated below; syscall/IPC conformance is NOT
+//! claimed -- the differential tests pin as-is
+//! behaviour, findings included. #[total] is not
+//! used: this file does raw MSR/asm entry and host
+//! edges, so no totality is claimed.
+//!
+//! Target shape: a Rattle userspace library for
+//! LenaOS running in userspace within Unix/Linux
+//! (Hurd-style), HOST-SHIM tranche: this is the
+//! syscall-to-IPC policy core as it stands -- in
+//! the Rattle shape these numbers/dispatch are what
+//! a supervisor would map onto IPC to servers; the
+//! process/thread table, current-thread and
+//! yield/sleep edges and the GDT selector are
+//! boundaries below, supplied by the linking
+//! supervisor/servers. The x86_64 MSR/naked-entry
+//! asm is carried verbatim (it is the mechanism
+//! being translated, not run in tests).
+//!
+//! Tranche 5 slice 4 (20 Dec 2026): syscall/mod.rs
+//! whole as its own component, with scheduler.rs
+//! landed alongside as its own component in the
+//! same job (881 lines, under the agreed small-file
+//! threshold) -- tranche 5 (desktop + policy,
+//! HOST-SHIM, 10 files / 12,649 lines), policy cores
+//! first, after permissions (1), users (2) and
+//! setup (3). This file: 34 numbered syscalls
+//! (0-33 plus Unknown=0xFF), repr(C) args, init()
+//! programming STAR/LSTAR/FMASK/EFER on x86_64
+//! (aarch64/riscv64 print not-available), the naked
+//! SYSCALL entry, and a handler implementing 7
+//! numbers (exit, write, read, getpid, gettid,
+//! yield, sleep); everything else returns -1.
+//! Local-only, unpushed.
+//!
+//! Source of truth translated as-is (LenaOS, 20 Dec
+//! 2026):
+//!   kernel/src/common/syscall/mod.rs
+//!     (399 lines, md5 a3b1dee2496cab20fe726c42d4aa5dd3,
+//!     read from ~/workspace/lenaos-beta101/slice6-docs;
+//!     inventory figure 399 re-measured exact)
+//! Converted: the WHOLE file -- numbering, args,
+//! init, MSR setup, naked entry, handler and the
+//! seven sys_* bodies, print_stats -- verbatim
+//! bodies/constants. The module doc (lines 1-3) is
+//! summarised here and in README, not carried
+//! verbatim. `unsafe` IS in the source (MSR asm,
+//! naked entry, raw-pointer write, yield/sleep
+//! calls; verified by grep) and is carried
+//! verbatim; none is added in the translated body
+//! (the D3 boundary's yield/sleep stubs are unsafe
+//! fns matching the source call sites).
+//!
+//! Deviations (complete list):
+//! D1 core:: -> std:: (arch::asm! x5, arch::
+//!   naked_asm!, slice::from_raw_parts,
+//!   str::from_utf8; 8 lines).
+//! D2 cross-file/host edges as documented boundaries
+//!   (10 lines): `use crate::println;` /
+//!   `use crate::print;` become a comment (std
+//!   print!/println!, host logging/console edge);
+//!   crate::arch::gdt, crate::process and
+//!   crate::process::scheduler become host::...
+//!   pointing at the D3 boundary block.
+//! D3 host boundary block appended (see its header):
+//!   a GDT selector constant (stub value; the real
+//!   selector is the arch edge's), a thread table
+//!   (tid -> pid only, the one field this file
+//!   reads) with settable contents, a settable
+//!   current-thread, and recording yield/sleep
+//!   stubs -- so dispatch, getpid/gettid and exit
+//!   run end-to-end in tests. init()/MSR/entry asm
+//!   are never called in tests (they would fault
+//!   in userspace); they are compile-carried only,
+//!   via the test crate's naked_functions feature
+//!   gate, as kernel main.rs gates it.
+//! D4 contract clause: from_number carries an
+//!   ensures stating numbers above 33 map to the
+//!   0xFF Unknown discriminant. One signature line
+//!   gains a clause and a brace line. No #[total].
+//! D6 visibility widening for tests:
+//!   syscall_handler is pub. (D5 unused: nothing
+//!   duplicated.)
+//!
+//! Findings pinned in README/tests, NOT fixed (fixes
+//! are Jeff's call): the naked entry's argument
+//! shuffle is wrong -- `mov rdi, rax` then
+//! `mov rsi, rdi` / `mov rdx, rsi` / `mov rcx, rdx`
+//! / `mov r9, r8` overwrite each source before it
+//! is read, so the handler receives the syscall
+//! NUMBER as arg1, arg2 and arg3 and arg4 again as
+//! arg5 (write would use fd=1, buf=1, count=1;
+//! exit always code 0; sleep always 13 ticks);
+//! sys_exit does not exit (prints if a pid is found,
+//! returns 0, process continues); sys_write does
+//! no pointer validation (unsafe from_raw_parts on
+//! a caller-supplied pointer/count, invalid UTF-8
+//! silently dropped yet count returned); sys_read
+//! always -1 yet print_stats counts it implemented
+//! (7/34, hardcoded); the EFER write zeroes the
+//! high 32 bits (rdmsr edx discarded, wrmsr edx=0);
+//! no permission/capability check on any call.
+//! More in the component README.
+
+// (host logging/console edge: std print!/println!;
+// source: use crate::println;)
+
+/// System call numbers
+#[repr(u64)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Syscall {
+    /// Exit process
+    Exit = 0,
+    /// Write to file descriptor
+    Write = 1,
+    /// Read from file descriptor
+    Read = 2,
+    /// Open file
+    Open = 3,
+    /// Close file descriptor
+    Close = 4,
+    /// Memory map
+    Mmap = 5,
+    /// Memory unmap
+    Munmap = 6,
+    /// Fork process
+    Fork = 7,
+    /// Execute program
+    Exec = 8,
+    /// Wait for child
+    Wait = 9,
+    /// Get process ID
+    GetPid = 10,
+    /// Get time
+    GetTime = 11,
+    /// Yield CPU
+    Yield = 12,
+    /// Sleep
+    Sleep = 13,
+    /// Create socket
+    Socket = 14,
+    /// Connect to address
+    Connect = 15,
+    /// Bind socket
+    Bind = 16,
+    /// Listen for connections
+    Listen = 17,
+    /// Accept connection
+    Accept = 18,
+    /// Send data
+    Send = 19,
+    /// Receive data
+    Recv = 20,
+    /// Device control
+    Ioctl = 21,
+    /// File control
+    Fcntl = 22,
+    /// Poll file descriptors
+    Poll = 23,
+    /// Set signal handler
+    Sigaction = 24,
+    /// Send signal
+    Kill = 25,
+    /// Get current directory
+    GetCwd = 26,
+    /// Change directory
+    Chdir = 27,
+    /// Create directory
+    Mkdir = 28,
+    /// Delete file
+    Unlink = 29,
+    /// Get file stats
+    Stat = 30,
+    /// Get thread ID
+    GetTid = 31,
+    /// Create thread
+    CreateThread = 32,
+    /// Exit thread
+    ExitThread = 33,
+    /// Unknown syscall
+    Unknown = 0xFF,
+}
+
+impl Syscall {
+    /// Convert number to syscall
+    pub fn from_number(num: u64) -> Self
+        ensures { num <= 33 || result as u64 ≡ 255 }
+    {
+        match num {
+            0 => Self::Exit,
+            1 => Self::Write,
+            2 => Self::Read,
+            3 => Self::Open,
+            4 => Self::Close,
+            5 => Self::Mmap,
+            6 => Self::Munmap,
+            7 => Self::Fork,
+            8 => Self::Exec,
+            9 => Self::Wait,
+            10 => Self::GetPid,
+            11 => Self::GetTime,
+            12 => Self::Yield,
+            13 => Self::Sleep,
+            14 => Self::Socket,
+            15 => Self::Connect,
+            16 => Self::Bind,
+            17 => Self::Listen,
+            18 => Self::Accept,
+            19 => Self::Send,
+            20 => Self::Recv,
+            21 => Self::Ioctl,
+            22 => Self::Fcntl,
+            23 => Self::Poll,
+            24 => Self::Sigaction,
+            25 => Self::Kill,
+            26 => Self::GetCwd,
+            27 => Self::Chdir,
+            28 => Self::Mkdir,
+            29 => Self::Unlink,
+            30 => Self::Stat,
+            31 => Self::GetTid,
+            32 => Self::CreateThread,
+            33 => Self::ExitThread,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// System call arguments
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SyscallArgs {
+    pub num: u64,
+    pub arg1: u64,
+    pub arg2: u64,
+    pub arg3: u64,
+    pub arg4: u64,
+    pub arg5: u64,
+    pub arg6: u64,
+}
+
+/// System call return value
+pub type SyscallResult = i64;
+
+/// Initialize system call interface
+pub fn init() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        println!("[syscall] Initializing system call interface...");
+
+        // Setup syscall MSRs (IA32_STAR, IA32_LSTAR, IA32_FMASK)
+        unsafe {
+            setup_syscall_msrs();
+        }
+
+        println!("[syscall] System call interface initialized");
+    }
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    {
+        // No SYSCALL/SYSRET on aarch64 (that is x86's fast-syscall
+        // mechanism); the SVC-based interface is future work, and
+        // there are no user processes to serve yet in any case.
+        println!("[syscall] aarch64: syscall interface not available (no SYSCALL instruction)");
+    }
+}
+
+/// Setup syscall MSRs
+///
+/// # Safety
+/// This function is unsafe because it writes to MSRs.
+#[cfg(target_arch = "x86_64")]
+unsafe fn setup_syscall_msrs() {
+    use host::arch::gdt::KERNEL_CODE_SELECTOR;
+
+    // IA32_STAR - Ring 0 and Ring 3 segment bases
+    // Bits 32-47: Kernel CS (also determines DS = CS + 8)
+    // Bits 48-63: User CS (also determines DS = CS + 8)
+    let star = ((KERNEL_CODE_SELECTOR as u64) << 32) | 
+               ((0x18 | 3) << 48); // User CS = 0x18 | RPL 3
+
+    // IA32_LSTAR - syscall entry point
+    let lstar = syscall_entry as u64;
+
+    // IA32_FMASK - RFLAGS mask (clear interrupt flag)
+    let fmask = 0x200; // Clear IF
+
+    // Write MSRs
+    std::arch::asm!(
+        "wrmsr",
+        in("ecx") 0xC0000081u32, // IA32_STAR
+        in("eax") star as u32,
+        in("edx") (star >> 32) as u32,
+    );
+
+    std::arch::asm!(
+        "wrmsr",
+        in("ecx") 0xC0000082u32, // IA32_LSTAR
+        in("eax") lstar as u32,
+        in("edx") (lstar >> 32) as u32,
+    );
+
+    std::arch::asm!(
+        "wrmsr",
+        in("ecx") 0xC0000084u32, // IA32_FMASK
+        in("eax") fmask as u32,
+        in("edx") 0u32,
+    );
+
+    // Enable syscall instruction in EFER MSR
+    let mut efer: u64;
+    std::arch::asm!(
+        "rdmsr",
+        in("ecx") 0xC0000080u32, // EFER
+        out("eax") efer,
+        out("edx") _,
+    );
+
+    efer |= 1; // Set SCE (System Call Extensions) bit
+
+    unsafe {
+        std::arch::asm!(
+            "wrmsr",
+            in("ecx") 0xC0000080u32, // EFER
+            in("eax") efer as u32,
+            in("edx") 0u32,
+        );
+    }
+}
+
+/// System call entry point
+///
+/// This is called by the SYSCALL instruction.
+#[cfg(target_arch = "x86_64")]
+#[naked]
+unsafe extern "C" fn syscall_entry() {
+    std::arch::naked_asm!(
+        // Swap GS to get kernel stack
+        "swapgs",
+        
+        // Save user stack and load kernel stack
+        "mov gs:[0], rsp",      // Save user RSP
+        "mov rsp, gs:[8]",      // Load kernel RSP
+        
+        // Push user state
+        "push r11",             // Save RFLAGS
+        "push rcx",             // Save RIP (return address)
+        
+        // Save remaining registers
+        "push rax",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        
+        // Call handler
+        "mov rdi, rax",         // Syscall number
+        "mov rsi, rdi",         // Arg1
+        "mov rdx, rsi",         // Arg2
+        "mov rcx, rdx",         // Arg3
+        "mov r8, r10",          // Arg4
+        "mov r9, r8",           // Arg5
+        "call {handler}",
+        
+        // Restore registers
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "add rsp, 8",           // Skip rax (return value is in rax)
+        
+        // Restore user state
+        "pop rcx",              // Restore RIP
+        "pop r11",              // Restore RFLAGS
+        
+        // Restore user stack
+        "mov rsp, gs:[0]",
+        
+        // Return to user space
+        "swapgs",
+        "sysretq",
+        handler = sym syscall_handler,
+    );
+}
+
+/// System call handler
+pub extern "C" fn syscall_handler(
+    num: u64,
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    _arg4: u64,
+    _arg5: u64,
+) -> i64 {
+    let syscall = Syscall::from_number(num);
+
+    match syscall {
+        Syscall::Exit => sys_exit(arg1 as i32),
+        Syscall::Write => sys_write(arg1 as i32, arg2 as *const u8, arg3 as usize),
+        Syscall::Read => sys_read(arg1 as i32, arg2 as *mut u8, arg3 as usize),
+        Syscall::GetPid => sys_getpid(),
+        Syscall::GetTid => sys_gettid(),
+        Syscall::Yield => sys_yield(),
+        Syscall::Sleep => sys_sleep(arg1),
+        _ => {
+            println!("[syscall] Unimplemented syscall: {:?}({})", syscall, num);
+            -1
+        }
+    }
+}
+
+/// Exit system call
+fn sys_exit(code: i32) -> i64 {
+    use host::process;
+    use host::process::scheduler;
+
+    let pid = scheduler::current_thread()
+        .and_then(|tid| {
+            let threads = process::THREADS.lock();
+            threads.get(&tid.as_u64()).map(|t| t.pid)
+        });
+
+    if let Some(_pid) = pid {
+        // Process exit - just print for now
+        println!("[syscall] Process exit with code {}", code);
+    }
+
+    0
+}
+
+/// Write system call
+fn sys_write(fd: i32, buf: *const u8, count: usize) -> i64 {
+    // For now, just write to console
+    if fd == 1 || fd == 2 { // stdout or stderr
+        unsafe {
+            let slice = std::slice::from_raw_parts(buf, count);
+            if let Ok(s) = std::str::from_utf8(slice) {
+                print!("{}", s);
+            }
+        }
+        count as i64
+    } else {
+        -1
+    }
+}
+
+/// Read system call
+fn sys_read(_fd: i32, _buf: *mut u8, _count: usize) -> i64 {
+    // TODO: Implement proper file reading
+    -1
+}
+
+/// Get process ID
+fn sys_getpid() -> i64 {
+    use host::process::scheduler;
+    
+    scheduler::current_thread()
+        .map(|tid| {
+            let threads = host::process::THREADS.lock();
+            threads.get(&tid.as_u64()).map(|t| t.pid.as_u64() as i64)
+                .unwrap_or(-1)
+        })
+        .unwrap_or(-1)
+}
+
+/// Get thread ID
+fn sys_gettid() -> i64 {
+    use host::process::scheduler;
+    
+    scheduler::current_thread()
+        .map(|tid| tid.as_u64() as i64)
+        .unwrap_or(-1)
+}
+
+/// Yield system call
+fn sys_yield() -> i64 {
+    unsafe {
+        host::process::scheduler::yield_current();
+    }
+    0
+}
+
+/// Sleep system call
+fn sys_sleep(ticks: u64) -> i64 {
+    unsafe {
+        host::process::scheduler::sleep_current(ticks);
+    }
+    0
+}
+
+/// Print syscall statistics
+pub fn print_stats() {
+    println!("System Call Statistics:");
+    println!("  Implemented: 7/34");
+    println!("  - exit, write, read");
+    println!("  - getpid, gettid");
+    println!("  - yield, sleep");
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). In the
+// Rattle userspace shape these edges are supplied by the
+// linking supervisor/servers; here they are the smallest
+// honest stubs that let the translated bodies run in the
+// stripped-Rust differential tests. The MSR/naked-entry
+// asm above is never executed in tests.
+// ------------------------------------------------------------------
+pub mod host {
+    pub mod arch {
+        pub mod gdt {
+            /// BOUNDARY: kernel code selector from the
+            /// arch GDT edge. Stub value for compile
+            /// carriage only; setup_syscall_msrs is
+            /// never called in tests.
+            pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
+        }
+    }
+
+    pub mod process {
+        use std::collections::BTreeMap;
+        use std::sync::Mutex;
+
+        /// BOUNDARY: thread/process id newtypes with
+        /// the as_u64() surface this file uses.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub struct Tid(pub u64);
+        impl Tid {
+            pub fn as_u64(self) -> u64 {
+                self.0
+            }
+        }
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub struct Pid(pub u64);
+        impl Pid {
+            pub fn as_u64(self) -> u64 {
+                self.0
+            }
+        }
+
+        /// BOUNDARY: thread control block reduced to
+        /// the one field this file reads (pid).
+        #[derive(Clone, Copy)]
+        pub struct Thread {
+            pub pid: Pid,
+        }
+
+        /// BOUNDARY: THREADS table (spin::Mutex over
+        /// a BTreeMap in the source) over
+        /// std::sync::Mutex; lock() unwraps.
+        pub struct Threads(Mutex<BTreeMap<u64, Thread>>);
+        impl Threads {
+            pub fn lock(
+                &self,
+            ) -> std::sync::MutexGuard<'_, BTreeMap<u64, Thread>>
+            {
+                self.0.lock().unwrap()
+            }
+        }
+        pub static THREADS: Threads =
+            Threads(Mutex::new(BTreeMap::new()));
+
+        /// Boundary test hook: insert tid -> pid.
+        pub fn set_thread(tid: u64, pid: u64) {
+            THREADS
+                .lock()
+                .insert(tid, Thread { pid: Pid(pid) });
+        }
+        /// Boundary test hook: wipe table + scheduler
+        /// stub state.
+        pub fn reset() {
+            THREADS.lock().clear();
+            scheduler::reset();
+        }
+
+        pub mod scheduler {
+            use super::Tid;
+            use std::sync::Mutex;
+
+            static CURRENT: Mutex<Option<u64>> =
+                Mutex::new(None);
+            static YIELDS: Mutex<u64> = Mutex::new(0);
+            static SLEEPS: Mutex<Vec<u64>> =
+                Mutex::new(Vec::new());
+
+            /// BOUNDARY: current thread on this CPU.
+            pub fn current_thread() -> Option<Tid> {
+                CURRENT.lock().unwrap().map(Tid)
+            }
+            /// Boundary test hook.
+            pub fn set_current_thread(tid: Option<u64>) {
+                *CURRENT.lock().unwrap() = tid;
+            }
+            /// BOUNDARY: context-switch yield; recorded,
+            /// not performed. Unsafe to match the
+            /// source call site.
+            pub unsafe fn yield_current() {
+                *YIELDS.lock().unwrap() += 1;
+            }
+            /// BOUNDARY: sleep N ticks; recorded, not
+            /// performed. Unsafe to match the source
+            /// call site.
+            pub unsafe fn sleep_current(ticks: u64) {
+                SLEEPS.lock().unwrap().push(ticks);
+            }
+            /// Boundary test hooks.
+            pub fn yields() -> u64 {
+                *YIELDS.lock().unwrap()
+            }
+            pub fn sleeps() -> Vec<u64> {
+                SLEEPS.lock().unwrap().clone()
+            }
+            pub fn reset() {
+                *CURRENT.lock().unwrap() = None;
+                *YIELDS.lock().unwrap() = 0;
+                SLEEPS.lock().unwrap().clear();
+            }
+        }
+    }
+}
