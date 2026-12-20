@@ -164,3 +164,26 @@ desktop dispatch/tab focus boot-proved, not yet driven by live
 mouse clicks; Rattle unverified until paid compile/proof session
 (keep machine up until all verified, Jeff 20 Dec; x86 binaries to
 be published as LenaOS-Rattle release if it compiles).
+
+## Slice 11 (per-driver DMA windows, live mouse, backup wiring)
+
+Per-driver DMA windows replace the one shared identity domain:
+each inventoried device gets a unique DID (4..) and a bounded
+window (storage/network 256 MiB, display/multimedia 64 MiB,
+other 16 MiB) allocated non-overlapping from an IOVA pool;
+translate only inside the window, revoke on quarantine, pool
+exhaustion refused. Live mouse clicks in the desktop event loop
+now route through desktop_dispatch (taskbar region vs desktop)
+before the existing click handling. Backup restore drives the
+RestoreExecutor state machine over the real selected files
+(snapshot/apply/commit logged; archives over the 64-entry plan
+cap restore without it, logged). QEMU q35+intel-iommu:
+windows=6 live=6 first_did=4 last_did=9, permanent=KeepEnabled,
+no fault, system ready. Differential app-isolation 178/178,
+preflight clean, GUID checker index=129 problems=0, kernel
+build clean (16 pre-existing warnings). Honest limits: window
+IOVA ranges are allocated/recorded and DIDs are per-device, but
+second-level tables still identity-map within the window until
+drivers use a DMA-mapping API; mouse dispatch logs the unified
+action, icon hit-testing still in ui.rs; Rattle unverified until
+paid compile/proof session.

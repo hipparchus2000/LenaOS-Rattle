@@ -261,5 +261,18 @@ fn main() {
     assert_eq!(desktop_tab_focus(&mut rt10,1,1),FocusOutcome::AlreadyActive); checks+=1;
     assert_eq!(desktop_tab_focus(&mut rt10,2,9),FocusOutcome::StaleRefused); checks+=1;
     assert_eq!(desktop_tab_focus(&mut rt10,7,1),FocusOutcome::UnknownTab); checks+=1;
+    let mut inv11=DmaInventory::new();
+    inv11.add(0,0xF8,0x01,0x06,0x4); inv11.add(0,0x10,0x02,0x00,0);
+    inv11.add(0,0x18,0x0C,0x03,0);
+    let mut wt11=DmaWindowTable::new(0x100000000,1<<30);
+    assert_eq!(wt11.allocate_all(&inv11,4,1),3); checks+=1;
+    let w0=wt11.get(0).unwrap(); let w1=wt11.get(1).unwrap();
+    assert_ne!(w0.did,w1.did); checks+=1;
+    assert!(w1.iova_base>=w0.iova_base+w0.size); checks+=1;
+    assert_eq!(wt11.translate(w0.did,w0.iova_base+0x1000,true),Some(0x1000)); checks+=1;
+    assert_eq!(wt11.translate(w0.did,w0.iova_base+w0.size,false),None); checks+=1;
+    assert!(wt11.revoke(w0.did)); checks+=1;
+    assert_eq!(wt11.translate(w0.did,w0.iova_base,false),None); checks+=1;
+    assert_eq!(wt11.live_count(),2); checks+=1;
     println!("app-isolation differential: {checks}/{checks} passed");
 }
