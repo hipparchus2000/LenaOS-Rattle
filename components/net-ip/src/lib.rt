@@ -1,0 +1,681 @@
+//! IPv4 header, dispatch, ICMP ping, WireGuard route edge, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates / host edges.
+//! Slice C (20 Dec 2026), net/ip.rs whole file.
+//! Source: kernel/src/common/net/ip.rs
+//! (443 lines, md5 36d0e05733be04094c44cffaaeb8540a,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! Deviations: D1 alloc:: -> std::; D2 crate/super/spin/
+//! lazy_static edges -> host boundaries (appended block);
+//! D3 ensures clause (one, structural bound only).
+//! Findings pinned, NOT fixed: see README.md.
+
+//! IP (Internet Protocol) layer
+//!
+//! Handles IPv4 packet processing and routing.
+
+use std::vec;
+use std::vec::Vec;
+use host::spin::Mutex;
+use host::net::{Ipv4Address, IpProtocol, MacAddress, arp};
+
+/// Last ICMP echo reply received: (identifier, sequence, arrival
+/// time in ms). Written by process_icmp_packet on the RX path, read
+/// by ping_host's wait loop, which matches on (id, seq).
+/// TK-07: echo replies used to be silently dropped, so a ping could
+/// never report a result even though the request went out.
+static PING_REPLY: Mutex<Option<(u16, u16, u64)>> = Mutex::new(None);
+
+/// IPv4 header
+#[repr(C, packed)]
+#[derive(Debug, Clone, Copy)]
+pub struct Ipv4Header {
+    /// Version (4) and IHL (5)
+    pub ver_ihl: u8,
+    /// DSCP and ECN
+    pub tos: u8,
+    /// Total length
+    pub total_len: u16,
+    /// Identification
+    pub id: u16,
+    /// Flags and fragment offset
+    pub flags_frag: u16,
+    /// TTL
+    pub ttl: u8,
+    /// Protocol
+    pub protocol: u8,
+    /// Header checksum
+    pub checksum: u16,
+    /// Source address
+    pub src: [u8; 4],
+    /// Destination address
+    pub dst: [u8; 4],
+}
+
+impl Ipv4Header {
+    pub fn new(protocol: IpProtocol, src: Ipv4Address, dst: Ipv4Address, payload_len: u16) -> Self {
+        let total_len = 20 + payload_len;
+        
+        Self {
+            ver_ihl: 0x45, // Version 4, IHL 5 (20 bytes)
+            tos: 0,
+            total_len,
+            id: 0, // Will be set later
+            flags_frag: 0x4000, // Don't fragment
+            ttl: 64,
+            protocol: protocol as u8,
+            checksum: 0, // Will be calculated
+            src: *src.as_bytes(),
+            dst: *dst.as_bytes(),
+        }
+    }
+
+    pub fn from_bytes(data: &[u8]) -> Option<Self> {
+        if data.len() < 20 {
+            return None;
+        }
+
+        Some(Self {
+            ver_ihl: data[0],
+            tos: data[1],
+            total_len: u16::from_be_bytes([data[2], data[3]]),
+            id: u16::from_be_bytes([data[4], data[5]]),
+            flags_frag: u16::from_be_bytes([data[6], data[7]]),
+            ttl: data[8],
+            protocol: data[9],
+            checksum: u16::from_be_bytes([data[10], data[11]]),
+            src: [data[12], data[13], data[14], data[15]],
+            dst: [data[16], data[17], data[18], data[19]],
+        })
+    }
+
+    pub fn to_bytes(&self) -> [u8; 20] {
+        let mut buf = [0u8; 20];
+        buf[0] = self.ver_ihl;
+        buf[1] = self.tos;
+        buf[2..4].copy_from_slice(&self.total_len.to_be_bytes());
+        buf[4..6].copy_from_slice(&self.id.to_be_bytes());
+        buf[6..8].copy_from_slice(&self.flags_frag.to_be_bytes());
+        buf[8] = self.ttl;
+        buf[9] = self.protocol;
+        buf[10..12].copy_from_slice(&self.checksum.to_be_bytes());
+        buf[12..16].copy_from_slice(&self.src);
+        buf[16..20].copy_from_slice(&self.dst);
+        buf
+    }
+
+    /// Get header length in bytes
+    pub fn header_len(&self) -> usize {
+        ensures { result <= 60 }
+        ((self.ver_ihl & 0x0F) as usize) * 4
+    }
+
+    /// Get payload length
+    pub fn payload_len(&self) -> usize {
+        (self.total_len as usize).saturating_sub(self.header_len())
+    }
+
+    /// Calculate header checksum
+    pub fn calculate_checksum(&self) -> u16 {
+        let bytes = self.to_bytes();
+        let mut sum: u32 = 0;
+
+        // Skip checksum field (bytes 10-11)
+        for i in (0..20).step_by(2) {
+            if i != 10 {
+                sum += u16::from_be_bytes([bytes[i], bytes[i + 1]]) as u32;
+            }
+        }
+
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
+        !(sum as u16)
+    }
+
+    /// Verify header checksum
+    pub fn verify_checksum(&self) -> bool {
+        self.checksum == self.calculate_checksum()
+    }
+
+    pub fn src_ip(&self) -> Ipv4Address {
+        Ipv4Address::new(self.src)
+    }
+
+    pub fn dst_ip(&self) -> Ipv4Address {
+        Ipv4Address::new(self.dst)
+    }
+}
+
+/// Process incoming IPv4 packet
+pub fn process_ipv4_packet(data: &[u8]) {
+    let header = match Ipv4Header::from_bytes(data) {
+        Some(h) => h,
+        None => return,
+    };
+
+    // Verify version
+    if (header.ver_ihl >> 4) != 4 {
+        return;
+    }
+
+    // Verify header length
+    let header_len = header.header_len();
+    if header_len < 20 || header_len > data.len() {
+        return;
+    }
+
+    // Verify checksum (optional in many stacks)
+    // if !header.verify_checksum() { return; }
+
+    // Verify total length
+    let total_len = header.total_len as usize;
+    if total_len > data.len() {
+        return;
+    }
+
+    let payload = &data[header_len..total_len];
+
+    // Dispatch based on protocol
+    match IpProtocol::from_u8(header.protocol) {
+        Some(IpProtocol::Tcp) => {
+            host::parent::tcp::process_tcp_packet(header.src_ip(), header.dst_ip(), payload);
+        }
+        Some(IpProtocol::Udp) => {
+            host::parent::udp::process_udp_packet(header.src_ip(), header.dst_ip(), payload);
+        }
+        Some(IpProtocol::Icmp) => {
+            process_icmp_packet(header.src_ip(), header.dst_ip(), payload);
+        }
+        None => {
+            // Unknown protocol - could send ICMP destination unreachable
+        }
+    }
+}
+
+/// Send IPv4 packet
+pub fn send_ipv4_packet(
+    protocol: IpProtocol,
+    dst: Ipv4Address,
+    payload: &[u8]
+) -> Result<usize, ()> {
+    let config = host::parent::get_config();
+    if !config.is_configured() {
+        return Err(());
+    }
+
+    // Bundle2 WireGuard: destinations inside the peer's AllowedIPs
+    // go through the tunnel with the tunnel address as source. The
+    // outer UDP packet to the peer endpoint is excluded by
+    // routes_to_tunnel, so this cannot recurse.
+    if host::bundle2::wireguard::routes_to_tunnel(dst) {
+        let src = host::bundle2::wireguard::tunnel_ip();
+        let mut header = Ipv4Header::new(protocol, src, dst, payload.len() as u16);
+        header.checksum = header.calculate_checksum();
+        let packet_len = 20 + payload.len();
+        if packet_len > 1500 {
+            return Err(());
+        }
+        let mut packet = vec![0u8; packet_len];
+        packet[0..20].copy_from_slice(&header.to_bytes());
+        packet[20..].copy_from_slice(payload);
+        return if host::bundle2::wireguard::send_inner(&packet) {
+            Ok(packet_len)
+        } else {
+            Err(())
+        };
+    }
+
+    // Create header
+    let mut header = Ipv4Header::new(protocol, config.ip, dst, payload.len() as u16);
+    
+    // Calculate and set checksum
+    header.checksum = header.calculate_checksum();
+
+    // Build complete packet
+    let packet_len = 20 + payload.len();
+    if packet_len > 1500 {
+        return Err(()); // Too large
+    }
+
+    let mut packet = vec![0u8; packet_len];
+    packet[0..20].copy_from_slice(&header.to_bytes());
+    packet[20..].copy_from_slice(payload);
+
+    // Resolve destination MAC
+    let dst_mac = match arp::resolve(dst) {
+        Some(mac) => mac,
+        None => return Err(()), // Could queue and retry
+    };
+
+    // Build Ethernet frame. The old code sent source MAC 00:00:00:00:00:00
+    // ("TODO: Our MAC"), which peers (and QEMU's user-net stack) reject.
+    let src_mac = host::parent::default_mac().unwrap_or(MacAddress::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]));
+    let mut frame = vec![0u8; 14 + packet_len];
+    frame[0..6].copy_from_slice(dst_mac.as_bytes());
+    frame[6..12].copy_from_slice(src_mac.as_bytes());
+    frame[12..14].copy_from_slice(&(host::parent::EtherType::Ipv4 as u16).to_be_bytes());
+    frame[14..].copy_from_slice(&packet);
+
+    // Send
+    if let Some(idx) = host::parent::default_interface() {
+        match host::parent::send_packet(idx, &frame) {
+            Ok(n) => Ok(n.saturating_sub(14)),
+            Err(_) => Err(()),
+        }
+    } else {
+        Err(())
+    }
+}
+
+/// ICMP types
+#[repr(u8)]
+#[derive(Debug, Clone, Copy)]
+pub enum IcmpType {
+    EchoReply = 0,
+    EchoRequest = 8,
+    DestinationUnreachable = 3,
+    TimeExceeded = 11,
+}
+
+/// ICMP header
+#[repr(C, packed)]
+#[derive(Debug, Clone, Copy)]
+struct IcmpHeader {
+    type_: u8,
+    code: u8,
+    checksum: u16,
+    id: u16,
+    seq: u16,
+}
+
+impl IcmpHeader {
+    fn to_bytes(&self) -> [u8; 8] {
+        let mut buf = [0u8; 8];
+        buf[0] = self.type_;
+        buf[1] = self.code;
+        buf[2..4].copy_from_slice(&self.checksum.to_be_bytes());
+        buf[4..6].copy_from_slice(&self.id.to_be_bytes());
+        buf[6..8].copy_from_slice(&self.seq.to_be_bytes());
+        buf
+    }
+
+    fn calculate_checksum(&self, data: &[u8]) -> u16 {
+        let header_bytes = self.to_bytes();
+        let mut sum: u32 = 0;
+
+        for i in (0..8).step_by(2) {
+            sum += u16::from_be_bytes([header_bytes[i], header_bytes[i + 1]]) as u32;
+        }
+
+        for i in (0..data.len()).step_by(2) {
+            if i + 1 < data.len() {
+                sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32;
+            } else {
+                sum += (data[i] as u32) << 8;
+            }
+        }
+
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
+        !(sum as u16)
+    }
+}
+
+/// Process ICMP packet
+fn process_icmp_packet(src: Ipv4Address, _dst: Ipv4Address, data: &[u8]) {
+    if data.len() < 8 {
+        return;
+    }
+
+    let type_ = data[0];
+    let _code = data[1];
+    // let checksum = u16::from_be_bytes([data[2], data[3]]);
+    let id = u16::from_be_bytes([data[4], data[5]]);
+    let seq = u16::from_be_bytes([data[6], data[7]]);
+
+    match type_ {
+        0 => {
+            // Echo reply — record it for ping_host(); the wait loop
+            // matches on (id, seq) and computes the RTT from the
+            // arrival timestamp.
+            *PING_REPLY.lock() = Some((id, seq, host::drivers::timer::elapsed_ms()));
+        }
+        8 => {
+            // Echo request - send reply
+            send_icmp_echo_reply(src, id, seq, &data[8..]);
+        }
+        _ => {
+            // Other types not handled
+        }
+    }
+}
+
+/// Send ICMP echo reply (ping response)
+fn send_icmp_echo_reply(dst: Ipv4Address, id: u16, seq: u16, data: &[u8]) {
+    let mut header = IcmpHeader {
+        type_: 0, // Echo reply
+        code: 0,
+        checksum: 0,
+        id,
+        seq,
+    };
+
+    header.checksum = header.calculate_checksum(data);
+
+    let mut packet = vec![0u8; 8 + data.len()];
+    packet[0..8].copy_from_slice(&header.to_bytes());
+    packet[8..].copy_from_slice(data);
+
+    let _ = send_ipv4_packet(IpProtocol::Icmp, dst, &packet);
+}
+
+/// Send one ICMP echo request with the given id/seq. The payload is
+/// 56 bytes (so the reply is the classic 64-byte ICMP packet: 8-byte
+/// header + 56 data) starting with "WebbOS".
+pub fn ping_once(dst: Ipv4Address, id: u16, seq: u16) -> Result<(), ()> {
+    let mut data = [b'x'; 56];
+    data[..6].copy_from_slice(b"WebbOS");
+
+    let mut header = IcmpHeader {
+        type_: 8, // Echo request
+        code: 0,
+        checksum: 0,
+        id,
+        seq,
+    };
+
+    header.checksum = header.calculate_checksum(&data);
+
+    let mut packet = vec![0u8; 8 + data.len()];
+    packet[0..8].copy_from_slice(&header.to_bytes());
+    packet[8..].copy_from_slice(&data);
+
+    send_ipv4_packet(IpProtocol::Icmp, dst, &packet)
+        .map(|_| ())
+}
+
+/// Send ping request (single fire-and-forget request, id/seq 1).
+pub fn ping(dst: Ipv4Address) -> Result<(), ()> {
+    ping_once(dst, 1, 1)
+}
+
+/// One ping attempt's outcome: Some(rtt) when the matching echo
+/// reply arrived within the timeout, None on timeout. A timeout is
+/// reported as a timeout — never fabricated.
+pub struct PingReply {
+    pub seq: u16,
+    pub rtt_ms: Option<u64>,
+}
+
+/// Send `count` echo requests to `dst` and wait for the matching
+/// replies (up to `timeout_ms` each), pumping the RX queue while
+/// waiting, like the ARP/TCP wait loops do.
+pub fn ping_host(dst: Ipv4Address, count: u32, timeout_ms: u64) -> Vec<PingReply> {
+    let id = next_packet_id();
+    let mut results = Vec::new();
+    for seq in 1..=count {
+        let seq = seq as u16;
+        // Drop any stale reply from an earlier attempt.
+        *PING_REPLY.lock() = None;
+        let sent_ms = host::drivers::timer::elapsed_ms();
+        let mut rtt = None;
+        if ping_once(dst, id, seq).is_ok() {
+            let start = host::drivers::timer::elapsed_ms();
+            loop {
+                if let Some((rid, rseq, at)) = *PING_REPLY.lock() {
+                    if rid == id && rseq == seq {
+                        rtt = Some(at.saturating_sub(sent_ms));
+                        break;
+                    }
+                }
+                if host::drivers::timer::elapsed_ms() - start > timeout_ms {
+                    break;
+                }
+                host::parent::poll();
+                host::drivers::timer::sleep_ms(10);
+            }
+        }
+        results.push(PingReply { seq, rtt_ms: rtt });
+    }
+    results
+}
+
+/// Packet counter for identification
+static mut PACKET_ID: u16 = 0;
+
+/// Get next packet ID
+pub fn next_packet_id() -> u16 {
+    unsafe {
+        PACKET_ID = PACKET_ID.wrapping_add(1);
+        PACKET_ID
+    }
+}
+
+// ------------------------------------------------------------------
+// D2 host boundary block (appended; not source).
+// ------------------------------------------------------------------
+pub mod host {
+    pub mod spin {
+        pub struct Mutex<T>(std::sync::Mutex<T>);
+        impl<T> Mutex<T> {
+            pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+        }
+        pub struct LazyMutex<T> { init: fn() -> T, cell: std::sync::OnceLock<Mutex<T>> }
+        impl<T> LazyMutex<T> {
+            pub const fn new(init: fn() -> T) -> Self { Self { init, cell: std::sync::OnceLock::new() } }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+                self.cell.get_or_init(|| Mutex::new((self.init)())).lock()
+            }
+        }
+    }
+
+    pub mod net {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct MacAddress([u8; 6]);
+        impl MacAddress {
+            pub const fn new(bytes: [u8; 6]) -> Self { Self(bytes) }
+            pub const fn broadcast() -> Self { Self([0xFF; 6]) }
+            pub fn is_broadcast(&self) -> bool { self.0 == [0xFF; 6] }
+            pub fn as_bytes(&self) -> &[u8; 6] { &self.0 }
+            pub fn format(&self) -> [u8; 17] {
+                let mut buf = [0u8; 17];
+                for i in 0..6 {
+                    let hex = |n: u8| if n < 10 { b'0' + n } else { b'A' + (n - 10) };
+                    buf[i * 3] = hex(self.0[i] >> 4);
+                    buf[i * 3 + 1] = hex(self.0[i] & 0xF);
+                    if i < 5 { buf[i * 3 + 2] = b':'; }
+                }
+                buf
+            }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Ipv4Address([u8; 4]);
+        impl Ipv4Address {
+            pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
+            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a, b, c, d]) }
+            pub const fn unspecified() -> Self { Self([0, 0, 0, 0]) }
+            pub const fn loopback() -> Self { Self([127, 0, 0, 1]) }
+            pub const fn broadcast() -> Self { Self([255, 255, 255, 255]) }
+            pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
+            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
+            pub fn format(&self) -> [u8; 15] {
+                let mut buf = [b' '; 15];
+                let s = format!("{}.{}.{}.{}", self.0[0], self.0[1], self.0[2], self.0[3]);
+                buf[..s.len()].copy_from_slice(s.as_bytes());
+                buf
+            }
+            pub fn in_same_subnet(&self, other: Ipv4Address, netmask: Ipv4Address) -> bool {
+                (self.as_u32() & netmask.as_u32()) == (other.as_u32() & netmask.as_u32())
+            }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Port(pub u16);
+        impl Port {
+            pub const fn new(num: u16) -> Self { Self(num) }
+            pub fn as_u16(&self) -> u16 { self.0 }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum EtherType { Ipv4 = 0x0800, Arp = 0x0806, Ipv6 = 0x86DD }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum IpProtocol { Icmp = 1, Tcp = 6, Udp = 17 }
+        impl IpProtocol {
+            pub fn from_u8(val: u8) -> Option<Self> {
+                match val { 1 => Some(Self::Icmp), 6 => Some(Self::Tcp), 17 => Some(Self::Udp), _ => None }
+            }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum NetError { Success = 0, NoDevice = 1, Busy = 2, NoBuffer = 3, PacketTooLarge = 4,
+            Checksum = 5, Timeout = 6, NotConnected = 7, ConnectionRefused = 8, ConnectionReset = 9, Unknown = 255 }
+        #[derive(Debug, Clone, Copy)]
+        pub struct NetworkConfig {
+            pub ip: Ipv4Address, pub netmask: Ipv4Address, pub gateway: Ipv4Address,
+            pub dns: Ipv4Address, pub dns2: Ipv4Address,
+        }
+        impl NetworkConfig {
+            pub const fn empty() -> Self {
+                Self { ip: Ipv4Address::unspecified(), netmask: Ipv4Address::unspecified(),
+                       gateway: Ipv4Address::unspecified(), dns: Ipv4Address::unspecified(),
+                       dns2: Ipv4Address::unspecified() }
+            }
+            pub fn is_configured(&self) -> bool { self.ip.as_u32() != 0 }
+        }
+        static CONFIG: Mutex<NetworkConfig> = Mutex::new(NetworkConfig::empty());
+        static SENT: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+        static SEND_VERDICT: Mutex<Option<Result<usize, NetError>>> = Mutex::new(None);
+        static IFACE: Mutex<Option<usize>> = Mutex::new(None);
+        static MAC: Mutex<Option<MacAddress>> = Mutex::new(None);
+        static POLLS: Mutex<u64> = Mutex::new(0);
+        pub static IN_PACKET_PROCESSING: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        pub fn get_config() -> NetworkConfig { *CONFIG.lock().unwrap() }
+        pub fn set_config(c: NetworkConfig) { *CONFIG.lock().unwrap() = c; }
+        pub fn default_interface() -> Option<usize> { *IFACE.lock().unwrap() }
+        pub fn default_mac() -> Option<MacAddress> { *MAC.lock().unwrap() }
+        pub fn send_packet(idx: usize, data: &[u8]) -> Result<usize, NetError> {
+            SENT.lock().unwrap().push((idx, data.to_vec()));
+            match *SEND_VERDICT.lock().unwrap() {
+                Some(r) => r,
+                None => Ok(data.len()),
+            }
+        }
+        static INJECT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+        pub fn queue_inject(p: Vec<u8>) { INJECT.lock().unwrap().push(p); }
+        pub fn poll() -> usize {
+            *POLLS.lock().unwrap() += 1;
+            let mut q = INJECT.lock().unwrap();
+            if q.is_empty() { return 0; }
+            let p = q.remove(0);
+            drop(q);
+            super::super::process_ipv4_packet(&p);
+            1
+        }
+        pub fn set_interface(v: Option<usize>) { *IFACE.lock().unwrap() = v; }
+        pub fn set_mac(v: Option<MacAddress>) { *MAC.lock().unwrap() = v; }
+        pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock().unwrap() = v; }
+        pub fn sent() -> Vec<(usize, Vec<u8>)> { SENT.lock().unwrap().clone() }
+        pub fn polls() -> u64 { *POLLS.lock().unwrap() }
+        pub fn reset() {
+            set_config(NetworkConfig::empty()); SENT.lock().unwrap().clear();
+            set_send_verdict(None); set_interface(None); set_mac(None);
+            *POLLS.lock().unwrap() = 0;
+            IN_PACKET_PROCESSING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        pub mod arp {
+            use std::sync::Mutex;
+            use super::{Ipv4Address, MacAddress};
+            static VERDICT: Mutex<Option<MacAddress>> = Mutex::new(None);
+            static ASKED: Mutex<Vec<Ipv4Address>> = Mutex::new(Vec::new());
+            pub fn resolve(ip: Ipv4Address) -> Option<MacAddress> {
+                ASKED.lock().unwrap().push(ip);
+                *VERDICT.lock().unwrap()
+            }
+            pub fn set_verdict(v: Option<MacAddress>) { *VERDICT.lock().unwrap() = v; }
+            pub fn asked() -> Vec<Ipv4Address> { ASKED.lock().unwrap().clone() }
+            pub fn reset() { set_verdict(None); ASKED.lock().unwrap().clear(); }
+        }
+
+    }
+
+    pub mod drivers {
+        pub mod timer {
+            use std::sync::Mutex;
+            static NOW: Mutex<u64> = Mutex::new(0);
+            static WALL: Mutex<Option<u64>> = Mutex::new(None);
+            static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
+            static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+            pub fn elapsed_ms() -> u64 { *NOW.lock().unwrap() }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().unwrap().push(ms); *NOW.lock().unwrap() += ms; }
+            pub fn set_now(v: u64) { *NOW.lock().unwrap() = v; }
+            pub fn advance(ms: u64) { *NOW.lock().unwrap() += ms; }
+            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock().unwrap() }
+            pub fn set_wall(v: Option<u64>) { *WALL.lock().unwrap() = v; }
+            pub fn set_wall_clock(unix: u64, synced: bool) {
+                SET_WALL.lock().unwrap().push((unix, synced));
+                *WALL.lock().unwrap() = Some(unix);
+            }
+            pub fn wall_sets() -> Vec<(u64, bool)> { SET_WALL.lock().unwrap().clone() }
+            pub fn sleeps() -> Vec<u64> { SLEEPS.lock().unwrap().clone() }
+            pub fn reset() {
+                set_now(0); set_wall(None);
+                SET_WALL.lock().unwrap().clear(); SLEEPS.lock().unwrap().clear();
+            }
+        }
+    }
+
+    pub mod parent {
+        pub use super::net::{get_config, default_interface, default_mac, send_packet, poll, EtherType};
+
+        pub mod tcp {
+            use std::sync::Mutex;
+            use super::super::net::Ipv4Address;
+            static GOT: Mutex<Vec<(Ipv4Address, Ipv4Address, Vec<u8>)>> = Mutex::new(Vec::new());
+            pub fn process_tcp_packet(src: Ipv4Address, dst: Ipv4Address, data: &[u8]) {
+                GOT.lock().unwrap().push((src, dst, data.to_vec()));
+            }
+            pub fn got() -> Vec<(Ipv4Address, Ipv4Address, Vec<u8>)> { GOT.lock().unwrap().clone() }
+            pub fn reset() { GOT.lock().unwrap().clear(); }
+        }
+        pub mod udp {
+            use std::sync::Mutex;
+            use super::super::net::Ipv4Address;
+            static GOT: Mutex<Vec<(Ipv4Address, Ipv4Address, Vec<u8>)>> = Mutex::new(Vec::new());
+            pub fn process_udp_packet(src: Ipv4Address, dst: Ipv4Address, data: &[u8]) {
+                GOT.lock().unwrap().push((src, dst, data.to_vec()));
+            }
+            pub fn got() -> Vec<(Ipv4Address, Ipv4Address, Vec<u8>)> { GOT.lock().unwrap().clone() }
+            pub fn reset() { GOT.lock().unwrap().clear(); }
+        }
+
+    }
+
+    pub mod bundle2 {
+        pub mod wireguard {
+            use std::sync::Mutex;
+            use super::super::net::Ipv4Address;
+            static ROUTES: Mutex<bool> = Mutex::new(false);
+            static TUNNEL_IP: Mutex<Ipv4Address> = Mutex::new(Ipv4Address::from_octets(10,9,0,2));
+            static SENT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+            static SEND_OK: Mutex<bool> = Mutex::new(true);
+            pub fn routes_to_tunnel(_dst: Ipv4Address) -> bool { *ROUTES.lock().unwrap() }
+            pub fn tunnel_ip() -> Ipv4Address { *TUNNEL_IP.lock().unwrap() }
+            pub fn send_inner(packet: &[u8]) -> bool {
+                SENT.lock().unwrap().push(packet.to_vec());
+                *SEND_OK.lock().unwrap()
+            }
+            pub fn set_routes(v: bool) { *ROUTES.lock().unwrap() = v; }
+            pub fn set_send_ok(v: bool) { *SEND_OK.lock().unwrap() = v; }
+            pub fn sent() -> Vec<Vec<u8>> { SENT.lock().unwrap().clone() }
+            pub fn reset() { set_routes(false); set_send_ok(true); SENT.lock().unwrap().clear(); }
+        }
+    }
+}

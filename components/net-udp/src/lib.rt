@@ -1,0 +1,390 @@
+//! UDP sockets, header, checksum, DHCP dispatch, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates / host edges.
+//! Slice C (20 Dec 2026), net/udp.rs whole file.
+//! Source: kernel/src/common/net/udp.rs
+//! (220 lines, md5 8f7225e4a750ac0b8addc7e571f011d2,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! Deviations: D1 alloc:: -> std::; D2 crate/super/spin/
+//! lazy_static edges -> host boundaries (appended block);
+//! D3 ensures clause (one, structural bound only).
+//! Findings pinned, NOT fixed: see README.md.
+
+//! UDP (User Datagram Protocol)
+//!
+//! Simple connectionless transport protocol.
+
+use std::collections::BTreeMap;
+use std::vec;
+use std::vec::Vec;
+use host::spin::Mutex;
+// lazy_static edge: host lazy mutex below
+
+use host::net::{Ipv4Address, Port, IpProtocol, ip};
+// host logging edge: std println!
+
+/// UDP header
+#[repr(C, packed)]
+#[derive(Debug, Clone, Copy)]
+pub struct UdpHeader {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub length: u16,
+    pub checksum: u16,
+}
+
+impl UdpHeader {
+    pub fn from_bytes(data: &[u8]) -> Option<Self> {
+        if data.len() < 8 {
+            return None;
+        }
+
+        Some(Self {
+            src_port: u16::from_be_bytes([data[0], data[1]]),
+            dst_port: u16::from_be_bytes([data[2], data[3]]),
+            length: u16::from_be_bytes([data[4], data[5]]),
+            checksum: u16::from_be_bytes([data[6], data[7]]),
+        })
+    }
+
+    pub fn to_bytes(&self) -> [u8; 8] {
+        ensures { result.len() == 8 }
+        let mut buf = [0u8; 8];
+        buf[0..2].copy_from_slice(&self.src_port.to_be_bytes());
+        buf[2..4].copy_from_slice(&self.dst_port.to_be_bytes());
+        buf[4..6].copy_from_slice(&self.length.to_be_bytes());
+        buf[6..8].copy_from_slice(&self.checksum.to_be_bytes());
+        buf
+    }
+
+    pub fn calculate_checksum(&self, src: Ipv4Address, dst: Ipv4Address, data: &[u8]) -> u16 {
+        let header_bytes = self.to_bytes();
+        let mut sum: u32 = 0;
+
+        // Pseudo-header
+        for chunk in src.as_bytes().chunks(2) {
+            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        }
+        for chunk in dst.as_bytes().chunks(2) {
+            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        }
+        sum += IpProtocol::Udp as u32;
+        sum += (8 + data.len()) as u32;
+
+        // UDP header
+        for i in (0..8).step_by(2) {
+            sum += u16::from_be_bytes([header_bytes[i], header_bytes[i + 1]]) as u32;
+        }
+
+        // UDP data
+        for i in (0..data.len()).step_by(2) {
+            if i + 1 < data.len() {
+                sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32;
+            } else {
+                sum += (data[i] as u32) << 8;
+            }
+        }
+
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
+        let checksum = !(sum as u16);
+        if checksum == 0 {
+            0xFFFF
+        } else {
+            checksum
+        }
+    }
+}
+
+/// UDP socket
+pub struct UdpSocket {
+    pub local_port: Port,
+    pub receive_queue: Vec<(Ipv4Address, Port, Vec<u8>)>,
+}
+
+// UDP socket table
+static SOCKETS: host::spin::LazyMutex<BTreeMap<Port, UdpSocket>> = host::spin::LazyMutex::new(|| BTreeMap::new());
+static NEXT_EPHEMERAL_PORT: host::spin::LazyMutex<u16> = host::spin::LazyMutex::new(|| 33434);
+
+/// Get ephemeral port
+fn get_ephemeral_port() -> Port {
+    let mut port = NEXT_EPHEMERAL_PORT.lock();
+    let p = *port;
+    *port = if *port == 65535 { 33434 } else { *port + 1 };
+    Port::new(p)
+}
+
+/// Process incoming UDP packet
+pub fn process_udp_packet(src: Ipv4Address, _dst: Ipv4Address, data: &[u8]) {
+    let header = match UdpHeader::from_bytes(data) {
+        Some(h) => h,
+        None => return,
+    };
+
+    let payload_len = (header.length as usize).saturating_sub(8).min(data.len() - 8);
+    let payload = &data[8..8 + payload_len];
+    let dst_port = Port::new(header.dst_port);
+
+    // DHCP replies arrive on port 68. The old code never dispatched them
+    // anywhere, so process_dhcp_packet had no caller and DHCP could never
+    // complete.
+    if dst_port == host::parent::dhcp::DHCP_CLIENT_PORT {
+        host::parent::dhcp::process_dhcp_packet(payload);
+        return;
+    }
+
+    let mut sockets = SOCKETS.lock();
+
+    if let Some(socket) = sockets.get_mut(&dst_port) {
+        // Store in receive queue
+        if socket.receive_queue.len() < 64 {
+            socket.receive_queue.push((
+                src,
+                Port::new(header.src_port),
+                payload.to_vec()
+            ));
+        }
+    }
+}
+
+/// Bind UDP socket to port
+pub fn bind(port: Port) -> Result<(), ()> {
+    let mut sockets = SOCKETS.lock();
+    
+    if sockets.contains_key(&port) {
+        return Err(()); // Already bound
+    }
+
+    sockets.insert(port, UdpSocket {
+        local_port: port,
+        receive_queue: Vec::new(),
+    });
+
+    Ok(())
+}
+
+/// Send UDP packet
+pub fn send_to(
+    local_port: Port,
+    remote_addr: Ipv4Address,
+    remote_port: Port,
+    data: &[u8]
+) -> Result<usize, ()> {
+    let config = host::parent::get_config();
+    if !config.is_configured() {
+        return Err(());
+    }
+
+    let mut header = UdpHeader {
+        src_port: local_port.as_u16(),
+        dst_port: remote_port.as_u16(),
+        length: (8 + data.len()) as u16,
+        checksum: 0,
+    };
+    // Stage 71: real UDP checksum (was 0; slirp/host dropped
+    // DNS queries). calculate_checksum includes header with
+    // zero checksum field as required.
+    header.checksum = header.calculate_checksum(config.ip, remote_addr, data);
+
+    let mut packet = vec![0u8; 8 + data.len()];
+    packet[0..8].copy_from_slice(&header.to_bytes());
+    packet[8..].copy_from_slice(data);
+
+    ip::send_ipv4_packet(IpProtocol::Udp, remote_addr, &packet)?;
+
+    Ok(data.len())
+}
+
+/// Receive UDP packet
+pub fn receive_from(
+    local_port: Port,
+    buf: &mut [u8]
+) -> Option<(Ipv4Address, Port, usize)> {
+    let mut sockets = SOCKETS.lock();
+    let socket = sockets.get_mut(&local_port)?;
+
+    if let Some((src_addr, src_port, data)) = socket.receive_queue.pop() {
+        let len = buf.len().min(data.len());
+        buf[..len].copy_from_slice(&data[..len]);
+        Some((src_addr, src_port, len))
+    } else {
+        None
+    }
+}
+
+/// Close UDP socket
+pub fn close(port: Port) {
+    SOCKETS.lock().remove(&port);
+}
+
+/// Print UDP statistics
+pub fn print_stats() {
+    let sockets = SOCKETS.lock();
+
+    println!("UDP Sockets: {}", sockets.len());
+    
+    for (port, socket) in sockets.iter() {
+        println!("  Port {}: {} packets queued", port.as_u16(), socket.receive_queue.len());
+    }
+}
+
+// ------------------------------------------------------------------
+// D2 host boundary block (appended; not source).
+// ------------------------------------------------------------------
+pub mod host {
+    pub mod spin {
+        pub struct Mutex<T>(std::sync::Mutex<T>);
+        impl<T> Mutex<T> {
+            pub const fn new(v: T) -> Self { Self(std::sync::Mutex::new(v)) }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+        }
+        pub struct LazyMutex<T> { init: fn() -> T, cell: std::sync::OnceLock<Mutex<T>> }
+        impl<T> LazyMutex<T> {
+            pub const fn new(init: fn() -> T) -> Self { Self { init, cell: std::sync::OnceLock::new() } }
+            pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+                self.cell.get_or_init(|| Mutex::new((self.init)())).lock()
+            }
+        }
+    }
+
+    pub mod net {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct MacAddress([u8; 6]);
+        impl MacAddress {
+            pub const fn new(bytes: [u8; 6]) -> Self { Self(bytes) }
+            pub const fn broadcast() -> Self { Self([0xFF; 6]) }
+            pub fn is_broadcast(&self) -> bool { self.0 == [0xFF; 6] }
+            pub fn as_bytes(&self) -> &[u8; 6] { &self.0 }
+            pub fn format(&self) -> [u8; 17] {
+                let mut buf = [0u8; 17];
+                for i in 0..6 {
+                    let hex = |n: u8| if n < 10 { b'0' + n } else { b'A' + (n - 10) };
+                    buf[i * 3] = hex(self.0[i] >> 4);
+                    buf[i * 3 + 1] = hex(self.0[i] & 0xF);
+                    if i < 5 { buf[i * 3 + 2] = b':'; }
+                }
+                buf
+            }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Ipv4Address([u8; 4]);
+        impl Ipv4Address {
+            pub const fn new(bytes: [u8; 4]) -> Self { Self(bytes) }
+            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a, b, c, d]) }
+            pub const fn unspecified() -> Self { Self([0, 0, 0, 0]) }
+            pub const fn loopback() -> Self { Self([127, 0, 0, 1]) }
+            pub const fn broadcast() -> Self { Self([255, 255, 255, 255]) }
+            pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
+            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
+            pub fn format(&self) -> [u8; 15] {
+                let mut buf = [b' '; 15];
+                let s = format!("{}.{}.{}.{}", self.0[0], self.0[1], self.0[2], self.0[3]);
+                buf[..s.len()].copy_from_slice(s.as_bytes());
+                buf
+            }
+            pub fn in_same_subnet(&self, other: Ipv4Address, netmask: Ipv4Address) -> bool {
+                (self.as_u32() & netmask.as_u32()) == (other.as_u32() & netmask.as_u32())
+            }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Port(pub u16);
+        impl Port {
+            pub const fn new(num: u16) -> Self { Self(num) }
+            pub fn as_u16(&self) -> u16 { self.0 }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum EtherType { Ipv4 = 0x0800, Arp = 0x0806, Ipv6 = 0x86DD }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum IpProtocol { Icmp = 1, Tcp = 6, Udp = 17 }
+        impl IpProtocol {
+            pub fn from_u8(val: u8) -> Option<Self> {
+                match val { 1 => Some(Self::Icmp), 6 => Some(Self::Tcp), 17 => Some(Self::Udp), _ => None }
+            }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum NetError { Success = 0, NoDevice = 1, Busy = 2, NoBuffer = 3, PacketTooLarge = 4,
+            Checksum = 5, Timeout = 6, NotConnected = 7, ConnectionRefused = 8, ConnectionReset = 9, Unknown = 255 }
+        #[derive(Debug, Clone, Copy)]
+        pub struct NetworkConfig {
+            pub ip: Ipv4Address, pub netmask: Ipv4Address, pub gateway: Ipv4Address,
+            pub dns: Ipv4Address, pub dns2: Ipv4Address,
+        }
+        impl NetworkConfig {
+            pub const fn empty() -> Self {
+                Self { ip: Ipv4Address::unspecified(), netmask: Ipv4Address::unspecified(),
+                       gateway: Ipv4Address::unspecified(), dns: Ipv4Address::unspecified(),
+                       dns2: Ipv4Address::unspecified() }
+            }
+            pub fn is_configured(&self) -> bool { self.ip.as_u32() != 0 }
+        }
+        static CONFIG: Mutex<NetworkConfig> = Mutex::new(NetworkConfig::empty());
+        static SENT: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+        static SEND_VERDICT: Mutex<Option<Result<usize, NetError>>> = Mutex::new(None);
+        static IFACE: Mutex<Option<usize>> = Mutex::new(None);
+        static MAC: Mutex<Option<MacAddress>> = Mutex::new(None);
+        static POLLS: Mutex<u64> = Mutex::new(0);
+        pub static IN_PACKET_PROCESSING: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        pub fn get_config() -> NetworkConfig { *CONFIG.lock().unwrap() }
+        pub fn set_config(c: NetworkConfig) { *CONFIG.lock().unwrap() = c; }
+        pub fn default_interface() -> Option<usize> { *IFACE.lock().unwrap() }
+        pub fn default_mac() -> Option<MacAddress> { *MAC.lock().unwrap() }
+        pub fn send_packet(idx: usize, data: &[u8]) -> Result<usize, NetError> {
+            SENT.lock().unwrap().push((idx, data.to_vec()));
+            match *SEND_VERDICT.lock().unwrap() {
+                Some(r) => r,
+                None => Ok(data.len()),
+            }
+        }
+        pub fn poll() -> usize { *POLLS.lock().unwrap() += 1; 0 }
+        pub fn set_interface(v: Option<usize>) { *IFACE.lock().unwrap() = v; }
+        pub fn set_mac(v: Option<MacAddress>) { *MAC.lock().unwrap() = v; }
+        pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock().unwrap() = v; }
+        pub fn sent() -> Vec<(usize, Vec<u8>)> { SENT.lock().unwrap().clone() }
+        pub fn polls() -> u64 { *POLLS.lock().unwrap() }
+        pub fn reset() {
+            set_config(NetworkConfig::empty()); SENT.lock().unwrap().clear();
+            set_send_verdict(None); set_interface(None); set_mac(None);
+            *POLLS.lock().unwrap() = 0;
+            IN_PACKET_PROCESSING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        pub mod ip {
+            use std::sync::Mutex;
+            use super::{Ipv4Address, IpProtocol};
+            static SENT: Mutex<Vec<(IpProtocol, Ipv4Address, Vec<u8>)>> = Mutex::new(Vec::new());
+            static FAIL: Mutex<bool> = Mutex::new(false);
+            pub fn send_ipv4_packet(proto: IpProtocol, dst: Ipv4Address, data: &[u8]) -> Result<usize, ()> {
+                SENT.lock().unwrap().push((proto, dst, data.to_vec()));
+                if *FAIL.lock().unwrap() { Err(()) } else { Ok(data.len()) }
+            }
+            pub fn sent() -> Vec<(IpProtocol, Ipv4Address, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn set_fail(v: bool) { *FAIL.lock().unwrap() = v; }
+            pub fn reset() { SENT.lock().unwrap().clear(); set_fail(false); }
+        }
+
+    }
+
+    pub mod parent {
+        pub use super::net::{get_config};
+
+        pub mod dhcp {
+            use std::sync::Mutex;
+            use super::super::net::Port;
+            pub const DHCP_CLIENT_PORT: Port = Port::new(68);
+            static GOT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+            pub fn process_dhcp_packet(data: &[u8]) { GOT.lock().unwrap().push(data.to_vec()); }
+            pub fn got() -> Vec<Vec<u8>> { GOT.lock().unwrap().clone() }
+            pub fn reset() { GOT.lock().unwrap().clear(); }
+        }
+
+    }
+
+    // ip edge inside net namespace shape used by source import.
+}
