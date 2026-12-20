@@ -107,5 +107,46 @@ fn main() {
     let r1=fuzz_intent_frames(0xC0FFEE,2000);
     assert_eq!(r1,fuzz_intent_frames(0xC0FFEE,2000)); checks+=1;
     assert_eq!(r1.accepted+r1.rejected,2000); checks+=1;
+
+    // Slice 6: CR3/VT-d/rollback/grants/backup/shell-status.
+    assert_eq!(cr3_value(0x100000,0,false),Some(0x100000)); checks+=1;
+    assert_eq!(cr3_value(0x100000,3,true),Some(0x100003)); checks+=1;
+    assert_eq!(cr3_value(0x1234,0,false),None); checks+=1;
+    let plan6=SwitchPlan{cr3:0x200000,asid:0,flush_tlb:true};
+    assert_eq!(validate_switch(&plan6,false),Ok(0x200000)); checks+=1;
+    assert_eq!(vtd_gcmd(true,true,false),vtd::GCMD_TE|vtd::GCMD_SRTP); checks+=1;
+    assert!(vtd_translation_enabled(vtd::GSTS_TES)); checks+=1;
+    assert_eq!(vtd_rtaddr(0x300000),Some(0x300000)); checks+=1;
+    let mut b=[0u8;64]; b[0..4].copy_from_slice(b"DMAR");
+    b[4..8].copy_from_slice(&64u32.to_le_bytes()); b[36]=39;
+    b[50..52].copy_from_slice(&16u16.to_le_bytes()); b[52]=1;
+    b[56..64].copy_from_slice(&0xFED90000u64.to_le_bytes());
+    assert_eq!(parse_dmar(&b).unwrap().register_base,0xFED90000); checks+=1;
+    assert_eq!(parse_dmar(&b[..40]),None); checks+=1;
+    let mut rb=UpdateRollback::new();
+    assert_eq!(rb.begin_update(),Some(Slot::B)); checks+=1;
+    assert_eq!(rb.boot_decision(),BootDecision::BootPending{attempt:1}); checks+=1;
+    assert!(rb.mark_boot_good()&&rb.active==Slot::B); checks+=1;
+    let mut rb2=UpdateRollback::new(); rb2.begin_update();
+    for _ in 0..MAX_BOOT_ATTEMPTS { rb2.boot_decision(); }
+    assert_eq!(rb2.boot_decision(),BootDecision::Rollback); checks+=1;
+    let mut g=GrantSet::new();
+    assert!(g.grant(7,cap::NETWORK,0,false)); checks+=1;
+    assert!(!g.grant(7,cap::CAMERA,0,false)); checks+=1;
+    assert!(g.grant(7,cap::CAMERA,1000,true)); checks+=1;
+    assert_eq!(g.caps_for(7,1000),0); checks+=1;
+    assert_eq!(g.spawn_caps(7,cap::NETWORK|cap::DEVICE,0),cap::NETWORK); checks+=1;
+    let entries=[BackupEntry{path_hash:11,size:100,hash64:22,secret:false,category:1},
+                 BackupEntry{path_hash:12,size:50,hash64:23,secret:true,category:2}];
+    let sum=backup_manifest_checksum(&entries);
+    let pr=plan_restore(&entries,sum,false,false).unwrap();
+    assert_eq!((pr.files,pr.skipped_secrets),(1,1)); checks+=1;
+    assert_eq!(plan_restore(&entries,sum^1,false,false),Err(RestoreError::BadManifest)); checks+=1;
+    let mut lines=[StatusLine::EMPTY;MAX_STATUS_LINES];
+    let broker6=CapabilityBroker::new();
+    let n=render_isolation_status(&sh,&dumps,&broker6,&mut lines);
+    assert!(n>=2&&lines[0].as_str().starts_with("isolation:")); checks+=1;
+    let report=boot_selftest(0x100000);
+    assert_eq!(report.passed,report.checks); checks+=1;
     println!("app-isolation differential: {checks}/{checks} passed");
 }

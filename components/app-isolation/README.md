@@ -54,3 +54,35 @@ frames rejected, round-trip invariant). Differential 70/70, LenaOS
 unit 19/19, kernel build clean, preflight clean, GUID checker
 128 entries problems=0. Arch CR3/IOMMU register writes and shell
 UI rendering still next; unverified as Rattle.
+
+Slice 6 (20 Dec 2026): actual register wiring + shell UI +
+rollback/grants/backup cores. CR3: cr3_value/validate_switch
+pure, read_cr3/load_cr3/invlpg real asm on x86_64 bare metal
+(host/Rattle stub refuses), apply_switch_plan load+readback;
+kernel boot reloads current CR3 (TLB flush) and prints boot
+self-test. VT-d: register offsets, GCMD/GSTS/RTADDR/CCMD
+encode/decode, pure DMAR parser, probe_vtd_mmio volatile reads,
+vtd_enable_translation sequence (root table -> SRTP poll ->
+global context invalidate -> TE poll, bounded) gated until
+root/context tables exist; ACPI walk captures DMAR base and
+boot probes real registers when firmware describes an IOMMU.
+Shell UI: fixed-line status renderer + terminal `isolation`
+command (status/crash/reload/tick) over live shell state.
+UpdateRollback A/B pending-boot attempts -> rollback (mirrors
+ota mark_boot_good/bootloader counting), GrantSet capability
+permissions (dangerous needs confirmation, expiry, revoke,
+spawn caps = requested ∩ granted), BackupRestorePlan
+(verify-first manifest checksum, duplicate refusal, secrets
+skipped unless asked, dry-run, rollback snapshot required;
+mirrors platform/backup.rs). Differential 92/92, LenaOS unit
+25/25, preflight clean, GUID checker problems=0. Per-domain
+CR3 switch with live domain roots and VT-d enable with real
+root/context tables still next; unverified as Rattle.
+QEMU evidence (20 Dec 2026): default machine boot
+`[isolation] boot selftest 15/15 cr3=0x1df93000 reload=ok`,
+no DMAR; q35+intel-iommu boot DMAR parsed (1 DRHD, regs
+0xfed90000) and real VT-d registers probed
+ver=0x10 cap=0xd2008c22260206 ecap=0xf00f4a gsts=0x0.
+Shell command live exercise blocked by first-boot setup
+wizard on the test image; renderer unit-tested, command
+compile-wired in main.rs dispatch.

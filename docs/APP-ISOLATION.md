@@ -45,10 +45,22 @@ GUIDs (app-isolation GUID `542ee481-9099-59c5-a5d3-7f77efb7e9e0`).
 4. Supervisor crash dumps: bounded ring, route_and_dump, per-object
    latest/count. Differential 48/48, unit 14/14, preflight clean.
 
+## Slice 5-6 (done)
+
+5. Arch mechanism models: per-domain roots/ASIDs, PTE flags,
+   BrowserTabChannel rings, IOMMU DMA windows, crash UI rows +
+   telemetry, intent-frame fuzz. Differential 70/70, unit 19/19.
+6. Actual register wiring: CR3 load/readback asm (boot reload
+   self-test), VT-d register probe + DMAR parse + gated enable
+   sequence, shell `isolation` UI command, UpdateRollback A/B,
+   GrantSet capability permissions, BackupRestorePlan.
+   Differential 92/92, unit 25/25, preflight/GUID clean.
+
 ## Next slices
 
-1. Arch wiring: real page tables per domain (browser tab first),
-   shared-memory ring transport, broker intents from shell/apps.
-2. Driver domains in mechanism, IOMMU/DMA containment.
-3. Crash-dump UI/folders, telemetry, fuzz untrusted parsers
-   inside domains.
+1. Per-domain CR3 switch with live domain roots (kernel half
+   shared), browser tab first; VT-d root/context tables then
+   enable translation for driver domains.
+2. Crash-dump folders, system webapps, folder-model/Resources.
+3. Rattle compile/proof session (paid 32 GiB) after backup
+   restore test on real image.
