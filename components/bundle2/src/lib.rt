@@ -1,0 +1,544 @@
+//! bundle2 root helpers, lifecycle and shell dispatch, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates, locks, host edges.
+//! Slice B (20 Dec 2026), bundle2/mod.rs whole;
+//! siblings are boundaries (own components).
+//! Source: kernel/src/common/bundle2/mod.rs
+//! (299 lines, md5 49d7ad0b4f6f13f2660d48f26e5dbc7b,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! No unsafe in source (grep); none added.
+//! Deviations: D1 alloc:: -> std::; D2 crate/super/
+//! spin edges -> host boundaries; D3 appended host
+//! block (in-memory FS/net, recording drivers,
+//! deterministic crypto stubs; SHA-256/BLAKE2s
+//! boundary copies real); D4 ensures clause.
+//! Findings pinned, NOT fixed: see README.
+
+
+pub mod drive { // boundary placeholder; sibling converted as its own component
+    pub fn init() { super::host::record("drive::init"); }
+    pub fn poll() { super::host::record("drive::poll"); }
+    pub fn handle_command(rest: &str) { super::host::record("drive::handle_command"); let _ = rest; }
+}
+pub mod facepin { // boundary placeholder; sibling converted as its own component
+    pub fn handle_command(rest: &str) { super::host::record("facepin::handle_command"); let _ = rest; }
+}
+pub mod music { // boundary placeholder; sibling converted as its own component
+    pub fn handle_command(rest: &str) { super::host::record("music::handle_command"); let _ = rest; }
+}
+pub mod notify { // boundary placeholder; sibling converted as its own component
+    pub fn init() { super::host::record("notify::init"); }
+    pub fn poll() { super::host::record("notify::poll"); }
+    pub fn handle_command(rest: &str) { super::host::record("notify::handle_command"); let _ = rest; }
+    pub fn paired() -> bool { false }
+}
+pub mod podcast { // boundary placeholder; sibling converted as its own component
+    pub fn handle_command(rest: &str) { super::host::record("podcast::handle_command"); let _ = rest; }
+}
+pub mod selftest { // boundary placeholder; sibling converted as its own component
+    pub fn run() { super::host::record("selftest::run"); }
+}
+pub mod smb { // boundary placeholder; sibling converted as its own component
+    pub fn init() { super::host::record("smb::init"); }
+    pub fn poll() { super::host::record("smb::poll"); }
+    pub fn handle_command(rest: &str) { super::host::record("smb::handle_command"); let _ = rest; }
+    pub fn enabled() -> bool { false }
+}
+pub mod touch { // boundary placeholder; sibling converted as its own component
+    pub fn init() { super::host::record("touch::init"); }
+    pub fn handle_command(verb: &str, rest: &str) { super::host::record("touch::handle_command"); let _ = (verb, rest); }
+}
+pub mod vnc { // boundary placeholder; sibling converted as its own component
+    pub fn init() { super::host::record("vnc::init"); }
+    pub fn poll() { super::host::record("vnc::poll"); }
+    pub fn handle_command(rest: &str) { super::host::record("vnc::handle_command"); let _ = rest; }
+    pub fn enabled() -> bool { false }
+}
+pub mod wallpaper { // boundary placeholder; sibling converted as its own component
+    pub fn init() { super::host::record("wallpaper::init"); }
+    pub fn handle_command(rest: &str) { super::host::record("wallpaper::handle_command"); let _ = rest; }
+}
+pub mod wireguard { // boundary placeholder; sibling converted as its own component
+    pub fn init() { super::host::record("wireguard::init"); }
+    pub fn poll() { super::host::record("wireguard::poll"); }
+    pub fn handle_command(rest: &str) { super::host::record("wireguard::handle_command"); let _ = rest; }
+    pub fn enabled() -> bool { false }
+}
+
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+// host logging edge: std println!
+
+// ============================ small helpers ============================
+
+pub fn hex_encode(bytes: &[u8]) -> String
+    ensures { result.len() == bytes.len() * 2 }
+{
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    let b = s.trim().as_bytes();
+    if b.len() % 2 != 0 {
+        return None;
+    }
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(b.len() / 2);
+    for i in (0..b.len()).step_by(2) {
+        out.push((nib(b[i])? << 4) | nib(b[i + 1])?);
+    }
+    Some(out)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn b64_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let n = chunk.len();
+        let v = ((chunk[0] as u32) << 16)
+            | if n > 1 { (chunk[1] as u32) << 8 } else { 0 }
+            | if n > 2 { chunk[2] as u32 } else { 0 };
+        out.push(B64[(v >> 18) as usize & 63] as char);
+        out.push(B64[(v >> 12) as usize & 63] as char);
+        out.push(if n > 1 { B64[(v >> 6) as usize & 63] as char } else { '=' });
+        out.push(if n > 2 { B64[v as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut vals: Vec<u8> = Vec::new();
+    for c in s.trim().bytes() {
+        if c == b'=' {
+            break;
+        }
+        let v = B64.iter().position(|&x| x == c)? as u8;
+        vals.push(v);
+    }
+    let mut out = Vec::new();
+    for chunk in vals.chunks(4) {
+        if chunk.len() < 2 {
+            return None;
+        }
+        let v = ((chunk[0] as u32) << 18)
+            | ((chunk[1] as u32) << 12)
+            | if chunk.len() > 2 { (chunk[2] as u32) << 6 } else { 0 }
+            | if chunk.len() > 3 { chunk[3] as u32 } else { 0 };
+        out.push((v >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((v >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(v as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Read a `key=value` config file from the boot disk. Missing file
+/// is an empty config (every bundle2 service defaults off/absent).
+pub fn read_kv(path: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(data) = host::fs::boot_disk::read_file(path) {
+        let text = String::from_utf8_lossy(&data);
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                out.push((String::from(k.trim()), String::from(v.trim())));
+            }
+        }
+    }
+    out
+}
+
+pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+pub fn write_kv(path: &str, kv: &[(String, String)]) -> bool {
+    let mut text = String::new();
+    for (k, v) in kv {
+        text.push_str(&format!("{}={}\n", k, v));
+    }
+    // System service writing its own config file (write policy:
+    // normal users/apps cannot write these paths directly).
+    let _sys = host::fs::boot_disk::as_caller(
+        host::fs::boot_disk::WriteCaller::System,
+    );
+    host::fs::boot_disk::write_file(path, text.as_bytes())
+}
+
+/// Update one key in a kv file, preserving the rest.
+pub fn kv_set(path: &str, key: &str, value: &str) -> bool {
+    let mut kv = read_kv(path);
+    if let Some(slot) = kv.iter_mut().find(|(k, _)| k == key) {
+        slot.1 = String::from(value);
+    } else {
+        kv.push((String::from(key), String::from(value)));
+    }
+    write_kv(path, &kv)
+}
+
+pub fn parse_ipv4(s: &str) -> Option<host::net::Ipv4Address> {
+    let mut parts = [0u8; 4];
+    let mut it = s.trim().split('.');
+    for p in parts.iter_mut() {
+        *p = it.next()?.parse().ok()?;
+    }
+    if it.next().is_some() {
+        return None;
+    }
+    Some(host::net::Ipv4Address::new(parts))
+}
+
+pub fn fmt_ipv4(ip: host::net::Ipv4Address) -> String {
+    let b = ip.as_bytes();
+    format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
+}
+
+/// Send all bytes on a TCP connection, chunked under the IP layer's
+/// 1500-byte packet cap (the stack has no segmentation of its own).
+pub fn tcp_send_all(id: host::net::tcp::ConnectionId, data: &[u8]) -> bool {
+    for chunk in data.chunks(1200) {
+        if host::net::tcp::send(id, chunk).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Drain whatever is currently buffered on a TCP connection.
+pub fn tcp_recv_available(id: host::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize {
+    let mut buf = [0u8; 4096];
+    let mut total = 0;
+    loop {
+        match host::net::tcp::receive(id, &mut buf) {
+            Ok(n) if n > 0 => {
+                into.extend_from_slice(&buf[..n]);
+                total += n;
+                if n < buf.len() {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    total
+}
+
+// ============================ lifecycle ============================
+
+static INITED: AtomicBool = AtomicBool::new(false);
+
+/// Called once the boot disk is mounted (next to load_settings).
+/// Loads persisted config; starts only services that were left
+/// enabled (pairing/SMB/WireGuard/Drive all default off).
+pub fn init() {
+    if INITED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    wallpaper::init();
+    touch::init();
+    notify::init();
+    smb::init();
+    vnc::init();
+    wireguard::init();
+    drive::init();
+    println!("[bundle2] services loaded (all network services off unless previously enabled)");
+}
+
+/// Per-tick service pump, called from the desktop loop and the
+/// serial prompt idle path after net::poll(). Cheap no-op when
+/// nothing is enabled (each module checks its own flag first).
+static NETWORK_TRIED: AtomicBool = AtomicBool::new(false);
+
+/// Bring the network up (DHCP) if no address is configured yet.
+/// Bundle2 services are useless without an IP, and nothing else
+/// in the boot path starts DHCP automatically.
+pub fn ensure_network() -> bool {
+    if host::net::get_config().is_configured() {
+        return true;
+    }
+    println!("[bundle2] no IP configured, trying DHCP...");
+    host::net::dhcp::start_dhcp()
+}
+
+pub fn poll() {
+    if (notify::paired() || smb::enabled() || wireguard::enabled() || vnc::enabled())
+        && !host::net::get_config().is_configured()
+        && !NETWORK_TRIED.swap(true, Ordering::Relaxed)
+    {
+        ensure_network();
+    }
+    notify::poll();
+    smb::poll();
+    vnc::poll();
+    wireguard::poll();
+    drive::poll();
+}
+
+// ============================ shell dispatch ============================
+
+/// Top-level bundle2 commands. Returns true if handled.
+///   notify / wallpaper / facepin / music / smb / drive /
+///   wg / podcast / touch / osk / bundle2test
+pub fn handle_command(cmd: &str) -> bool {
+    let (verb, rest) = match cmd.split_once(' ') {
+        Some((v, r)) => (v, r.trim()),
+        None => (cmd, ""),
+    };
+    match verb {
+        "notify" => notify::handle_command(rest),
+        "wallpaper" => wallpaper::handle_command(rest),
+        "facepin" => facepin::handle_command(rest),
+        "music" => music::handle_command(rest),
+        "smb" => smb::handle_command(rest),
+        "vnc" => vnc::handle_command(rest),
+        "drive" => drive::handle_command(rest),
+        "wg" => wireguard::handle_command(rest),
+        "podcast" => podcast::handle_command(rest),
+        "touch" | "osk" => touch::handle_command(verb, rest),
+        "bundle2test" => selftest::run(),
+        _ => return false,
+    }
+    true
+}
+
+pub fn help_lines() {
+    println!("  notify     - Phone companion: notify [status|pair|unpair|list|clear|send <title> :: <body>]");
+    println!("  wallpaper  - Wallpaper: wallpaper [list|set <preset>|file <path>|off]");
+    println!("  facepin    - Face+PIN unlock: facepin [status|enrol|verify|remove] (both required; see docs/BUNDLE2.md)");
+    println!("  music      - Voice music: music [scan|list|play <words...>|voice <whisper> <src>|next|stop|queue]");
+    println!("  smb        - SMB2/3 share (off by default): smb [status|enable|disable|readonly on/off]");
+    println!("  drive      - Google Drive encrypted mirror (OFF by default): drive [status|on|off|setup|unlock|sync]");
+    println!("  vnc        - VNC remote desktop, VeNCrypt/TLS only, port 5900 (off by default): vnc [status|enable|disable|password <pw>|none on|off|gencert|fingerprint|kick]");
+    println!("  wg         - WireGuard inbound VPN (off by default): wg [status|genkey|setpeer|enable|disable]");
+    println!("  podcast    - Podcasts: podcast [add <url>|list|refresh|episodes|download|play|opml]");
+    println!("  touch/osk  - Touchscreen + on-screen keyboard: touch [status|calibrate], osk [on|off]");
+    println!("  bundle2test- Bundle 2 self-test (PASS/FAIL per leg)");
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). In-memory /
+// recording / deterministic stubs: FS, net, drivers, crypto
+// edges are boundaries, not I/O or cryptography performed
+// here (SHA-256/BLAKE2s boundary copies are real so vectors
+// check; AEAD/DH/ECDSA/TLS stubs are consistent fakes).
+// ------------------------------------------------------------------
+#[allow(dead_code)]
+pub mod host {
+
+    static CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    pub fn record(s: &str) { CALLS.lock().unwrap().push(s.to_string()); }
+    pub fn calls() -> Vec<String> { CALLS.lock().unwrap().clone() }
+    pub fn reset_calls() { CALLS.lock().unwrap().clear(); }
+
+    pub mod fs {
+        pub mod boot_disk {
+            use std::collections::{BTreeMap, BTreeSet};
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum WriteCaller { System, User, App }
+            pub struct CallerGuard;
+            static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
+            static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+            static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
+            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock().unwrap() }
+            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock().unwrap() }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock().unwrap() = WriteCaller::System; }
+            pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
+            pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
+            pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
+            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock().unwrap() = c; CallerGuard }
+            pub fn is_system_path(path: &str) -> bool {
+                let p = path.replace('\\', "/");
+                // Resolve .. lexically for the policy stub.
+                let mut parts: Vec<&str> = Vec::new();
+                for seg in p.split('/') {
+                    match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
+                }
+                let norm = format!("/{}", parts.join("/"));
+                let lower = norm.to_ascii_lowercase();
+                norm == "/users.txt" || norm == "/settings.cfg" || norm == "/BUNDLE2.TXT"
+                    || lower.starts_with("/efi/") || lower.starts_with("/system/")
+                    || lower.starts_with("/apps/added/") || lower.starts_with("/store/")
+                    || lower.starts_with("/linux/etc/") || lower.ends_with(".gguf") && !lower.contains("/home/")
+            }
+            pub fn write_allowed_for(caller: WriteCaller, path: &str) -> bool {
+                match caller {
+                    WriteCaller::System => true,
+                    WriteCaller::User => !is_system_path(path),
+                    WriteCaller::App => path == "/WEBSTOR.TXT",
+                }
+            }
+            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock().unwrap(), path) }
+            pub fn read_file(path: &str) -> Option<Vec<u8>> { snapshot(path) }
+            pub fn write_file(path: &str, data: &[u8]) -> bool {
+                if !allowed(path) { return false; }
+                seed(path, data); true
+            }
+            pub fn delete_file(path: &str) -> bool {
+                if !allowed(path) { return false; }
+                files().get_or_insert_with(BTreeMap::new).remove(path).is_some()
+            }
+            pub fn is_file(path: &str) -> bool { snapshot(path).is_some() }
+            pub fn is_dir(path: &str) -> bool {
+                if dirs().as_ref().map(|d| d.contains(path)).unwrap_or(false) { return true; }
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                files().as_ref().map(|m| m.keys().any(|k| k.starts_with(&prefix))).unwrap_or(false)
+            }
+            pub fn list_dir(path: &str) -> Option<Vec<String>> {
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                let mut out: Vec<String> = Vec::new();
+                if let Some(m) = files().as_ref() {
+                    for k in m.keys() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if let Some(d) = dirs().as_ref() {
+                    for k in d.iter() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !name.is_empty() && !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if out.is_empty() && !is_dir(path) { None } else { Some(out) }
+            }
+            pub fn create_dir(path: &str) -> Result<(), String> { seed_dir(path); Ok(()) }
+            pub fn rename_file(old: &str, new: &str) -> Result<(), String> {
+                let data = snapshot(old).ok_or_else(|| "missing".to_string())?;
+                if !write_file(new, &data) { return Err("denied".to_string()); }
+                files().get_or_insert_with(BTreeMap::new).remove(old);
+                Ok(())
+            }
+        }
+    }
+
+    pub mod net {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Ipv4Address([u8; 4]);
+        impl Ipv4Address {
+            pub const fn new(b: [u8; 4]) -> Self { Self(b) }
+            pub fn as_bytes(&self) -> [u8; 4] { self.0 }
+            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a,b,c,d]) }
+            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Port(u16);
+        impl Port { pub fn new(p: u16) -> Self { Self(p) } pub fn as_u16(&self) -> u16 { self.0 } }
+        #[derive(Debug, Clone, Copy)]
+        pub struct Config { pub ip: Ipv4Address }
+        impl Config { pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] } }
+        static IP: Mutex<[u8; 4]> = Mutex::new([0, 0, 0, 0]);
+        pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock().unwrap()) } }
+        pub fn set_ip(b: [u8; 4]) { *IP.lock().unwrap() = b; }
+        pub mod dhcp {
+            use std::sync::Mutex;
+            static RESULT: Mutex<bool> = Mutex::new(true);
+            static CALLS: Mutex<u32> = Mutex::new(0);
+            pub fn start_dhcp() -> bool { *CALLS.lock().unwrap() += 1; *RESULT.lock().unwrap() }
+            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
+            pub fn calls() -> u32 { *CALLS.lock().unwrap() }
+            pub fn reset() { set_result(true); *CALLS.lock().unwrap() = 0; }
+        }
+        pub mod tcp {
+            use super::Port;
+            use std::collections::BTreeMap;
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
+            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum TcpState { Established, Closed, LastAck }
+            static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());
+            static INBOX: Mutex<Option<BTreeMap<ConnectionId, Vec<u8>>>> = Mutex::new(None);
+            static SENT: Mutex<Vec<(ConnectionId, Vec<u8>)>> = Mutex::new(Vec::new());
+            static STATES: Mutex<Option<BTreeMap<ConnectionId, TcpState>>> = Mutex::new(None);
+            static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            pub fn reset() { ESTABLISHED.lock().unwrap().clear(); *INBOX.lock().unwrap() = Some(BTreeMap::new()); SENT.lock().unwrap().clear(); *STATES.lock().unwrap() = Some(BTreeMap::new()); LISTENING.lock().unwrap().clear(); }
+            pub fn inject(port: u16, seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
+                ESTABLISHED.lock().unwrap().push((port, id));
+                INBOX.lock().unwrap().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
+                STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
+            }
+            pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn listening() -> Vec<u16> { LISTENING.lock().unwrap().clone() }
+            pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().unwrap().push(port.as_u16()); Ok(()) }
+            pub fn unlisten(port: Port) { LISTENING.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
+            pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().unwrap().push((id, data.to_vec())); Ok(data.len()) }
+            pub fn receive(id: ConnectionId, buf: &mut [u8]) -> Result<usize, String> {
+                let mut inbox = INBOX.lock().unwrap();
+                let q = inbox.get_or_insert_with(BTreeMap::new).entry(id).or_default();
+                let n = q.len().min(buf.len());
+                buf[..n].copy_from_slice(&q[..n]);
+                q.drain(..n);
+                Ok(n)
+            }
+            pub fn established_on(port: Port) -> Vec<ConnectionId> {
+                ESTABLISHED.lock().unwrap().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
+            }
+            pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied()) }
+        }
+        pub mod udp {
+            use super::{Ipv4Address, Port};
+            use std::sync::Mutex;
+            static INBOX: Mutex<Vec<(u16, Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
+            static SENT: Mutex<Vec<(u16, Ipv4Address, u16, Vec<u8>)>> = Mutex::new(Vec::new());
+            static BOUND: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            pub fn reset() { INBOX.lock().unwrap().clear(); SENT.lock().unwrap().clear(); BOUND.lock().unwrap().clear(); }
+            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().unwrap().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
+            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn bound() -> Vec<u16> { BOUND.lock().unwrap().clone() }
+            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().unwrap().push(port.as_u16()); Ok(()) }
+            pub fn close(port: Port) { BOUND.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn receive_from(port: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
+                let mut inbox = INBOX.lock().unwrap();
+                let idx = inbox.iter().position(|(p, _, _, _)| *p == port.as_u16())?;
+                let (_, src, src_port, data) = inbox.remove(idx);
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                Some((src, src_port, n))
+            }
+            pub fn send_to(port: Port, dst: Ipv4Address, dst_port: Port, data: &[u8]) -> Result<usize, String> {
+                SENT.lock().unwrap().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
+                Ok(data.len())
+            }
+        }
+        pub mod ip {
+            use std::sync::Mutex;
+            static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().unwrap().push(p.to_vec()); }
+            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().unwrap().clone() }
+            pub fn reset() { PACKETS.lock().unwrap().clear(); }
+        }
+        pub fn reset_all() { set_ip([0, 0, 0, 0]); dhcp::reset(); tcp::reset(); udp::reset(); ip::reset(); }
+    }
+}

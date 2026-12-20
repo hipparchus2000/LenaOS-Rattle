@@ -1,0 +1,1271 @@
+//! revocation — TLS revocation: CRL/OCSP verification and fetching, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates / host edges.
+//! Source: kernel/src/common/platform/revocation.rs
+//! (850 lines, md5 f189396e5c659458e41da8ca52d055d3,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! No unsafe in source (grep); none added.
+//! Deviations: D1 alloc::/core:: -> std::; D2 crate::/
+//! super::/spin edges -> explicit host boundary block
+//! appended below (real SHA-256/SHA-1/ChaCha20-Poly1305/
+//! in-memory FS where semantics matter, recording stubs
+//! elsewhere); D3 one ensures clause; D4 findings pinned,
+//! NOT fixed (see README). Whole file otherwise verbatim.
+
+//! TLS revocation checking (Stage 75, fetching/EKU/PSS Stage 76):
+//! CRL parsing/verification and OCSP response verification
+//! (RFC 5280 / RFC 6960), OCSP stapling in the TLS client, and
+//! CRL/OCSP fetching over plain HTTP from the leaf's CDP/AIA
+//! URIs when no staple is present (revocation endpoints are
+//! HTTP by design — the response is signed, TLS would be
+//! circular). Fetches send/store no cookies and are size-capped.
+//!
+//! Policy: hard-fail on a revoked verdict or an invalid STAPLED
+//! response; soft-fail (log + continue) when fetching fails or
+//! a fetched response does not verify — an attacker who can
+//! block the fetch can already force that outcome, so treating
+//! it as fatal would only add a denial-of-service. Signature
+//! checks go through the X.509 verifier (RSA PKCS#1 and
+//! RSASSA-PSS with parsed parameters, ECDSA). Delegated OCSP
+//! responders must carry the OCSP-signing EKU and be in their
+//! validity window; CertID issuer name/key hashes are checked
+//! (SHA-1 or SHA-256), as is the responderID when present.
+
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+
+use host::crypto::{sha1, sha256};
+// host logging edge: std println!
+use host::tls::x509::{self, eku, Certificate, SigScheme};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevocationStatus {
+    Good,
+    Revoked,
+    Unknown,
+}
+
+// ---- minimal DER reader (bounds-checked, fail-closed) ----
+
+struct Der<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Der<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+    fn is_empty(&self) -> bool {
+        self.pos >= self.buf.len()
+    }
+    fn peek_tag(&self) -> Option<u8> {
+        self.buf.get(self.pos).copied()
+    }
+    /// (tag, value, full TLV span)
+    fn read_tlv(&mut self) -> Result<(u8, &'a [u8], &'a [u8]), &'static str> {
+        let start = self.pos;
+        if self.buf.len() - self.pos < 2 {
+            return Err("der: truncated");
+        }
+        let tag = self.buf[self.pos];
+        self.pos += 1;
+        let len_byte = self.buf[self.pos];
+        self.pos += 1;
+        let len: usize = if len_byte & 0x80 == 0 {
+            len_byte as usize
+        } else {
+            let n = (len_byte & 0x7f) as usize;
+            if n == 0 || n > 3 || self.buf.len() - self.pos < n {
+                return Err("der: bad length");
+            }
+            let mut len = 0usize;
+            for _ in 0..n {
+                len = (len << 8) | self.buf[self.pos] as usize;
+                self.pos += 1;
+            }
+            len
+        };
+        if self.buf.len() - self.pos < len {
+            return Err("der: value past end");
+        }
+        let value = &self.buf[self.pos..self.pos + len];
+        self.pos += len;
+        Ok((tag, value, &self.buf[start..self.pos]))
+    }
+    fn expect(&mut self, tag: u8) -> Result<&'a [u8], &'static str> {
+        let (t, v, _) = self.read_tlv()?;
+        if t != tag {
+            return Err("der: unexpected tag");
+        }
+        Ok(v)
+    }
+}
+
+fn bit_string(value: &[u8]) -> Result<&[u8], &'static str> {
+    if value.is_empty() || value[0] != 0 {
+        return Err("der: bad bit string");
+    }
+    Ok(&value[1..])
+}
+
+/// Signature scheme from an AlgorithmIdentifier value. Delegates
+/// to the X.509 parser so RSASSA-PSS parameters (hash, MGF,
+/// salt length) are parsed exactly as for certificates
+/// (Stage 76: PSS CRL/OCSP signatures verify, not rejected).
+fn sig_scheme(alg_value: &[u8]) -> Result<SigScheme, &'static str> {
+    x509::parse_sig_scheme(alg_value)
+        .map_err(|_| "revocation: unsupported signature algorithm")
+}
+
+/// Rebuild the full Name TLV from its stored contents (CertID
+/// issuerNameHash covers the DER encoding, tag+length included).
+fn name_tlv(contents: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(contents.len() + 4);
+    out.push(0x30);
+    let n = contents.len();
+    if n < 128 {
+        out.push(n as u8);
+    } else if n < 256 {
+        out.push(0x81);
+        out.push(n as u8);
+    } else {
+        out.push(0x82);
+        out.push((n >> 8) as u8);
+        out.push(n as u8);
+    }
+    out.extend_from_slice(contents);
+    out
+}
+
+/// UTCTime (0x17) / GeneralizedTime (0x18) -> unix seconds.
+fn parse_time(tag: u8, v: &[u8]) -> Result<u64, &'static str> {
+    let s = std::str::from_utf8(v).map_err(|_| "time: not ascii")?;
+    let digits = |a: usize, b: usize| -> Result<u64, &'static str> {
+        s.get(a..b)
+            .ok_or("time: short")?
+            .parse::<u64>()
+            .map_err(|_| "time: not digits")
+    };
+    let (year, rest) = if tag == 0x17 {
+        let yy = digits(0, 2)?;
+        (if yy >= 50 { 1900 + yy } else { 2000 + yy }, 2usize)
+    } else if tag == 0x18 {
+        (digits(0, 4)?, 4usize)
+    } else {
+        return Err("time: unexpected tag");
+    };
+    let month = digits(rest, rest + 2)?;
+    let day = digits(rest + 2, rest + 4)?;
+    let hour = digits(rest + 4, rest + 6)?;
+    let min = digits(rest + 6, rest + 8)?;
+    let sec = digits(rest + 8, rest + 10).unwrap_or(0);
+    if !(1..=12).contains(&month) || day == 0 || day > 31 {
+        return Err("time: out of range");
+    }
+    // Days since epoch (Howard Hinnant's civil algorithm).
+    let y = if month <= 2 { year - 1 } else { year } as i64;
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe as i64 - 719468;
+    if days < 0 {
+        return Err("time: before epoch");
+    }
+    Ok(days as u64 * 86400 + hour * 3600 + min * 60 + sec)
+}
+
+fn serial_eq(a: &[u8], b: &[u8]) -> bool {
+    fn strip<'x>(mut s: &'x [u8]) -> &'x [u8] {
+        while s.len() > 1 && s[0] == 0 {
+            s = &s[1..];
+        }
+        s
+    }
+    strip(a) == strip(b)
+}
+
+// ---- CRL ----
+
+#[derive(Debug)]
+pub struct Crl {
+    pub issuer: Vec<u8>,
+    pub this_update: u64,
+    pub next_update: Option<u64>,
+    pub revoked_serials: Vec<Vec<u8>>,
+}
+
+/// Parse + verify a DER CRL against the issuer certificate.
+/// Signature and issuer-name match are both required.
+pub fn verify_crl(der: &[u8], issuer: &Certificate) -> Result<Crl, &'static str> {
+    let mut top = Der::new(der);
+    let cert_list = top.expect(0x30)?;
+    if !top.is_empty() {
+        return Err("crl: trailing data");
+    }
+    let mut r = Der::new(cert_list);
+    let (tag, tbs_value, tbs_full) = r.read_tlv()?;
+    if tag != 0x30 {
+        return Err("crl: tbs not a sequence");
+    }
+    let alg_value = r.expect(0x30)?;
+    let scheme = sig_scheme(alg_value)?;
+    let signature = bit_string(r.expect(0x03)?)?.to_vec();
+    x509::verify_signature(scheme, &issuer.public_key, tbs_full, &signature)
+        .map_err(|_| "crl: signature verification failed")?;
+
+    let mut tbs = Der::new(tbs_value);
+    if tbs.peek_tag() == Some(0x02) {
+        let _ = tbs.read_tlv()?; // version (optional)
+    }
+    let _ = tbs.expect(0x30)?; // signature alg (inside tbs)
+    let issuer_name = tbs.expect(0x30)?.to_vec();
+    if issuer_name != issuer.subject {
+        return Err("crl: issuer does not match CA subject");
+    }
+    let (tt, tv, _) = tbs.read_tlv()?;
+    let this_update = parse_time(tt, tv)?;
+    let mut next_update = None;
+    let mut revoked_serials = Vec::new();
+    // Optional nextUpdate (time), optional revokedCertificates
+    // (SEQUENCE OF), optional extensions [0].
+    while !tbs.is_empty() {
+        let (tag, value, _) = tbs.read_tlv()?;
+        match tag {
+            0x17 | 0x18 => next_update = Some(parse_time(tag, value)?),
+            0x30 => {
+                let mut entries = Der::new(value);
+                while !entries.is_empty() {
+                    let entry = entries.expect(0x30)?;
+                    let mut e = Der::new(entry);
+                    let serial = e.expect(0x02)?.to_vec();
+                    revoked_serials.push(serial);
+                    if revoked_serials.len() > 100_000 {
+                        return Err("crl: too many entries");
+                    }
+                }
+            }
+            _ => {} // extensions etc: ignored
+        }
+    }
+    Ok(Crl {
+        issuer: issuer_name,
+        this_update,
+        next_update,
+        revoked_serials,
+    })
+}
+
+pub fn crl_status(crl: &Crl, serial: &[u8], now: Option<u64>) -> Result<RevocationStatus, &'static str> {
+    if let (Some(now), Some(next)) = (now, crl.next_update) {
+        if now > next {
+            return Err("crl: stale (past nextUpdate)");
+        }
+    }
+    if crl.revoked_serials.iter().any(|s| serial_eq(s, serial)) {
+        Ok(RevocationStatus::Revoked)
+    } else {
+        Ok(RevocationStatus::Good)
+    }
+}
+
+// ---- OCSP ----
+
+#[derive(Debug)]
+pub struct OcspVerdict {
+    pub status: RevocationStatus,
+    pub this_update: u64,
+    pub next_update: Option<u64>,
+}
+
+/// Verify a DER OCSP response (as stapled: the full
+/// OCSPResponse) for `leaf` issued by `issuer`.
+/// The response signature must verify under the issuer key or
+/// under an embedded delegated responder certificate: signed by
+/// the issuer, carrying the OCSP-signing EKU explicitly, and in
+/// its validity window (Stage 76). CertID issuer hashes and the
+/// responderID are checked against the issuer/signer.
+pub fn verify_ocsp_response(
+    der: &[u8],
+    leaf: &Certificate,
+    issuer: &Certificate,
+    now: Option<u64>,
+) -> Result<OcspVerdict, &'static str> {
+    let mut top = Der::new(der);
+    let resp_value = top.expect(0x30)?;
+    let mut resp = Der::new(resp_value);
+    let status_enum = resp.expect(0x0A)?;
+    if status_enum != [0] {
+        return Err("ocsp: responder returned an error status");
+    }
+    let explicit = resp.expect(0xA0)?;
+    let mut rb_outer = Der::new(explicit);
+    let rb = rb_outer.expect(0x30)?;
+    let mut rb_r = Der::new(rb);
+    let oid = rb_r.expect(0x06)?;
+    // id-pkix-ocsp-basic 1.3.6.1.5.5.7.48.1.1
+    if oid != [0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x01] {
+        return Err("ocsp: not a basic response");
+    }
+    let basic_bytes = rb_r.expect(0x04)?;
+    let mut basic_top = Der::new(basic_bytes);
+    let basic = basic_top.expect(0x30)?;
+    let mut b = Der::new(basic);
+    let (tag, tbs_value, tbs_full) = b.read_tlv()?;
+    if tag != 0x30 {
+        return Err("ocsp: tbs not a sequence");
+    }
+    let alg_value = b.expect(0x30)?;
+    let scheme = sig_scheme(alg_value)?;
+    let signature = bit_string(b.expect(0x03)?)?.to_vec();
+
+    // Optional embedded responder certs [0] EXPLICIT SEQUENCE OF
+    // Certificate: the [0] wraps a SEQUENCE, which wraps the
+    // certs (openssl encodes it that way; some responders put
+    // certs directly under [0] — accept both, bounded).
+    let mut responder_certs: Vec<Certificate> = Vec::new();
+    if b.peek_tag() == Some(0xA0) {
+        let (_, certs_value, _) = b.read_tlv()?;
+        let mut certs = Der::new(certs_value);
+        while !certs.is_empty() && responder_certs.len() < 8 {
+            let (tag, value, full) = certs.read_tlv()?;
+            if let Ok(cert) = x509::parse_certificate(full) {
+                responder_certs.push(cert);
+            } else if tag == 0x30 {
+                let mut inner = Der::new(value);
+                while !inner.is_empty() && responder_certs.len() < 8 {
+                    let (_, _, inner_full) = inner.read_tlv()?;
+                    if let Ok(cert) = x509::parse_certificate(inner_full) {
+                        responder_certs.push(cert);
+                    }
+                }
+            }
+        }
+    }
+
+    // Signature: issuer key, or a delegated responder cert.
+    // Delegation rules (RFC 6960 §4.2.2.2): issued by the CA,
+    // OCSP-signing EKU present explicitly (absence or a different
+    // purpose such as serverAuth is NOT delegation), not itself
+    // a CA, and within its validity window when we have a clock.
+    let mut signer_subject: Option<Vec<u8>> = None;
+    let mut signer_spki: Option<Vec<u8>> = None;
+    if x509::verify_signature(scheme, &issuer.public_key, tbs_full, &signature).is_ok() {
+        signer_subject = Some(issuer.subject.clone());
+        signer_spki = Some(issuer.spki_bits.clone());
+    } else {
+        for cert in &responder_certs {
+            let in_window = match now {
+                Some(now) => now >= cert.not_before && now <= cert.not_after,
+                None => true,
+            };
+            println!(
+                "[revocation] responder cert: issuer_match={} is_ca={:?} eku_ocsp={} in_window={} ({}..{}, now {:?}) ca_sig={} resp_sig={}",
+                cert.issuer == issuer.subject,
+                cert.is_ca,
+                cert.eku_has(eku::OCSP_SIGNING),
+                in_window,
+                cert.not_before,
+                cert.not_after,
+                now,
+                x509::verify_signature(
+                    cert.signature_scheme,
+                    &issuer.public_key,
+                    &cert.tbs,
+                    &cert.signature,
+                )
+                .is_ok(),
+                x509::verify_signature(scheme, &cert.public_key, tbs_full, &signature).is_ok()
+            );
+            if cert.issuer == issuer.subject
+                && cert.is_ca != Some(true)
+                && cert.eku_has(eku::OCSP_SIGNING)
+                && in_window
+                && x509::verify_signature(
+                    cert.signature_scheme,
+                    &issuer.public_key,
+                    &cert.tbs,
+                    &cert.signature,
+                )
+                .is_ok()
+                && x509::verify_signature(scheme, &cert.public_key, tbs_full, &signature).is_ok()
+            {
+                signer_subject = Some(cert.subject.clone());
+                signer_spki = Some(cert.spki_bits.clone());
+                break;
+            }
+        }
+    }
+    let (Some(signer_subject), Some(signer_spki)) = (signer_subject, signer_spki) else {
+        return Err("ocsp: signature verification failed (or responder lacks OCSP-signing EKU)");
+    };
+
+    // ResponseData: version [0]?, responderID, producedAt,
+    // responses SEQUENCE OF SingleResponse, extensions [1]?
+    let mut tbs = Der::new(tbs_value);
+    if tbs.peek_tag() == Some(0xA0) {
+        let _ = tbs.read_tlv()?;
+    }
+    // responderID: [1] byName (Name contents) or [2] byKey
+    // (SHA-1 of the signer's public key). Must name the signer
+    // whose key verified above.
+    let (rid_tag, rid_value, _) = tbs.read_tlv()?;
+    match rid_tag {
+        0xA1 => {
+            // EXPLICIT: contents are the Name SEQUENCE TLV.
+            let mut inner = Der::new(rid_value);
+            let name_contents = inner.expect(0x30)?;
+            if name_contents != signer_subject.as_slice() {
+                return Err("ocsp: responderID byName does not match signer");
+            }
+        }
+        0x82 => {
+            if rid_value != sha1::hash(&signer_spki).as_slice() {
+                return Err("ocsp: responderID byKey does not match signer");
+            }
+        }
+        _ => return Err("ocsp: unknown responderID tag"),
+    }
+    let _ = tbs.expect(0x18)?; // producedAt GeneralizedTime
+    let responses = tbs.expect(0x30)?;
+    let mut singles = Der::new(responses);
+    while !singles.is_empty() {
+        let single = singles.expect(0x30)?;
+        let mut s = Der::new(single);
+        let cert_id = s.expect(0x30)?;
+        let mut cid = Der::new(cert_id);
+        let hash_alg = cid.expect(0x30)?;
+        let issuer_name_hash = cid.expect(0x04)?;
+        let issuer_key_hash = cid.expect(0x04)?;
+        let serial = cid.expect(0x02)?;
+        // CertID must be about THIS issuer (Stage 76): hash
+        // algorithm SHA-1 (RFC 6960 default) or SHA-256; name
+        // hash over the issuer Name TLV, key hash over the
+        // issuer subjectPublicKey contents.
+        let mut alg_r = Der::new(hash_alg);
+        let hash_oid = alg_r.expect(0x06)?;
+        const SHA1_OID: &[u8] = &[0x2b, 0x0e, 0x03, 0x02, 0x1a];
+        const SHA256_OID: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+        let (want_name, want_key): (Vec<u8>, Vec<u8>) = if hash_oid == SHA1_OID {
+            (
+                sha1::hash(&name_tlv(&issuer.subject)).to_vec(),
+                sha1::hash(&issuer.spki_bits).to_vec(),
+            )
+        } else if hash_oid == SHA256_OID {
+            (
+                sha256::hash(&name_tlv(&issuer.subject)).to_vec(),
+                sha256::hash(&issuer.spki_bits).to_vec(),
+            )
+        } else {
+            return Err("ocsp: unsupported CertID hash algorithm");
+        };
+        if issuer_name_hash != want_name.as_slice()
+            || issuer_key_hash != want_key.as_slice()
+        {
+            return Err("ocsp: CertID issuer hash mismatch");
+        }
+        if !serial_eq(serial, &leaf.serial) {
+            continue; // response for a different certificate
+        }
+        let (status_tag, _status_value, _) = s.read_tlv()?;
+        let status = match status_tag {
+            0x80 => RevocationStatus::Good,    // [0] IMPLICIT NULL
+            0xA1 => RevocationStatus::Revoked, // [1] IMPLICIT RevokedInfo
+            0x82 => RevocationStatus::Unknown, // [2] IMPLICIT UnknownInfo
+            _ => return Err("ocsp: unknown certStatus tag"),
+        };
+        let (tt, tv, _) = s.read_tlv()?;
+        let this_update = parse_time(tt, tv)?;
+        let mut next_update = None;
+        if s.peek_tag() == Some(0xA0) {
+            let (_, v, _) = s.read_tlv()?;
+            let mut inner = Der::new(v);
+            let (nt, nv, _) = inner.read_tlv()?;
+            next_update = Some(parse_time(nt, nv)?);
+        }
+        if let Some(now) = now {
+            // Freshness: not from the future (1h skew), not past
+            // nextUpdate; without nextUpdate, cap age at 7 days.
+            if this_update > now + 3600 {
+                return Err("ocsp: thisUpdate in the future");
+            }
+            match next_update {
+                Some(next) if now > next => return Err("ocsp: stale (past nextUpdate)"),
+                None if now > this_update + 7 * 86400 => {
+                    return Err("ocsp: stale (no nextUpdate, older than 7 days)")
+                }
+                _ => {}
+            }
+        }
+        return Ok(OcspVerdict {
+            status,
+            this_update,
+            next_update,
+        });
+    }
+    Err("ocsp: no response for this certificate serial")
+}
+
+
+// ---- fetching (Stage 76) ----
+
+const CRL_MAX_BYTES: usize = 4 * 1024 * 1024;
+const OCSP_MAX_BYTES: usize = 256 * 1024;
+
+fn der_len(out: &mut Vec<u8>, n: usize) {
+    if n < 128 {
+        out.push(n as u8);
+    } else if n < 256 {
+        out.push(0x81);
+        out.push(n as u8);
+    } else {
+        out.push(0x82);
+        out.push((n >> 8) as u8);
+        out.push(n as u8);
+    }
+}
+
+fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+    let mut out = std::vec![tag];
+    der_len(&mut out, value.len());
+    out.extend_from_slice(value);
+    out
+}
+
+/// Build a DER OCSPRequest for `leaf`/`issuer` (single request,
+/// SHA-1 CertID, no nonce/extensions — responders that require
+/// a nonce are rare and a nonce we cannot check freshness of
+/// beyond thisUpdate would add nothing here).
+pub fn build_ocsp_request(leaf: &Certificate, issuer: &Certificate) -> Vec<u8>
+    ensures { result.len() > 40 }
+{
+    // CertID ::= SEQUENCE { hashAlgorithm, issuerNameHash,
+    // issuerKeyHash, serialNumber }
+    let mut cert_id = Vec::new();
+    let mut alg = Vec::new();
+    alg.extend_from_slice(&der_tlv(0x06, &[0x2b, 0x0e, 0x03, 0x02, 0x1a])); // SHA-1
+    alg.extend_from_slice(&[0x05, 0x00]); // NULL params
+    cert_id.extend_from_slice(&der_tlv(0x30, &alg));
+    cert_id.extend_from_slice(&der_tlv(
+        0x04,
+        &sha1::hash(&name_tlv(&issuer.subject)),
+    ));
+    cert_id.extend_from_slice(&der_tlv(0x04, &sha1::hash(&issuer.spki_bits)));
+    // Serial as DER INTEGER (leaf.serial is the INTEGER contents
+    // from the certificate, already minimal two's-complement).
+    cert_id.extend_from_slice(&der_tlv(0x02, &leaf.serial));
+    let request = der_tlv(0x30, &der_tlv(0x30, &cert_id));
+    let request_list = der_tlv(0x30, &request);
+    let tbs = der_tlv(0x30, &request_list);
+    der_tlv(0x30, &tbs)
+}
+
+/// HTTP fetch with revocation rules: http:// only (an https://
+/// revocation URI would need the very TLS stack being checked —
+/// refused loudly, not silently upgraded), no cookies, bounded
+/// body, 200 only.
+fn http_fetch(
+    url: &str,
+    post_body: Option<(&str, Vec<u8>)>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if !url.starts_with("http://") {
+        return Err(format!("revocation fetch: refusing non-http URI {}", url));
+    }
+    // Bring the network up if nothing has yet (the TLS path has
+    // usually done this; the `revoke` shell command has not).
+    // Same policy as fetch_url: DHCP, else QEMU user-net static.
+    if !host::net::get_config().is_configured() {
+        println!("[revocation] no IP configured, trying DHCP...");
+        if !host::net::dhcp::start_dhcp() {
+            println!("[revocation] DHCP failed, static 10.0.2.15 config");
+            host::net::set_config(host::net::NetworkConfig {
+                ip: host::net::Ipv4Address::from_octets(10, 0, 2, 15),
+                netmask: host::net::Ipv4Address::from_octets(255, 255, 255, 0),
+                gateway: host::net::Ipv4Address::from_octets(10, 0, 2, 2),
+                dns: host::net::Ipv4Address::from_octets(8, 8, 8, 8),
+                dns2: host::net::Ipv4Address::unspecified(),
+            });
+        }
+    }
+    let mut req = match post_body {
+        Some((content_type, body)) => {
+            let mut r = host::net::http::Request::post(url, body)
+                .map_err(|e| format!("bad URI {}: {:?}", url, e))?;
+            r.header("Content-Type", content_type);
+            r
+        }
+        None => host::net::http::Request::get(url)
+            .map_err(|e| format!("bad URI {}: {:?}", url, e))?,
+    };
+    req.no_cookies = true;
+    req.top_level = false;
+    req.header("Accept", "application/ocsp-response, application/pkix-crl, */*");
+    let client = host::net::http::Client::new();
+    let resp = client
+        .request(&req)
+        .map_err(|e| format!("fetch {} failed: {:?}", url, e))?;
+    if resp.status != 200 {
+        return Err(format!("fetch {} -> HTTP {}", url, resp.status));
+    }
+    if resp.body.len() > max_bytes {
+        return Err(format!(
+            "fetch {} -> {} bytes over the {}-byte cap",
+            url,
+            resp.body.len(),
+            max_bytes
+        ));
+    }
+    Ok(resp.body)
+}
+
+/// Fetch a CRL from a CDP URI (DER expected; PEM is rejected by
+/// the verifier's DER parser, loudly).
+pub fn fetch_crl(url: &str) -> Result<Vec<u8>, String> {
+    http_fetch(url, None, CRL_MAX_BYTES)
+}
+
+/// Fetch an OCSP response from an AIA URI (POST request; some
+/// responders also accept GET with the request base64'd in the
+/// path — POST is the interoperable form).
+pub fn fetch_ocsp(url: &str, leaf: &Certificate, issuer: &Certificate) -> Result<Vec<u8>, String> {
+    let body = build_ocsp_request(leaf, issuer);
+    http_fetch(url, Some(("application/ocsp-request", body)), OCSP_MAX_BYTES)
+}
+
+/// Fetched-revocation check for a leaf with no OCSP staple:
+/// try the first AIA OCSP URI, then the first CDP CRL URI.
+/// Returns Good/Revoked on a verified response, Unknown when
+/// nothing could be fetched/verified (soft-fail; caller logs).
+/// Bounded to one OCSP + one CRL attempt so a hanging responder
+/// cannot stall the handshake through a long URI list.
+pub fn check_fetched(
+    leaf: &Certificate,
+    issuer: &Certificate,
+    now: Option<u64>,
+) -> RevocationStatus {
+    if let Some(url) = leaf.ocsp_urls.first() {
+        match fetch_ocsp(url, leaf, issuer) {
+            Ok(der) => match verify_ocsp_response(&der, leaf, issuer, now) {
+                Ok(verdict) => {
+                    println!("[revocation] fetched OCSP {} -> {:?}", url, verdict.status);
+                    return verdict.status;
+                }
+                Err(e) => println!("[revocation] fetched OCSP {} invalid: {} (soft-fail)", url, e),
+            },
+            Err(e) => println!("[revocation] OCSP fetch soft-fail: {}", e),
+        }
+    }
+    if let Some(url) = leaf.crl_urls.first() {
+        match fetch_crl(url) {
+            Ok(der) => match verify_crl(&der, issuer) {
+                Ok(crl) => match crl_status(&crl, &leaf.serial, now) {
+                    Ok(status) => {
+                        println!("[revocation] fetched CRL {} -> {:?}", url, status);
+                        return status;
+                    }
+                    Err(e) => println!("[revocation] fetched CRL {} unusable: {} (soft-fail)", url, e),
+                },
+                Err(e) => println!("[revocation] fetched CRL {} invalid: {} (soft-fail)", url, e),
+            },
+            Err(e) => println!("[revocation] CRL fetch soft-fail: {}", e),
+        }
+    }
+    RevocationStatus::Unknown
+}
+
+fn hex_decode(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        let v = u8::from_str_radix(std::str::from_utf8(&bytes[i..i + 2]).unwrap_or("00"), 16)
+            .unwrap_or(0);
+        out.push(v);
+        i += 2;
+    }
+    out
+}
+
+pub fn selftest() -> (u32, u32) {
+    use host::fixtures;
+    let mut pass = 0;
+    let mut fail = 0;
+    let mut check = |name: &str, ok: bool| {
+        if ok {
+            pass += 1;
+            println!("[platformtest] PASS {}", name);
+        } else {
+            fail += 1;
+            println!("[platformtest] FAIL {}", name);
+        }
+    };
+    let ca = x509::parse_certificate(&hex_decode(fixtures::CA_DER_HEX));
+    let good = x509::parse_certificate(&hex_decode(fixtures::GOOD_DER_HEX));
+    let revoked = x509::parse_certificate(&hex_decode(fixtures::REVOKED_DER_HEX));
+    let (Ok(ca), Ok(good), Ok(revoked)) = (ca, good, revoked) else {
+        check("revocation fixtures parse", false);
+        return (pass, fail);
+    };
+    check("revocation fixtures parse", true);
+    let now = Some(fixtures::FIXTURE_NOW);
+
+    match verify_crl(&hex_decode(fixtures::CRL_DER_HEX), &ca) {
+        Ok(crl) => {
+            check(
+                "crl revoked serial",
+                crl_status(&crl, &revoked.serial, now) == Ok(RevocationStatus::Revoked),
+            );
+            check(
+                "crl good serial",
+                crl_status(&crl, &good.serial, now) == Ok(RevocationStatus::Good),
+            );
+        }
+        Err(e) => {
+            println!("[platformtest] crl error: {}", e);
+            check("crl revoked serial", false);
+            check("crl good serial", false);
+        }
+    }
+    // Tampered CRL must fail signature verification.
+    let mut bad_crl = hex_decode(fixtures::CRL_DER_HEX);
+    let n = bad_crl.len();
+    bad_crl[n - 10] ^= 0xFF;
+    check("crl tamper rejected", verify_crl(&bad_crl, &ca).is_err());
+
+    check(
+        "ocsp revoked",
+        verify_ocsp_response(&hex_decode(fixtures::OCSP_REVOKED_HEX), &revoked, &ca, now)
+            .map(|v| v.status)
+            == Ok(RevocationStatus::Revoked),
+    );
+    check(
+        "ocsp good",
+        verify_ocsp_response(&hex_decode(fixtures::OCSP_GOOD_HEX), &good, &ca, now)
+            .map(|v| v.status)
+            == Ok(RevocationStatus::Good),
+    );
+    let mut bad_ocsp = hex_decode(fixtures::OCSP_GOOD_HEX);
+    // Flip a signature byte (the tail is the embedded responder
+    // cert, which the issuer-key path correctly ignores).
+    bad_ocsp[300] ^= 0xFF;
+    check(
+        "ocsp tamper rejected",
+        verify_ocsp_response(&bad_ocsp, &good, &ca, now).is_err(),
+    );
+    // Stale check: fixture response at +30 days is rejected.
+    check(
+        "ocsp stale rejected",
+        verify_ocsp_response(
+            &hex_decode(fixtures::OCSP_GOOD_HEX),
+            &good,
+            &ca,
+            Some(fixtures::FIXTURE_NOW + 30 * 86400),
+        )
+        .is_err(),
+    );
+
+    // ---- Stage 76 fixtures: PSS, EKU, AIA/CDP parsing ----
+    let ca76 = x509::parse_certificate(&hex_decode(host::fixtures76::CA76_DER_HEX));
+    let good76 = x509::parse_certificate(&hex_decode(host::fixtures76::GOOD76_DER_HEX));
+    let revoked76 =
+        x509::parse_certificate(&hex_decode(host::fixtures76::REVOKED76_DER_HEX));
+    let client76 = x509::parse_certificate(&hex_decode(host::fixtures76::CLIENT76_DER_HEX));
+    match (ca76, good76, revoked76, client76) {
+        (Ok(ca76), Ok(good76), Ok(revoked76), Ok(client76)) => {
+            let now76 = Some(host::fixtures76::FIXTURE76_NOW);
+            check(
+                "aia/cdp uri parse",
+                good76.ocsp_urls == std::vec![std::string::String::from(
+                    "http://10.0.2.2:18080/ocsp"
+                )] && good76.crl_urls
+                    == std::vec![std::string::String::from(
+                        "http://10.0.2.2:18080/ca.crl"
+                    )],
+            );
+            check(
+                "eku serverAuth allowed, clientAuth-only rejected",
+                good76.eku_allows(eku::SERVER_AUTH)
+                    && !client76.eku_allows(eku::SERVER_AUTH)
+                    && client76.eku_allows(eku::CLIENT_AUTH),
+            );
+            // PSS-signed CRL verifies and revokes 0x1001 only.
+            match verify_crl(&hex_decode(host::fixtures76::CRL_PSS76_DER_HEX), &ca76) {
+                Ok(crl) => {
+                    check(
+                        "crl pss signature + revoked serial",
+                        crl_status(&crl, &revoked76.serial, now76)
+                            == Ok(RevocationStatus::Revoked)
+                            && crl_status(&crl, &good76.serial, now76)
+                                == Ok(RevocationStatus::Good),
+                    );
+                }
+                Err(e) => {
+                    println!("[platformtest] crl-pss error: {}", e);
+                    check("crl pss signature + revoked serial", false);
+                }
+            }
+            match verify_ocsp_response(
+                &hex_decode(host::fixtures76::OCSP_DELEGATED76_DER_HEX),
+                &good76,
+                &ca76,
+                now76,
+            ) {
+                Ok(v) => check(
+                    "ocsp delegated responder (EKU ok)",
+                    v.status == RevocationStatus::Good,
+                ),
+                Err(e) => {
+                    println!("[platformtest] ocsp-delegated error: {}", e);
+                    check("ocsp delegated responder (EKU ok)", false);
+                }
+            }
+            check(
+                "ocsp responder without OCSP-signing EKU rejected",
+                verify_ocsp_response(
+                    &hex_decode(host::fixtures76::OCSP_BADEKU76_DER_HEX),
+                    &good76,
+                    &ca76,
+                    now76,
+                )
+                .is_err(),
+            );
+            check(
+                "ocsp pss signature",
+                verify_ocsp_response(
+                    &hex_decode(host::fixtures76::OCSP_PSS76_DER_HEX),
+                    &good76,
+                    &ca76,
+                    now76,
+                )
+                .map(|v| v.status)
+                    == Ok(RevocationStatus::Good),
+            );
+            // OCSP request builder: DER shape + CertID hashes
+            // round-trip through our own parser expectations
+            // (openssl validates it live in the fetch test).
+            let req = build_ocsp_request(&good76, &ca76);
+            check(
+                "ocsp request build",
+                req.len() > 40
+                    && req[0] == 0x30
+                    && req.windows(20).any(|w| {
+                        w == sha1::hash(&name_tlv(&ca76.subject)).as_slice()
+                    }),
+            );
+            check("sha1 vectors", sha1::selftest());
+        }
+        _ => {
+            check("stage76 fixtures parse", false);
+        }
+    }
+    (pass, fail)
+}
+
+// ------------------------------------------------------------------
+// D2 host boundary block (appended; not source).
+// ------------------------------------------------------------------
+pub mod host {
+pub mod crypto {
+    pub mod sha256 {
+        const K: [u32; 64] = [
+            0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+            0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+            0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+            0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+            0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+            0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+            0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+            0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+        pub struct Sha256 { buf: Vec<u8> }
+        impl Sha256 {
+            pub fn new() -> Self { Self { buf: Vec::new() } }
+            pub fn update(&mut self, data: &[u8]) { self.buf.extend_from_slice(data); }
+            pub fn finalize(self) -> [u8; 32] { hash(&self.buf) }
+        }
+        impl Default for Sha256 { fn default() -> Self { Self::new() } }
+        pub fn hash(data: &[u8]) -> [u8; 32] {
+            let mut h: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+            let bitlen = (data.len() as u64) * 8;
+            let mut msg = data.to_vec();
+            msg.push(0x80);
+            while msg.len() % 64 != 56 { msg.push(0); }
+            msg.extend_from_slice(&bitlen.to_be_bytes());
+            for chunk in msg.chunks_exact(64) {
+                let mut w = [0u32; 64];
+                for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                for i in 16..64 {
+                    let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+                    let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+                    w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+                }
+                let (mut a,mut b,mut c,mut d,mut e,mut f,mut g,mut hh) = (h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7]);
+                for i in 0..64 {
+                    let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                    let ch = (e & f) ^ ((!e) & g);
+                    let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+                    let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                    let maj = (a & b) ^ (a & c) ^ (b & c);
+                    let t2 = s0.wrapping_add(maj);
+                    hh = g; g = f; f = e; e = d.wrapping_add(t1); d = c; c = b; b = a; a = t1.wrapping_add(t2);
+                }
+                for (i, v) in [a,b,c,d,e,f,g,hh].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+            }
+            let mut out = [0u8; 32];
+            for i in 0..8 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
+            out
+        }
+        pub fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
+            let mut k = if key.len() > 64 { hash(key).to_vec() } else { key.to_vec() };
+            k.resize(64, 0);
+            let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+            let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+            let mut inner = ipad; inner.extend_from_slice(data);
+            let ih = hash(&inner);
+            let mut outer = opad; outer.extend_from_slice(&ih);
+            hash(&outer)
+        }
+    }
+    pub mod sha1 {
+        pub fn hash(data: &[u8]) -> [u8; 20] {
+            let mut h: [u32; 5] = [0x67452301,0xEFCDAB89,0x98BADCFE,0x10325476,0xC3D2E1F0];
+            let bitlen = (data.len() as u64) * 8;
+            let mut msg = data.to_vec();
+            msg.push(0x80);
+            while msg.len() % 64 != 56 { msg.push(0); }
+            msg.extend_from_slice(&bitlen.to_be_bytes());
+            for chunk in msg.chunks_exact(64) {
+                let mut w = [0u32; 80];
+                for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                for i in 16..80 { w[i] = (w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]).rotate_left(1); }
+                let (mut a,mut b,mut c,mut d,mut e) = (h[0],h[1],h[2],h[3],h[4]);
+                for i in 0..80 {
+                    let (f, k) = match i {
+                        0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                        20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                        40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                        _ => (b ^ c ^ d, 0xCA62C1D6),
+                    };
+                    let tmp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
+                    e = d; d = c; c = b.rotate_left(30); b = a; a = tmp;
+                }
+                for (i, v) in [a,b,c,d,e].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+            }
+            let mut out = [0u8; 20];
+            for i in 0..5 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
+            out
+        }
+        pub fn selftest() -> bool {
+            hash(b"abc") == [0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d]
+        }
+    }
+    pub mod chacha20 {
+        fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+            s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(16);
+            s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(12);
+            s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(8);
+            s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(7);
+        }
+        fn block(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> [u8; 64] {
+            let mut s = [0u32; 16];
+            s[0] = 0x61707865; s[1] = 0x3320646e; s[2] = 0x79622d32; s[3] = 0x6b206574;
+            for i in 0..8 { s[4+i] = u32::from_le_bytes(key[i*4..i*4+4].try_into().unwrap()); }
+            s[12] = counter;
+            for i in 0..3 { s[13+i] = u32::from_le_bytes(nonce[i*4..i*4+4].try_into().unwrap()); }
+            let orig = s;
+            for _ in 0..10 {
+                quarter(&mut s,0,4,8,12); quarter(&mut s,1,5,9,13);
+                quarter(&mut s,2,6,10,14); quarter(&mut s,3,7,11,15);
+                quarter(&mut s,0,5,10,15); quarter(&mut s,1,6,11,12);
+                quarter(&mut s,2,7,8,13); quarter(&mut s,3,4,9,14);
+            }
+            let mut out = [0u8; 64];
+            for i in 0..16 { out[i*4..i*4+4].copy_from_slice(&s[i].wrapping_add(orig[i]).to_le_bytes()); }
+            out
+        }
+        fn xor_stream(key: &[u8; 32], nonce: &[u8; 12], data: &mut [u8]) {
+            let mut counter = 1u32;
+            for chunk in data.chunks_mut(64) {
+                let ks = block(key, nonce, counter);
+                counter += 1;
+                for (i, b) in chunk.iter_mut().enumerate() { *b ^= ks[i]; }
+            }
+        }
+        // Poly1305 via [u64;6] schoolbook + reduction mod 2^130-5.
+        fn reduce(mut v: [u64; 6]) -> [u64; 3] {
+            loop {
+                // hi = v >> 130 ; lo = v & (2^130-1)
+                let hi = [ (v[2] >> 2) | (v[3] << 62), (v[3] >> 2) | (v[4] << 62), (v[4] >> 2) | (v[5] << 62), v[5] >> 2 ];
+                if hi.iter().all(|&x| x == 0) { break; }
+                let mut nv = [v[0], v[1], v[2] & 0x3, 0, 0, 0];
+                let mut carry: u128 = 0;
+                for i in 0..4 {
+                    let t = nv[i] as u128 + hi[i] as u128 * 5 + carry;
+                    nv[i] = t as u64; carry = t >> 64;
+                }
+                let mut i = 4;
+                while carry > 0 && i < 6 { let t = nv[i] as u128 + carry; nv[i] = t as u64; carry = t >> 64; i += 1; }
+                v = nv;
+            }
+            // conditional subtract p = 2^130 - 5
+            let p = [0xFFFF_FFFF_FFFF_FFFBu64, 0xFFFF_FFFF_FFFF_FFFF, 0x3];
+            let ge = v[2] > p[2] || (v[2] == p[2] && (v[1] > p[1] || (v[1] == p[1] && v[0] >= p[0])));
+            if ge {
+                let mut borrow = 0i128;
+                for i in 0..3 {
+                    let t = v[i] as i128 - p[i] as i128 - borrow;
+                    if t < 0 { v[i] = (t + (1i128 << 64)) as u64; borrow = 1; } else { v[i] = t as u64; borrow = 0; }
+                }
+            }
+            [v[0], v[1], v[2]]
+        }
+        fn poly1305(msg: &[u8], key: &[u8; 32]) -> [u8; 16] {
+            let mut r = [0u8; 16]; r.copy_from_slice(&key[..16]);
+            r[3] &= 15; r[7] &= 15; r[11] &= 15; r[15] &= 15;
+            r[4] &= 252; r[8] &= 252; r[12] &= 252;
+            let rl = [u64::from_le_bytes(r[0..8].try_into().unwrap()), u64::from_le_bytes(r[8..16].try_into().unwrap()), 0];
+            let mut acc = [0u64; 3];
+            for chunk in msg.chunks(16) {
+                let mut block = [0u8; 17];
+                block[..chunk.len()].copy_from_slice(chunk);
+                block[chunk.len()] = 1;
+                // acc += block
+                let bl = [u64::from_le_bytes(block[0..8].try_into().unwrap()),
+                          u64::from_le_bytes(block[8..16].try_into().unwrap()),
+                          block[16] as u64];
+                let mut carry: u128 = 0;
+                for i in 0..3 { let t = acc[i] as u128 + bl[i] as u128 + carry; acc[i] = t as u64; carry = t >> 64; }
+                // acc *= r
+                let mut prod = [0u64; 6];
+                for i in 0..3 {
+                    let mut carry: u128 = 0;
+                    for j in 0..3 {
+                        let t = prod[i+j] as u128 + acc[i] as u128 * rl[j] as u128 + carry;
+                        prod[i+j] = t as u64; carry = t >> 64;
+                    }
+                    let mut k = i + 3;
+                    while carry > 0 && k < 6 { let t = prod[k] as u128 + carry; prod[k] = t as u64; carry = t >> 64; k += 1; }
+                }
+                acc = reduce(prod);
+            }
+            // tag = (acc + s) mod 2^128
+            let s = [u64::from_le_bytes(key[16..24].try_into().unwrap()), u64::from_le_bytes(key[24..32].try_into().unwrap())];
+            let mut out = [0u8; 16];
+            let mut carry: u128 = 0;
+            for i in 0..2 {
+                let t = acc[i] as u128 + s[i] as u128 + carry;
+                out[i*8..i*8+8].copy_from_slice(&(t as u64).to_le_bytes());
+                carry = t >> 64;
+            }
+            out
+        }
+        fn tag_for(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], cipher: &[u8]) -> [u8; 16] {
+            let poly_key_full = block(key, nonce, 0);
+            let mut poly_key = [0u8; 32]; poly_key.copy_from_slice(&poly_key_full[..32]);
+            let mut mac_data = Vec::new();
+            mac_data.extend_from_slice(aad);
+            while mac_data.len() % 16 != 0 { mac_data.push(0); }
+            mac_data.extend_from_slice(cipher);
+            while mac_data.len() % 16 != 0 { mac_data.push(0); }
+            mac_data.extend_from_slice(&(aad.len() as u64).to_le_bytes());
+            mac_data.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
+            poly1305(&mac_data, &poly_key)
+        }
+        pub struct ChaCha20Poly1305;
+        impl ChaCha20Poly1305 {
+            pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+                xor_stream(key, nonce, data);
+                tag_for(key, nonce, aad, data)
+            }
+            pub fn decrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
+                if tag_for(key, nonce, aad, data) != *tag { return false; }
+                xor_stream(key, nonce, data);
+                true
+            }
+        }
+    }
+
+    pub mod ecdsa {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Curve { P256, P384, P521 }
+        static VERDICT: Mutex<bool> = Mutex::new(false);
+        static CALLS: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
+        pub fn verify(_curve: Curve, qx: &[u8], _qy: &[u8], digest: &[u8], _r: &[u8], _s: &[u8]) -> bool {
+            CALLS.lock().unwrap().push((qx.to_vec(), digest.to_vec()));
+            *VERDICT.lock().unwrap()
+        }
+        pub fn set_verdict(v: bool) { *VERDICT.lock().unwrap() = v; }
+        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().unwrap().clone() }
+        pub fn reset() { set_verdict(false); CALLS.lock().unwrap().clear(); }
+    }
+    pub mod rng {
+        use std::sync::Mutex;
+        static STATE: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
+        pub fn fill_bytes(out: &mut [u8]) {
+            let mut s = STATE.lock().unwrap();
+            for b in out.iter_mut() {
+                *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
+                *b = (*s >> 32) as u8;
+            }
+        }
+        pub fn set_seed(seed: u64) { *STATE.lock().unwrap() = if seed == 0 { 1 } else { seed }; }
+    }
+}
+pub mod tls {
+    pub mod x509 {
+        use std::sync::Mutex;
+        pub mod eku {
+            pub const ANY: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
+            pub const SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+            pub const CLIENT_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
+            pub const OCSP_SIGNING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x09];
+        }
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum PublicKey { Rsa(Vec<u8>), Ec(Vec<u8>), Unknown }
+        impl Default for PublicKey { fn default() -> Self { PublicKey::Unknown } }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum SigScheme { RsaPkcs1Sha256, RsaPssSha256, EcdsaP256Sha256, Unknown }
+        #[derive(Debug, Clone, Default)]
+        pub struct Certificate {
+            pub subject: Vec<u8>,
+            pub issuer: Vec<u8>,
+            pub serial: Vec<u8>,
+            pub public_key: PublicKey,
+            pub spki_bits: Vec<u8>,
+            pub is_ca: Option<bool>,
+            pub not_before: u64,
+            pub not_after: u64,
+            pub signature_scheme: SigScheme,
+            pub tbs: Vec<u8>,
+            pub signature: Vec<u8>,
+            pub ocsp_urls: Vec<String>,
+            pub crl_urls: Vec<String>,
+            pub ekus: Vec<Vec<u8>>,
+        }
+        impl Default for SigScheme { fn default() -> Self { SigScheme::Unknown } }
+        impl Certificate {
+            pub fn eku_has(&self, eku: &[u8]) -> bool { self.ekus.iter().any(|e| e.as_slice() == eku) }
+            pub fn eku_allows(&self, eku: &[u8]) -> bool { self.ekus.is_empty() || self.eku_has(eku) }
+        }
+        pub fn parse_sig_scheme(_alg_value: &[u8]) -> Result<SigScheme, &'static str> { Ok(SigScheme::RsaPkcs1Sha256) }
+        static VERDICT: Mutex<Option<bool>> = Mutex::new(None);
+        /// Host verdict: None = accept iff signature starts 0xAA
+        /// (test-crafted DER), Some(v) = forced.
+        pub fn verify_signature(_scheme: SigScheme, _public_key: &PublicKey, _tbs: &[u8], signature: &[u8]) -> Result<(), &'static str> {
+            let forced = *VERDICT.lock().unwrap();
+            let ok = forced.unwrap_or_else(|| signature.first() == Some(&0xAA));
+            if ok { Ok(()) } else { Err("host: signature rejected") }
+        }
+        pub fn set_verdict(v: Option<bool>) { *VERDICT.lock().unwrap() = v; }
+        pub fn parse_certificate(_der: &[u8]) -> Result<Certificate, &'static str> {
+            Err("host: certificate parsing is x509's own component")
+        }
+    }
+}
+pub mod net {
+    use std::sync::Mutex;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Ipv4Address(pub [u8; 4]);
+    impl Ipv4Address {
+        pub fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a, b, c, d]) }
+        pub fn unspecified() -> Self { Self([0, 0, 0, 0]) }
+    }
+    #[derive(Debug, Clone, Copy)]
+    pub struct NetworkConfig {
+        pub ip: Ipv4Address,
+        pub netmask: Ipv4Address,
+        pub gateway: Ipv4Address,
+        pub dns: Ipv4Address,
+        pub dns2: Ipv4Address,
+    }
+    impl NetworkConfig {
+        pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] }
+    }
+    static CONFIG: Mutex<NetworkConfig> = Mutex::new(NetworkConfig {
+        ip: Ipv4Address([0, 0, 0, 0]),
+        netmask: Ipv4Address([0, 0, 0, 0]),
+        gateway: Ipv4Address([0, 0, 0, 0]),
+        dns: Ipv4Address([0, 0, 0, 0]),
+        dns2: Ipv4Address([0, 0, 0, 0]),
+    });
+    pub fn get_config() -> NetworkConfig { *CONFIG.lock().unwrap() }
+    pub fn set_config(c: NetworkConfig) { *CONFIG.lock().unwrap() = c; }
+    pub mod dhcp {
+        use std::sync::Mutex;
+        static OK: Mutex<bool> = Mutex::new(false);
+        pub fn start_dhcp() -> bool { *OK.lock().unwrap() }
+        pub fn set_ok(v: bool) { *OK.lock().unwrap() = v; }
+    }
+    pub mod http {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone)]
+        pub struct Request {
+            pub url: String,
+            pub body: Vec<u8>,
+            pub no_cookies: bool,
+            pub top_level: bool,
+            pub headers: Vec<(String, String)>,
+        }
+        impl Request {
+            pub fn get(url: &str) -> Result<Request, &'static str> {
+                Ok(Request { url: url.to_string(), body: Vec::new(), no_cookies: false, top_level: true, headers: Vec::new() })
+            }
+            pub fn post(url: &str, body: Vec<u8>) -> Result<Request, &'static str> {
+                Ok(Request { url: url.to_string(), body, no_cookies: false, top_level: true, headers: Vec::new() })
+            }
+            pub fn header(&mut self, name: &str, value: &str) { self.headers.push((name.to_string(), value.to_string())); }
+        }
+        #[derive(Debug, Clone)]
+        pub struct Response { pub status: u16, pub body: Vec<u8> }
+        static NEXT: Mutex<Option<Response>> = Mutex::new(None);
+        static LAST: Mutex<Option<Request>> = Mutex::new(None);
+        pub struct Client;
+        impl Client {
+            pub fn new() -> Self { Client }
+            pub fn request(&self, req: &Request) -> Result<Response, &'static str> {
+                *LAST.lock().unwrap() = Some(req.clone());
+                NEXT.lock().unwrap().take().ok_or("no host response queued")
+            }
+        }
+        impl Default for Client { fn default() -> Self { Self::new() } }
+        pub fn set_response(status: u16, body: Vec<u8>) { *NEXT.lock().unwrap() = Some(Response { status, body }); }
+        pub fn last_request() -> Option<Request> { LAST.lock().unwrap().clone() }
+        pub fn reset() { *NEXT.lock().unwrap() = None; *LAST.lock().unwrap() = None; }
+    }
+    pub fn reset() {
+        set_config(NetworkConfig {
+            ip: Ipv4Address::unspecified(), netmask: Ipv4Address::unspecified(),
+            gateway: Ipv4Address::unspecified(), dns: Ipv4Address::unspecified(),
+            dns2: Ipv4Address::unspecified(),
+        });
+        dhcp::set_ok(false);
+        http::reset();
+    }
+}
+pub mod fixtures {
+    pub const CA_DER_HEX: &str = "";
+    pub const GOOD_DER_HEX: &str = "";
+    pub const REVOKED_DER_HEX: &str = "";
+    pub const CRL_DER_HEX: &str = "";
+    pub const OCSP_REVOKED_HEX: &str = "";
+    pub const OCSP_GOOD_HEX: &str = "";
+    pub const FIXTURE_NOW: u64 = 0;
+}
+pub mod fixtures76 {
+    pub const CA76_DER_HEX: &str = "";
+    pub const GOOD76_DER_HEX: &str = "";
+    pub const REVOKED76_DER_HEX: &str = "";
+    pub const CLIENT76_DER_HEX: &str = "";
+    pub const CRL_PSS76_DER_HEX: &str = "";
+    pub const OCSP_DELEGATED76_DER_HEX: &str = "";
+    pub const OCSP_BADEKU76_DER_HEX: &str = "";
+    pub const OCSP_PSS76_DER_HEX: &str = "";
+    pub const FIXTURE76_NOW: u64 = 0;
+}
+}

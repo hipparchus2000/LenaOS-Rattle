@@ -1,0 +1,879 @@
+//! face+PIN unlock decision core and enrolment, translated Rust -> Rattle.
+//! UNVERIFIED: not compiled or proved with Rattle
+//! (offline conversion, no server). Contract clause
+//! is single-line ensures in documented shape.
+//! #[total] not used: allocates, locks, host edges.
+//! Slice B (20 Dec 2026), bundle2/facepin.rs whole;
+//! siblings are boundaries (own components).
+//! Source: kernel/src/common/bundle2/facepin.rs
+//! (430 lines, md5 ed3e5b86c7884e285bd0cf4168ad146f,
+//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! No unsafe in source (grep); none added.
+//! Deviations: D1 alloc:: -> std::; D2 crate/super/
+//! spin edges -> host boundaries; D3 appended host
+//! block (in-memory FS/net, recording drivers,
+//! deterministic crypto stubs; SHA-256/BLAKE2s
+//! boundary copies real); D4 ensures clause.
+//! Findings pinned, NOT fixed: see README.
+
+
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+
+use host::bundle2::{hex_decode, hex_encode};
+use host::platform::vault::{pbkdf2_sha256, xchacha_decrypt, xchacha_encrypt};
+// host logging edge: std println!
+
+pub const CONFIG: &str = "/FACEPIN.TXT";
+const TEMPLATE_DIM: usize = 32; // 32x32 normalised grayscale
+const MATCH_THRESHOLD: f32 = 0.72;
+const PBKDF2_ITERS: u32 = 60_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Challenge {
+    MoveLeft,
+    MoveRight,
+    Centre,
+}
+
+impl Challenge {
+    pub fn prompt(self) -> &'static str
+    ensures { result.len() > 0 }
+{
+        match self {
+            Challenge::MoveLeft => "move your head left",
+            Challenge::MoveRight => "move your head right",
+            Challenge::Centre => "look at the camera, then nod",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FrameFeatures {
+    /// Normalised 32x32 grayscale template (mean 0, unit norm).
+    pub template: Vec<f32>,
+    /// Brightness centroid x in 0..1 (head-position proxy).
+    pub centroid_x: f32,
+    pub centroid_y: f32,
+    pub mean_luma: f32,
+}
+
+/// Extract features from decoded pixels (0xAARRGGBB). The face is
+/// assumed roughly centred (guide-oval framing); the centre square
+/// is cropped. No face detector is claimed.
+pub fn features_from_pixels(pixels: &[u32], w: u32, h: u32) -> Option<FrameFeatures> {
+    if w < 16 || h < 16 || pixels.len() < (w * h) as usize {
+        return None;
+    }
+    let side = w.min(h);
+    let ox = (w - side) / 2;
+    let oy = (h - side) / 2;
+    let luma = |x: u32, y: u32| -> f32 {
+        let p = pixels[((oy + y) * w + (ox + x)) as usize];
+        let r = ((p >> 16) & 0xFF) as f32;
+        let g = ((p >> 8) & 0xFF) as f32;
+        let b = (p & 0xFF) as f32;
+        0.299 * r + 0.587 * g + 0.114 * b
+    };
+    // Centroid of "face-ish" brightness above the frame mean.
+    let mut sum = 0f32;
+    for y in (0..side).step_by(4) {
+        for x in (0..side).step_by(4) {
+            sum += luma(x, y);
+        }
+    }
+    let samples = ((side / 4) * (side / 4)).max(1) as f32;
+    let mean = sum / samples;
+    let (mut cx, mut cy, mut cw) = (0f32, 0f32, 0f32);
+    for y in (0..side).step_by(4) {
+        for x in (0..side).step_by(4) {
+            let weight = (luma(x, y) - mean).max(0.0);
+            cx += weight * (x as f32 / side as f32);
+            cy += weight * (y as f32 / side as f32);
+            cw += weight;
+        }
+    }
+    let (centroid_x, centroid_y) = if cw > 0.0 {
+        (cx / cw, cy / cw)
+    } else {
+        (0.5, 0.5)
+    };
+    // Downsample to 32x32, mean-subtract, unit-normalise.
+    let mut template = std::vec![0f32; TEMPLATE_DIM * TEMPLATE_DIM];
+    for ty in 0..TEMPLATE_DIM {
+        for tx in 0..TEMPLATE_DIM {
+            let sx = (tx as u32 * side) / TEMPLATE_DIM as u32;
+            let sy = (ty as u32 * side) / TEMPLATE_DIM as u32;
+            template[ty * TEMPLATE_DIM + tx] = luma(sx, sy);
+        }
+    }
+    let tmean = template.iter().sum::<f32>() / template.len() as f32;
+    let mut norm = 0f32;
+    for v in template.iter_mut() {
+        *v -= tmean;
+        norm += *v * *v;
+    }
+    let norm = sqrt_f32(norm);
+    if norm < 1.0 {
+        return None; // blank/flat frame: no face information
+    }
+    for v in template.iter_mut() {
+        *v /= norm;
+    }
+    Some(FrameFeatures { template, centroid_x, centroid_y, mean_luma: mean })
+}
+
+fn sqrt_f32(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut y = x;
+    for _ in 0..24 {
+        y = 0.5 * (y + x / y);
+    }
+    y
+}
+
+pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+/// Liveness over a frame sequence for the issued challenge.
+/// Returns (passed, explanation). A static photo fails every
+/// challenge: centroid travel ~0 and inter-frame change ~0.
+pub fn liveness(frames: &[FrameFeatures], challenge: Challenge) -> (bool, String) {
+    if frames.len() < 3 {
+        return (false, String::from("need at least 3 frames"));
+    }
+    let first = &frames[0];
+    let last = &frames[frames.len() - 1];
+    // Mean absolute template change between consecutive frames.
+    let mut change = 0f32;
+    for pair in frames.windows(2) {
+        let d: f32 = pair[0]
+            .template
+            .iter()
+            .zip(pair[1].template.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>()
+            / pair[0].template.len() as f32;
+        change += d;
+    }
+    change /= (frames.len() - 1) as f32;
+    if change < 0.000_8 {
+        return (false, format!("static image (frame change {:.5}); photo suspected", change));
+    }
+    if change > 0.08 {
+        return (false, format!("frame change {:.4} too large (scene cut?)", change));
+    }
+    let dx = last.centroid_x - first.centroid_x;
+    let dy = last.centroid_y - first.centroid_y;
+    let (ok, what) = match challenge {
+        Challenge::MoveLeft => (dx < -0.04, format!("centroid dx {:.3} (want < -0.04)", dx)),
+        Challenge::MoveRight => (dx > 0.04, format!("centroid dx {:.3} (want > 0.04)", dx)),
+        Challenge::Centre => {
+            let travel = frames
+                .iter()
+                .map(|f| (f.centroid_y - first.centroid_y).abs())
+                .fold(0f32, f32::max);
+            (travel > 0.03, format!("nod travel {:.3} (want > 0.03), dy {:.3}", travel, dy))
+        }
+    };
+    (ok, what)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Unlock,
+    Deny(String),
+}
+
+/// The both-required decision core. `pin_ok` is whether the PIN
+/// decrypted the template; `enrolled` is that template. There is
+/// deliberately no parameter combination that unlocks on face
+/// alone or PIN alone when face+PIN is enrolled.
+pub fn decide(
+    pin_ok: bool,
+    enrolled: Option<&[f32]>,
+    frames: &[FrameFeatures],
+    challenge: Challenge,
+) -> Decision {
+    if !pin_ok {
+        return Decision::Deny(String::from("PIN incorrect"));
+    }
+    let Some(template) = enrolled else {
+        return Decision::Deny(String::from("no face enrolled"));
+    };
+    if frames.is_empty() {
+        return Decision::Deny(String::from("no face frames"));
+    }
+    let (live, why) = liveness(frames, challenge);
+    if !live {
+        return Decision::Deny(format!("liveness failed: {}", why));
+    }
+    // Match against the best frame (head turned at the ends).
+    let best = frames
+        .iter()
+        .map(|f| similarity(template, &f.template))
+        .fold(0f32, f32::max);
+    if best < MATCH_THRESHOLD {
+        return Decision::Deny(format!("face match {:.3} below {:.2}", best, MATCH_THRESHOLD));
+    }
+    Decision::Unlock
+}
+
+// ---- enrolment storage: template encrypted under the PIN ----
+
+fn template_to_bytes(t: &[f32]) -> Vec<u8> {
+    // Quantise to i16 fixed point (values are unit-norm, |v| <= 1).
+    let mut out = Vec::with_capacity(t.len() * 2);
+    for v in t {
+        let q = (v * 30000.0).clamp(-32768.0, 32767.0) as i16;
+        out.extend_from_slice(&q.to_le_bytes());
+    }
+    out
+}
+
+fn template_from_bytes(b: &[u8]) -> Option<Vec<f32>> {
+    if b.len() != TEMPLATE_DIM * TEMPLATE_DIM * 2 {
+        return None;
+    }
+    let mut out: Vec<f32> = b
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 30000.0)
+        .collect();
+    let norm = sqrt_f32(out.iter().map(|v| v * v).sum());
+    if norm < 0.1 {
+        return None;
+    }
+    for v in out.iter_mut() {
+        *v /= norm;
+    }
+    Some(out)
+}
+
+pub struct Enrolment {
+    pub user: String,
+    salt: [u8; 16],
+    nonce: [u8; 24],
+    tag: [u8; 16],
+    ciphertext: Vec<u8>,
+}
+
+pub fn enrol(user: &str, pin: &str, frames: &[FrameFeatures]) -> Result<(), String> {
+    if pin.len() < 4 || pin.len() > 12 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(String::from("PIN must be 4-12 digits"));
+    }
+    if frames.is_empty() {
+        return Err(String::from("no enrolment frames"));
+    }
+    // Average the enrolment templates, renormalise.
+    let mut avg = std::vec![0f32; TEMPLATE_DIM * TEMPLATE_DIM];
+    for f in frames {
+        for (a, v) in avg.iter_mut().zip(f.template.iter()) {
+            *a += v;
+        }
+    }
+    let norm = sqrt_f32(avg.iter().map(|v| v * v).sum());
+    if norm < 0.1 {
+        return Err(String::from("enrolment frames too dissimilar/blank"));
+    }
+    for v in avg.iter_mut() {
+        *v /= norm;
+    }
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 24];
+    host::crypto::rng::fill_bytes(&mut salt);
+    host::crypto::rng::fill_bytes(&mut nonce);
+    let key = pbkdf2_sha256(pin.as_bytes(), &salt, PBKDF2_ITERS);
+    let mut ct = template_to_bytes(&avg);
+    let tag = xchacha_encrypt(&key, &nonce, user.as_bytes(), &mut ct);
+    let text = format!(
+        "user={}\nsalt={}\nnonce={}\ntag={}\ntemplate={}\n",
+        user,
+        hex_encode(&salt),
+        hex_encode(&nonce),
+        hex_encode(&tag),
+        hex_encode(&ct)
+    );
+    if host::fs::boot_disk::write_file(CONFIG, text.as_bytes()) {
+        println!("[facepin] enrolled {} (face+PIN both required; photo-spoof caveat in docs/BUNDLE2.md)", user);
+        Ok(())
+    } else {
+        Err(format!("could not write {}", CONFIG))
+    }
+}
+
+pub fn load_enrolment() -> Option<Enrolment> {
+    let kv = host::bundle2::read_kv(CONFIG);
+    let user = String::from(host::bundle2::kv_get(&kv, "user")?);
+    let salt_v = hex_decode(host::bundle2::kv_get(&kv, "salt")?)?;
+    let nonce_v = hex_decode(host::bundle2::kv_get(&kv, "nonce")?)?;
+    let tag_v = hex_decode(host::bundle2::kv_get(&kv, "tag")?)?;
+    let ct = hex_decode(host::bundle2::kv_get(&kv, "template")?)?;
+    if salt_v.len() != 16 || nonce_v.len() != 24 || tag_v.len() != 16 {
+        return None;
+    }
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 24];
+    let mut tag = [0u8; 16];
+    salt.copy_from_slice(&salt_v);
+    nonce.copy_from_slice(&nonce_v);
+    tag.copy_from_slice(&tag_v);
+    Some(Enrolment { user, salt, nonce, tag, ciphertext: ct })
+}
+
+/// Try the PIN: Some(template) iff the PIN decrypts it.
+pub fn unlock_template(enr: &Enrolment, pin: &str) -> Option<Vec<f32>> {
+    let key = pbkdf2_sha256(pin.as_bytes(), &enr.salt, PBKDF2_ITERS);
+    let mut data = enr.ciphertext.clone();
+    if !xchacha_decrypt(&key, &enr.nonce, enr.user.as_bytes(), &mut data, &enr.tag) {
+        return None;
+    }
+    template_from_bytes(&data)
+}
+
+pub fn enrolled_user() -> Option<String> {
+    load_enrolment().map(|e| e.user)
+}
+
+fn load_frames(paths: &[&str]) -> Result<Vec<FrameFeatures>, String> {
+    let mut out = Vec::new();
+    for p in paths {
+        let data = host::fs::boot_disk::read_file(p).ok_or_else(|| format!("cannot read {}", p))?;
+        let img = host::browser::image::decode(&data).map_err(|e| format!("{}: {}", p, e))?;
+        let f = features_from_pixels(&img.pixels, img.width, img.height)
+            .ok_or_else(|| format!("{}: blank/too small frame", p))?;
+        out.push(f);
+    }
+    Ok(out)
+}
+
+pub fn handle_command(rest: &str) {
+    let args: Vec<&str> = rest.split_whitespace().collect();
+    match args.first().copied() {
+        None | Some("status") => match enrolled_user() {
+            Some(u) => println!(
+                "[facepin] enrolled for {} — face AND PIN both required, liveness challenge on. Photo-spoof caveat: docs/BUNDLE2.md",
+                u
+            ),
+            None => println!("[facepin] not enrolled (facepin enrol <user> <pin> <frame1> <frame2> ...)"),
+        },
+        Some("enrol") => {
+            if args.len() < 5 {
+                println!("Usage: facepin enrol <user> <pin> <frame1> <frame2> [frame3...]");
+                return;
+            }
+            match load_frames(&args[3..]).and_then(|f| enrol(args[1], args[2], &f)) {
+                Ok(()) => {}
+                Err(e) => println!("[facepin] enrol FAILED: {}", e),
+            }
+        }
+        Some("verify") => {
+            // facepin verify <pin> <left|right|centre> <frame1> <frame2> <frame3>...
+            if args.len() < 6 {
+                println!("Usage: facepin verify <pin> <left|right|centre> <frame1> <frame2> <frame3>...");
+                println!("[facepin] challenge prompt would be shown by the login screen; named here for file-frame testing");
+                return;
+            }
+            let challenge = match args[2] {
+                "left" => Challenge::MoveLeft,
+                "right" => Challenge::MoveRight,
+                _ => Challenge::Centre,
+            };
+            let Some(enr) = load_enrolment() else {
+                println!("[facepin] DENY: not enrolled");
+                return;
+            };
+            let frames = match load_frames(&args[3..]) {
+                Ok(f) => f,
+                Err(e) => {
+                    println!("[facepin] DENY: {}", e);
+                    return;
+                }
+            };
+            let template = unlock_template(&enr, args[1]);
+            match decide(template.is_some(), template.as_deref(), &frames, challenge) {
+                Decision::Unlock => println!("[facepin] UNLOCK (PIN ok + live face match)"),
+                Decision::Deny(why) => println!("[facepin] DENY: {}", why),
+            }
+        }
+        Some("challenge") => {
+            let mut b = [0u8; 1];
+            host::crypto::rng::fill_bytes(&mut b);
+            let c = match b[0] % 3 {
+                0 => Challenge::MoveLeft,
+                1 => Challenge::MoveRight,
+                _ => Challenge::Centre,
+            };
+            println!("[facepin] challenge: {}", c.prompt());
+        }
+        Some("remove") => {
+            if host::fs::boot_disk::delete_file(CONFIG) {
+                println!("[facepin] enrolment removed");
+            } else {
+                println!("[facepin] nothing to remove");
+            }
+        }
+        _ => println!("Usage: facepin [status|enrol <user> <pin> <frames...>|verify <pin> <left|right|centre> <frames...>|challenge|remove]"),
+    }
+}
+
+// ------------------------------------------------------------------
+// D3 host boundary block (appended; not source). In-memory /
+// recording / deterministic stubs: FS, net, drivers, crypto
+// edges are boundaries, not I/O or cryptography performed
+// here (SHA-256/BLAKE2s boundary copies are real so vectors
+// check; AEAD/DH/ECDSA/TLS stubs are consistent fakes).
+// ------------------------------------------------------------------
+#[allow(dead_code)]
+pub mod host {
+
+    pub mod fs {
+        pub mod boot_disk {
+            use std::collections::{BTreeMap, BTreeSet};
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum WriteCaller { System, User, App }
+            pub struct CallerGuard;
+            static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
+            static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+            static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
+            fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock().unwrap() }
+            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock().unwrap() }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock().unwrap() = WriteCaller::System; }
+            pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
+            pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
+            pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
+            pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock().unwrap() = c; CallerGuard }
+            pub fn is_system_path(path: &str) -> bool {
+                let p = path.replace('\\', "/");
+                // Resolve .. lexically for the policy stub.
+                let mut parts: Vec<&str> = Vec::new();
+                for seg in p.split('/') {
+                    match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
+                }
+                let norm = format!("/{}", parts.join("/"));
+                let lower = norm.to_ascii_lowercase();
+                norm == "/users.txt" || norm == "/settings.cfg" || norm == "/BUNDLE2.TXT"
+                    || lower.starts_with("/efi/") || lower.starts_with("/system/")
+                    || lower.starts_with("/apps/added/") || lower.starts_with("/store/")
+                    || lower.starts_with("/linux/etc/") || lower.ends_with(".gguf") && !lower.contains("/home/")
+            }
+            pub fn write_allowed_for(caller: WriteCaller, path: &str) -> bool {
+                match caller {
+                    WriteCaller::System => true,
+                    WriteCaller::User => !is_system_path(path),
+                    WriteCaller::App => path == "/WEBSTOR.TXT",
+                }
+            }
+            fn allowed(path: &str) -> bool { write_allowed_for(*CALLER.lock().unwrap(), path) }
+            pub fn read_file(path: &str) -> Option<Vec<u8>> { snapshot(path) }
+            pub fn write_file(path: &str, data: &[u8]) -> bool {
+                if !allowed(path) { return false; }
+                seed(path, data); true
+            }
+            pub fn delete_file(path: &str) -> bool {
+                if !allowed(path) { return false; }
+                files().get_or_insert_with(BTreeMap::new).remove(path).is_some()
+            }
+            pub fn is_file(path: &str) -> bool { snapshot(path).is_some() }
+            pub fn is_dir(path: &str) -> bool {
+                if dirs().as_ref().map(|d| d.contains(path)).unwrap_or(false) { return true; }
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                files().as_ref().map(|m| m.keys().any(|k| k.starts_with(&prefix))).unwrap_or(false)
+            }
+            pub fn list_dir(path: &str) -> Option<Vec<String>> {
+                let prefix = format!("{}/", path.trim_end_matches('/'));
+                let mut out: Vec<String> = Vec::new();
+                if let Some(m) = files().as_ref() {
+                    for k in m.keys() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if let Some(d) = dirs().as_ref() {
+                    for k in d.iter() {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let name = rest.split('/').next().unwrap_or(rest).to_string();
+                            if !name.is_empty() && !out.contains(&name) { out.push(name); }
+                        }
+                    }
+                }
+                if out.is_empty() && !is_dir(path) { None } else { Some(out) }
+            }
+            pub fn create_dir(path: &str) -> Result<(), String> { seed_dir(path); Ok(()) }
+            pub fn rename_file(old: &str, new: &str) -> Result<(), String> {
+                let data = snapshot(old).ok_or_else(|| "missing".to_string())?;
+                if !write_file(new, &data) { return Err("denied".to_string()); }
+                files().get_or_insert_with(BTreeMap::new).remove(old);
+                Ok(())
+            }
+        }
+    }
+
+    pub mod net {
+        use std::sync::Mutex;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Ipv4Address([u8; 4]);
+        impl Ipv4Address {
+            pub const fn new(b: [u8; 4]) -> Self { Self(b) }
+            pub fn as_bytes(&self) -> [u8; 4] { self.0 }
+            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a,b,c,d]) }
+            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Port(u16);
+        impl Port { pub fn new(p: u16) -> Self { Self(p) } pub fn as_u16(&self) -> u16 { self.0 } }
+        #[derive(Debug, Clone, Copy)]
+        pub struct Config { pub ip: Ipv4Address }
+        impl Config { pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] } }
+        static IP: Mutex<[u8; 4]> = Mutex::new([0, 0, 0, 0]);
+        pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock().unwrap()) } }
+        pub fn set_ip(b: [u8; 4]) { *IP.lock().unwrap() = b; }
+        pub mod dhcp {
+            use std::sync::Mutex;
+            static RESULT: Mutex<bool> = Mutex::new(true);
+            static CALLS: Mutex<u32> = Mutex::new(0);
+            pub fn start_dhcp() -> bool { *CALLS.lock().unwrap() += 1; *RESULT.lock().unwrap() }
+            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
+            pub fn calls() -> u32 { *CALLS.lock().unwrap() }
+            pub fn reset() { set_result(true); *CALLS.lock().unwrap() = 0; }
+        }
+        pub mod tcp {
+            use super::Port;
+            use std::collections::BTreeMap;
+            use std::sync::Mutex;
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
+            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum TcpState { Established, Closed, LastAck }
+            static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());
+            static INBOX: Mutex<Option<BTreeMap<ConnectionId, Vec<u8>>>> = Mutex::new(None);
+            static SENT: Mutex<Vec<(ConnectionId, Vec<u8>)>> = Mutex::new(Vec::new());
+            static STATES: Mutex<Option<BTreeMap<ConnectionId, TcpState>>> = Mutex::new(None);
+            static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            pub fn reset() { ESTABLISHED.lock().unwrap().clear(); *INBOX.lock().unwrap() = Some(BTreeMap::new()); SENT.lock().unwrap().clear(); *STATES.lock().unwrap() = Some(BTreeMap::new()); LISTENING.lock().unwrap().clear(); }
+            pub fn inject(port: u16, seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
+                ESTABLISHED.lock().unwrap().push((port, id));
+                INBOX.lock().unwrap().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
+                STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
+            }
+            pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn listening() -> Vec<u16> { LISTENING.lock().unwrap().clone() }
+            pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().unwrap().push(port.as_u16()); Ok(()) }
+            pub fn unlisten(port: Port) { LISTENING.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().unwrap().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
+            pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().unwrap().push((id, data.to_vec())); Ok(data.len()) }
+            pub fn receive(id: ConnectionId, buf: &mut [u8]) -> Result<usize, String> {
+                let mut inbox = INBOX.lock().unwrap();
+                let q = inbox.get_or_insert_with(BTreeMap::new).entry(id).or_default();
+                let n = q.len().min(buf.len());
+                buf[..n].copy_from_slice(&q[..n]);
+                q.drain(..n);
+                Ok(n)
+            }
+            pub fn established_on(port: Port) -> Vec<ConnectionId> {
+                ESTABLISHED.lock().unwrap().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
+            }
+            pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied()) }
+        }
+        pub mod udp {
+            use super::{Ipv4Address, Port};
+            use std::sync::Mutex;
+            static INBOX: Mutex<Vec<(u16, Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
+            static SENT: Mutex<Vec<(u16, Ipv4Address, u16, Vec<u8>)>> = Mutex::new(Vec::new());
+            static BOUND: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            pub fn reset() { INBOX.lock().unwrap().clear(); SENT.lock().unwrap().clear(); BOUND.lock().unwrap().clear(); }
+            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().unwrap().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
+            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().unwrap().clone() }
+            pub fn bound() -> Vec<u16> { BOUND.lock().unwrap().clone() }
+            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().unwrap().push(port.as_u16()); Ok(()) }
+            pub fn close(port: Port) { BOUND.lock().unwrap().retain(|p| *p != port.as_u16()); }
+            pub fn receive_from(port: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
+                let mut inbox = INBOX.lock().unwrap();
+                let idx = inbox.iter().position(|(p, _, _, _)| *p == port.as_u16())?;
+                let (_, src, src_port, data) = inbox.remove(idx);
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                Some((src, src_port, n))
+            }
+            pub fn send_to(port: Port, dst: Ipv4Address, dst_port: Port, data: &[u8]) -> Result<usize, String> {
+                SENT.lock().unwrap().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
+                Ok(data.len())
+            }
+        }
+        pub mod ip {
+            use std::sync::Mutex;
+            static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().unwrap().push(p.to_vec()); }
+            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().unwrap().clone() }
+            pub fn reset() { PACKETS.lock().unwrap().clear(); }
+        }
+        pub fn reset_all() { set_ip([0, 0, 0, 0]); dhcp::reset(); tcp::reset(); udp::reset(); ip::reset(); }
+    }
+
+    pub mod bundle2 {
+        // Faithful copies of bundle2/mod.rs helpers (the sibling
+        // component bundle2 tests them as source; here they are
+        // the host boundary). Sibling services are recording stubs.
+        pub fn hex_encode(bytes: &[u8]) -> String {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut out = String::with_capacity(bytes.len() * 2);
+            for &b in bytes { out.push(HEX[(b >> 4) as usize] as char); out.push(HEX[(b & 0x0f) as usize] as char); }
+            out
+        }
+        pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
+            let b = s.trim().as_bytes();
+            if b.len() % 2 != 0 { return None; }
+            let nib = |c: u8| -> Option<u8> { match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None } };
+            let mut out = Vec::with_capacity(b.len() / 2);
+            for i in (0..b.len()).step_by(2) { out.push((nib(b[i])? << 4) | nib(b[i + 1])?); }
+            Some(out)
+        }
+        const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        pub fn b64_encode(data: &[u8]) -> String {
+            let mut out = String::new();
+            for chunk in data.chunks(3) {
+                let n = chunk.len();
+                let v = ((chunk[0] as u32) << 16) | if n > 1 { (chunk[1] as u32) << 8 } else { 0 } | if n > 2 { chunk[2] as u32 } else { 0 };
+                out.push(B64[(v >> 18) as usize & 63] as char);
+                out.push(B64[(v >> 12) as usize & 63] as char);
+                out.push(if n > 1 { B64[(v >> 6) as usize & 63] as char } else { '=' });
+                out.push(if n > 2 { B64[v as usize & 63] as char } else { '=' });
+            }
+            out
+        }
+        pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+            let mut vals: Vec<u8> = Vec::new();
+            for c in s.trim().bytes() {
+                if c == b'=' { break; }
+                vals.push(B64.iter().position(|&x| x == c)? as u8);
+            }
+            let mut out = Vec::new();
+            for chunk in vals.chunks(4) {
+                if chunk.len() < 2 { return None; }
+                let v = ((chunk[0] as u32) << 18) | ((chunk[1] as u32) << 12) | if chunk.len() > 2 { (chunk[2] as u32) << 6 } else { 0 } | if chunk.len() > 3 { chunk[3] as u32 } else { 0 };
+                out.push((v >> 16) as u8);
+                if chunk.len() > 2 { out.push((v >> 8) as u8); }
+                if chunk.len() > 3 { out.push(v as u8); }
+            }
+            Some(out)
+        }
+        pub fn read_kv(path: &str) -> Vec<(String, String)> {
+            let mut out = Vec::new();
+            if let Some(data) = super::fs::boot_disk::read_file(path) {
+                let text = String::from_utf8_lossy(&data);
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') { continue; }
+                    if let Some((k, v)) = line.split_once('=') { out.push((String::from(k.trim()), String::from(v.trim()))); }
+                }
+            }
+            out
+        }
+        pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> { kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()) }
+        pub fn write_kv(path: &str, kv: &[(String, String)]) -> bool {
+            let mut text = String::new();
+            for (k, v) in kv { text.push_str(&format!("{}={}\n", k, v)); }
+            let _sys = super::fs::boot_disk::as_caller(super::fs::boot_disk::WriteCaller::System);
+            super::fs::boot_disk::write_file(path, text.as_bytes())
+        }
+        pub fn kv_set(path: &str, key: &str, value: &str) -> bool {
+            let mut kv = read_kv(path);
+            if let Some(slot) = kv.iter_mut().find(|(k, _)| k == key) { slot.1 = String::from(value); } else { kv.push((String::from(key), String::from(value))); }
+            write_kv(path, &kv)
+        }
+        pub fn parse_ipv4(s: &str) -> Option<super::net::Ipv4Address> {
+            let mut parts = [0u8; 4];
+            let mut it = s.trim().split('.');
+            for p in parts.iter_mut() { *p = it.next()?.parse().ok()?; }
+            if it.next().is_some() { return None; }
+            Some(super::net::Ipv4Address::new(parts))
+        }
+        pub fn fmt_ipv4(ip: super::net::Ipv4Address) -> String { let b = ip.as_bytes(); format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]) }
+        pub fn tcp_send_all(id: super::net::tcp::ConnectionId, data: &[u8]) -> bool {
+            for chunk in data.chunks(1200) { if super::net::tcp::send(id, chunk).is_err() { return false; } }
+            true
+        }
+        pub fn tcp_recv_available(id: super::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize {
+            let mut buf = [0u8; 4096];
+            let mut total = 0;
+            loop {
+                match super::net::tcp::receive(id, &mut buf) {
+                    Ok(n) if n > 0 => { into.extend_from_slice(&buf[..n]); total += n; if n < buf.len() { break; } }
+                    _ => break,
+                }
+            }
+            total
+        }
+        static NET_OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
+        static NET_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+        pub fn ensure_network() -> bool { *NET_CALLS.lock().unwrap() += 1; *NET_OK.lock().unwrap() }
+        pub fn set_network_ok(v: bool) { *NET_OK.lock().unwrap() = v; }
+        pub fn network_calls() -> u32 { *NET_CALLS.lock().unwrap() }
+        pub mod notify {
+            use std::sync::Mutex;
+            static POSTS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+            pub fn post(app: &str, title: &str, body: &str) { POSTS.lock().unwrap().push((app.to_string(), title.to_string(), body.to_string())); }
+            pub fn posts() -> Vec<(String, String, String)> { POSTS.lock().unwrap().clone() }
+            pub fn reset() { POSTS.lock().unwrap().clear(); }
+        }
+        pub mod music {
+            use std::sync::Mutex;
+            static PLAYS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+            static RESULT: Mutex<bool> = Mutex::new(true);
+            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool { PLAYS.lock().unwrap().push((path.to_string(), offset_ms)); *RESULT.lock().unwrap() }
+            pub fn plays() -> Vec<(String, u32)> { PLAYS.lock().unwrap().clone() }
+            pub fn set_result(v: bool) { *RESULT.lock().unwrap() = v; }
+            pub fn reset() { PLAYS.lock().unwrap().clear(); set_result(true); }
+        }
+    }
+    pub mod crypto {
+
+        pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+            if a.len() != b.len() { return false; }
+            let mut diff = 0u8;
+            for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+            diff == 0
+        }
+        pub mod rng {
+            use std::sync::Mutex;
+            static STATE: Mutex<u64> = Mutex::new(0x9E37_79B9_7F4A_7C15);
+            pub fn reset() { *STATE.lock().unwrap() = 0x9E37_79B9_7F4A_7C15; }
+            pub fn random_u64() -> u64 {
+                let mut s = STATE.lock().unwrap();
+                *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
+                *s
+            }
+            pub fn fill_bytes(out: &mut [u8]) {
+                for chunk in out.chunks_mut(8) {
+                    let v = random_u64().to_le_bytes();
+                    chunk.copy_from_slice(&v[..chunk.len()]);
+                }
+            }
+        }
+        // Deterministic fake AEAD/DH/ECDSA boundary: consistent
+        // round-trips and tamper rejection, NOT cryptography.
+        pub(crate) fn fake_hash(parts: &[&[u8]]) -> [u8; 32] {
+            let mut h = [0u8; 32];
+            for (pi, part) in parts.iter().enumerate() {
+                for (i, &b) in part.iter().enumerate() {
+                    let j = (i + pi * 7) % 32;
+                    h[j] = h[j].wrapping_add(b).rotate_left(3) ^ (i as u8);
+                    h[(j + 13) % 32] ^= h[j].wrapping_mul(31);
+                }
+            }
+            for i in 0..32 { h[i] ^= (i as u8).wrapping_mul(17); }
+            h
+        }
+        pub(crate) fn fake_xor(key: &[u8], nonce: &[u8], data: &mut [u8]) {
+            let mut stream = fake_hash(&[key, nonce]);
+            for (i, b) in data.iter_mut().enumerate() {
+                if i > 0 && i % 32 == 0 { stream = fake_hash(&[&stream, &(i as u64).to_le_bytes()]); }
+                *b ^= stream[i % 32];
+            }
+        }
+        pub mod x25519 {
+            pub fn generate_keypair() -> ([u8; 32], [u8; 32]) {
+                let mut priv_key = [0u8; 32];
+                super::rng::fill_bytes(&mut priv_key);
+                let pub_key = public_key_from_private(&mut priv_key.clone());
+                (priv_key, pub_key)
+            }
+            pub fn public_key_from_private(priv_key: &mut [u8; 32]) -> [u8; 32] { *priv_key }
+            pub fn shared_secret(priv_key: &[u8; 32], peer_pub: &[u8; 32]) -> [u8; 32] {
+                if priv_key <= peer_pub { super::fake_hash(&[priv_key, peer_pub]) } else { super::fake_hash(&[peer_pub, priv_key]) }
+            }
+        }
+        pub mod chacha20 {
+            pub struct ChaCha20Poly1305;
+            impl ChaCha20Poly1305 {
+                pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+                    super::fake_xor(key, nonce, data);
+                    let h = super::fake_hash(&[key, nonce, aad, data]);
+                    let mut tag = [0u8; 16]; tag.copy_from_slice(&h[..16]); tag
+                }
+                pub fn decrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
+                    let h = super::fake_hash(&[key, nonce, aad, data]);
+                    if h[..16] != *tag { return false; }
+                    super::fake_xor(key, nonce, data);
+                    true
+                }
+            }
+        }
+        pub mod ecdsa {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Curve { P256 }
+            pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32]) {
+                let mut priv_key = [0u8; 32];
+                super::rng::fill_bytes(&mut priv_key);
+                (priv_key, priv_key, super::fake_hash(&[&priv_key]))
+            }
+            pub fn sign_p256(priv_key: &[u8; 32], digest: &[u8; 32]) -> Option<([u8; 32], [u8; 32])> {
+                Some((super::fake_hash(&[priv_key, digest]), super::fake_hash(&[digest, priv_key])))
+            }
+            pub fn verify(_curve: Curve, qx: &[u8; 32], _qy: &[u8; 32], digest: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> bool {
+                *r == super::fake_hash(&[qx, digest]) && *s == super::fake_hash(&[digest, qx])
+            }
+        }
+    }
+    pub mod platform {
+        pub mod vault {
+            fn fake_hash(parts: &[&[u8]]) -> [u8; 32] {
+                let mut h = [0u8; 32];
+                for (pi, part) in parts.iter().enumerate() {
+                    for (i, &b) in part.iter().enumerate() {
+                        let j = (i + pi * 11) % 32;
+                        h[j] = h[j].wrapping_add(b).rotate_left(5) ^ (i as u8);
+                        h[(j + 7) % 32] ^= h[j].wrapping_mul(37);
+                    }
+                }
+                h
+            }
+            fn fake_xor(key: &[u8; 32], nonce: &[u8; 24], data: &mut [u8]) {
+                let mut stream = fake_hash(&[key, nonce]);
+                for (i, b) in data.iter_mut().enumerate() {
+                    if i > 0 && i % 32 == 0 { stream = fake_hash(&[&stream, &(i as u64).to_le_bytes()]); }
+                    *b ^= stream[i % 32];
+                }
+            }
+            pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+                let mut h = fake_hash(&[password, salt]);
+                for _ in 1..iterations.min(2000) { h = fake_hash(&[&h, password]); }
+                h
+            }
+            pub fn xchacha_encrypt(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+                fake_xor(key, nonce, data);
+                let h = fake_hash(&[key, nonce, aad, data]);
+                let mut tag = [0u8; 16]; tag.copy_from_slice(&h[..16]); tag
+            }
+            pub fn xchacha_decrypt(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
+                let h = fake_hash(&[key, nonce, aad, data]);
+                if h[..16] != *tag { return false; }
+                fake_xor(key, nonce, data);
+                true
+            }
+        }
+    }
+    pub mod browser {
+        pub mod image {
+            use std::sync::Mutex;
+            #[derive(Debug, Clone)]
+            pub struct Image { pub width: u32, pub height: u32, pub pixels: Vec<u32> }
+            static NEXT: Mutex<Option<Result<Image, String>>> = Mutex::new(None);
+            pub fn set_next(v: Result<Image, String>) { *NEXT.lock().unwrap() = Some(v); }
+            pub fn decode(_data: &[u8]) -> Result<Image, String> {
+                NEXT.lock().unwrap().clone().unwrap_or_else(|| Err("stub decode".to_string()))
+            }
+            pub fn reset() { *NEXT.lock().unwrap() = None; }
+        }
+    }
+}
