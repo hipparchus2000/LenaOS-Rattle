@@ -1,3 +1,4 @@
+// LENAOS-LINK: e11253f0-838a-526d-96a0-79f5926869bb component=js area=js
 //! JavaScript engine (tree-walking interpreter), translated
 //! Rust -> Rattle. SLICES 1-12 of the JS programme, COMPLETE:
 //! source lines 1-30326 (all of js.rs) (core types / Value / Scope / JsContext
@@ -1634,7 +1635,7 @@ fn class_matches(rx: &JsRegex, data: &ClassData, c: char) -> bool
 /// for names the parser accepted.
 #[total]
 fn prop_matches(name: &str, c: char) -> bool
-    ensures { name ≡ "Any" → result ≡ true }
+    ensures { name ≡ [ 65, 110, 121 ] → result ≡ true }
 {
     match name {
         "L" | "Letter" | "Alphabetic" => c.is_alphabetic(),
@@ -1654,7 +1655,7 @@ fn prop_matches(name: &str, c: char) -> bool
 /// Whether `name` is one of the properties this engine knows.
 #[total]
 fn prop_known(name: &str) -> bool
-    ensures { name ≡ "Any" → result ≡ true }
+    ensures { name ≡ [ 65, 110, 121 ] → result ≡ true }
 {
     matches!(
         name,

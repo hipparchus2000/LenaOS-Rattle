@@ -1,3 +1,4 @@
+// LENAOS-LINK: 69ee3d1a-eb8d-5216-ba35-65075a34e81a component=tokenizer area=tokenizer
 //! BPE tokenizer over a precomputed token table (TOKT v1),
 //! translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -259,7 +260,7 @@ impl Tokenizer {
     /// Decode token ids back to text (lossy UTF-8: BPE pieces are
     /// byte strings, and a lone piece can split a character).
     pub fn decode(&self, ids: &[u32]) -> String
-        ensures { length ids ≡ 0 → result ≡ "" }
+        ensures { length ids ≡ 0 → length result ≡ 0 }
     {
         let mut bytes = Vec::new();
         for &id in ids {

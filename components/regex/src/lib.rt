@@ -1,3 +1,4 @@
+// LENAOS-LINK: 4cfd77ad-f3f9-53c2-9c21-3d916a0c6696 component=regex area=regex
 //! Backtracking regular expression engine (JS-flavoured),
 //! translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -407,7 +408,7 @@ fn class_matches(rx: &Regex, data: &ClassData, c: char) -> bool
 /// for names the parser accepted.
 #[total]
 fn prop_matches(name: &str, c: char) -> bool
-    ensures { name ≡ "Any" → result ≡ true }
+    ensures { name ≡ [ 65, 110, 121 ] → result ≡ true }
 {
     match name {
         "L" | "Letter" | "Alphabetic" => c.is_alphabetic(),
@@ -427,7 +428,7 @@ fn prop_matches(name: &str, c: char) -> bool
 /// Whether `name` is one of the properties this engine knows.
 #[total]
 fn prop_known(name: &str) -> bool
-    ensures { name ≡ "Any" → result ≡ true }
+    ensures { name ≡ [ 65, 110, 121 ] → result ≡ true }
 {
     matches!(
         name,

@@ -1,3 +1,4 @@
+// LENAOS-LINK: c11e4c84-dab2-54d9-a982-7abe93c9a140 component=gguf area=gguf
 //! GGUF v3 header reader (metadata + tensor table, no tensor
 //! data), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -265,8 +266,8 @@ pub fn ggml_block(ty: u32) -> Option<(u64, u64)>
 /// Human-readable ggml type name, or "UNKNOWN(n)" (ids per the
 /// ggml_type enum — see ggml_block; M4 fixed the off-by-one).
 pub fn ggml_type_name(ty: u32) -> String
-    ensures { ty ≡ 0 → result ≡ "F32" }
-    ensures { ty ≡ 4 → result ≡ "UNKNOWN(4)" }
+    ensures { ty ≡ 0 → result ≡ [ 70, 51, 50 ] }
+    ensures { ty ≡ 4 → result ≡ [ 85, 78, 75, 78, 79, 87, 78, 40, 52, 41 ] }
 {
     match ty {
         0 => String::from("F32"),

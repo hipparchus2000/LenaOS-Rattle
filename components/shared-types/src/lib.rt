@@ -1,3 +1,4 @@
+// LENAOS-LINK: 9acc9d68-9fe3-53f4-a1df-de65fb3f9218 component=shared-types area=shared-types
 //! Shared types for LenaOS userspace, translated Rust ->
 //! Rattle. UNVERIFIED: not compiled or proved with Rattle
 //! (compiles/proves next VM session; offline conversion, no
@@ -189,14 +190,14 @@ pub enum Error {
 impl Error {
     #[total]
     pub const fn is_ok(self) -> bool
-        ensures { result ≡ true ↔ self ≡ Error.Success }
+        ensures { result ≡ true ↔ self ≡ types.Error.Success }
     {
         matches!(self, Error::Success)
     }
 
     #[total]
     pub const fn is_err(self) -> bool
-        ensures { result ≡ true ↔ self ≢ Error.Success }
+        ensures { result ≡ true ↔ self ≢ types.Error.Success }
     {
         !self.is_ok()
     }

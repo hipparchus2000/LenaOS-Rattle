@@ -1,3 +1,4 @@
+// LENAOS-LINK: 641bb45d-3f5d-5b0c-9f07-ba859d4ccd15 component=html area=html
 //! HTML parser + DOM + selector engine, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).
@@ -1281,7 +1282,7 @@ fn normalize_head_body(root: &mut Element, orphans: &mut Vec<Node>) {
 
 /// Parse HTML document
 pub fn parse(input: &[u8]) -> Result<Document, BrowserError>
-    ensures { (d : types.Document) → result ≡ Ok d → d.root.tag ≡ "html" }
+    ensures { (d : types.Document) → result ≡ Ok d → d.root.tag ≡ [ 104, 116, 109, 108 ] }
     ensures { (d : types.Document) → result ≡ Ok d → length d.root.children ≡ 2 }
 {
     // A UTF-8 BOM is an encoding signature, not content.
@@ -1397,7 +1398,7 @@ pub fn set_attr(elem: &mut Element, name: &str, value: &str) {
 
 /// All text under an element, recursively.
 pub fn text_content(elem: &Element) -> String
-    ensures { length elem.children ≡ 0 → result ≡ "" }
+    ensures { length elem.children ≡ 0 → length result ≡ 0 }
 {
     let mut out = String::new();
     for child in &elem.children {

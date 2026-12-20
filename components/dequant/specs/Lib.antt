@@ -1,0 +1,22 @@
+-- specs/Lib.antt — contract vocabulary. UNVERIFIED AnTT.
+-- Models: String/slices/Vec are List ℕ (bytes); integers ℕ.
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, cond, false, true
+from native.Bool use ltb
+from std.Path use ◌≡◌
+from std.Logic use ◌×◌
+from native.List use List
+from RattleGenerated.Prelude use Result, Ok, Err
+
+abbrev pub is_ok {A B : Type 0} : Result A B → Type 0
+is_ok r = (v : A) × r ≡ Ok v
+
+abbrev pub is_err {A B : Type 0} : Result A B → Type 0
+is_err r = (e : B) × r ≡ Err e
+
+abbrev pub isContinuation : ℕ → Bool
+isContinuation b = cond (ltb b 128) false (ltb b 192)
+
+abbrev pub charCount : List ℕ → ℕ
+charCount [] = 0
+charCount (b ∷ bs) = cond (isContinuation b) (charCount bs) (charCount bs + 1)

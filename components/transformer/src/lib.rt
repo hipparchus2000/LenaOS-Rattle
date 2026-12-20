@@ -1,3 +1,4 @@
+// LENAOS-LINK: b6989a62-7acb-53af-9c55-bde6e08d1ddb component=transformer area=transformer
 //! Qwen2 transformer forward pass, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (offline
 //! translation; compiles/proves next VM session). Contract
@@ -844,7 +845,7 @@ pub fn forward(
     token: usize,
     pos: usize,
 ) -> Result<(), StreamError>
-    ensures { token ≥ model.vocab ∨ pos ≥ model.max_pos → result ≡ Err StreamError.BadTensorIndex }
+    ensures { token ≥ model.vocab ∨ pos ≥ model.max_pos → result ≡ Err types.StreamError.BadTensorIndex }
 {
     forward_logits(stream, model, st, token, pos, true)
 }
@@ -1044,7 +1045,7 @@ pub fn forward_batch(
     pos0: usize,
     want_logits: bool,
 ) -> Result<(), StreamError>
-    ensures { length tokens.now ≡ 0 ∨ pos0 + length tokens.now > model.max_pos → result ≡ Err StreamError.BadTensorIndex }
+    ensures { length tokens.now ≡ 0 ∨ pos0 + length tokens.now > model.max_pos → result ≡ Err types.StreamError.BadTensorIndex }
 {
     watchdog_kick();
     let batch = tokens.len();

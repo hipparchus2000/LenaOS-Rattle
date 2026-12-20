@@ -3533,3 +3533,23 @@ helpers; dock label truncation; browser window overlaps
 dock row; permission Escape is remembered Deny and
 Enter cannot approve; pressed_keys no dedup/cap.
 Tranche 5 desktop trio complete. Component count 73.
+
+First pass complete (20 Dec 2026, Jeff: "just want rattle 1st
+pass to be done now"): tranches 6-8 converted whole-file as
+47 new components (platform/services, bundle2, install/ota/
+testing, network protocol logic, browser session/render, AI
+orchestration, HTTP/TLS/socket/RNG and FS host edges), taking
+the tree to 120 components and 224,191 .rt lines. That is
+100% of the 179,670-line convertible inventory by tranche
+coverage (the .rt total exceeds it because host-boundary blocks
+and duplicated dependency helpers are counted in .rt lines).
+New-slice differential tests: 1,837 checks, all passing as
+stripped Rust. Preflight over all 120 components: 590 clauses,
+0 errors, 0 warnings (the previous 27 errors / 9 warnings were
+fixed in this pass: specs/Lib.antt added where specs.* was
+undefined, string-literal clauses rewritten as byte lists /
+lengths, bare variants qualified). Findings are pinned in each
+component README, not fixed. Everything remains UNVERIFIED as
+Rattle: not compiled or proved, no server used. Next steps are
+GUID linking, then app isolation, per Jeff's queue; the proved
+build waits for the later 32 GiB session.

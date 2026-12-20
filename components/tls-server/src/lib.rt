@@ -1,3 +1,4 @@
+// LENAOS-LINK: 6d92df1f-c288-59e0-a0ee-65ffe5854df8 component=tls-server area=tls-server
 //! TLS 1.3 server (RFC 8446), translated Rust -> Rattle:
 //! single cipher suite TLS_CHACHA20_POLY1305_SHA256 (0x1303),
 //! X25519 key exchange, ECDSA P-256 self-signed server
@@ -550,7 +551,7 @@ fn handshake_message(msg_type: u8, body: &[u8]) -> Vec<u8>
 impl TlsServerSession {
     #[total]
     pub fn new(identity: &ServerIdentity) -> Self
-        ensures { result.phase ≡ Phase.ClientHello × length result.rx_buf ≡ 0 × length result.hs_buf ≡ 0 × length result.transcript ≡ 0 × length result.pending_alert ≡ 0 }
+        ensures { result.phase ≡ types.Phase.ClientHello × length result.rx_buf ≡ 0 × length result.hs_buf ≡ 0 × length result.transcript ≡ 0 × length result.pending_alert ≡ 0 }
     {
         Self {
             identity_cert: identity.cert_der.clone(),
@@ -582,14 +583,14 @@ impl TlsServerSession {
 
     #[total]
     pub fn is_established(&self) -> bool
-        ensures { result ≡ true ↔ self.phase ≡ Phase.Established }
+        ensures { result ≡ true ↔ self.phase ≡ types.Phase.Established }
     {
         self.phase == Phase::Established
     }
 
     #[total]
     pub fn is_closed(&self) -> bool
-        ensures { result ≡ true ↔ self.phase ≡ Phase.Closed }
+        ensures { result ≡ true ↔ self.phase ≡ types.Phase.Closed }
     {
         self.phase == Phase::Closed
     }
@@ -601,7 +602,7 @@ impl TlsServerSession {
     /// returns Err, `take_alert` holds the alert record to flush
     /// before closing, if one was generated.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), TlsError>
-        ensures { specs.is_err result → self.new.phase ≡ Phase.Closed }
+        ensures { specs.is_err result → self.new.phase ≡ types.Phase.Closed }
     {
         if self.phase == Phase::Closed {
             return Err(TlsError::IoError);
@@ -859,7 +860,7 @@ impl TlsServerSession {
     /// Encrypted close_notify record, for a clean shutdown.
     #[total]
     pub fn close_notify(&mut self) -> Vec<u8>
-        ensures { self.new.phase ≡ Phase.Closed × length result ≤ 22 }
+        ensures { self.new.phase ≡ types.Phase.Closed × length result ≤ 22 }
     {
         if self.phase == Phase::Established {
             self.phase = Phase::Closed;
