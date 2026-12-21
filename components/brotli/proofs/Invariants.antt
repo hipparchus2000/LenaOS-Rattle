@@ -1,0 +1,117 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.brotli.crate.given use
+  impl-BitReader-a-bits-given,
+  impl-PrefixCode-from_lengths-given,
+  impl-PrefixCode-decode-given,
+  read_prefix_code-given,
+  read_context_map-given,
+  dictionary_word-given,
+  compressed_meta_block-given,
+  brotli_decompress-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 26: every loop is a counted range loop;
+-- invariants are the counter/output bounds the
+-- ensures clauses and index goals need.
+
+abbrev pub impl-BitReader-a-bits {𝓁} :
+  impl-BitReader-a-bits-given {𝓁, _}
+impl-BitReader-a-bits = record {
+  -- cnt is clamped to 32 before the fill loop and
+  -- only grows while cnt < n <= 24, by 8 at a time.
+  loop-fill_step = λ now. now.self.old.cnt ≤ 32;
+}
+
+abbrev pub impl-PrefixCode-from_lengths {𝓁} :
+  impl-PrefixCode-from_lengths-given {𝓁, _}
+impl-PrefixCode-from_lengths = record {
+  loop-i = λ now. now.i ≤ length now.lengths.now;
+  loop-ln_step = λ now. now.ln_step ≤ 15;
+  loop-sym = λ now. now.sym ≤ length now.lengths.now;
+}
+
+abbrev pub impl-PrefixCode-decode {𝓁} :
+  impl-PrefixCode-decode-given {𝓁, _}
+impl-PrefixCode-decode = record {
+  loop-len_step = λ now. now.len_step ≤ 15;
+}
+
+abbrev pub read_prefix_code {𝓁} :
+  read_prefix_code-given {𝓁, _}
+read_prefix_code = record {
+  loop-simple_i = λ now. now.simple_i ≤ 4;
+  loop-dup_i = λ now. now.dup_i ≤ 4;
+  loop-dup_j = λ now. now.dup_j ≤ 4;
+  loop-shape_i = λ now. now.shape_i ≤ 4;
+  loop-cl_i = λ now. now.cl_i ≤ 18;
+  loop-find_i = λ now. now.find_i ≤ 18;
+  -- sym never passes the alphabet (delta is checked
+  -- against the remainder); repeat is capped before
+  -- its shift, so it stays under 65536.
+  loop-len_step = λ now.
+    (now.sym ≤ now.size)
+    × (now.repeat ≤ 65536)
+    × (now.prev ≤ 15)
+    × (length now.lengths ≡ now.size);
+  loop-fill_j = λ now.
+    (now.fill_j ≤ now.delta)
+    × (length now.lengths ≡ now.size);
+}
+
+abbrev pub read_context_map {𝓁} :
+  read_context_map-given {𝓁, _}
+read_context_map = record {
+  loop-ctx_step = λ now.
+    (now.i ≤ now.size)
+    × (length now.map ≡ now.size);
+  loop-mtf_init_j = λ now. now.mtf_init_j ≤ 256;
+  loop-mtf_j = λ now.
+    (now.mtf_j ≤ now.size)
+    × (length now.map ≡ now.size);
+  loop-check_j = λ now. now.check_j ≤ length now.map;
+}
+
+abbrev pub dictionary_word {𝓁} :
+  dictionary_word-given {𝓁, _}
+dictionary_word = record {
+  -- ferment advances 1..=3 from inside the word.
+  loop-dict_step = λ now.
+    now.i ≤ length now.word + 2;
+}
+
+abbrev pub compressed_meta_block {𝓁} :
+  compressed_meta_block-given {𝓁, _}
+compressed_meta_block = record {
+  loop-_mode_i = λ now. now._mode_i ≤ 256;
+  loop-_lit_i = λ now. now._lit_i ≤ 256;
+  loop-_cmd_i = λ now. now._cmd_i ≤ 256;
+  loop-_dst_i = λ now. now._dst_i ≤ 256;
+  -- Output never passes the meta-block end: inserts
+  -- and copies are checked against the remainder,
+  -- dictionary words against their limit.
+  -- out is &mut Vec here, so its current list is
+  -- now.out.old (a local Vec would be length now.out).
+  loop-cmd_step = λ now.
+    (length now.out.old ≤ now.end)
+    × (now.end ≤ length now.out.old + now.mlen);
+  loop-lit_step = λ now.
+    (length now.out.old + (now.ilen - now.lit_step)
+      ≤ now.end)
+    × (now.end ≤ length now.out.old + now.mlen);
+  loop-copy_i = λ now.
+    (length now.out.old + (now.clen - now.copy_i)
+      ≤ now.end)
+    × (now.end ≤ length now.out.old + now.mlen);
+}
+
+abbrev pub brotli_decompress {𝓁} :
+  brotli_decompress-given {𝓁, _}
+brotli_decompress = record {
+  -- Each meta-block is checked against max_out
+  -- before it produces anything.
+  loop-meta_step = λ now.
+    length now.out ≤ now.max_out;
+}

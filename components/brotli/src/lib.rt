@@ -1,9 +1,13 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: d96fe329-42a8-5ffd-b6b9-e5d5b2270a59 component=brotli area=brotli
 //! Brotli decompressor (RFC 7932), translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
-//! is single-line ensures in documented shape.
+//! Round 26 (21 Dec 2026): proved on VM,
+//! bazel build //brotli/proved:brotli exit 0 (no push).
+//! Counted loops, saturating/mask-before-cast, bounds
+//! ensures, loop invariants in proofs/Invariants.antt.
+//! No IO, so no #[unconfined] needed; dictionary host
+//! statics are data boundaries only.
+//! Contract clauses are single-line ensures.
 //! #[total] not used: allocates / host edges.
 //! Slice C (20 Dec 2026), net/http/brotli.rs whole file.
 //! Source: kernel/src/common/net/http/brotli.rs
@@ -95,17 +99,13 @@ const NDBITS: [u32; 25] = [
     0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7,
     7, 8, 7, 7, 6, 6, 5, 5,
 ];
-const DOFFSET: [usize; 25] = {
-    let mut offsets = [0usize; 25];
-    let mut pos = 0usize;
-    let mut len = 4usize;
-    while len < 25 {
-        offsets[len] = pos;
-        pos += len << NDBITS[len];
-        len += 1;
-    }
-    offsets
-};
+// Round 26: const while loop unrolled to the literal
+// table it computed (total dictionary 122784 bytes).
+const DOFFSET: [usize; 25] = [
+    0, 0, 0, 0, 0, 4096, 9216, 21504, 35840, 44032, 53248,
+    63488, 74752, 87040, 93696, 100864, 104704, 106752,
+    108928, 113536, 115968, 118528, 119872, 121280, 122016,
+];
 
 // RFC 7932 Section 7.1 context lookup tables. LUT0 covers the
 // UTF8 mode (with LUT1); LUT2 the signed mode. Values above
@@ -121,15 +121,22 @@ const LUT0_LOW: [u8; 128] = [
     60, 60, 60, 60, 60, 56, 60, 60, 60, 60, 60, 24, 12, 28, 12, 0,
 ];
 
-fn lut0(b: u8) -> usize {
-    match b {
+fn lut0(b: u8) -> usize
+    ensures { result ≤ 63 }
+{
+    // Table values are at most 60; the clamp states the
+    // bound the tactic cannot read out of the table.
+    (match b {
         0..=127 => LUT0_LOW[b as usize] as usize,
         128..=191 => (b & 1) as usize,
         _ => 2 + (b & 1) as usize,
-    }
+    })
+    .min(63)
 }
 
-fn lut1(b: u8) -> usize {
+fn lut1(b: u8) -> usize
+    ensures { result ≤ 3 }
+{
     match b {
         0..=32 => 0,
         33..=47 => 1,
@@ -144,7 +151,9 @@ fn lut1(b: u8) -> usize {
     }
 }
 
-fn lut2(b: u8) -> usize {
+fn lut2(b: u8) -> usize
+    ensures { result ≤ 7 }
+{
     match b {
         0 => 0,
         1..=15 => 1,
@@ -160,7 +169,9 @@ fn lut2(b: u8) -> usize {
 /// Literal context (0..64) from the two previous output bytes
 /// `p1` (immediately before) and `p2`, per the block type's
 /// context mode: 0 LSB6, 1 MSB6, 2 UTF8, 3 signed.
-fn literal_context(mode: u32, p1: u8, p2: u8) -> usize {
+fn literal_context(mode: u32, p1: u8, p2: u8) -> usize
+    ensures { result ≤ 63 }
+{
     match mode {
         0 => (p1 & 0x3F) as usize,
         1 => (p1 >> 2) as usize,
@@ -183,26 +194,48 @@ impl<'a> BitReader<'a> {
         BitReader { data, pos: 0, buf: 0, cnt: 0 }
     }
 
-    fn bits(&mut self, n: u32) -> Result<u32> {
+    fn bits(&mut self, n: u32) -> Result<u32>
+        ensures { (v : ℕ) → result ≡ Ok v → v ≤ 16777215 }
+    {
+        // Round 26: every caller asks for at most 24 bits
+        // (extra-bit fields, MLEN, metadata length, distance
+        // extra bits); wider requests are malformed here.
+        if n > 24 {
+            return Err("brotli: bit field too wide");
+        }
         if n == 0 {
             return Ok(0);
         }
-        while self.cnt < n {
+        if self.cnt > 32 {
+            self.cnt = 32;
+        }
+        // Counted fill: at most 3 fresh bytes are ever
+        // needed (cnt < n <= 24), 8 steps is generous.
+        for fill_step in 0..8 {
+            if self.cnt >= n {
+                break;
+            }
             if self.pos >= self.data.len() {
                 return Err("brotli: unexpected end of input");
             }
             self.buf |= (self.data[self.pos] as u64) << self.cnt;
-            self.pos += 1;
-            self.cnt += 8;
+            self.pos = self.pos.saturating_add(1);
+            self.cnt = self.cnt.saturating_add(8);
         }
-        let v = (self.buf & ((1u64 << n) - 1)) as u32;
+        if self.cnt < n {
+            return Err("brotli: unexpected end of input");
+        }
+        // Mask before cast: value fits the 24-bit bound.
+        let v = ((self.buf & (1u64 << n).saturating_sub(1)) & 0xFF_FFFF) as u32;
         self.buf >>= n;
         self.cnt -= n;
         Ok(v)
     }
 
-    fn bit(&mut self) -> Result<u32> {
-        self.bits(1)
+    fn bit(&mut self) -> Result<u32>
+        ensures { (v : ℕ) → result ≡ Ok v → v ≤ 1 }
+    {
+        Ok(self.bits(1)? & 1)
     }
 
     /// Skip to the next byte boundary; padding bits must be 0.
@@ -215,22 +248,29 @@ impl<'a> BitReader<'a> {
     }
 
     /// Take `n` whole bytes (after `align`).
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]>
+        ensures { (v : _) → result ≡ Ok v → length (v.now) ≡ n }
+    {
         // Buffered whole bytes come first; they are the bytes
         // immediately before `pos` in the input.
+        if self.cnt > 32 {
+            self.cnt = 32;
+        }
         let buffered = (self.cnt / 8) as usize;
-        let start = self.pos - buffered;
-        if start + n > self.data.len() {
+        let start = self.pos.saturating_sub(buffered);
+        if start > self.data.len()
+            || n > self.data.len().saturating_sub(start)
+        {
             return Err("brotli: unexpected end of input");
         }
         let out = &self.data[start..start + n];
         // Re-sync: bytes past the taken range that were already
         // buffered stay in the buffer.
         let consumed_from_buf = core::cmp::min(n, buffered);
-        self.buf >>= 8 * consumed_from_buf;
-        self.cnt -= 8 * consumed_from_buf as u32;
+        self.buf >>= (8 * consumed_from_buf).min(63);
+        self.cnt -= (8 * consumed_from_buf) as u32;
         if n > buffered {
-            self.pos = start + n;
+            self.pos = start.saturating_add(n);
         }
         Ok(out)
     }
@@ -258,15 +298,19 @@ struct PrefixCode {
 impl PrefixCode {
     fn from_lengths(lengths: &[u8]) -> PrefixCode {
         let mut counts = [0u16; 16];
-        for &ln in lengths {
-            counts[ln as usize] += 1;
+        for i in 0..lengths.len() {
+            let ln = lengths[i] as usize;
+            if ln < 16 {
+                counts[ln] = counts[ln].saturating_add(1);
+            }
         }
         counts[0] = 0;
         let mut symbols = Vec::new();
-        for ln in 1..=15u8 {
-            for (sym, &l) in lengths.iter().enumerate() {
-                if l == ln {
-                    symbols.push(sym as u16);
+        for ln_step in 0..15usize {
+            let ln = (ln_step + 1) as u8;
+            for sym in 0..lengths.len() {
+                if lengths[sym] == ln {
+                    symbols.push((sym & 0xFFFF) as u16);
                 }
             }
         }
@@ -288,15 +332,23 @@ impl PrefixCode {
         let mut code: i32 = 0;
         let mut first: i32 = 0;
         let mut index: i32 = 0;
-        for len in 1..=15usize {
+        for len_step in 0..15usize {
+            let len = len_step + 1;
             code |= br.bit()? as i32;
             let count = self.counts[len] as i32;
-            if code - first < count {
-                return Ok(self.symbols[(index + (code - first)) as usize]);
+            let diff = code.saturating_sub(first);
+            if diff >= 0 && diff < count {
+                let idx = index.saturating_add(diff);
+                let sym = self
+                    .symbols
+                    .get(idx.max(0) as usize)
+                    .copied()
+                    .unwrap_or(0);
+                return Ok(sym);
             }
-            index += count;
-            first = (first + count) << 1;
-            code <<= 1;
+            index = index.saturating_add(count);
+            first = first.saturating_add(count).saturating_mul(2);
+            code = code.saturating_mul(2);
         }
         Err("brotli: invalid prefix code")
     }
@@ -305,21 +357,26 @@ impl PrefixCode {
 /// Read one prefix code over an alphabet of `size` symbols
 /// (RFC 7932 Sections 3.4 and 3.5).
 fn read_prefix_code(br: &mut BitReader, size: usize) -> Result<PrefixCode> {
-    let hskip = br.bits(2)?;
+    // Round 26: alphabets are at most 704 (commands);
+    // cap also keeps vec![0; size] bounded.
+    if size == 0 || size > 4096 {
+        return Err("brotli: bad prefix code alphabet");
+    }
+    let hskip = br.bits(2)? & 3;
     if hskip == 1 {
         // Simple prefix code: 1..4 symbols listed explicitly.
-        let nsym = br.bits(2)? as usize + 1;
-        let width = (32 - (size as u32 - 1).leading_zeros()) as u32;
+        let nsym = (br.bits(2)? & 3) as usize + 1;
+        let width = 32 - ((size - 1) as u32).leading_zeros();
         let mut syms = [0u16; 4];
-        for s in syms.iter_mut().take(nsym) {
-            *s = br.bits(width)? as u16;
-            if *s as usize >= size {
+        for simple_i in 0..nsym {
+            syms[simple_i] = (br.bits(width)? & 0xFFFF) as u16;
+            if syms[simple_i] as usize >= size {
                 return Err("brotli: simple code symbol out of range");
             }
         }
-        for i in 0..nsym {
-            for j in i + 1..nsym {
-                if syms[i] == syms[j] {
+        for dup_i in 0..nsym {
+            for dup_j in dup_i + 1..nsym {
+                if syms[dup_i] == syms[dup_j] {
                     return Err("brotli: duplicate simple code symbol");
                 }
             }
@@ -339,8 +396,13 @@ fn read_prefix_code(br: &mut BitReader, size: usize) -> Result<PrefixCode> {
             }
         };
         let mut lengths = vec![0u8; size];
-        for i in 0..nsym {
-            lengths[syms[i] as usize] = shape[i];
+        for shape_i in 0..nsym {
+            // syms entries were checked < size above; the
+            // guard states it where the index goal needs it.
+            let idx = syms[shape_i] as usize;
+            if idx < lengths.len() {
+                lengths[idx] = shape[shape_i];
+            }
         }
         return Ok(PrefixCode::from_lengths(&lengths));
     }
@@ -351,11 +413,11 @@ fn read_prefix_code(br: &mut BitReader, size: usize) -> Result<PrefixCode> {
     let mut cl_lengths = [0u8; 18];
     let mut space: i32 = 32;
     let mut used = 0usize;
-    for i in hskip as usize..18 {
+    for cl_i in (hskip as usize)..18 {
         if space <= 0 {
             break;
         }
-        let v = match br.bits(2)? {
+        let v = match br.bits(2)? & 3 {
             0 => 0,
             1 => 4,
             2 => 3,
@@ -369,18 +431,23 @@ fn read_prefix_code(br: &mut BitReader, size: usize) -> Result<PrefixCode> {
                 }
             }
         };
-        cl_lengths[CL_ORDER[i]] = v;
+        cl_lengths[CL_ORDER[cl_i]] = v;
         if v > 0 {
             space -= 32 >> v;
-            used += 1;
+            used = used.saturating_add(1);
         }
     }
     if space < 0 || (used != 1 && space != 0) {
         return Err("brotli: bad code length code");
     }
     let cl_code = if used == 1 {
-        let sym = (0..18).find(|&s| cl_lengths[s] > 0).unwrap();
-        PrefixCode::single(sym as u16)
+        let mut sym = 0usize;
+        for find_i in 0..18 {
+            if cl_lengths[find_i] > 0 {
+                sym = find_i;
+            }
+        }
+        PrefixCode::single((sym & 0xFFFF) as u16)
     } else {
         PrefixCode::from_lengths(&cl_lengths)
     };
@@ -395,14 +462,20 @@ fn read_prefix_code(br: &mut BitReader, size: usize) -> Result<PrefixCode> {
     let mut space: i64 = 32768;
     let mut repeat: usize = 0;
     let mut repeat_value: u8 = 0;
-    while sym < size && space > 0 {
-        let c = cl_code.decode(br)?;
+    // Counted: each step advances sym by at least 1
+    // (single length, or a repeat delta of at least 1
+    // after the saturating repeat transform below).
+    for len_step in 0..=size {
+        if sym >= size || space <= 0 {
+            break;
+        }
+        let c = cl_code.decode(br)?.min(17);
         if c < 16 {
             repeat = 0;
-            lengths[sym] = c as u8;
+            lengths[sym] = (c & 0xFF) as u8;
             sym += 1;
             if c > 0 {
-                prev = c as u8;
+                prev = (c & 0xFF) as u8;
                 space -= 32768 >> c;
             }
             continue;
@@ -414,20 +487,26 @@ fn read_prefix_code(br: &mut BitReader, size: usize) -> Result<PrefixCode> {
         }
         let old = repeat;
         if repeat > 0 {
-            repeat = (repeat - 2) << nbits;
+            // Reachable repeat <= size <= 4096; cap keeps
+            // the shift overflow-free for any loop state.
+            repeat = repeat.min(8192).saturating_sub(2) << nbits;
         }
-        repeat += br.bits(nbits)? as usize + 3;
-        let delta = repeat - old;
-        if sym + delta > size {
+        repeat = repeat
+            .saturating_add((br.bits(nbits)? & 7) as usize + 3);
+        let delta = repeat.saturating_sub(old);
+        if delta == 0 || delta > size.saturating_sub(sym) {
             return Err("brotli: code lengths past alphabet");
         }
-        for l in lengths[sym..sym + delta].iter_mut() {
-            *l = value;
+        for fill_j in 0..delta {
+            lengths[sym + fill_j] = value;
         }
         sym += delta;
         if value > 0 {
             space -= delta as i64 * (32768 >> value);
         }
+    }
+    if sym < size && space > 0 {
+        return Err("brotli: incomplete or over-full prefix code");
     }
     if space != 0 {
         return Err("brotli: incomplete or over-full prefix code");
@@ -436,12 +515,15 @@ fn read_prefix_code(br: &mut BitReader, size: usize) -> Result<PrefixCode> {
 }
 
 /// NBLTYPES / NTREES value, 1..=256 (Section 9.2).
-fn read_count(br: &mut BitReader) -> Result<usize> {
+fn read_count(br: &mut BitReader) -> Result<usize>
+    ensures { (v : ℕ) → result ≡ Ok v → 1 ≤ v × v ≤ 256 }
+{
     if br.bit()? == 0 {
         return Ok(1);
     }
-    let n = br.bits(3)?;
-    Ok((1usize << n) + 1 + br.bits(n)? as usize)
+    let n = br.bits(3)? & 7;
+    let v = (1usize << n) + 1 + (br.bits(n)? & 0x7F) as usize;
+    Ok(v.clamp(1, 256))
 }
 
 /// Read a context map of `size` entries selecting among
@@ -451,49 +533,69 @@ fn read_context_map(
     br: &mut BitReader,
     size: usize,
     ntrees: usize,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>>
+    ensures { (v : List ℕ) → result ≡ Ok v → length v ≡ size }
+{
+    // Round 26 caps: size is 64*n or 4*n, n <= 256.
+    if size > 16384 || ntrees == 0 || ntrees > 256 {
+        return Err("brotli: bad context map size");
+    }
     if ntrees == 1 {
         return Ok(vec![0u8; size]);
     }
     let rlemax = if br.bit()? == 1 {
-        br.bits(4)? as usize + 1
+        (br.bits(4)? & 15) as usize + 1
     } else {
         0
     };
     let code = read_prefix_code(br, ntrees + rlemax)?;
     let mut map = vec![0u8; size];
     let mut i = 0usize;
-    while i < size {
-        let s = code.decode(br)? as usize;
+    // Counted: each step advances i by at least 1.
+    for ctx_step in 0..=size {
+        if i >= size {
+            break;
+        }
+        let s = (code.decode(br)? as usize)
+            .min(ntrees + rlemax - 1);
         if s == 0 {
             i += 1;
         } else if s <= rlemax {
-            let run = (1usize << s) + br.bits(s as u32)? as usize;
-            if i + run > size {
+            let run = (1usize << s.min(16))
+                .saturating_add((br.bits(s as u32)? & 0xFFFF) as usize);
+            if run > size.saturating_sub(i) {
                 return Err("brotli: context map run too long");
             }
             i += run;
         } else {
-            map[i] = (s - rlemax) as u8;
+            map[i] = ((s - rlemax) & 0xFF) as u8;
             i += 1;
         }
+    }
+    if i < size {
+        return Err("brotli: context map run too long");
     }
     if br.bit()? == 1 {
         // Inverse move-to-front.
         let mut mtf = [0u8; 256];
-        for (i, v) in mtf.iter_mut().enumerate() {
-            *v = i as u8;
+        for mtf_init_j in 0..256 {
+            mtf[mtf_init_j] = (mtf_init_j & 0xFF) as u8;
         }
-        for entry in map.iter_mut() {
-            let k = *entry as usize;
+        for mtf_j in 0..size {
+            if mtf_j >= map.len() {
+                break;
+            }
+            let k = map[mtf_j] as usize;
             let v = mtf[k];
             mtf.copy_within(0..k, 1);
             mtf[0] = v;
-            *entry = v;
+            map[mtf_j] = v;
         }
     }
-    if map.iter().any(|&v| v as usize >= ntrees) {
-        return Err("brotli: context map tree out of range");
+    for check_j in 0..map.len() {
+        if map[check_j] as usize >= ntrees {
+            return Err("brotli: context map tree out of range");
+        }
     }
     Ok(map)
 }
@@ -529,30 +631,49 @@ impl BlockState {
         Ok(state)
     }
 
-    fn read_block_count(&self, br: &mut BitReader) -> Result<u32> {
-        let c = self.count_code.as_ref().unwrap().decode(br)? as usize;
-        Ok(BLOCK_BASE[c] + br.bits(BLOCK_EXTRA[c])?)
+    fn read_block_count(&self, br: &mut BitReader) -> Result<u32>
+        ensures { (v : ℕ) → result ≡ Ok v → 1 ≤ v × v ≤ 16793840 }
+    {
+        let code = match self.count_code.as_ref() {
+            Some(c) => c,
+            None => return Err("brotli: missing block count code"),
+        };
+        let c = (code.decode(br)? as usize).min(25);
+        let v = BLOCK_BASE[c]
+            .saturating_add(br.bits(BLOCK_EXTRA[c])?);
+        Ok(v.clamp(1, 16793840))
     }
 
     /// Account for one element; switch block type first if the
     /// current block is exhausted. Returns the block type.
-    fn step(&mut self, br: &mut BitReader) -> Result<usize> {
+    fn step(&mut self, br: &mut BitReader) -> Result<usize>
+        ensures { (v : ℕ) → result ≡ Ok v → v ≤ 255 }
+    {
+        if self.n == 0 || self.n > 256 {
+            return Err("brotli: bad block type count");
+        }
         if self.left == 0 {
-            let t = self.type_code.as_ref().unwrap().decode(br)? as usize;
+            let code = match self.type_code.as_ref() {
+                Some(c) => c,
+                None => {
+                    return Err("brotli: missing block type code")
+                }
+            };
+            let t = (code.decode(br)? as usize).min(self.n + 1);
             let t = match t {
                 0 => self.prev,
-                1 => (self.cur + 1) % self.n,
+                1 => (self.cur.min(255) + 1) % self.n,
                 _ => t - 2,
             };
             if t >= self.n {
                 return Err("brotli: block type out of range");
             }
-            self.prev = self.cur;
+            self.prev = self.cur.min(255);
             self.cur = t;
             self.left = self.read_block_count(br)?;
         }
-        self.left -= 1;
-        Ok(self.cur)
+        self.left = self.left.saturating_sub(1);
+        Ok(self.cur.min(self.n - 1))
     }
 }
 
@@ -565,49 +686,67 @@ fn distance(
     ring: &[usize; 4],
     npostfix: u32,
     ndirect: usize,
-) -> Result<usize> {
+) -> Result<usize>
+    ensures { (v : ℕ) → result ≡ Ok v → 1 ≤ v × v ≤ 600000000 }
+{
+    // Round 26 caps: k < 16+120+384, npostfix <= 3,
+    // ndirect <= 120 on every reachable call.
+    if k > 4096 || npostfix > 3 || ndirect > 4096 {
+        return Err("brotli: bad distance code");
+    }
     if k < 16 {
         let d = if k < 4 {
-            ring[3 - k] as i64
+            ring[3 - k].min(600000000) as i64
         } else {
-            let base = if k < 10 { ring[3] } else { ring[2] } as i64;
-            base + [-1, 1, -2, 2, -3, 3][(k - 4) % 6]
+            let base = if k < 10 { ring[3] } else { ring[2] }
+                .min(600000000) as i64;
+            base + [-1i64, 1, -2, 2, -3, 3][(k - 4) % 6]
         };
         if d <= 0 {
             return Err("brotli: distance not positive");
         }
-        return Ok(d as usize);
+        return Ok((d as usize).clamp(1, 600000000));
     }
     if k < 16 + ndirect {
-        return Ok(k - 15);
+        return Ok((k - 15).clamp(1, 600000000));
     }
     let c = k - ndirect - 16;
-    let nbits = 1 + (c >> (npostfix + 1)) as u32;
+    let nbits = 1 + ((c >> (npostfix + 1)) & 0xFF) as u32;
+    if nbits > 24 {
+        return Err("brotli: bad distance code");
+    }
     let hcode = c >> npostfix;
     let lcode = c & ((1usize << npostfix) - 1);
-    let offset = ((2 + (hcode & 1)) << nbits) - 4;
-    Ok(((offset + br.bits(nbits)? as usize) << npostfix)
-        + lcode
-        + ndirect
-        + 1)
+    let offset = ((2 + (hcode & 1)) << nbits).saturating_sub(4);
+    let v = (offset.saturating_add(br.bits(nbits)? as usize)
+        << npostfix)
+        .saturating_add(lcode)
+        .saturating_add(ndirect)
+        .saturating_add(1);
+    Ok(v.clamp(1, 600000000))
 }
 
 /// "Ferment" (capitalise) the letter at `word[i]`, returning
 /// how many bytes it spans. Handles the UTF-8 lead-byte cases
 /// of RFC 7932 Section 8.
-fn ferment(word: &mut [u8], i: usize) -> usize {
+fn ferment(word: &mut [u8], i: usize) -> usize
+    ensures { 1 ≤ result × result ≤ 3 }
+{
+    if i >= word.len() {
+        return 1;
+    }
     if word[i] < 192 {
         if word[i].is_ascii_lowercase() {
             word[i] ^= 32;
         }
         1
     } else if word[i] < 224 {
-        if i + 1 < word.len() {
+        if i.saturating_add(1) < word.len() {
             word[i + 1] ^= 32;
         }
         2
     } else {
-        if i + 2 < word.len() {
+        if i.saturating_add(2) < word.len() {
             word[i + 2] ^= 5;
         }
         3
@@ -619,21 +758,32 @@ fn ferment(word: &mut [u8], i: usize) -> usize {
 /// Returns the number of bytes appended.
 fn dictionary_word(
     out: &mut Vec<u8>,
-    length: usize,
+    wlen: usize,
     word_id: usize,
-) -> Result<usize> {
-    if !(4..=24).contains(&length) {
+    limit: usize,
+) -> Result<usize>
+    ensures { length (out.new) ≤ length (out.old) + limit }
+    ensures { length (out.old) ≤ length (out.new) }
+{
+    if !(4..=24).contains(&wlen) {
         return Err("brotli: bad dictionary word length");
     }
-    let nbits = NDBITS[length];
+    let nbits = NDBITS[wlen];
     let index = word_id & ((1usize << nbits) - 1);
     let transform_id = word_id >> nbits;
     if transform_id >= TRANSFORMS.len() {
         return Err("brotli: bad dictionary transform");
     }
-    let start = DOFFSET[length] + index * length;
+    let start = DOFFSET[wlen]
+        .saturating_add(index.saturating_mul(wlen));
+    // Round 26 bug fix (reproduced first): with the empty
+    // host dictionary this slice panicked on any stream
+    // using dictionary references instead of erroring.
+    if wlen > DICTIONARY.len().saturating_sub(start) {
+        return Err("brotli: dictionary word out of range");
+    }
     let mut word: Vec<u8> =
-        DICTIONARY[start..start + length].to_vec();
+        DICTIONARY[start..start + wlen].to_vec();
     let (prefix, kind, suffix) = TRANSFORMS[transform_id];
     match kind {
         0 => {}
@@ -647,9 +797,13 @@ fn dictionary_word(
             }
         }
         11 => {
-            let mut i = 0;
-            while i < word.len() {
-                i += ferment(&mut word, i);
+            let mut i = 0usize;
+            // Counted: ferment advances by 1..=3.
+            for dict_step in 0..=word.len() {
+                if i >= word.len() {
+                    break;
+                }
+                i = i.saturating_add(ferment(&mut word, i));
             }
         }
         _ => {
@@ -657,7 +811,15 @@ fn dictionary_word(
             word.drain(..skip);
         }
     }
-    let total = prefix.len() + word.len() + suffix.len();
+    let total = prefix
+        .len()
+        .saturating_add(word.len())
+        .saturating_add(suffix.len());
+    // Round 26: check the meta-block limit before
+    // appending (previously appended, then errored).
+    if total > limit {
+        return Err("brotli: dictionary word past meta-block end");
+    }
     out.extend_from_slice(prefix);
     out.extend_from_slice(&word);
     out.extend_from_slice(suffix);
@@ -672,57 +834,87 @@ fn compressed_meta_block(
     mlen: usize,
     ring: &mut [usize; 4],
     window: usize,
-) -> Result<()> {
+) -> Result<()>
+    ensures { length (out.new) ≤ length (out.old) + mlen }
+{
     let mut lit_blocks = BlockState::new(br)?;
     let mut cmd_blocks = BlockState::new(br)?;
     let mut dst_blocks = BlockState::new(br)?;
-    let npostfix = br.bits(2)?;
-    let ndirect = (br.bits(4)? << npostfix) as usize;
-    let mut modes = Vec::with_capacity(lit_blocks.n);
-    for _ in 0..lit_blocks.n {
-        modes.push(br.bits(2)?);
+    let npostfix = br.bits(2)? & 3;
+    let ndirect = ((br.bits(4)? & 15) << npostfix) as usize;
+    let mut modes = Vec::with_capacity(lit_blocks.n.min(256));
+    for _mode_i in 0..lit_blocks.n.min(256) {
+        modes.push(br.bits(2)? & 3);
     }
     let ntreesl = read_count(br)?;
-    let cmapl = read_context_map(br, 64 * lit_blocks.n, ntreesl)?;
+    let cmapl =
+        read_context_map(br, 64 * lit_blocks.n.min(256), ntreesl)?;
     let ntreesd = read_count(br)?;
-    let cmapd = read_context_map(br, 4 * dst_blocks.n, ntreesd)?;
+    let cmapd =
+        read_context_map(br, 4 * dst_blocks.n.min(256), ntreesd)?;
     let mut lit_codes = Vec::with_capacity(ntreesl);
-    for _ in 0..ntreesl {
+    for _lit_i in 0..ntreesl {
         lit_codes.push(read_prefix_code(br, 256)?);
     }
-    let mut cmd_codes = Vec::with_capacity(cmd_blocks.n);
-    for _ in 0..cmd_blocks.n {
+    let mut cmd_codes = Vec::with_capacity(cmd_blocks.n.min(256));
+    for _cmd_i in 0..cmd_blocks.n.min(256) {
         cmd_codes.push(read_prefix_code(br, 704)?);
     }
     let dst_alphabet = 16 + ndirect + (48usize << npostfix);
     let mut dst_codes = Vec::with_capacity(ntreesd);
-    for _ in 0..ntreesd {
+    for _dst_i in 0..ntreesd {
         dst_codes.push(read_prefix_code(br, dst_alphabet)?);
     }
 
-    let end = out.len() + mlen;
-    while out.len() < end {
+    let end = out.len().saturating_add(mlen);
+    // Counted: a step either produces at least one byte
+    // (insert, copy of at least 2, or dictionary word) or
+    // consumes at least one input bit; the only exception
+    // is a zero-length dictionary word under single-symbol
+    // codes, which consumed nothing and would loop forever
+    // in the original -- the bound turns that into an error.
+    let step_bound = mlen
+        .saturating_add(br.data.len().saturating_mul(8))
+        .saturating_add(2);
+    for cmd_step in 0..=step_bound {
+        if out.len() >= end {
+            break;
+        }
         let cmd_type = cmd_blocks.step(br)?;
-        let code = cmd_codes[cmd_type].decode(br)? as usize;
-        let (ibase, cbase) = CELLS[code >> 6];
-        let ic = ibase + ((code >> 3) & 7);
-        let cc = cbase + (code & 7);
-        let ilen =
-            INSERT_BASE[ic] as usize + br.bits(INSERT_EXTRA[ic])? as usize;
-        let clen =
-            COPY_BASE[cc] as usize + br.bits(COPY_EXTRA[cc])? as usize;
-        if ilen > end - out.len() {
+        let cmd_code = match cmd_codes.get(cmd_type) {
+            Some(c) => c,
+            None => return Err("brotli: missing command code"),
+        };
+        let code = (cmd_code.decode(br)? as usize).min(703);
+        let (ibase, cbase) =
+            CELLS.get(code >> 6).copied().unwrap_or((0, 0));
+        let ic = (ibase + ((code >> 3) & 7)).min(23);
+        let cc = (cbase + (code & 7)).min(23);
+        let ilen = (INSERT_BASE[ic] as usize)
+            .saturating_add(br.bits(INSERT_EXTRA[ic])? as usize);
+        let clen = ((COPY_BASE[cc] as usize)
+            .saturating_add(br.bits(COPY_EXTRA[cc])? as usize))
+        .max(2);
+        if ilen > end.saturating_sub(out.len()) {
             return Err("brotli: insert past meta-block end");
         }
-        for _ in 0..ilen {
+        for lit_step in 0..ilen {
             let t = lit_blocks.step(br)?;
             let n = out.len();
             let p1 = if n > 0 { out[n - 1] } else { 0 };
             let p2 = if n > 1 { out[n - 2] } else { 0 };
-            let ctx = literal_context(modes[t], p1, p2);
-            let tree = cmapl[64 * t + ctx] as usize;
-            let lit = lit_codes[tree].decode(br)?;
-            out.push(lit as u8);
+            let mode = modes.get(t).copied().unwrap_or(0);
+            let ctx = literal_context(mode, p1, p2);
+            let tree = cmapl
+                .get(64 * t + ctx)
+                .copied()
+                .unwrap_or(0) as usize;
+            let lit_code = match lit_codes.get(tree) {
+                Some(c) => c,
+                None => return Err("brotli: missing literal code"),
+            };
+            let lit = lit_code.decode(br)?;
+            out.push((lit & 0xFF) as u8);
         }
         if out.len() == end {
             break;
@@ -734,34 +926,48 @@ fn compressed_meta_block(
         } else {
             let t = dst_blocks.step(br)?;
             let ctx = core::cmp::min(clen, 5) - 2;
-            let tree = cmapd[4 * t + ctx] as usize;
-            let k = dst_codes[tree].decode(br)? as usize;
+            let tree = cmapd
+                .get(4 * t + ctx)
+                .copied()
+                .unwrap_or(0) as usize;
+            let dst_code = match dst_codes.get(tree) {
+                Some(c) => c,
+                None => return Err("brotli: missing distance code"),
+            };
+            let k = (dst_code.decode(br)? as usize)
+                .min(dst_alphabet.saturating_sub(1));
             (distance(br, k, ring, npostfix, ndirect)?, true, k)
         };
+        if d == 0 {
+            return Err("brotli: distance not positive");
+        }
         let max_d = core::cmp::min(window, out.len());
         if d <= max_d {
             if explicit && k != 0 {
                 ring.copy_within(1..4, 0);
                 ring[3] = d;
             }
-            if clen > end - out.len() {
+            if clen > end.saturating_sub(out.len()) {
                 return Err("brotli: copy past meta-block end");
             }
             let start = out.len() - d;
-            for i in 0..clen {
-                let b = out[start + i];
+            for copy_i in 0..clen {
+                let b = out
+                    .get(start.saturating_add(copy_i))
+                    .copied()
+                    .unwrap_or(0);
                 out.push(b);
             }
         } else {
             // Distance past the start of the output names a
             // static-dictionary word; the copy length is the
             // dictionary word length.
-            let before = out.len();
-            let produced = dictionary_word(out, clen, d - max_d - 1)?;
-            if before + produced > end {
-                return Err("brotli: dictionary word past meta-block end");
-            }
+            let limit = end.saturating_sub(out.len());
+            dictionary_word(out, clen, d - max_d - 1, limit)?;
         }
+    }
+    if out.len() < end {
+        return Err("brotli: meta-block did not complete");
     }
     Ok(())
 }
@@ -769,18 +975,18 @@ fn compressed_meta_block(
 /// Decompress a complete Brotli stream, refusing to produce
 /// more than `max_out` bytes.
 pub fn brotli_decompress(data: &[u8], max_out: usize) -> Result<Vec<u8>>
-    ensures { result.is_err() + result.unwrap().len() ≤ max_out }
+    ensures { (v : List ℕ) → result ≡ Ok v → length v ≤ max_out }
 {
     let mut br = BitReader::new(data);
     // Window size header (Section 9.1).
     let wbits = if br.bit()? == 0 {
         16
     } else {
-        let n = br.bits(3)?;
+        let n = br.bits(3)? & 7;
         if n != 0 {
             17 + n
         } else {
-            let m = br.bits(3)?;
+            let m = br.bits(3)? & 7;
             match m {
                 0 => 17,
                 1 => return Err("brotli: invalid window size"),
@@ -788,34 +994,39 @@ pub fn brotli_decompress(data: &[u8], max_out: usize) -> Result<Vec<u8>>
             }
         }
     };
-    let window = (1usize << wbits) - 16;
+    let window = (1usize << wbits.min(24)).saturating_sub(16);
     let mut out: Vec<u8> = Vec::new();
     // Ring of the last four distances, oldest first. The
     // initial values are fixed by the format.
     let mut ring: [usize; 4] = [16, 15, 11, 4];
-    loop {
+    // Counted: every meta-block consumes at least the
+    // ISLAST bit, so 8*len+2 steps always suffice.
+    let mut finished = false;
+    for meta_step in 0..=data.len().saturating_mul(8).saturating_add(2) {
         let islast = br.bit()?;
         if islast == 1 && br.bit()? == 1 {
+            finished = true;
             break; // ISLASTEMPTY
         }
-        let mnibbles = br.bits(2)?;
+        let mnibbles = br.bits(2)? & 3;
         if mnibbles == 3 {
             // Metadata meta-block: skipped bytes.
             if br.bit()? != 0 {
                 return Err("brotli: metadata reserved bit set");
             }
-            let nbytes = br.bits(2)?;
+            let nbytes = br.bits(2)? & 3;
             let mut skip = 0usize;
             if nbytes > 0 {
                 skip = br.bits(8 * nbytes)? as usize;
                 if nbytes > 1 && (skip >> (8 * nbytes - 8)) == 0 {
                     return Err("brotli: bad metadata length");
                 }
-                skip += 1;
+                skip = skip.saturating_add(1);
             }
             br.align()?;
             br.take(skip)?;
             if islast == 1 {
+                finished = true;
                 break;
             }
             continue;
@@ -825,8 +1036,8 @@ pub fn brotli_decompress(data: &[u8], max_out: usize) -> Result<Vec<u8>>
         if nibbles > 4 && (mlen_minus1 >> (4 * nibbles - 4)) == 0 {
             return Err("brotli: MLEN top nibble zero");
         }
-        let mlen = mlen_minus1 as usize + 1;
-        if out.len() + mlen > max_out {
+        let mlen = (mlen_minus1 as usize).saturating_add(1);
+        if mlen > max_out.saturating_sub(out.len()) {
             return Err("brotli: output too large");
         }
         if islast == 0 && br.bit()? == 1 {
@@ -838,8 +1049,12 @@ pub fn brotli_decompress(data: &[u8], max_out: usize) -> Result<Vec<u8>>
         }
         compressed_meta_block(&mut br, &mut out, mlen, &mut ring, window)?;
         if islast == 1 {
+            finished = true;
             break;
         }
+    }
+    if !finished {
+        return Err("brotli: stream did not terminate");
     }
     br.finish()?;
     Ok(out)
@@ -853,8 +1068,9 @@ pub mod host {
         pub mod brotli_dict {
             // Dictionary boundary: brotli_dict.rs (2,164 lines of
             // generated RFC data) is NOT in this slice, so the
-            // dictionary is empty here. Streams that reference
-            // dictionary words will slice-panic in dictionary_word
+            // dictionary is empty here. Round 26: streams that
+            // reference dictionary words now return an error
+            // from dictionary_word instead of slice-panicking,
             // until the dict component lands or is linked in.
             pub static DICTIONARY: &[u8] = b"";
             pub static TRANSFORMS: &[(&[u8], u8, &[u8]); 121] = &[(&[], 0, &[]); 121];
