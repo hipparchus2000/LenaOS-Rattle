@@ -138,3 +138,47 @@ clauses use base.address/ptr.address/result.address —
 contracts now typecheck; remaining proved errors are the
 9 number-to-pointer casts in the allocator core plus
 tactic goals (separation-logic ghost proof proper).
+
+Round 10 (21 Dec 2026, local only, not compiled/proved):
+separation-frame pass over specs/Lib.antt + three contract
+bounds in src/lib.rt; allocator bodies untouched, no clause
+weakened at a public boundary. Fixes found by reading the
+ghost specs against the bodies: (1) AllocResult/DeallocResult
+frame clauses were false as stated — remove_free/insert_free
+splice link words (+8/+16) of free blocks outside the
+chosen/merged footprint; now MemFrameOutside with a
+LinkWordOfFree exception plus explicit LiveBytesPreserved.
+(2) ListCoherence's list-length = tiling-free-count clause
+made ListInvariant false mid-alloc, mid-dealloc and at
+init's insert_free (uninitialised window); count clause
+moved to Structural, so ValidHeap strength is unchanged and
+the internal invariant is the chains+bitmaps insert/remove
+actually preserve. (3) floorLog2 stopped at 30, so the model
+disagreed with the code for size/need ≥ 2^31 (fl = 26+,
+past-the-table); extended to 2^63, values below 2^31
+unchanged. (4) WindowCoherent/ValidWindow now state
+start ≥ 16 / base ≥ 1 (0 is the empty-list/null sentinel)
+and end ≤ usize::MAX − 2^31 headroom for alloc's user
+pointer arithmetic. (5) InsertableFreeBlock requires
+footprint disjointness from listed blocks, not just
+non-membership; FreeBlockInserted/Removed state splice
+values with conditional (nonzero-neighbour) frames.
+(6) AllocResult names the split remainder and requires the
+fallback only on bitmap miss; DeallocResult names the
+merged block. (7) mapping_insert contract widened to
+size ≥ 32 (validate calls it on corrupt-heap header sizes
+≥ 2^31); mapping_search/find_block gained need ≤ 2^31
+(rounding wrap above that; alloc already checks
+need ≤ total). Preflight passes (28 clauses, 0 errors) —
+that is not a proof or a compile. Remaining proved
+blockers, unchanged in kind: the 9 number-to-pointer cast
+errors reported round 9 (29 `as *` sites in source;
+addresses stored as usize, provenance discarded at init —
+fixing that is a pointer-provenance refactor of the core,
+not a spec edit, and needs the toolchain to check), the
+tactic goals proper (proofs/Lib.antt still only the default
+`auto`), ghost-field encoding of (mem, live), and
+ReadableWindow still not bounding validate's chain reads
+(F5). No points-to vocabulary invented: none is confirmed
+available to specs, and guessing would break the
+typechecking round 9 reached.

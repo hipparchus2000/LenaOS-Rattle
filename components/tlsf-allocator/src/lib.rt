@@ -208,9 +208,16 @@ impl Heap {
     }
 
     /// Class indices for inserting a free block of `size`
-    /// (≥ MIN_BLOCK, multiple of 16).
+    /// (≥ MIN_BLOCK, multiple of 16). Contract domain is
+    /// wider than InsertableSize (round 10): `validate` calls
+    /// this on a header size that is ≥ MIN_BLOCK and a
+    /// multiple of 16 but, on a corrupt heap, may be ≥ 2^31,
+    /// and the arithmetic/model agree for every size ≥ 32
+    /// (fl may then be ≥ FL_COUNT, which validate's class
+    /// comparison correctly rejects). InsertableSize remains
+    /// the precondition where a block is actually inserted.
     fn mapping_insert(size: usize) -> (usize, usize)
-        requires { specs.InsertableSize size }
+        requires { 32 ≤ size }
         ensures { result ≡ specs.mappingInsert size }
     {
         // floor(log2(size)); size ≥ 32 so e ≥ 5.
@@ -223,7 +230,13 @@ impl Heap {
     /// Class indices to start searching from for a block of at
     /// least `need` bytes: `need` rounded up to the class step,
     /// so every block in the class found is guaranteed to fit.
+    /// `need ≤ 2^31` (round 10): above that the rounding
+    /// `(need + step - 1) & !(step - 1)` can wrap usize, so
+    /// the ℕ model and the code part company; the only caller
+    /// chain is alloc, which has already checked
+    /// `need ≤ total ≤ 2^31 - 16`.
     fn mapping_search(need: usize) -> (usize, usize)
+        requires { need ≤ 2147483648 }
         ensures { result ≡ specs.mappingSearch need }
     {
         if need <= MIN_BLOCK {
@@ -292,7 +305,8 @@ impl Heap {
     /// Find (but do not unlink) a free block of at least `need`
     /// bytes via the bitmaps. Returns (base, size).
     fn find_block(&self, need: usize) -> Option<(usize, usize)>
-        requires { specs.ValidHeap self.now }
+        requires {
+            specs.ValidHeap self.now × need ≤ 2147483648 }
         ensures { specs.FindBlockResult self.now need result }
     {
         let (mut fl, sl) = Self::mapping_search(need);

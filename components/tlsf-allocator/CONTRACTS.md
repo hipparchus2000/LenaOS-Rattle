@@ -43,17 +43,22 @@ original is header + clauses only).
 - `largest_free`, `live_histogram` — require `ValidHeap` (they walk
   lists / tiling through raw pointers); ensure equality with the
   model functions.
-- `mapping_insert` — requires `InsertableSize` (multiple of 16,
-  32 ≤ size < 2³¹); ensures model equality, hence class in range.
-- `mapping_search` — no requires (total on all `need`, including the
-  fl = 26 past-the-table result); ensures model equality.
+- `mapping_insert` — requires `32 ≤ size` (round 10, widened from
+  `InsertableSize`: `validate` calls it on corrupt-heap header sizes
+  that may be ≥ 2³¹, and code/model agree for all size ≥ 32, fl then
+  ≥ 26); ensures model equality. Class in range follows only under
+  `InsertableSize`, which remains `insert_free`'s precondition.
+- `mapping_search` — requires `need ≤ 2³¹` (round 10: the rounding
+  can wrap `usize` above that; alloc already checks
+  `need ≤ total ≤ 2³¹ − 16`); ensures model equality, including the
+  fl = 26 past-the-table result.
 - `insert_free` / `remove_free` — contract over `ListInvariant`, not
   `ValidHeap`: mid-alloc/dealloc the tiling invariant is temporarily
   broken, the list invariant is not. This split is the main
   structural decision in the spec.
-- `find_block` — ensures bitmap-candidate semantics, including the
-  honest `None` meaning ("no class at/above search class", *not*
-  "nothing fits").
+- `find_block` — requires `ValidHeap` + `need ≤ 2³¹`; ensures
+  bitmap-candidate semantics, including the honest `None` meaning
+  ("no class at/above search class", *not* "nothing fits").
 - `find_block_fallback` — ensures true best-fit; `None` iff nothing
   fits. Together with `find_block` this gives honest failure.
 - `alloc` — requires `ValidHeap` + `AllocArgsInRange`; ensures
@@ -163,3 +168,53 @@ compile-later phase has to prove.
 5. Corollaries: non-overlap, honest failure, full coalescing.
 6. Only then consider `#[never_panics]` / `#[total]` on the pure and
    walking functions respectively.
+
+## Round 10 separation-frame pass (21 Dec 2026, local, unproved)
+
+Spec-reading against the bodies found clauses that were false or
+unprovable as stated; all fixes are in `specs/Lib.antt` plus the
+three contract bounds above, bodies untouched, nothing weakened at
+a public boundary:
+
+- **Frame clauses were false.** `AllocResult`/`DeallocResult`
+  framed all memory outside the chosen/freed footprint, but
+  `remove_free` splices the chosen/coalescing blocks' list
+  neighbours' link words and `insert_free` writes the old class
+  head's prev word — all outside that footprint. Now
+  `MemFrameOutside` (footprint = chosen span for alloc, merged
+  span for dealloc) with a `LinkWordOfFree` exception for
+  +8/+16 words of pre-state free blocks, plus explicit
+  `LiveBytesPreserved`. That owned-link-words/framed-rest split
+  is the separation-logic content; no points-to connective is
+  invented, since none is confirmed available to specs.
+- **`ListInvariant` was false at its call sites.**
+  `ListCoherence` included list-length = tiling-free-count, which
+  fails mid-alloc (chosen unlinked, header still free),
+  mid-dealloc (neighbours unlinked, headers still free) and at
+  init's `insert_free` (uninitialised window memory). The count
+  clause moved to `Structural`; `ValidHeap` is exactly as strong,
+  the internal invariant is chains + bitmaps.
+- **`floorLog2` capped at 30**, so model ≠ code for size/need
+  ≥ 2³¹. Extended to 2⁶³; below 2³¹ unchanged.
+- **Sentinel/headroom bounds stated**: `ValidWindow` base ≥ 1,
+  `WindowCoherent` start ≥ 16 and end ≤ `usize::MAX − 2³¹`
+  (alloc's `base + 16 + align − 1` needs the latter under
+  `ValidHeap` alone).
+- **Witnesses named**: split remainder (free, class head) in
+  `AllocResult`, merged block (free, class head, covering the
+  freed span) in `DeallocResult`; fallback disjunct now requires
+  bitmap miss, as the code's `or_else` does.
+- `InsertableFreeBlock` footprint disjointness;
+  `FreeBlockInserted`/`Removed` splice values and conditional
+  frames (no frame exception at address 8/16 when the neighbour
+  is null).
+
+Still open, in the order a proved build will hit them: the
+number-to-pointer casts (addresses as `usize`, provenance
+discarded at `init`; a pointer-provenance refactor of the core,
+to be done with the toolchain, not blind), tactic goals
+(`proofs/Lib.antt` is still only default `auto`; no loop
+invariants), ghost-field encoding of `(mem, live)` (F8), and
+`ReadableWindow` not bounding `validate`'s chain reads (F5).
+Preflight passes locally (28 clauses); that is neither a compile
+nor a proof.

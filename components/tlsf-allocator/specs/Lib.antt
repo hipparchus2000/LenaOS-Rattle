@@ -32,6 +32,23 @@
 -- carrying (mem, live) so self.old/self.new carry the ghost
 -- state; the predicates are written to transfer unchanged.
 --
+-- Round 10 (21 Dec 2026), separation-frame pass, still
+-- UNVERIFIED and not compiled: MemFrameOutside/LinkWordOfFree
+-- frame (the previous alloc/dealloc frames were false --
+-- list splices write link words outside the footprint);
+-- ListCoherence split so ListInvariant holds mid-alloc/
+-- mid-dealloc/at init (count clause now in Structural);
+-- floorLog2 extended past 2^31; WindowCoherent/ValidWindow
+-- sentinel and headroom bounds; InsertableFreeBlock footprint
+-- disjointness; explicit splice values and conditional frames
+-- in FreeBlockInserted/Removed; named split-remainder and
+-- merged-block witnesses; fallback only on bitmap miss.
+-- Remaining proved blockers are unchanged in kind: the
+-- number-to-pointer casts in src/lib.rt (addresses stored as
+-- usize, provenance discarded at init) and the tactic goals.
+-- No points-to vocabulary is invented here; see the
+-- separation-frame section for why.
+--
 -- Models: integers and raw pointers are ℕ; arrays are List;
 -- (usize, usize) is ℕ × ℕ; Option/Result as usual.
 
@@ -61,9 +78,13 @@ abbrev pub pow2 : ℕ → ℕ
 pow2 zero = 1
 pow2 (suc n) = 2 * pow2 n
 
--- floor(log2 n) for n in [32, 2^31): the block-size range.
--- Below 32 it returns 5, matching mapping_insert's domain
--- (InsertableSize); mapping_search only calls it above 32.
+-- floor(log2 n) for n >= 32, up to 2^64-1 (round 10: the
+-- chain formerly stopped at 30, so mappingInsert/mappingSearch
+-- disagreed with the code for sizes/needs >= 2^31, where the
+-- code returns fl = 26+ and find_block treats it as past the
+-- table). Below 32 it returns 5, matching mapping_insert's
+-- domain; mapping_search only calls it above 32. Values below
+-- 2^31 are unchanged.
 abbrev pub floorLog2 : ℕ → ℕ
 floorLog2 n = cond (ltb n 32) 5 (cond (ltb n 64) 5 (cond (ltb n 128) 6 (cond
   (ltb n 256) 7 (cond (ltb n 512) 8 (cond (ltb n 1024) 9 (cond (ltb n 2048)
@@ -73,7 +94,24 @@ floorLog2 n = cond (ltb n 32) 5 (cond (ltb n 64) 5 (cond (ltb n 128) 6 (cond
   (cond (ltb n 2097152) 20 (cond (ltb n 4194304) 21 (cond (ltb n 8388608) 22
   (cond (ltb n 16777216) 23 (cond (ltb n 33554432) 24 (cond (ltb n 67108864)
   25 (cond (ltb n 134217728) 26 (cond (ltb n 268435456) 27 (cond (ltb n
-  536870912) 28 (cond (ltb n 1073741824) 29 (30))))))))))))))))))))))))))
+  536870912) 28 (cond (ltb n 1073741824) 29 (cond (ltb n 2147483648) 30
+  (cond (ltb n 4294967296) 31 (cond (ltb n 8589934592) 32 (cond (ltb n
+  17179869184) 33 (cond (ltb n 34359738368) 34 (cond (ltb n 68719476736)
+  35 (cond (ltb n 137438953472) 36 (cond (ltb n 274877906944) 37 (cond
+  (ltb n 549755813888) 38 (cond (ltb n 1099511627776) 39 (cond (ltb n
+  2199023255552) 40 (cond (ltb n 4398046511104) 41 (cond (ltb n
+  8796093022208) 42 (cond (ltb n 17592186044416) 43 (cond (ltb n
+  35184372088832) 44 (cond (ltb n 70368744177664) 45 (cond (ltb n
+  140737488355328) 46 (cond (ltb n 281474976710656) 47 (cond (ltb n
+  562949953421312) 48 (cond (ltb n 1125899906842624) 49 (cond (ltb n
+  2251799813685248) 50 (cond (ltb n 4503599627370496) 51 (cond (ltb n
+  9007199254740992) 52 (cond (ltb n 18014398509481984) 53 (cond (ltb n
+  36028797018963968) 54 (cond (ltb n 72057594037927936) 55 (cond (ltb n
+  144115188075855872) 56 (cond (ltb n 288230376151711744) 57 (cond (ltb
+  n 576460752303423488) 58 (cond (ltb n 1152921504606846976) 59 (cond
+  (ltb n 2305843009213693952) 60 (cond (ltb n 4611686018427387904) 61
+  (cond (ltb n 9223372036854775808) 62
+  63))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 abbrev pub ceilLog2 : ℕ → ℕ
 ceilLog2 n = cond (eqNatBool (pow2 (floorLog2 n)) n)
@@ -192,6 +230,47 @@ IsAllocatedBlockAt h mem a =
   BlockStart h mem a × blockAllocated mem a × headerFooter mem a
 
 -- ------------------------------------------------------------------
+-- Separation frame (round 10). The allocator owns, and may
+-- rewrite, three kinds of word: the footprint [lo, hi) it is
+-- splitting/merging, and the intrusive next/prev link words
+-- (+8/+16) of free blocks, which insert_free/remove_free splice
+-- even when the spliced neighbour lies outside that footprint.
+-- Everything else -- in particular every live user region and
+-- every header/footer/base word outside the footprint -- is
+-- framed: mem' agrees with mem there. The round-9 AllocResult/
+-- DeallocResult frame clauses omitted the link-word exception
+-- and were therefore false as stated (remove_free writes the
+-- chosen block's list neighbours' link words; inserting a split
+-- remainder or a coalesced block writes the old class head's
+-- prev word, all outside the chosen/freed footprint).
+-- This is stated over the total ghost mem, not with a points-to
+-- connective: no separation-logic vocabulary from the Rattle
+-- library is confirmed available to specs yet, and inventing
+-- one would break the typechecking round 9 reached. When that
+-- vocabulary is confirmed, LinkWordOfFree is the owned region
+-- and MemFrameOutside is the frame rule, unchanged in content.
+-- ------------------------------------------------------------------
+
+abbrev pub LinkWordOfFree : Heap → (ℕ → ℕ) → ℕ → Type 0
+LinkWordOfFree h mem a =
+  (b : ℕ) × IsFreeBlockAt h mem b × (a ≡ b + 8 ⊎ a ≡ b + 16)
+
+abbrev pub MemFrameOutside :
+  Heap → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → Type 0
+MemFrameOutside h mem mem' lo hi =
+  (a : ℕ) → (a < lo ⊎ hi ≤ a) → (LinkWordOfFree h mem a → ⊥)
+    → mem' a ≡ mem a
+
+-- Live user bytes are framed explicitly as well as via
+-- MemFrameOutside, so a caller need not re-derive disjointness
+-- of a user region from free-block link words at every use.
+abbrev pub LiveBytesPreserved :
+  (ℕ → ℕ) → (ℕ → ℕ) → List LiveEntry → Type 0
+LiveBytesPreserved mem mem' live =
+  (e : LiveEntry) → InLive e live → (a : ℕ)
+    → e.user ≤ a → a < e.user + e.req_size → mem' a ≡ mem a
+
+-- ------------------------------------------------------------------
 -- Structural validity: tiling, used accounting, free lists
 -- ------------------------------------------------------------------
 
@@ -270,10 +349,20 @@ FreeBlockCount h mem addr (suc fuel) =
       (1 + FreeBlockCount h mem (addr + blockSize mem addr) fuel)
       (FreeBlockCount h mem (addr + blockSize mem addr) fuel))
 
--- Bitmaps match list emptiness; every list is a valid chain;
--- total list length equals the tiling free-block count
--- (with ListChain's class discipline, that is "free blocks
--- are exactly the list members, each once, in its class").
+-- Bitmaps match list emptiness; every list is a valid chain.
+-- Round 10: the "total list length equals the tiling
+-- free-block count" clause moved out of ListCoherence into
+-- Structural (below), where it still holds at every public
+-- boundary. Inside ListCoherence it made ListInvariant false
+-- at its own call sites: mid-alloc the chosen block's header
+-- still reads free while it is already unlinked, mid-dealloc
+-- the coalescing neighbours are unlinked while their headers
+-- still read free, and at init's insert_free the window memory
+-- is uninitialised, so the tiling free count is arbitrary.
+-- The list invariant insert_free/remove_free actually preserve
+-- is chains + bitmaps alone; "free blocks are exactly the list
+-- members, each once, in its class" is Structural's count
+-- clause together with ListChain's class discipline.
 abbrev pub nthNat : List ℕ → ℕ → ℕ
 nthNat [] i = 0
 nthNat (x ∷ xs) zero = x
@@ -310,8 +399,6 @@ ListCoherence h mem =
         × ((sl : ℕ) × sl < 8 × (head : ℕ) × HeadAt h fl sl head × (head ≡ 0 → ⊥)))
       ⊎ ((bitSet h.fl_bitmap fl → ⊥)
         × ((sl : ℕ) → sl < 8 → (head : ℕ) → HeadAt h fl sl head → head ≡ 0)))
-  × ListLengthSum h mem 26 0
-      ≡ FreeBlockCount h mem h.start (h.total / 32 + 1)
 
 abbrev pub AllZero : List ℕ → Type 0
 AllZero [] = Unit {0}
@@ -321,12 +408,22 @@ abbrev pub AllZeroRows : List (List ℕ) → Type 0
 AllZeroRows [] = Unit {0}
 AllZeroRows (row ∷ rows) = AllZero row × AllZeroRows rows
 
+-- Non-empty window (round 10): start ≥ 16, so no block base
+-- or user pointer is 0, the free-list/null sentinel (init now
+-- requires base ≥ 1; a window at address 0 would make the
+-- first free block's head indistinguishable from an empty
+-- list); and end ≤ usize::MAX - 2^31, the headroom ValidWindow
+-- gives init, carried here so alloc's base + 16 + align - 1
+-- cannot wrap under ValidHeap alone (AllocArgsInRange bounds
+-- align, this bounds base). Both are facts init establishes,
+-- stated where the proof consumes them.
 abbrev pub WindowCoherent : Heap → Type 0
 WindowCoherent h =
   (h.total ≡ 0 × h.start ≡ h.end)
-  ⊎ (h.start % 16 ≡ 0 × h.end % 16 ≡ 0
+  ⊎ (16 ≤ h.start × h.start % 16 ≡ 0 × h.end % 16 ≡ 0
      × h.total ≡ h.end - h.start × 32 ≤ h.total
-     × h.total ≤ 2147483648 - 16)
+     × h.total ≤ 2147483648 - 16
+     × h.end ≤ 18446744073709551615 - 2147483648)
 
 abbrev pub Structural : Heap → (ℕ → ℕ) → Type 0
 Structural h mem =
@@ -335,7 +432,9 @@ Structural h mem =
   ⊎ (WindowCoherent h × 32 ≤ h.total
      × Tiling h mem h.start false (h.total / 32 + 1)
      × UsedSum h mem h.start (h.total / 32 + 1) ≡ h.used
-     × ListCoherence h mem)
+     × ListCoherence h mem
+     × ListLengthSum h mem 26 0
+         ≡ FreeBlockCount h mem h.start (h.total / 32 + 1))
 
 -- ------------------------------------------------------------------
 -- Live correspondence and churn history
@@ -419,9 +518,13 @@ LargestFreeBlock h n =
 -- separation logic, to be stated with the proof phase's
 -- ownership vocabulary; it is not dropped, it is not yet
 -- statable over ℕ. See the prose at the end of this file.
+-- base ≥ 1 (round 10): 0 is the empty-list/null sentinel, so
+-- a window starting at 0 breaks the allocator's own encoding;
+-- the ownership part of the safety comment already excludes
+-- it in practice, this states it.
 abbrev pub ValidWindow : ℕ → ℕ → Type 0
 ValidWindow base size =
-  base + size ≤ 18446744073709551615 - 2147483648
+  1 ≤ base × base + size ≤ 18446744073709551615 - 2147483648
 
 abbrev pub Initialised : Heap → ℕ → ℕ → Type 0
 Initialised h base size =
@@ -445,13 +548,21 @@ abbrev pub ClassHead : Heap → ℕ → ℕ → Type 0
 ClassHead h size head =
   (fl sl : ℕ) × mappingInsert size ≡ (fl, sl) × HeadAt h fl sl head
 
+-- Round 10: footprint disjointness, not just non-membership.
+-- insert_free overwrites header/next/prev/footer over
+-- [base, base+size); if that span merely overlapped a listed
+-- block without equalling its base, the old clause allowed it
+-- and the splice would corrupt that block. Callers establish
+-- disjointness from tiling (split remainder, coalesced span)
+-- or vacuity (init, empty lists).
 abbrev pub InsertableFreeBlock : Heap → ℕ → ℕ → Type 0
 InsertableFreeBlock h base size =
   InsertableSize size × base % 16 ≡ 0
   × h.start ≤ base × base + size ≤ h.end
   × ((mem : ℕ → ℕ) → ListCoherence h mem →
-      (fl sl head : ℕ) → HeadAt h fl sl head →
-      ChainContains mem head base (h.total / 32 + 1) → ⊥)
+      (fl sl head b : ℕ) → HeadAt h fl sl head →
+      ChainContains mem head b (h.total / 32 + 1) →
+      b + blockSize mem b ≤ base ⊎ base + size ≤ b)
 
 abbrev pub ListedFreeBlock : Heap → ℕ → ℕ → Type 0
 ListedFreeBlock h base size =
@@ -476,8 +587,11 @@ FreeBlockInserted h h' base size =
     × ListCoherence h' mem'
     × mem' base ≡ size × mem' (base + size - 8) ≡ size
     × mem' (base + 8) ≡ oldHead × mem' (base + 16) ≡ 0
+    × ((oldHead ≡ 0 → ⊥) → mem' (oldHead + 16) ≡ base)
     × ((a : ℕ) → (a ≡ base → ⊥) → (a ≡ base + 8 → ⊥) → (a ≡ base + 16 → ⊥)
-        → (a ≡ base + size - 8 → ⊥) → (a ≡ oldHead + 16 → ⊥) → mem' a ≡ mem a))
+        → (a ≡ base + size - 8 → ⊥)
+        → ((oldHead ≡ 0 → ⊥) → a ≡ oldHead + 16 → ⊥)
+        → mem' a ≡ mem a))
 
 abbrev pub FreeBlockRemoved :
   Heap → Heap → ℕ → ℕ → Type 0
@@ -490,7 +604,14 @@ FreeBlockRemoved h h' base size =
     × ListCoherence h' mem'
     × ((fl sl head' : ℕ) → HeadAt h' fl sl head' →
         ChainContains mem' head' base (h.total / 32 + 1) → ⊥)
-    × ((a : ℕ) → (a ≡ mem (base + 8) + 16 → ⊥) → (a ≡ mem (base + 16) + 8 → ⊥)
+    × ((mem (base + 16) ≡ 0 → ⊥)
+        → mem' (mem (base + 16) + 8) ≡ mem (base + 8))
+    × ((mem (base + 8) ≡ 0 → ⊥)
+        → mem' (mem (base + 8) + 16) ≡ mem (base + 16))
+    × (mem (base + 16) ≡ 0 → ClassHead h' size (mem (base + 8)))
+    × ((a : ℕ)
+        → ((mem (base + 8) ≡ 0 → ⊥) → a ≡ mem (base + 8) + 16 → ⊥)
+        → ((mem (base + 16) ≡ 0 → ⊥) → a ≡ mem (base + 16) + 8 → ⊥)
         → mem' a ≡ mem a))
 
 -- ------------------------------------------------------------------
@@ -558,9 +679,14 @@ AllocResult h h' size align result =
         × need ≤ chosen
         × ((ClassHead h chosen base
             × FindBlockResult h need (Some (base, chosen)))
-           ⊎ BestFitResult h need (Some (base, chosen)))
-        × ((chosen - need ≥ 32 × alloc_size ≡ need)
+           ⊎ (FindBlockResult h need None
+              × BestFitResult h need (Some (base, chosen))))
+        × ((chosen - need ≥ 32 × alloc_size ≡ need
+            × IsFreeBlockAt h' mem' (base + need)
+            × blockSize mem' (base + need) ≡ chosen - need
+            × ClassHead h' (chosen - need) (base + need))
            ⊎ (chosen - need < 32 × alloc_size ≡ chosen))
+        × IsAllocatedBlockAt h' mem' base
         × (result ≡ 0 → ⊥) × result % maxNat align 16 ≡ 0
         × base + 16 ≤ result × result ≤ base + maxNat align 16
         × mem' (result - 8) ≡ base
@@ -574,8 +700,8 @@ AllocResult h h' size align result =
           × e.block_size ≡ alloc_size × e.user ≡ result
           × e.req_size ≡ size × e.req_align ≡ align
           × live' ≡ e ∷ live
-        × ((a : ℕ) → (a < base ⊎ base + chosen ≤ a)
-            → mem' a ≡ mem a)))
+        × MemFrameOutside h mem mem' base (base + chosen)
+        × LiveBytesPreserved mem mem' live))
 
 -- ------------------------------------------------------------------
 -- Freeing
@@ -612,10 +738,15 @@ DeallocResult h h' ptr =
         × h'.alloc_bytes ≡ h.alloc_bytes
         × ((x : LiveEntry) → InLive x live' → InLive x live × (x ≡ e → ⊥))
         × ((x : LiveEntry) → InLive x live → (x ≡ e → ⊥) → InLive x live')
-        × ((a : ℕ) → (a < e.base ⊎ e.base + e.block_size ≤ a)
-            → (x : LiveEntry) → InLive x live'
-            → a < x.user ⊎ x.user + x.req_size ≤ a
-            → mem' a ≡ mem a)))
+        × (merged_base merged_size : ℕ)
+        × IsFreeBlockAt h' mem' merged_base
+        × blockSize mem' merged_base ≡ merged_size
+        × merged_base ≤ e.base
+        × e.base + e.block_size ≤ merged_base + merged_size
+        × ClassHead h' merged_size merged_base
+        × MemFrameOutside h mem mem'
+            merged_base (merged_base + merged_size)
+        × LiveBytesPreserved mem mem' live'))
 
 -- ------------------------------------------------------------------
 -- Live histogram (relational form of the prose's
