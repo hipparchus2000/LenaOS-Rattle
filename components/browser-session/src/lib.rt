@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 0b083e74-45df-57eb-9379-8efd53dba33b component=browser-session area=browser-session
 //! browser-session — browser session, navigation,
 //! input/events, global API,
@@ -290,6 +291,7 @@ static HEAP_WARNED: core::sync::atomic::AtomicBool =
 
 /// Toast once per warn-level crossing (reset when the heap
 /// recovers to Ok, checked on navigate and in poll_timers).
+#[unconfined]
 fn warn_heap_pressure_once() {
     if !HEAP_WARNED.swap(true, core::sync::atomic::Ordering::Relaxed) {
         println!(
@@ -391,6 +393,7 @@ impl Browser {
         result
     }
 
+    #[unconfined]
     fn navigate_inner(&mut self, url: &str) -> Result<(), BrowserError> {
         println!("[browser] Navigating to: {}", url);
         // OOM slice 5 watermark gate. At refuse level, first
@@ -678,6 +681,7 @@ impl Browser {
     ///
     /// The old version was a placeholder returning an empty page, so the
     /// browser could never load anything from the network.
+    #[unconfined]
     fn fetch_http(&self, url: &Url, tls: bool, initiator: Option<&str>, top_level: bool) -> Result<Vec<u8>, BrowserError> {
         // Stage 62: https now goes through the real TLS 1.3 client
         // (net::http::get -> request_https). The old code rejected
@@ -748,6 +752,7 @@ impl Browser {
     /// Fetch local file from the boot disk (FAT32).
     /// `file:///hello.html` reads /hello.html; `file://hello.html`
     /// (host used as the name) is also accepted.
+    #[unconfined]
     fn fetch_file(&self, url: &Url, top_level: bool) -> Result<Vec<u8>, BrowserError> {
         let path = if url.path.is_empty() || url.path == "/" {
             // e.g. file://hello.html -> host is the file name
@@ -801,6 +806,7 @@ impl Browser {
     /// ones; a fetch failure is logged and the next script still
     /// runs. https: srcs fail the same way https: navigation does
     /// (no TLS in the browser fetch path yet) — loudly, not silently.
+    #[unconfined]
     fn execute_scripts(&mut self) -> Result<(), BrowserError> {
         let Some(doc_rc) = self.document.clone() else {
             return Ok(());
@@ -910,6 +916,7 @@ impl Browser {
     /// run (single JS context); the document is readable and
     /// writable from the parent, and contentWindow.postMessage
     /// delivers to listeners registered on it.
+    #[unconfined]
     fn load_iframes(&mut self) {
         let Some(doc_rc) = self.document.clone() else {
             return;
@@ -998,6 +1005,7 @@ impl Browser {
     /// its written URL for layout to paint. Same caps as
     /// <img> (shared counters). Returns whether any image
     /// was newly loaded (caller re-layouts/renders).
+    #[unconfined]
     fn load_background_images(&mut self) -> bool {
         let Some(doc_rc) = self.document.clone() else {
             return false;
@@ -1093,6 +1101,7 @@ impl Browser {
         changed
     }
 
+    #[unconfined]
     fn load_new_images(&mut self) -> bool {
         if !self.config.images_enabled {
             return false;
@@ -1339,6 +1348,7 @@ impl Browser {
     /// image whose deadline has passed (catching up multiple
     /// frames if the loop was busy). Returns whether any
     /// frame changed, so the caller re-layouts/re-renders.
+    #[unconfined]
     fn poll_animations(&mut self) -> bool {
         if self.animations.is_empty() {
             return false;
@@ -1401,6 +1411,7 @@ impl Browser {
     /// only; other containers/codecs log the demuxer's named
     /// error and leave the element empty (poster/alt path).
     /// Caps: 2 videos per page, 16 MiB per file (heap).
+    #[unconfined]
     fn load_new_videos(&mut self) -> bool {
         let Some(doc_rc) = self.document.clone() else {
             return false;
@@ -1586,6 +1597,7 @@ impl Browser {
     /// pause/end/mute/navigation. If no sink exists
     /// (e.g. USB-only audio), playback stays silent
     /// and says so once per generation.
+    #[unconfined]
     fn poll_video_audio(&mut self, now: u64) {
         use host::drivers::audio;
         let want = self
@@ -1690,6 +1702,7 @@ impl Browser {
     }
 
     /// Advance playing videos; swap in new key frames.
+    #[unconfined]
     fn poll_videos(&mut self) -> bool {
         let now = host::drivers::timer::ticks();
         if self.videos.is_empty() {
@@ -1793,6 +1806,7 @@ impl Browser {
     /// <video> click default action: controls bar hit-test
     /// (play/pause, seek), otherwise toggle play/pause.
     /// `x`,`y` are viewport coords; returns true if handled.
+    #[unconfined]
     fn video_click(&mut self, path: &str, x: f32, y: f32) -> bool {
         let Some(rect) = self.box_rect(path) else {
             return false;
@@ -1891,6 +1905,7 @@ impl Browser {
 
     /// Re-run layout + render (e.g. after the accessibility text
     /// scale changed — Stage 76 browser text scaling).
+    #[unconfined]
     pub fn relayout(&mut self) {
         let _ = self.layout();
         let _ = self.render();
@@ -2024,6 +2039,7 @@ impl Browser {
     /// Move screen-reader focus to the next stop (wrapping),
     /// outline it, and return its spoken description
     /// ("link: Example"). None when the page has no stops.
+    #[unconfined]
     pub fn a11y_focus_next(&mut self) -> Option<String> {
         let items = self.a11y_items();
         if items.is_empty() {
@@ -2045,6 +2061,7 @@ impl Browser {
     /// Activate the focused stop (Enter): links/buttons dispatch
     /// their click handlers, then re-layout/render. Returns
     /// whether a handler ran.
+    #[unconfined]
     pub fn a11y_activate(&mut self) -> bool {
         let items = self.a11y_items();
         let Some(idx) = self.a11y_focus else {
@@ -2081,6 +2098,7 @@ impl Browser {
     /// tree shifted up by the new offset. Returns false when there is
     /// no page, the page fits, or the offset did not change (already
     /// at the top / bottom), so the caller can skip the redraw.
+    #[unconfined]
     pub fn scroll_by(&mut self, dy: i32, visible_height: u32) -> bool {
         let Some(tree) = self.render_context.layout_tree.as_ref() else {
             return false;
@@ -2125,6 +2143,7 @@ impl Browser {
         result
     }
 
+    #[unconfined]
     fn render_inner(&mut self) -> Result<(), BrowserError> {
         // Initialize framebuffer if not already done
         if self.render_context.framebuffer.is_none() {
@@ -2405,6 +2424,7 @@ pub enum BrowserError {
 static BROWSER: host::spin::LazyMutex<Option<Browser>> = host::spin::LazyMutex::new(|| None); // D2 lazy_static
 
 /// Initialize browser engine
+#[unconfined]
 pub fn init() {
     println!("[browser] Initializing browser engine...");
 
@@ -2459,6 +2479,7 @@ static TIMER_LR_MS: core::sync::atomic::AtomicU64 =
 static TIMER_LOG_LAST_MS: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
+#[unconfined]
 fn timer_log_maybe(now_ms: u64) {
     use core::sync::atomic::Ordering::Relaxed;
     let last = TIMER_LOG_LAST_MS.load(Relaxed);
@@ -2678,6 +2699,7 @@ pub fn resource_counts() -> Option<usize> {
 }
 
 /// Print browser statistics
+#[unconfined]
 pub fn print_stats() {
     println!("Browser Engine:");
     
@@ -3592,6 +3614,7 @@ impl Browser {
 
 impl Browser {
     // ---- rich event dispatch -------------------------------------------
+    #[unconfined]
     fn convert_inline_handler(&mut self, path: &str, type_: &str) {
         let attr = std::format!("on{}", type_);
         let Some(code) = self.attr_of(path, &attr) else { return };
@@ -3763,6 +3786,7 @@ impl Browser {
     /// dispatchEvent/form submit+reset/window scroll). These are
     /// deferred to just after the current handler/timer returns,
     /// so e.g. dispatchEvent is not re-entrant.
+    #[unconfined]
     pub fn process_js_requests(&mut self) {
         if self.request_depth > 8 {
             return;
@@ -3917,6 +3941,7 @@ impl Browser {
     // ---- focus ----------------------------------------------------------
     /// Move keyboard focus (None = body). Fires change (if the
     /// value was edited), blur/focusout, focus/focusin.
+    #[unconfined]
     pub fn set_focus(&mut self, path: Option<String>, _caret_to_end: bool) -> bool {
         let path = path.filter(|p| self.is_focusable(p) || self.text_edit_kind(p).is_some());
         if path == self.focus_path {
@@ -4642,6 +4667,7 @@ impl Browser {
             .into_iter()
             .find(|p| self.tag_of(p).as_deref() == Some("form"))
     }
+    #[unconfined]
     fn follow_link(&mut self, href: &str) {
         let href = href.trim();
         if href.is_empty() || href.starts_with('#') {
@@ -4669,6 +4695,7 @@ impl Browser {
     /// Fire `submit` on a form; unless prevented, navigate to its
     /// action with a GET query built from named controls (POST is
     /// logged and treated as GET — no form POST in the engine yet).
+    #[unconfined]
     pub fn submit_form(&mut self, form: &str) {
         let r = self.dispatch_rich(Target::Element(String::from(form)), "submit", Vec::new(), true);
         if r.default_prevented {
@@ -4757,6 +4784,7 @@ impl Browser {
     }
 
     // ---- fullscreen / viewport -------------------------------------------
+    #[unconfined]
     pub fn set_fullscreen(&mut self, on: bool, path: Option<String>) {
         if on == self.fullscreen {
             return;
@@ -4781,6 +4809,7 @@ impl Browser {
     }
     /// Resize the page viewport (desktop content area). Reallocates
     /// the framebuffer, re-layouts, fires window `resize`.
+    #[unconfined]
     pub fn set_viewport(&mut self, w: u32, h: u32) {
         let w = w.clamp(320, 1920);
         let h = h.clamp(240, 1200);
@@ -5319,6 +5348,7 @@ impl Browser {
     /// Evaluate JS in the page context (serial `browser eval`).
     /// A bare expression's value is returned as a string;
     /// statements run for effect and return "undefined".
+    #[unconfined]
     pub fn eval_js(&mut self, code: &str) -> String {
         if self.js.is_none() {
             return String::from("(no page)");

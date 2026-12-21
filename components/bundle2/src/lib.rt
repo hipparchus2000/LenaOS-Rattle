@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: c0b1641e-fab4-5d0c-bd2b-fe2199fa6e05 component=bundle2 area=bundle2
 //! bundle2 root helpers, lifecycle and shell dispatch, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -78,7 +79,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 // ============================ small helpers ============================
 
 pub fn hex_encode(bytes: &[u8]) -> String
-    ensures { length result.now ≡ length (bytes.now) * 2 }
+    ensures { length result ≡ length (bytes.now) * 2 }
 {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -256,6 +257,7 @@ static INITED: AtomicBool = AtomicBool::new(false);
 /// Called once the boot disk is mounted (next to load_settings).
 /// Loads persisted config; starts only services that were left
 /// enabled (pairing/SMB/WireGuard/Drive all default off).
+#[unconfined]
 pub fn init() {
     if INITED.swap(true, Ordering::Relaxed) {
         return;
@@ -278,6 +280,7 @@ static NETWORK_TRIED: AtomicBool = AtomicBool::new(false);
 /// Bring the network up (DHCP) if no address is configured yet.
 /// Bundle2 services are useless without an IP, and nothing else
 /// in the boot path starts DHCP automatically.
+#[unconfined]
 pub fn ensure_network() -> bool {
     if host::net::get_config().is_configured() {
         return true;
@@ -327,6 +330,7 @@ pub fn handle_command(cmd: &str) -> bool {
     true
 }
 
+#[unconfined]
 pub fn help_lines() {
     println!("  notify     - Phone companion: notify [status|pair|unpair|list|clear|send <title> :: <body>]");
     println!("  wallpaper  - Wallpaper: wallpaper [list|set <preset>|file <path>|off]");

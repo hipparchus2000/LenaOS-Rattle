@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: d56415dd-ddc2-5d0e-a497-1b61ffc0fd68 component=bundle2-wallpaper area=bundle2-wallpaper
 //! wallpaper presets, custom image and dock icon theme, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -97,6 +98,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     loaded: false,
 });
 
+#[unconfined]
 pub fn init() {
     let kv = read_kv(CONFIG);
     let choice = match kv_get(&kv, "wallpaper") {
@@ -136,6 +138,7 @@ pub fn icon_theme() -> IconTheme {
     STATE.lock().icon_theme
 }
 
+#[unconfined]
 pub fn set_icon_theme(theme: IconTheme) {
     STATE.lock().icon_theme = theme;
     if !kv_set(CONFIG, "icon_theme", theme.name()) {
@@ -149,6 +152,7 @@ pub fn cycle_icon_theme() {
     set_icon_theme(icon_theme().next());
 }
 
+#[unconfined]
 fn persist(choice: &Wallpaper) {
     let v = match choice {
         Wallpaper::Off => String::from("off"),
@@ -160,6 +164,7 @@ fn persist(choice: &Wallpaper) {
     }
 }
 
+#[unconfined]
 pub fn set_preset(name: &str) -> bool {
     if !PRESETS.contains(&name) {
         return false;
@@ -175,6 +180,7 @@ pub fn set_preset(name: &str) -> bool {
     true
 }
 
+#[unconfined]
 pub fn set_off() {
     let c = Wallpaper::Off;
     {
@@ -189,6 +195,7 @@ pub fn set_off() {
 /// Validate + set a custom image. The file must decode now; a
 /// wallpaper that cannot decode is rejected, not stored to fail
 /// silently at every boot.
+#[unconfined]
 pub fn set_file(path: &str) -> Result<(u32, u32), String> {
     let data = host::fs::boot_disk::read_file(path)
         .ok_or_else(|| format!("cannot read {}", path))?;
@@ -340,6 +347,7 @@ pub fn scale_cover(src: &[u32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u32> 
 /// custom image cannot be loaded (logged once per draw attempt is
 /// too noisy — the failure is logged when the cache build fails,
 /// then the preset gradient is used as a visible fallback).
+#[unconfined]
 pub fn draw(driver: &mut VesaDriver) -> bool {
     let info = driver.info();
     let (w, h) = (info.width, info.height);
@@ -426,6 +434,7 @@ fn draw_preset_fallback(driver: &mut VesaDriver, w: u32, h: u32) -> bool {
     true
 }
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let mut parts = rest.split_whitespace();
     match parts.next() {

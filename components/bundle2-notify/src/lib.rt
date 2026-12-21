@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 9b8cf857-bf3c-5192-8bf0-e194ab8cee8d component=bundle2-notify area=bundle2-notify
 //! phone-companion notifications (HMAC, UDP/HTTP), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -76,6 +77,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     rate_count: 0,
 });
 
+#[unconfined]
 pub fn init() {
     let kv = read_kv(CONFIG);
     if kv_get(&kv, "enabled") == Some("1") {
@@ -96,6 +98,7 @@ pub fn init() {
     println!("[notify] not paired (notify pair to enable)");
 }
 
+#[unconfined]
 fn persist() {
     let st = STATE.lock();
     let kv = match st.token {
@@ -167,6 +170,7 @@ pub fn verify_inbound(
     Ok(())
 }
 
+#[unconfined]
 fn accept_inbound(counter: u64, hmac: &str, app: &str, title: &str, body: &str) -> Result<u64, &'static str> {
     let now = host::drivers::timer::elapsed_ms();
     let mut st = STATE.lock();
@@ -214,6 +218,7 @@ fn accept_inbound(counter: u64, hmac: &str, app: &str, title: &str, body: &str) 
 
 /// Post an outbound notification (LenaOS -> phone) and toast it
 /// locally too. System callers: Drive sync, podcast, jobs.
+#[unconfined]
 pub fn post(app: &str, title: &str, body: &str) {
     let now = host::drivers::timer::elapsed_ms();
     let mut st = STATE.lock();
@@ -319,6 +324,7 @@ pub fn poll() {
     // Toast expiry is checked at draw time; nothing to do here.
 }
 
+#[unconfined]
 fn handle_udp(text: &str, src: Ipv4Address, src_port: Port) {
     println!("[notify] udp {} bytes from {}:{}", text.len(), host::bundle2::fmt_ipv4(src), src_port.as_u16());
     let mut parts = text.splitn(5, ' ');
@@ -513,7 +519,7 @@ pub fn dismiss_toasts() {
 /// Toast stack geometry: top-right cards. Returns rects matching
 /// draw_toasts so click-to-dismiss lines up.
 pub fn toast_rects(screen_w: i32, count: usize) -> Vec<(i32, i32, i32, i32)>
-    ensures { length result.now ≡ count }
+    ensures { length result ≡ count }
 {
     (0..count)
         .map(|i| (screen_w - 356, 36 + i as i32 * 76, 340, 68))
@@ -533,6 +539,7 @@ pub fn draw_toasts(driver: &mut host::drivers::vesa::VesaDriver, screen_w: i32) 
 
 // ============================ commands ============================
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let mut parts = rest.splitn(2, ' ');
     let sub = parts.next().unwrap_or("status");

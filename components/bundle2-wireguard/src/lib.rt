@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 29bfccbc-12bf-51ad-824d-a622a42e5de7 component=bundle2-wireguard area=bundle2-wireguard
 //! WireGuard inbound VPN responder, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -169,6 +170,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     hs_count: 0,
 });
 
+#[unconfined]
 pub fn init() {
     let kv = read_kv(CONFIG);
     let mut st = STATE.lock();
@@ -220,6 +222,7 @@ pub fn init() {
     }
 }
 
+#[unconfined]
 fn persist() {
     let st = STATE.lock();
     let mut kv = std::vec![
@@ -417,7 +420,7 @@ pub struct SessionKeys {
 /// Encrypt one transport packet (also used by the selftest
 /// initiator with swapped keys).
 pub fn transport_encrypt(key: &[u8; 32], receiver_index: u32, counter: u64, inner: &[u8]) -> Vec<u8>
-    ensures { inner.len ≤ length result.now() + 32 }
+    ensures { inner.len ≤ length result() + 32 }
 {
     // Pad to a multiple of 16 as WireGuard does.
     let padded_len = (inner.len() + 15) & !15;
@@ -504,6 +507,7 @@ pub fn poll() {
     }
 }
 
+#[unconfined]
 fn handle_packet(msg: &[u8], src: Ipv4Address, src_port: Port) {
     if msg.is_empty() {
         return;
@@ -654,6 +658,7 @@ pub fn status_line() -> String {
     )
 }
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let args: Vec<&str> = rest.split_whitespace().collect();
     match args.first().copied() {

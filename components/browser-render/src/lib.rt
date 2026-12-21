@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: ca6a186d-f755-5ce5-8f23-bf868ea05581 component=browser-render area=browser-render
 //! browser-render — framebuffer and layout-tree painting,
 //! translated Rust -> Rattle.
@@ -216,6 +217,7 @@ impl RenderContext {
         }
     }
 
+    #[unconfined]
     pub fn init_framebuffer(&mut self, width: u32, height: u32) {
         self.viewport_width = width;
         self.viewport_height = height;
@@ -4915,6 +4917,7 @@ fn atan_f32(z: f32) -> f32 {
     z * (1.0 - z2 / 3.0 + z2 * z2 / 5.0 - z2 * z2 * z2 / 7.0 + z2 * z2 * z2 * z2 / 9.0)
 }
 
+#[unconfined]
 pub fn init() {
     println!("[render] Rendering engine initialized");
 }

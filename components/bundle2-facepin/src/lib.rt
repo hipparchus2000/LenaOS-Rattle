@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 73e4de1a-35f1-5423-9bd4-4cac698ed0c4 component=bundle2-facepin area=bundle2-facepin
 //! face+PIN unlock decision core and enrolment, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -40,7 +41,7 @@ pub enum Challenge {
 
 impl Challenge {
     pub fn prompt(self) -> &'static str
-    ensures { length result.now > 0 }
+    ensures { length result > 0 }
 {
         match self {
             Challenge::MoveLeft => "move your head left",
@@ -266,6 +267,7 @@ pub struct Enrolment {
     ciphertext: Vec<u8>,
 }
 
+#[unconfined]
 pub fn enrol(user: &str, pin: &str, frames: &[FrameFeatures]) -> Result<(), String> {
     if pin.len() < 4 || pin.len() > 12 || !pin.bytes().all(|b| b.is_ascii_digit()) {
         return Err(String::from("PIN must be 4-12 digits"));
@@ -355,6 +357,7 @@ fn load_frames(paths: &[&str]) -> Result<Vec<FrameFeatures>, String> {
     Ok(out)
 }
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let args: Vec<&str> = rest.split_whitespace().collect();
     match args.first().copied() {

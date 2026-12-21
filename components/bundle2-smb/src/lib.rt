@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 2893322d-361a-5996-b55f-e5d6b308de0d component=bundle2-smb area=bundle2-smb
 //! SMB2/3 file share server, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -94,6 +95,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     requests: 0,
 });
 
+#[unconfined]
 pub fn init() {
     let kv = read_kv(CONFIG);
     let mut st = STATE.lock();
@@ -111,6 +113,7 @@ pub fn init() {
     }
 }
 
+#[unconfined]
 fn persist() {
     let st = STATE.lock();
     let kv = std::vec![
@@ -467,6 +470,7 @@ fn simple_response(req: &Header, conn: &ConnState, structure_size: u16) -> Vec<u
     out
 }
 
+#[unconfined]
 fn negotiate(conn: &mut ConnState, req: &Header, body: &[u8]) -> Vec<u8> {
     if body.len() < 36 {
         return error_response(req, STATUS_INVALID_PARAMETER, 0, 0);
@@ -527,6 +531,7 @@ fn spnego_init() -> Vec<u8> {
     der_tlv(0x60, &inner)
 }
 
+#[unconfined]
 fn session_setup(conn: &mut ConnState, req: &Header, body: &[u8]) -> Vec<u8> {
     if body.len() < 24 {
         return error_response(req, STATUS_INVALID_PARAMETER, 0, 0);
@@ -595,6 +600,7 @@ fn session_response(req: &Header, conn: &ConnState, status: u32, flags: u16, tok
     out
 }
 
+#[unconfined]
 fn tree_connect(conn: &mut ConnState, req: &Header, body: &[u8]) -> Vec<u8> {
     if body.len() < 8 {
         return error_response(req, STATUS_INVALID_PARAMETER, conn.session_id, 0);
@@ -1284,6 +1290,7 @@ fn set_info(conn: &mut ConnState, req: &Header, body: &[u8]) -> Vec<u8> {
 
 // ============================ network pump ============================
 
+#[unconfined]
 pub fn poll() {
     if !enabled() {
         return;
@@ -1405,6 +1412,7 @@ pub fn test_conn() -> ConnState
     ConnState { buf: Vec::new(), session_id: 0, tree_id: 0, dialect: 0, session_stage: 0 }
 }
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let mut parts = rest.split_whitespace();
     match parts.next() {

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 8eddff50-6dba-566f-b881-1d2bc90c8ac2 component=bundle2-podcast area=bundle2-podcast
 //! podcast subscriptions, RSS/Atom/OPML, download/play, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -81,6 +82,7 @@ fn load_config() {
     }
 }
 
+#[unconfined]
 fn save_config() {
     let st = STATE.lock();
     let mut text = String::new();
@@ -264,7 +266,7 @@ pub fn parse_opml(xml: &str) -> Vec<String> {
 }
 
 pub fn make_opml(feeds: &[Feed]) -> String
-    ensures { length result.now > 0 }
+    ensures { length result > 0 }
 {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\"><head><title>LenaOS podcasts</title></head><body>\n",
@@ -289,6 +291,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     Ok(resp.body)
 }
 
+#[unconfined]
 pub fn add_feed(url: &str) -> Result<(), String> {
     load_config();
     {
@@ -312,6 +315,7 @@ pub fn add_feed(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[unconfined]
 pub fn refresh() {
     load_config();
     let urls: Vec<String> = STATE.lock().feeds.iter().map(|f| f.url.clone()).collect();
@@ -336,6 +340,7 @@ fn episode_path(ep: &Episode) -> String {
     format!("/PODCAST/{}.MP3", &guid_key(&ep.guid)[..8].to_ascii_uppercase())
 }
 
+#[unconfined]
 pub fn download(feed_idx: usize, ep_idx: usize) -> Result<String, String> {
     load_config();
     let ep = {
@@ -368,6 +373,7 @@ pub fn download(feed_idx: usize, ep_idx: usize) -> Result<String, String> {
     Ok(path)
 }
 
+#[unconfined]
 pub fn play(feed_idx: usize, ep_idx: usize) {
     match download(feed_idx, ep_idx) {
         Ok(path) => {
@@ -403,6 +409,7 @@ pub fn play(feed_idx: usize, ep_idx: usize) {
     }
 }
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     load_config();
     let (sub, arg) = match rest.split_once(' ') {

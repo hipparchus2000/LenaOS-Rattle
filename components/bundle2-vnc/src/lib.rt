@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 4051e8a6-80f6-53dd-a748-d93da67bf57f component=bundle2-vnc area=bundle2-vnc
 //! VNC/RFB remote desktop over VeNCrypt/TLS, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -606,6 +607,7 @@ impl Conn {
     /// once established, raw during the preamble. Callers must
     /// only send RFB messages after establishment; preamble
     /// bytes go through `queue_raw`.
+    #[unconfined]
     fn queue_rfb(&mut self, actions: &mut Vec<Action>, plaintext: Vec<u8>) {
         match self.tls.as_mut() {
             Some(session) if session.is_established() => {
@@ -706,6 +708,7 @@ fn fingerprint_line(st: &State) -> Option<String> {
 /// TigerVNC's certificate prompt shows pin-sha256 (base64 SPKI
 /// hash), not the certificate fingerprint — print both so the
 /// user can compare whichever their viewer displays.
+#[unconfined]
 fn print_identity(st: &State) {
     if let Some(id) = &st.identity {
         println!(
@@ -716,6 +719,7 @@ fn print_identity(st: &State) {
     }
 }
 
+#[unconfined]
 fn persist() {
     let st = STATE.lock();
     let mut kv = std::vec![
@@ -745,6 +749,7 @@ fn persist() {
 
 /// Ensure a TLS identity exists, generating and persisting one
 /// on first use. Returns the certificate fingerprint.
+#[unconfined]
 fn ensure_identity() -> Option<String> {
     {
         let st = STATE.lock();
@@ -796,6 +801,7 @@ fn close_conn(conn: &mut Conn) {
     let _ = tcp::close(conn.id);
 }
 
+#[unconfined]
 pub fn init() {
     let kv = read_kv(CONFIG);
     let mut st = STATE.lock();
@@ -899,6 +905,7 @@ fn start_vencrypt(conn: &mut Conn, actions: &mut Vec<Action>) {
     conn.stage = Stage::VencryptVersion;
 }
 
+#[unconfined]
 fn auth_failed(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<Action>) {
     st.fails += 1;
     if st.fails >= AUTH_MAX_FAILS {
@@ -942,6 +949,7 @@ fn tls_established(st: &mut State, conn: &mut Conn, actions: &mut Vec<Action>) {
 }
 
 /// Consume as many complete messages as the buffers hold.
+#[unconfined]
 fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<Action>) {
     loop {
         if conn.dead {
@@ -1194,6 +1202,7 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
 
 /// One client->server message in the Active stage. False means
 /// "need more bytes" or "connection dead" (check conn.dead).
+#[unconfined]
 fn process_active_message(conn: &mut Conn, actions: &mut Vec<Action>) -> bool {
     if conn.buf.is_empty() {
         return false;
@@ -1463,6 +1472,7 @@ fn commit_prev(prev: &mut Vec<u32>, cur: &[u32], frame_w: u32, rects: &[(u32, u3
 
 /// Per-tick pump, called from bundle2::poll (desktop loop and
 /// serial prompt). Cheap no-op while disabled.
+#[unconfined]
 pub fn poll() {
     if !enabled() {
         return;
@@ -1550,6 +1560,7 @@ fn take_active_conn() -> Option<Conn> {
     Some(st.conns.remove(pos))
 }
 
+#[unconfined]
 fn service_framebuffer(conn: &mut Conn, now_ms: u64) {
     let Some((incremental, rx, ry, rw, rh)) = conn.pending_req else {
         return;
@@ -1669,6 +1680,7 @@ fn drop_conn(id: tcp::ConnectionId) {
 
 // ============================ shell command ============================
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let (verb, arg) = match rest.split_once(' ') {
         Some((v, a)) => (v, a.trim()),

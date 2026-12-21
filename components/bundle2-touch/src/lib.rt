@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 95b4a1bf-a13d-5bb5-8f79-301b8af2381f component=bundle2-touch area=bundle2-touch
 //! touchscreen HID, gestures and on-screen keyboard, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -384,6 +385,7 @@ static OSK_SYMBOLS: AtomicBool = AtomicBool::new(false);
 static SCREEN_W: AtomicI32 = AtomicI32::new(1280);
 static SCREEN_H: AtomicI32 = AtomicI32::new(800);
 
+#[unconfined]
 pub fn init() {
     let kv = read_kv(CONFIG);
     let mut st = TOUCH.lock();
@@ -472,6 +474,7 @@ pub fn osk_on() -> bool {
     OSK_ON.load(Ordering::Relaxed)
 }
 
+#[unconfined]
 pub fn set_osk(on: bool) {
     OSK_ON.store(on, Ordering::Relaxed);
     let _ = kv_set(CONFIG, "osk", if on { "on" } else { "off" });
@@ -635,6 +638,7 @@ pub fn draw_osk(driver: &mut VesaDriver, screen_w: i32, screen_h: i32) {
     }
 }
 
+#[unconfined]
 pub fn handle_command(verb: &str, rest: &str) {
     let mut parts = rest.split_whitespace();
     if verb == "osk" {

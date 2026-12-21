@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: b2093f56-8f31-5404-9335-fba7350383a9 component=bundle2-music area=bundle2-music
 //! voice music library, matching and playback queue, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -208,6 +209,7 @@ fn scan_dir(dir: &str, depth: u32, tracks: &mut Vec<Track>, playlists: &mut Vec<
     }
 }
 
+#[unconfined]
 pub fn scan() -> (usize, usize) {
     let mut tracks = Vec::new();
     let mut playlists = Vec::new();
@@ -365,6 +367,7 @@ pub fn parse_voice(text: &str) -> VoiceCommand {
 
 // ============================ playback ============================
 
+#[unconfined]
 fn play_track(index: usize) -> bool {
     let track = {
         let mut st = STATE.lock();
@@ -380,6 +383,7 @@ fn play_track(index: usize) -> bool {
 
 /// Decode + play an MP3 file from `offset_ms` (podcast resume
 /// shares this). Blocking, like `audio mp3`.
+#[unconfined]
 pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool {
     let Some(data) = host::fs::boot_disk::read_file(path) else {
         println!("[music] cannot read {}", path);
@@ -416,6 +420,7 @@ pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool {
     }
 }
 
+#[unconfined]
 fn queue_and_play(indices: Vec<usize>, what: &str) {
     if indices.is_empty() {
         println!("[music] no match for {}", what);
@@ -478,6 +483,7 @@ fn best_field_matches(query: &str, field: fn(&Track) -> &str) -> Vec<usize> {
     Vec::new()
 }
 
+#[unconfined]
 pub fn execute(cmd: VoiceCommand) {
     ensure_scanned();
     match cmd {
@@ -605,6 +611,7 @@ pub fn execute(cmd: VoiceCommand) {
     }
 }
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let (sub, arg) = match rest.split_once(' ') {
         Some((s, a)) => (s, a.trim()),

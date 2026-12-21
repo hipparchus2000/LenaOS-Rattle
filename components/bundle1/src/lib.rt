@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 9a6d4b94-2d01-520c-93b7-041eacc6e8e2 component=bundle1 area=bundle1
 //! bundle1 — Bundle 1: privacy switch, WiFi assessment, CalDAV/IMAP sync, maps, LENABAK1 backup, UVC, power policy, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -104,11 +105,13 @@ pub fn capture_active() -> bool {
     CAPTURE_ACTIVE.load(Ordering::Relaxed)
 }
 
+#[unconfined]
 pub fn set_mic_muted(on: bool) {
     MIC_MUTED.store(on, Ordering::Relaxed);
     println!("[privacy] microphone {}", if on { "MUTED (all capture refused)" } else { "unmuted (explicit capture only)" });
     host::save_settings();
 }
+#[unconfined]
 pub fn set_wake_armed(on: bool) {
     // Keep the accessibility listen mode in step: arming here
     // (Settings General / `privacy wake on`) is the same act
@@ -158,11 +161,13 @@ pub fn capture_allowed(explicit: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[unconfined]
 pub fn note_capture_start() {
     CAPTURES_STARTED.fetch_add(1, Ordering::Relaxed);
     CAPTURE_ACTIVE.store(true, Ordering::Relaxed);
     println!("[privacy] microphone CAPTURING (explicit command)");
 }
+#[unconfined]
 pub fn note_capture_stop() {
     CAPTURE_ACTIVE.store(false, Ordering::Relaxed);
     println!("[privacy] microphone stopped");
@@ -330,7 +335,7 @@ pub fn wifi_assessment() -> Vec<String> {
 // =====================================================================
 
 pub fn hex(bytes: &[u8]) -> String
-    ensures { length result.now ≡ length (bytes.now) * 2 }
+    ensures { length result ≡ length (bytes.now) * 2 }
 {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -1007,6 +1012,7 @@ impl MapPack {
         Some((lo, hi))
     }
     /// Verified tile bytes, or None (absent or hash mismatch).
+    #[unconfined]
     pub fn tile(&self, zoom: u8, x: u32, y: u32) -> Option<&[u8]> {
         let idx = self
             .entries
@@ -1593,6 +1599,7 @@ static LAST_THERMAL_STATE: AtomicU32 = AtomicU32::new(0);
 
 /// Record a thermal sample; log only on state change so a
 /// periodic caller cannot spam the serial log.
+#[unconfined]
 pub fn note_thermal_sample(temp_milli_c: Option<i32>, throttled: u32) -> PowerAdvice {
     let advice = power_advice(temp_milli_c, throttled);
     let code = advice.state as u32 + 1;
@@ -1704,6 +1711,7 @@ fn imap_read_until(stream: &mut host::tls::TlsStream, tag: &str, acc: &mut Vec<u
 /// most recent `count` messages' headers, merge into
 /// /SYNC/MAIL.TXT. Bodies are not fetched (header index
 /// sync); credentials are never persisted.
+#[unconfined]
 pub fn imap_sync(host: &str, port: u16, user: &str, pass: &str, mailbox: &str, count: u32) -> Result<String, String> {
     let ip = host::net::dns::resolve(host).ok_or_else(|| format!("cannot resolve {}", host))?;
     let mut stream = host::tls::TlsStream::connect(host, ip, port)
@@ -1791,6 +1799,7 @@ pub fn imap_sync(host: &str, port: u16, user: &str, pass: &str, mailbox: &str, c
 // Serial commands
 // =====================================================================
 
+#[unconfined]
 pub fn handle_wifi_command() {
     for line in wifi_assessment() {
         println!("{}", line);
@@ -1808,6 +1817,7 @@ pub fn handle_wifi_command() {
     }
 }
 
+#[unconfined]
 pub fn handle_privacy_command(rest: &str) {
     match rest.trim() {
         "mic off" | "mute" => set_mic_muted(true),
@@ -1820,6 +1830,7 @@ pub fn handle_privacy_command(rest: &str) {
     println!("privacy: {}", privacy_report());
 }
 
+#[unconfined]
 pub fn handle_sync_command(rest: &str) {
     let parts: Vec<&str> = rest.split_whitespace().collect();
     match parts.first().copied() {
@@ -1861,6 +1872,7 @@ pub fn handle_sync_command(rest: &str) {
     }
 }
 
+#[unconfined]
 pub fn handle_maps_command(rest: &str) {
     let parts: Vec<&str> = rest.split_whitespace().collect();
     let pack_path = "/MAP.PAK";
@@ -1918,6 +1930,7 @@ pub fn handle_maps_command(rest: &str) {
     }
 }
 
+#[unconfined]
 pub fn handle_backup_command(rest: &str) {
     let parts: Vec<&str> = rest.split_whitespace().collect();
     match parts.first().copied() {
@@ -2009,6 +2022,7 @@ pub fn handle_backup_command(rest: &str) {
 // reported by the commands, not faked here)
 // =====================================================================
 
+#[unconfined]
 pub fn selftest() -> (u32, u32) {
     let mut pass = 0u32;
     let mut fail = 0u32;
