@@ -1,8 +1,12 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: e4d91e0f-f339-5f5f-a73a-1ebb68db5e40 component=net-arp area=net-arp
 //! ARP cache, request/reply, resolve, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
+//! PROVED round 13 (21 Dec 2026): //net-arp/proved:net_arp and
+//! unproved //net-arp:net_arp both build on the VM. Round-13
+//! fixes: counted resolve wait + saturating_sub deadline and
+//! cache age, manual-digit host Ipv4Address::format (invariant
+//! pos <= i * 4 in proofs/Invariants.antt), saturating_add in
+//! host poll/sleep_ms/advance. Contract clause
 //! is single-line ensures in documented shape.
 //! #[total] not used: allocates / host edges.
 //! Slice C (20 Dec 2026), net/arp.rs whole file.
@@ -290,7 +294,12 @@ pub fn resolve(ip: Ipv4Address) -> Option<MacAddress> {
     }
 
     let start = host::drivers::timer::elapsed_ms();
-    loop {
+    // Counted wait (round 13): the 1s deadline normally ends this
+    // after ~101 sleeps, but the attempt bound also ends it if the
+    // timer is frozen or goes backwards (saturating_sub: a clock
+    // step back must not underflow or look like a huge elapsed
+    // time). 1000 attempts x 10ms sleep is a generous ceiling.
+    for _attempt in 0..1000 {
         {
             let cache = ARP_CACHE.lock();
             if let Some(entry) = cache.get(&target_ip) {
@@ -299,12 +308,13 @@ pub fn resolve(ip: Ipv4Address) -> Option<MacAddress> {
                 }
             }
         }
-        if host::drivers::timer::elapsed_ms() - start > 1000 {
+        if host::drivers::timer::elapsed_ms().saturating_sub(start) > 1000 {
             return None;
         }
         host::parent::poll();
         host::drivers::timer::sleep_ms(10);
     }
+    None
 }
 
 /// Clean up expired ARP entries
@@ -312,9 +322,11 @@ pub fn cleanup_cache() {
     let now = host::drivers::timer::elapsed_ms();
     let mut cache = ARP_CACHE.lock();
     
+    // saturating_sub: a future timestamp (clock stepped back)
+    // is age zero, not an underflow/wrapped huge age expiring it.
     let expired: Vec<_> = cache
         .iter()
-        .filter(|(_, e)| !e.pending && now - e.timestamp > ARP_TIMEOUT_MS)
+        .filter(|(_, e)| !e.pending && now.saturating_sub(e.timestamp) > ARP_TIMEOUT_MS)
         .map(|(k, _)| *k)
         .collect();
     
@@ -400,9 +412,32 @@ pub mod host {
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
             pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
             pub fn format(&self) -> [u8; 15] {
+                // Manual digits (round 13), same algorithm as the
+                // core net Ipv4Address::format: format! gave the
+                // prover no bound on the string length, so the
+                // copy into 15 bytes was unprovable. Space-padded
+                // as before. Invariant: pos <= i * 4 (each octet
+                // plus its dot writes at most 4 bytes), in
+                // proofs/Invariants.antt.
                 let mut buf = [b' '; 15];
-                let s = format!("{}.{}.{}.{}", self.0[0], self.0[1], self.0[2], self.0[3]);
-                buf[..s.len()].copy_from_slice(s.as_bytes());
+                let mut pos = 0;
+                for i in 0..4 {
+                    let num = self.0[i];
+                    if num >= 100 {
+                        buf[pos] = b'0' + num / 100;
+                        pos += 1;
+                    }
+                    if num >= 10 {
+                        buf[pos] = b'0' + (num % 100) / 10;
+                        pos += 1;
+                    }
+                    buf[pos] = b'0' + num % 10;
+                    pos += 1;
+                    if i < 3 {
+                        buf[pos] = b'.';
+                        pos += 1;
+                    }
+                }
                 buf
             }
             pub fn in_same_subnet(&self, other: Ipv4Address, netmask: Ipv4Address) -> bool {
@@ -461,7 +496,7 @@ pub mod host {
                 None => Ok(data.len()),
             }
         }
-        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        pub fn poll() -> usize { let mut polls = POLLS.lock(); *polls = polls.saturating_add(1); 0 }
         pub fn set_interface(v: Option<usize>) { *IFACE.lock() = v; }
         pub fn set_mac(v: Option<MacAddress>) { *MAC.lock() = v; }
         pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock() = v; }
@@ -483,9 +518,9 @@ pub mod host {
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn set_now(v: u64) { *NOW.lock() = v; }
-            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            pub fn advance(ms: u64) { let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
             pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {

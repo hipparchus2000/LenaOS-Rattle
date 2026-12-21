@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.net_arp.crate.given use host-net-impl-Ipv4Address-format-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+abbrev pub host-net-impl-Ipv4Address-format {𝓁} :
+  host-net-impl-Ipv4Address-format-given {𝓁, _}
+host-net-impl-Ipv4Address-format = record {
+  -- After i octets, pos has advanced at most 4 per octet
+  -- (up to 3 digits plus a dot), so pos ≤ i * 4 ≤ 12 at the
+  -- top of the last iteration and every buf[pos] write, with
+  -- pos rising by at most 3 digits (plus dot only when i < 3),
+  -- stays inside the 15-byte buffer.
+  loop-i = λ now. now.pos ≤ now.i * 4;
+}

@@ -1,10 +1,20 @@
 # net-arp — ARP cache, request/reply, resolve
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Offline conversion, no server. Differential tests against
-contract-stripped Rust: **28/28 passed 20 Dec 2026**. Preflight
-(`tools/preflight/preflight.py net-arp`): contract lint only,
-not proof.
+**PROVED (round 13, 21 Dec 2026)** — `bazel build
+//net-arp/proved:net_arp` exit 0 on the Hetzner VM
+(~/lena-float tree), unproved `//net-arp:net_arp` also exit 0.
+Census13's 6 errors fixed honestly: `resolve` wait is now a
+counted loop (1000 attempts) with `saturating_sub` deadline,
+`cleanup_cache` age is `saturating_sub` (future timestamp =
+age zero), host `Ipv4Address::format` is manual digits (was
+`format!`, no length bound for the prover) with loop invariant
+`pos ≤ i * 4` in `proofs/Invariants.antt`, and host
+`poll`/`sleep_ms`/`advance` use `saturating_add`. The
+resolve/cleanup fixes are merged into LenaOS Rust
+(`~/workspace/lenaos-bugfix/kernel/src/common/net/arp.rs`,
+not pushed). Differential tests against contract-stripped
+Rust: **34/34 passed 21 Dec 2026** (28 original + format,
+future-timestamp cleanup, saturating timer).
 
 Slice C (20 Dec 2026). Source:
 `kernel/src/common/net/arp.rs`, 330 lines, md5
@@ -30,9 +40,11 @@ Timer, config, interface/MAC and raw frame send are host boundaries; sent frames
   broadcast entry; frames are 42 bytes (no Ethernet padding to
   the 60-byte minimum -- left to the NIC boundary).
 
-Fixes are LenaOS source changes for Jeff to commission;
-translation is verbatim.
+Fixes for the above are LenaOS source changes for Jeff to
+commission; translation is otherwise verbatim apart from the
+round-13 arithmetic/loop fixes noted at the top.
 
 ## Files
 - `src/lib.rt` — translation.
-- `tests/differential.rs` — 28 checks, strip recipe in header.
+- `proofs/Invariants.antt` — `pos ≤ i * 4` for IPv4 format.
+- `tests/differential.rs` — 34 checks, strip recipe in header.

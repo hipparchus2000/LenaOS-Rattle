@@ -326,8 +326,8 @@ impl BigUint {
     #[total]
     pub fn divmod(&self, divisor: &Self) -> (Self, Self)
         requires { length (divisor.now.limbs) ≥ 1 }
-        ensures { length result.field-0.limbs ≤ length self.now.limbs }
-        ensures { length result.field-1.limbs ≤ length (divisor.now.limbs) }
+        ensures { length result.0.limbs ≤ length self.now.limbs }
+        ensures { length result.1.limbs ≤ length (divisor.now.limbs) }
     {
         assert!(!divisor.is_zero(), "bignum division by zero");
         if self.cmp_abs(divisor) == core::cmp::Ordering::Less {

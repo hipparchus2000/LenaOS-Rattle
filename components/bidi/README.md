@@ -1,10 +1,23 @@
 # bidi — bidirectional text + Arabic shaping
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used.
+**PROVED 21 Dec 2026 (round 13): `//bidi/proved:bidi` and
+`//bidi:bidi` both build successfully on the Rattle VM.**
+Census-13 errors (shape_arabic, resolve closures, resolve,
+visual_order_line, visual_atom_order, atom_class tactic goals)
+were fixed without weakening or stubbing: counted neighbour
+and W5 ET scans with checked `get` instead of open-ended
+while/indexing closures, checked `get_mut(start..i)` run
+reversal/assignment instead of slice indexing, saturating
+level arithmetic (stack caps levels at 125, so reachable
+behaviour is identical; no reachable overflow bug was found),
+explicit scans instead of `any` closures (unproved char-cast
+goal), and `#[total]` on pure class_of/joining/is_control so
+atom_class totality follows. The same body changes were
+mirrored to LenaOS `kernel/src/common/drivers/vesa/bidi.rs`
+in ~/workspace/lenaos-bugfix (not pushed). Differential
+tests re-run 13/13 against both the Rattle source
+(contract-stripped) and the LenaOS Rust copy. Converted
+offline originally; proof on the VM.
 The differential tests *have* been run against the
 contract-stripped Rust (recipe in the test header): 13/13 passed
 20 Dec 2026 with `~/.cargo/bin/rustc --edition 2021 -O`, on
