@@ -542,3 +542,17 @@ dequant/transformer/matmul; TLSF last. Preflight round 32:
 sha256 b78c953faafc664736643c48d564a3ed72d149ce6e08aeebc03c4378a1c35ec2
 verified local = VM, runs ending png_len=82 tz_ok=true
 http_init=true. Unproved demo, not an OS image.
+
+## Round 33 update (21 Dec 2026)
+
+Round 33: 80 -> **85/124 proved (68.5%)** — ai-ask proved
+attempt 2; desktop, fs-boot-disk, mp3 and opus-silk-synth proved
+attempt 3; first-attempt pass 0/7. ttf and video prepared but
+blocked by unproved dependencies (image-merged, opus-celt-merged/
+vorbis/vp8), hard tail. Preflight: 124 components, 1062 clauses,
+0 errors, 83 warnings, PASS (lint, not proof). No clause weakened.
+Demo binary expanded 1,232,016 bytes, 85 linked deps in BUILD
+(86 grep incl. std), sha256
+c435308c2148470e22098ac1b4eea4273469fefa618f615289b286cd0442406a
+verified local = VM, runs ending silk_table=(129, 129).
+Unproved demo, not an OS image.

@@ -1,10 +1,12 @@
 # video — <video> playback player (WebM/VP8 + Opus/Vorbis sync)
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used.
+**UNVERIFIED — not compiled or proved with Rattle yet.**
+Round 33 local prep (21 Dec 2026) for a proved attempt;
+never present this slice as verified. Dependencies
+image/vp8 (image-merged), vorbis and opus-hybrid
+(opus-celt-merged chain) are themselves unproved, so
+video cannot prove until that chain does, however
+clean its own body is.
 The differential tests *have* been run against the
 contract-stripped Rust (recipe in the test header; all fifteen
 siblings built as modules): 53/53 passed 20 Dec 2026 with
@@ -112,8 +114,64 @@ I/O.
 - No sibling header/README/test recipe named video as a
   later file, so no sibling files changed in this slice.
 
+## Round 33 prep (21 Dec 2026)
+
+Counted loops (packet scans, ensure-until bounded by
+retained packets, resampler bounded by rate, counted
+pad/keyframe scan), saturating counters/arithmetic
+throughout, IEEE-bits trunc_i64 for the i16 sample
+conversion, clamp01 (NaN -> 0), ensures on
+ms_to_sample/clamp01/seek_fraction (3 clauses,
+preflight PASS 0 errors/warnings). Differential
+58/58 (was 53; Jeff boundary + seeded-random +
+type-extreme checks added), LenaOS host regression
+tests/rattle_round33_video_host_test.rs 7/7. The
+differential strip recipe was refreshed for the
+merged siblings (image-merged/opus-celt-merged alias
+modules, sibling paths rewritten to crate::).
+Overflow-checks cannot be used for the differential:
+the vp8 sibling loop filter overflows on the fixture
+key frame ((k-4) as usize * stride) — pre-existing,
+outside this slice.
+
+Real bugs, verified pre-fix by probe (7/7 new checks
+failed, 51/58) and fixed both sides (GUID
+60a11320-94d2-55df-8254-3f4bed46a428):
+- **Far/late audio gap allocated whole**: first
+  240 ms take counted/allocated 476,160 silence
+  frames for a packet at 10 s (crafted timestamps
+  unbounded, incl. PLC runs). Now pads/conceals
+  only to the target and does not consume the
+  packet until playback reaches it; PLC capped
+  at 10 s defensively.
+- **Crafted Duration**: demuxer saturates to
+  u64::MAX, `as i64` = -1, so seek clamped to 0
+  and playback never ended; position/sample
+  multiplication overflowed. Duration clamped to
+  i64::MAX, ms->sample saturating.
+- **Sink count wrap**: `sink_buffered_frames as
+  i64` wrapped huge counts negative, submitting
+  instead of holding. Compared in usize.
+- **Vorbis rate explosion**: CodecPrivate rate
+  1 Hz made the resampler emit 48,000 frames per
+  input frame. Streaming rates outside
+  4 kHz..=384 kHz are named and silent (one-shot
+  native-rate decode unaffected) — policy for
+  Jeff to revisit if sub-4 kHz streams matter.
+- **Seek(NaN)**: controls_hit with an infinite
+  box returned a NaN fraction outside 0..=1.
+
+Findings still pinned, not fixed: track-header
+dimensions, future/inter first frame, invisible
+timing, file-order display, zero-duration never
+ends, loop single modulo, tick regression credit,
+one-shot Opus pre-skip/gain/channels, empty-track
+Some(Ok), corrupt-framing resume with retained
+error, Vorbis warmup/flush-tail/bad-private
+has_vorbis_audio, NaN box PlayPause.
+
 ## Files
 
-- `src/lib.rt` — the translation (1,531 lines).
-- `tests/differential.rs` — 53 checks; strip recipe in its
+- `src/lib.rt` — the translation (round 33 prep).
+- `tests/differential.rs` — 58 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.

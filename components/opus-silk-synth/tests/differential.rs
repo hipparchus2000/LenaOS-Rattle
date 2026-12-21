@@ -418,6 +418,31 @@ fn main() {
             && p.decode_packet(&packet(1 << 3, 0xff, 100), &mut o) == Ok(960) // NB 20ms
             && o.len() == 1920 && o.iter().all(|x| x.is_finite())
     });
+    // Round 33: table-check counters, f64->f32
+    // early-zero guard, downsample capacity cap,
+    // exact ratio/phase floats -- identity checks.
+    // Jeff method on channels/prime lengths:
+    // limit-1/limit/limit+1, seeded random, type
+    // extremes; durations stay exact and finite.
+    check!("r33 table check + jeff channels/lengths identity", {
+        let mut ok = synth_table_check() == (129, 129);
+        let mut seed = 0x33u32;
+        let mut rnd = move || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed };
+        let mut chans = vec![0usize, 1, 2, 3, usize::MAX, usize::MAX / 2];
+        for _ in 0..3 { chans.push((rnd() % 3) as usize); }
+        for _ in 0..2 { chans.push(3 + (rnd() % 1000) as usize); }
+        for ch in chans {
+            let mut p = SilkPcmDecoder::new();
+            let mut o = Vec::new();
+            ok &= p.decode_packet(&packet(72, 0xff, 100), &mut o) == Ok(960);
+            p.note_concealed(&[0.25f32; 2880], ch);
+            p.prime_from_48k(SilkBandwidth::Wide, true, &[0.25f32; 2880], ch);
+            let mut o2 = Vec::new();
+            ok &= p.decode_packet(&packet(72, 0xff, 100), &mut o2) == Ok(960)
+                && o2.iter().all(|x| x.is_finite());
+        }
+        ok
+    });
     unsafe {
         println!("opus-silk-synth differential: {}/{} passed", PASS, PASS + FAIL);
         if FAIL > 0 { std::process::exit(1); }

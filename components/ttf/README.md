@@ -1,5 +1,20 @@
 # ttf — TrueType/OpenType rasteriser
 
+**Round 33 (21 Dec 2026, local only, NOT proved):**
+attempt 4 left 1 error (log not held locally;
+hardening audit of the attempt-3 goal sites).
+curve_to: bound_f32 after .max(1.0) on unit_step
+(max loses bound ensures, so dist/unit_step was
+0/0 abstractly) + guarded division; rasterise
+scanline: y0/y1 bounded +/-20000 before denom/t
+(as x0/x1 already were; inf-inf abstractly) and
+crossings x restated bounded at the read. All
+identity on reachable values, both sides, no
+clause weakened/added. Differential 21/21 (new
+check 21: Jeff px limit-1/limit/limit+1, seeded
+random in/above/below, type extremes, midpoints),
+LenaOS host 5/5, preflight PASS 20 clauses.
+Awaiting coordinator VM proved build.
 **UNVERIFIED — round 32 (21 Dec 2026), not proved
 with Rattle yet.** First VM attempt failed at the
 contracts stage: `specs/Lib.antt` used `false`

@@ -908,6 +908,33 @@ fn main() {
             && b.alpha.len() == (b.w * b.h) as usize) == Some(true)
         && random_ok);
 
+    // Round 33: curve_to unit_step bound-after-max +
+    // scanline y-bound identity. Jeff method on px:
+    // limit-1/limit/limit+1 at 0 and 8192, seeded
+    // random in-range, 2 above, 2 below, type
+    // extremes + midpoints; bitmap invariants hold
+    // and valid px still renders the rect glyph.
+    check!("r33 curve/scanline bounds identity, jeff px", {
+        let mut ok = summ(&fc.rasterise(0x41, 10.0)) == rect_sum();
+        let mut seed = 0x33u32;
+        let mut rnd = move || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed };
+        let mut pxs = vec![-1.0f32, 0.0, 1.0, 8191.0, 8192.0, 8193.0,
+            -8192.0, 16384.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY,
+            f32::MAX, f32::MIN, 4096.0, -4096.0];
+        for _ in 0..3 { pxs.push((rnd() % 8193) as f32); }
+        for _ in 0..2 { pxs.push(8193.0 + (rnd() % 100000) as f32); }
+        for _ in 0..2 { pxs.push(-1.0 - (rnd() % 100000) as f32); }
+        for px in pxs {
+            match fc.rasterise(0x41, px) {
+                Some(b) => ok &= px >= 0.0 && px <= 8192.0
+                    && b.w <= 512 && b.h <= 512
+                    && b.alpha.len() == (b.w * b.h) as usize
+                    && b.advance.is_finite(),
+                None => ok &= !(px >= 0.0 && px <= 8192.0),
+            }
+        }
+        ok
+    });
     unsafe {
         println!("{}/{} passed", PASS, PASS + FAIL);
         if FAIL > 0 { std::process::exit(1); }

@@ -1,56 +1,43 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
-// expected results are hand-built WebM/EBML fixtures (builder
-// below) carrying the vp8 suite's ffmpeg/libvpx 64x48 key+inter
-// frames, synthetic Opus packets (as in opus-hybrid) and a
-// minimal hand-built Vorbis CodecPrivate (as in vorbis), plus
-// as-is error behaviour. The strip recipe builds all fifteen
-// siblings (image/vp8/webm/opus/opus-celt-synth/opus-hybrid/
-// vorbis direct, plus the Opus/Vorbis chains under them) as
-// modules (as hkdf builds sha256) and re-exports them at the
-// crate root so `crate::webm` etc. resolve unchanged; this
-// completes tranche 4c. Findings pinned: width/height report
-// the track header, not the decoded image; a future first
-// frame is displayed at position 0 and an inter-first file
-// constructs Ok with error set and no image; invisible frames
-// decode only when the next shown frame is due; out-of-order
-// timestamps display by file order; zero-duration playback
-// never ends and loop wraps by one modulo; one-shot Opus
-// ignores pre-skip/gain and reports the last packet's channel
-// count; empty Opus refs still decode Some(Ok) with 0
-// channels; a far-future audio packet silence-pads (and
-// allocates) the whole gap on the first take_audio; corrupt
-// Opus framing resumes on the next take with the error
-// retained; Vorbis streaming consumes the packet at the
-// position as warmup and never flushes the tail; NaN
-// box/volume and clock regression behave as pinned.
-// NOT run against Rattle.
-//   { for m in imdct-fft:imdct_fft opus:opus \
-//       opus-range:opus_range \
-//       opus-celt-alloc:opus_celt_alloc \
-//       opus-celt-rate:opus_celt_rate \
-//       opus-celt-pvq:opus_celt_pvq \
-//       opus-celt-energy:opus_celt_energy \
-//       opus-celt-synth:opus_celt_synth \
-//       opus-silk:opus_silk \
-//       opus-silk-synth:opus_silk_synth \
-//       opus-hybrid:opus_hybrid vorbis:vorbis \
-//       image:image vp8:vp8 webm:webm; do \
-//       echo "pub mod ${m#*:} {"; \
-//       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//         ../${m%%:*}/src/lib.rt; echo '}'; done; \
-//     echo 'pub mod video {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
+// Differential vectors for src/lib.rt. Round 33 prep
+// (21 Dec 2026), UNVERIFIED as Rattle; hand-built
+// WebM/EBML fixtures with the vp8 suite's 64x48
+// key+inter frames, synthetic Opus packets and a
+// minimal Vorbis CodecPrivate. Findings pinned:
+// track-header dims, future/inter first frame,
+// invisible timing, file-order display, zero-duration
+// never ends, one-shot Opus pre-skip/gain/channels,
+// empty-track Some(Ok), corrupt-framing resume,
+// Vorbis warmup/no-flush/bad-private, NaN box/volume,
+// clock regression. Round 33 fixes pinned: far/late
+// gap pads only to target, huge Duration saturates,
+// sink extremes hold, Vorbis rate extremes refused,
+// Seek fraction finite (Jeff boundary + seeded
+// random + type extremes).
+// Strip (ensures/requires/total/unconfined/Drop/
+// targets out; sibling paths rewritten to crate::;
+// CELT/image/vp8 shims are alias modules over the
+// merged siblings, whose submodules are re-exported
+// at the crate root below): build tests/lib.rs with
+// the strip script in the round-33 report (modules
+// imdct-fft opus opus-range opus-celt-merged
+// opus-silk opus-silk-synth opus-hybrid vorbis
+// image-merged webm video, then alias modules
+// opus_celt_{alloc,rate,pvq,energy,synth}, image,
+// vp8), then:
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     tests/differential.rs -o /tmp/diff-video \
-//     && timeout 60 /tmp/diff-video
-// (Delete tests/lib.rs afterwards; it is generated.)
+//     && timeout 120 /tmp/diff-video
+// No overflow-checks: vp8 sibling loop filter
+// overflows on the fixture key frame (pre-existing).
+// Delete tests/lib.rs afterwards (generated).
 #[path = "lib.rs"]
 mod lib;
+pub use lib::opus_celt_merged::{alloc, energy, pvq, rate, synth};
 pub use lib::{imdct_fft, opus, opus_range, opus_celt_alloc,
     opus_celt_rate, opus_celt_pvq, opus_celt_energy,
     opus_celt_synth, opus_silk, opus_silk_synth, opus_hybrid,
-    vorbis, image, vp8, webm, video};
+    vorbis, image, image_merged, opus_celt_merged, vp8, webm,
+    video};
 use lib::video::*;
 static mut PASS: u32 = 0;
 static mut FAIL: u32 = 0;
@@ -672,16 +659,29 @@ fn main() {
         a.len() == 5_760 && p.audio_error.is_none()
             && p.audio_stats.plc_comfort_frames == 960
     });
-    check!("FINDING far-future packet pads whole gap at once", {
+    check!("far-future packet pads only to target (round 33)", {
         let packets = vec![(0, pkt(13, false, 0, 100)),
                            (10_000, pkt(13, false, 0, 100))];
         let mut p = VideoPlayer::new(opus_file(packets,
             Some(opus_head(1, 0, 0)), 20_000.0)).unwrap();
         p.play(0);
         let a = p.take_audio(0);
-        a.len() == 23_040
-            && p.audio_stats.silence_frames == 476_160
+        // Only the 240 ms target is padded/counted; the
+        // far packet is not consumed (or allocated for)
+        // until playback reaches it.
+        // Gap is PLC-concealed to the target: 2880
+        // extrapolated (60 ms cap) + 7680 counted
+        // silence, not 476,160 allocated frames.
+        let first = a.len() == 23_040
+            && p.audio_stats.plc_comfort_frames == 2_880
+            && p.audio_stats.silence_frames == 7_680
             && p.audio_stats.submitted_frames == 11_520
+            && p.audio_stats.hybrid_packets == 1;
+        p.poll(10_000);
+        let b = p.take_audio(0);
+        first && b.len() == 1_920
+            && p.audio_stats.hybrid_packets == 2
+            && p.audio_stats.dropped_frames == 468_480
     });
     check!("late first audio silence-pads from position", {
         let packets = vec![(500, pkt(13, false, 0, 100)),
@@ -690,8 +690,8 @@ fn main() {
             Some(opus_head(1, 0, 0)), 2000.0)).unwrap();
         p.play(0);
         let a = p.take_audio(0);
-        a.len() == 23_040 && p.audio_stats.silence_frames == 24_000
-            && p.audio_stats.hybrid_packets == 1
+        a.len() == 23_040 && p.audio_stats.silence_frames == 11_520
+            && p.audio_stats.hybrid_packets == 0
     });
     check!("FINDING corrupt framing resumes, error retained", {
         let packets = vec![(0, pkt(13, false, 0, 100)),
@@ -823,6 +823,83 @@ fn main() {
             && p.take_audio(0).is_empty()
             && p.decode_opus_pcm().is_none()
             && p.decode_vorbis_pcm().is_none()
+    });
+
+
+    // Round 33 probes: crafted extremes (Jeff method:
+    // boundary-1/boundary/+1, seeded random, type extremes
+    // and halfway points).
+    check!("huge duration seek/poll/take saturates, no wrap", {
+        let mut p = VideoPlayer::new(opus_file(opus_stream(5, 0),
+            Some(opus_head(1, 0, 0)), 1.0e30)).unwrap();
+        let dur_ok = p.duration_ms() == u64::MAX;
+        p.seek_ms(i64::MAX, 0);
+        let seek_ok = p.position_ms() == i64::MAX;
+        p.play(0);
+        let a = p.take_audio(0);
+        dur_ok && seek_ok && a.is_empty()
+            && p.position_ms() == i64::MAX
+    });
+    check!("sink_buffered extremes hold, boundary exact", {
+        let mut p = VideoPlayer::new(opus_file(opus_stream(100, 0),
+            Some(opus_head(1, 0, 0)), 4000.0)).unwrap();
+        p.play(0);
+        let at_max = p.take_audio(19_200);
+        let over = p.take_audio(19_201);
+        let extreme = p.take_audio(usize::MAX);
+        at_max.is_empty() && over.is_empty() && extreme.is_empty()
+            && p.audio_stats.holds == 2
+            && p.audio_stats.submitted_frames == 0
+    });
+    check!("vorbis rate extremes refused, boundaries play", {
+        let mut lo = VideoPlayer::new(vorbis_file(1, 10, 8)).unwrap();
+        lo.play(0);
+        let lo_a = lo.take_audio(0);
+        let mut hi = VideoPlayer::new(vorbis_file(u32::MAX, 10, 8))
+            .unwrap();
+        hi.play(0);
+        let hi_a = hi.take_audio(0);
+        let mut edge = VideoPlayer::new(vorbis_file(4000, 10, 8))
+            .unwrap();
+        edge.play(0);
+        let edge_a = edge.take_audio(0);
+        lo_a.is_empty() && hi_a.is_empty()
+            && lo.audio_error.is_some() && hi.audio_error.is_some()
+            && !edge_a.is_empty() && edge.audio_error.is_none()
+    });
+    check!("controls_hit/seek_fraction extremes finite 0..=1", {
+        let inf_hit = controls_hit(f32::INFINITY, 100.0,
+                                   f32::INFINITY, 90.0);
+        let nan_frac_ok = match inf_hit {
+            ControlHit::Seek(f) => f >= 0.0 && f <= 1.0,
+            _ => true,
+        };
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut ok = nan_frac_ok;
+        for _ in 0..64 {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+            let pos = (seed % 4001) as i64 - 1000;
+            let dur = (seed >> 20) % 3000;
+            let f = seek_fraction(pos, dur);
+            if !(f >= 0.0 && f <= 1.0) { ok = false; }
+            let bw = 50.0 + (seed % 950) as f32;
+            let x = (seed >> 30) as f32 % (bw + 20.0);
+            if let ControlHit::Seek(g) = controls_hit(bw, 100.0, x, 90.0) {
+                if !(g >= 0.0 && g <= 1.0) { ok = false; }
+            }
+        }
+        ok && seek_fraction(i64::MIN, u64::MAX) == 0.0
+            && seek_fraction(i64::MAX, 1) == 1.0
+            && seek_fraction(0, 0) == 0.0
+            && seek_fraction(100, 200) == 0.5
+    });
+    check!("poll tick extremes saturate position", {
+        let mut p = VideoPlayer::new(opus_file(opus_stream(5, 0),
+            Some(opus_head(1, 0, 0)), 1.0e30)).unwrap();
+        p.seek_ms(i64::MAX - 10, 0);
+        p.play(0);
+        p.poll(100);
+        p.position_ms() == i64::MAX && p.state() == PlayState::Ended
     });
 
     println!("{}/{} passed", unsafe { PASS },
