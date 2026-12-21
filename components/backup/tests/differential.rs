@@ -26,7 +26,11 @@ fn main() {
     check!("category home prefix", category_of("/HOME/NOTES/A.TXT") == Some("userfiles"));
     check!("category manifest", category_of("/BACKUP/MANIFEST.TXT") == Some("manifest"));
     check!("category kernel none", category_of("/KERNEL.ELF").is_none());
-    check!("category dotdot under home (finding)", category_of("/HOME/../SETTINGS.CFG") == Some("userfiles"));
+    // Round 30 fix: '..' no longer rides prefix rules.
+    check!("category dotdot refused", category_of("/HOME/../SETTINGS.CFG").is_none());
+    check!("category dotdot end refused", category_of("/HOME/..").is_none());
+    check!("category backslash refused", category_of("/HOME\\NOTE.TXT").is_none());
+    check!("category normal home", category_of("/HOME/NOTE.TXT") == Some("userfiles"));
     check!("status no backup", status_summary()[0] == "No backup yet.");
     check!("status schedule off", status_summary()[1].contains("Schedule: off"));
 
@@ -106,7 +110,8 @@ fn main() {
     tick();
     check!("rotation to BACKUP2", host::fs::boot_disk::read_file("/data/BACKUP2.BIN").as_deref() == Some(&b"yesterday"[..]));
     check!("new BACKUP1 written", host::fs::boot_disk::read_file("/data/BACKUP1.BIN").map(|d| d.len()).unwrap_or(0) > 20);
-    // Wrong wrap key: unwrap fails, no archive, day still consumed.
+    // Wrong wrap key: unwrap fails, no archive; day NOT
+    // consumed (round 30 retry fix).
     host::permissions::set_wrap_key(Some(vec![6u8; 32]));
     host::fs::boot_disk::delete_file("/data/BACKUP1.BIN");
     host::drivers::timer::set_wall(Some(t + 2 * 86400));
@@ -116,7 +121,28 @@ fn main() {
     host::permissions::set_wrap_key(Some(vec![5u8; 32]));
     host::drivers::timer::set_elapsed(6000);
     tick();
-    check!("failed day not retried (finding)", !host::fs::boot_disk::is_file("/data/BACKUP1.BIN"));
+    check!("failed day retried after key fixed", host::fs::boot_disk::is_file("/data/BACKUP1.BIN"));
+    // Invalid schedule time refused, not stored (round 30).
+    handle_command("schedule daily 25:99 correct-horse --to /data --keep 2");
+    check!("invalid hhmm not stored", !status_summary()[1].contains("25:99"));
+    handle_command("schedule daily 3:30 correct-horse --to /data --keep 2");
+    check!("short hhmm not stored", !status_summary()[1].contains("daily 3:30"));
+    // Duplicate explicit paths archived once; destination
+    // as input refused (round 30).
+    handle_command("create correct-horse --to /data/DUP.BIN /settings.cfg /settings.cfg /SETTINGS.CFG");
+    check!("dup create ok", host::fs::boot_disk::is_file("/data/DUP.BIN"));
+    let dup_before = host::fs::boot_disk::read_file("/data/DUP.BIN").unwrap();
+    handle_command("create correct-horse --to /settings.cfg /settings.cfg");
+    check!("destination-as-input refused",
+        host::fs::boot_disk::read_file("/data/DUP.BIN").unwrap() == dup_before);
+    // Jeff boundary/type extremes: tick throttle at
+    // u64::MAX elapsed, civil at extremes (host stub).
+    host::drivers::timer::set_elapsed(u64::MAX);
+    tick();
+    check!("tick at elapsed max no panic", true);
+    check!("civil max capped", host::scheduler::civil(u64::MAX).0 <= 10184);
+    check!("civil half capped", host::scheduler::civil(u64::MAX / 2).0 <= 10184);
+    check!("civil epoch", host::scheduler::civil(0) == (1970, 1, 1, 0, 0));
     handle_command("schedule off");
     check!("schedule off summary", status_summary()[1].contains("Schedule: off"));
     handle_command("bogus");

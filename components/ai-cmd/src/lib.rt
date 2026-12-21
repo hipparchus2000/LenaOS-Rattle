@@ -658,7 +658,13 @@ fn cmd_bench(mut parts: core::str::SplitWhitespace) {
     }
     let mut deq = std::vec![0.0f32; cols];
     let mut x = std::vec![0.0f32; cols];
-    for xi in 0..x.len() {
+    // Bounded by cols (== x.len() by construction,
+    // capped at MAX_COLS above), not x.len(): the
+    // loop-xi invariant xi <= length x could not be
+    // preserved through get_mut (no length link for
+    // the tactic); xi <= cols with the cap carried
+    // is the facepin constant-bound form. Identity.
+    for xi in 0..cols {
         // Bounded cast + guarded multiply: the value
         // is below 11, so bound_f32 is the identity.
         let v = usize_to_f32_bounded(

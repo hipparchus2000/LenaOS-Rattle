@@ -1,39 +1,50 @@
 # bundle2-touch — touchscreen HID, gestures and on-screen keyboard
 
-**Round 29 fifth fix (21 Dec 2026, local only).**
-One ℕ-vs-ℤ error left in this class: every
-counter a ℕ invariant bounds is explicitly
-`usize` now (`i`, `size`, draw_osk `r`/`li`, as
-`_ui` was), so no inference types it ℤ against
-the invariant. The osk ensures already state
-i32 bounds with `pos` literals. Identity, no
-clause weakened. Awaiting VM rerun.
+**PROVED — round 30 (21 Dec 2026): proved build
+`//bundle2-touch/proved:bundle2_touch` exit 0 on
+the VM** (log `bundle2-touch-r30d.log`, 9.8s).
+Differential **47/47** (contract-stripped Rust,
+overflow-checks on, Jeff boundaries + seeded
+random + type extremes); LenaOS regression
+`tests/rattle_round29_slice_c_host_test.rs`
+**12/12**; preflight PASS (7 clauses, 0 errors).
+No clause weakened; no push (parent aggregates).
 
-**Round 29 fourth fix (21 Dec 2026, local only).**
-One ℕ-vs-ℤ clause: unused `_ui` counter is
-`0..64usize` now (ai-cmd `_di` form). Awaiting
-VM rerun.
+Round 30 finish, in order: (1) the last r29h
+contract error was `result.2 ≤ pos 980` — plain
+≤ is Prim.Native.Nat's, so the ℤ width typed
+against ℕ; signed operators carry the suffix,
+`result.2 ≤ℤ pos 980`, same statement. (2) That
+unmasked theorem goals in three functions, all
+fixed both sides (LenaOS touch.rs in step,
+identity on reachable values): long-item
+descriptor skip clamped to desc.len() (the
+i ≤ desc.len() invariant was false on overshoot;
+get past the end and get(len) both break),
+arithmetic sign-extend + masked report_id
+(narrowing/wrapping casts left exact-cast
+goals), read-only slot scan then one get_mut
+(mutating in the loop left loop-oi2-preserved
+open), and float NotNan shaping — specs/Lib.antt
+fin_le vocabulary (wallpaper idiom), unit_clamp
+/ apply_margin / mul_unit_coord fin_le ensures,
+apply_margin closure became a guarded helper
+(only n in (0, 1) divides; n ≤ 0 → 0 and
+n ≥ 1 → 1 are the old unit_clamp results),
+draw_osk bounds stated in [0, 1]. Regression
+checks added both sides: osk_rect cap
+boundaries 1059/1060/1061 + extremes + seeded
+random, long-item overshoot, sign-extend
+size 1/2/4 (incl. i32::MIN), report_id low
+byte of 0x1234, margin 0.4/-1/1/NaN/±inf.
 
-**UNVERIFIED — translated, not compiled or proved with Rattle yet.**
-Round 29 local prove-prep (21 Dec 2026): counted
-descriptor scan (invariant in `proofs/Invariants.antt`),
-capped report_count field loop, saturating gesture/OSK/
-map arithmetic, guarded indexing, host block trimmed
-to spin/FS/kv/timer/vesa/input. Differential tests
-against contract-stripped Rust (overflow-checks on,
-Jeff boundaries + seeded random + type extremes):
-**45/45 passed**. Round 29 proved attempt: the ensures
-clause's nested `result.1.1.0` projected an integer;
-flat `result.2` now (ecdsa 5-tuple precedent),
-same statement. R29 rerun: 5 errors -- incomplete
-parse_report_descriptor invariant record (inner
-loop fields missing; now complete, loop vars
-renamed unique), set_osk IO caller osk_click
-missing #[unconfined] (added), tactic goals in
-map_point/osk_hit/draw_osk (capped exact casts,
-guarded divisions, trunc-bits float->i32, ASCII
-byte rows, panel-geometry ensures, draw_osk
-invariant record). Awaiting VM rerun.
+Round 29 prove-prep: counted descriptor scan
+(invariant in `proofs/Invariants.antt`), capped
+report_count field loop, saturating gesture/OSK/
+map arithmetic, guarded indexing, host block
+trimmed to spin/FS/kv/timer/vesa/input, complete
+invariant records, #[unconfined] osk_click,
+explicit `usize` counters against ℕ invariants.
 
 Slice B (20 Dec 2026). Source:
 `kernel/src/common/bundle2/touch.rs`, 698 lines, md5
@@ -64,5 +75,6 @@ findings above are pinned, not fixed.
 
 ## Files
 - `src/lib.rt` — translation.
-- `tests/differential.rs` — 45 checks, strip recipe in header.
-- `proofs/Invariants.antt` — descriptor-scan invariant.
+- `tests/differential.rs` — 47 checks, strip recipe in header.
+- `proofs/Invariants.antt` — descriptor-scan + draw_osk invariants.
+- `specs/Lib.antt` — fin_le float contract vocabulary (round 30).

@@ -60,7 +60,11 @@ cmd_bench = record {
     × (now.n ≤ now.r)
     × (1 ≤ now.best_rows)
     × (now.cols ≤ 1048576);
-  loop-xi = λ now. now.xi ≤ length now.x;
+  -- xi bounded by cols (== length x), cap carried:
+  -- length-x form was not preserved through get_mut.
+  loop-xi = λ now.
+    (now.xi ≤ now.cols)
+    × (now.cols ≤ 1048576);
   -- 200 dequant+dot iterations, acc clamped.
   loop-_di = λ now.
     (now._di ≤ 200)

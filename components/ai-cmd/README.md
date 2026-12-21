@@ -1,5 +1,20 @@
 # ai-cmd — AI serial commands (toy/run/bench/tooltest dispatch)
 
+**PROVED round 30 (21 Dec 2026, VM exit 0, first
+attempt this slice).** Last error was 1 tactic goal,
+`cmd_bench loop-xi-preserved`: invariant
+`xi ≤ length x` could not be preserved through
+`get_mut` (no length link for the tactic). Fill loop
+now bounded by `cols` (== x.len() by construction,
+capped MAX_COLS), invariant `xi ≤ cols × cols ≤
+1048576` (facepin constant-bound form). Identity on
+reachable values, no clause weakened/corrected, no
+real bug, no LenaOS change. Differential **85/85**
+(overflow-checks on, incl. Jeff boundary/seeded
+random/type-extreme bench cols cases from r29),
+preflight PASS (8 clauses, 1 pre-existing tautology
+warning). VM log `ai-cmd-r30.log`; not pushed.
+
 **Round 29 fifth fix (21 Dec 2026, local only).**
 cmd_bench tactic goal: the `acc + dot` add is
 guarded at ±2^32 itself (tts smooth_step form;
@@ -54,9 +69,9 @@ boundaries (steps 0/1/30/31/32 + seeded random +
 `usize::MAX`/overflow-parse, cols at cap-1/cap/cap+1/
 `u64::MAX`, temp/top_p extremes).
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Offline conversion, no server. Differential tests against
-contract-stripped Rust: **85/85 passed 21 Dec 2026** (round 29 fix slice; was 80/80).
+**PROVED 21 Dec 2026 round 30 (VM bazel
+`//ai-cmd/proved:ai_cmd` exit 0).** Differential tests against
+contract-stripped Rust: **85/85 passed 21 Dec 2026** (round 30; was 80/80).
 Preflight (`tools/preflight/preflight.py ai-cmd`): 8 clauses,
 0 errors, 1 tautology warning — contract lint only, not proof.
 
