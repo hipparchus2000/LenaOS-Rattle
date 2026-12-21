@@ -122,3 +122,8 @@ raw pointers, `unsafe fn` contracts, `const fn` with a contract
 
 Status 19 Dec 2026: translation + contracts + vectors written,
 unverified, compile pending. Nothing pushed.
+
+Round 8 (21 Dec 2026): specs/Lib.antt import fixes (reserved
+◌×◌/◌⊎◌/◌≢◌ removed, ≢ rewritten as ≡→⊥, binder parentheses,
+Rattle.tlsf_allocator.types). Pointer core remains: proved
+needs separation-logic ghost state, not a stub.

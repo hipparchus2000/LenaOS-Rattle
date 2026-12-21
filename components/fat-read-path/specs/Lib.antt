@@ -19,11 +19,11 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, cond, false, true
 from native.Bool use ltb
-from std.Path use ◌≡◌, ◌≢◌
-from std.Logic use ⊥, Unit, ◌×◌, ◌⊎◌
-from native.List use List, length
+from std.Path use ◌≡◌
+from native.List use length
+from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, []
 from RattleGenerated.Prelude use Result, Ok, Err, Option, Some, None
-from Rattle.fat.types use Fat32Fs, DirEntry
+from Rattle.fat_read_path.types use Fat32Fs, DirEntry
 
 -- ------------------------------------------------------------------
 -- Result predicates (existential form, as the clauses use them)
@@ -70,7 +70,7 @@ charCount (b ∷ bs) = cond (isContinuation b) (charCount bs) (charCount bs + 1)
 --     && *idx < self.bytes_per_cluster as usize / 32)
 abbrev pub ScanEntryOk : {E : Type 0} → List ℕ × E × ℕ × ℕ → ℕ → Type 0
 ScanEntryOk e bpc =
-  0 < length e.0 × e.0 ≢ [ 46 ] × e.0 ≢ [ 46, 46 ] × e.3 < bpc / 32
+  0 < length e.0 × (e.0 ≡ [ 46 ] → ⊥) × (e.0 ≡ [ 46, 46 ] → ⊥) × e.3 < bpc / 32
 
 abbrev pub AllScanEntries : {E : Type 0} → List (List ℕ × E × ℕ × ℕ) → ℕ → Type 0
 AllScanEntries [] bpc = Unit {0}

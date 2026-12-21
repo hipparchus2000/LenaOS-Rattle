@@ -38,11 +38,11 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, cond, false, true
 from native.Bool use ltb
-from std.Path use ◌≡◌, ◌≢◌
-from std.Logic use ⊥, Unit, ◌×◌, ◌⊎◌
-from native.List use List, length
+from std.Path use ◌≡◌
+from native.List use length
+from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, []
 from RattleGenerated.Prelude use Result, Ok, Err, Option, Some, None
-from Rattle.tlsf.types use Heap
+from Rattle.tlsf_allocator.types use Heap
 
 -- ------------------------------------------------------------------
 -- Arithmetic helpers
@@ -254,7 +254,7 @@ abbrev pub ChainContains : (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
 ChainContains mem head target zero = ⊥
 ChainContains mem head target (suc fuel) =
   head ≡ target
-  ⊎ (head ≢ 0 × ChainContains mem (mem (head + 8)) target fuel)
+  ⊎ ((head ≡ 0 → ⊥) × ChainContains mem (mem (head + 8)) target fuel)
 
 abbrev pub ChainLength : (ℕ → ℕ) → ℕ → ℕ → ℕ
 ChainLength mem head zero = 0
@@ -278,13 +278,13 @@ ListCoherence h mem =
   ((fl : ℕ) → fl < 26 → (sl : ℕ) → sl < 8 →
     (head : ℕ) → HeadAt h fl sl head →
     ListChain h mem head 0 fl sl (h.total / 32 + 1)
-    × (bits : ℕ) → SlBitmapAt h fl bits →
-      (bitSet bits sl × head ≢ 0 ⊎ (bitSet bits sl → ⊥) × head ≡ 0))
+    × ((bits : ℕ) → SlBitmapAt h fl bits →
+      (bitSet bits sl × (head ≡ 0 → ⊥) ⊎ (bitSet bits sl → ⊥) × head ≡ 0)))
   × ((fl : ℕ) → fl < 26 →
       (bitSet h.fl_bitmap fl
-        × (sl : ℕ) × sl < 8 × (head : ℕ) × HeadAt h fl sl head × head ≢ 0)
+        × ((sl : ℕ) × sl < 8 × (head : ℕ) × HeadAt h fl sl head × (head ≡ 0 → ⊥)))
       ⊎ ((bitSet h.fl_bitmap fl → ⊥)
-        × (sl : ℕ) → sl < 8 → (head : ℕ) → HeadAt h fl sl head → head ≡ 0))
+        × ((sl : ℕ) → sl < 8 → (head : ℕ) → HeadAt h fl sl head → head ≡ 0)))
   × ListLengthSum h mem 26 0
       ≡ FreeBlockCount h mem h.start (h.total / 32 + 1)
 
@@ -362,7 +362,7 @@ LiveCorrespondence h mem live =
   × ((a : ℕ) → IsAllocatedBlockAt h mem a →
       (e : LiveEntry) × InLive e live × e.base ≡ a)
   × ((x y : LiveEntry) → InLive x live → InLive y live →
-      x ≢ y → RegionsDisjoint x y)
+      (x ≡ y → ⊥) → RegionsDisjoint x y)
 
 abbrev pub ChurnConsistent : Heap → List LiveEntry → Type 0
 ChurnConsistent h live =
@@ -469,28 +469,28 @@ abbrev pub FreeBlockInserted :
   Heap → Heap → ℕ → ℕ → Type 0
 FreeBlockInserted h h' base size =
   FieldsUnchangedExceptLists h h'
-  × (mem : ℕ → ℕ) → ListCoherence h mem →
+  × ((mem : ℕ → ℕ) → ListCoherence h mem →
     (mem' : ℕ → ℕ) × (oldHead : ℕ)
     × ClassHead h size oldHead × ClassHead h' size base
     × ListCoherence h' mem'
     × mem' base ≡ size × mem' (base + size - 8) ≡ size
     × mem' (base + 8) ≡ oldHead × mem' (base + 16) ≡ 0
-    × ((a : ℕ) → a ≢ base → a ≢ base + 8 → a ≢ base + 16
-        → a ≢ base + size - 8 → a ≢ oldHead + 16 → mem' a ≡ mem a)
+    × ((a : ℕ) → (a ≡ base → ⊥) → (a ≡ base + 8 → ⊥) → (a ≡ base + 16 → ⊥)
+        → (a ≡ base + size - 8 → ⊥) → (a ≡ oldHead + 16 → ⊥) → mem' a ≡ mem a))
 
 abbrev pub FreeBlockRemoved :
   Heap → Heap → ℕ → ℕ → Type 0
 FreeBlockRemoved h h' base size =
   FieldsUnchangedExceptLists h h'
-  × (mem : ℕ → ℕ) → ListCoherence h mem →
+  × ((mem : ℕ → ℕ) → ListCoherence h mem →
     (mem' : ℕ → ℕ) × (head : ℕ)
     × ClassHead h size head
     × ChainContains mem head base (h.total / 32 + 1)
     × ListCoherence h' mem'
     × ((fl sl head' : ℕ) → HeadAt h' fl sl head' →
         ChainContains mem' head' base (h.total / 32 + 1) → ⊥)
-    × ((a : ℕ) → a ≢ mem (base + 8) + 16 → a ≢ mem (base + 16) + 8
-        → mem' a ≡ mem a)
+    × ((a : ℕ) → (a ≡ mem (base + 8) + 16 → ⊥) → (a ≡ mem (base + 16) + 8 → ⊥)
+        → mem' a ≡ mem a))
 
 -- ------------------------------------------------------------------
 -- Search
@@ -498,7 +498,7 @@ FreeBlockRemoved h h' base size =
 
 abbrev pub NonEmptyClass : Heap → ℕ → ℕ → Type 0
 NonEmptyClass h fl sl =
-  (head : ℕ) × HeadAt h fl sl head × head ≢ 0
+  (head : ℕ) × HeadAt h fl sl head × (head ≡ 0 → ⊥)
 
 abbrev pub ClassAtOrAbove : ℕ → ℕ → ℕ → ℕ → Type 0
 ClassAtOrAbove fl sl fl0 sl0 =
@@ -560,7 +560,7 @@ AllocResult h h' size align result =
            ⊎ BestFitResult h need (Some (base, chosen)))
         × ((chosen - need ≥ 32 × alloc_size ≡ need)
            ⊎ (chosen - need < 32 × alloc_size ≡ chosen))
-        × result ≢ 0 × result % maxNat align 16 ≡ 0
+        × (result ≡ 0 → ⊥) × result % maxNat align 16 ≡ 0
         × base + 16 ≤ result × result ≤ base + maxNat align 16
         × mem' (result - 8) ≡ base
         × mem' base ≡ alloc_size + 1
@@ -609,8 +609,8 @@ DeallocResult h h' ptr =
         × h'.free_count ≡ h.free_count + 1
         × h'.alloc_count ≡ h.alloc_count
         × h'.alloc_bytes ≡ h.alloc_bytes
-        × ((x : LiveEntry) → InLive x live' → InLive x live × x ≢ e)
-        × ((x : LiveEntry) → InLive x live → x ≢ e → InLive x live')
+        × ((x : LiveEntry) → InLive x live' → InLive x live × (x ≡ e → ⊥))
+        × ((x : LiveEntry) → InLive x live → (x ≡ e → ⊥) → InLive x live')
         × ((a : ℕ) → (a < e.base ⊎ e.base + e.block_size ≤ a)
             → (x : LiveEntry) → InLive x live'
             → a < x.user ⊎ x.user + x.req_size ≤ a
