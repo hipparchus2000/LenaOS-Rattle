@@ -1,3 +1,59 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleSpecs.ThisTarget use usize_bits
+
+-- Round 32 attempt 4 (from the attempt-3 log, 8
+-- errors): explicit answers for the two tactic
+-- goals. f64_to_f32_2's ensures now rests on the
+-- +/-2 guard in src (identity reachable), with the
+-- specs abbrevs unfolded so the tactic can use the
+-- branch facts (ai-math sin_cos_f32 pattern).
+-- synth_table_check's loop-r preserved goals rest
+-- on the relational invariant in Invariants.antt
+-- (total/ok <= initial + r; the flat <= 129 was
+-- not preserved), plus the saturating_add bounds
+-- and the (r + 1) % address_space wrap exclusion
+-- (bundle2 loop-g pattern: full grind with
+-- with_powers, usize_bits unfolded). No clause
+-- weakened: both ensures are unchanged, the
+-- invariant is stronger where it matters.
+from Rattle.opus_silk_synth.specs use
+  fin_le, fin_neg2, fin2
+from Rattle.opus_silk_synth.crate.needs use
+  f64_to_f32_2-returns-goal,
+  synth_table_check-loop-r-preserved-goal,
+  synth_table_check-loop-r-2-preserved-goal,
+  synth_table_check-loop-r-3-preserved-goal,
+  synth_table_check-loop-r-4-preserved-goal
+
+pub f64_to_f32_2-returns {𝓁}
+  : f64_to_f32_2-returns-goal {𝓁}
+unfolding fin_le fin_neg2 fin2
+f64_to_f32_2-returns known =
+  grind (with_powers) steps 12800000
+
+pub synth_table_check-loop-r-preserved {𝓁}
+  : synth_table_check-loop-r-preserved-goal {𝓁}
+unfolding usize_bits
+synth_table_check-loop-r-preserved known =
+  grind (with_powers) steps 12800000
+
+pub synth_table_check-loop-r-2-preserved {𝓁}
+  : synth_table_check-loop-r-2-preserved-goal {𝓁}
+unfolding usize_bits
+synth_table_check-loop-r-2-preserved known =
+  grind (with_powers) steps 12800000
+
+pub synth_table_check-loop-r-3-preserved {𝓁}
+  : synth_table_check-loop-r-3-preserved-goal {𝓁}
+unfolding usize_bits
+synth_table_check-loop-r-3-preserved known =
+  grind (with_powers) steps 12800000
+
+pub synth_table_check-loop-r-4-preserved {𝓁}
+  : synth_table_check-loop-r-4-preserved-goal {𝓁}
+unfolding usize_bits
+synth_table_check-loop-r-4-preserved known =
+  grind (with_powers) steps 12800000

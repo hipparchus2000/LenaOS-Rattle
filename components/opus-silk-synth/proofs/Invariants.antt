@@ -1,0 +1,203 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.opus_silk_synth.crate.given use
+  reconstruct_nlsf_q15-given, stabilize_nlsf-given,
+  find_poly-given, bw_expander_32-given,
+  lpc_inverse_pred_gain_q30-given,
+  lpc_from_nlsf_q15-given, synth_table_check-given,
+  excitation-given, synth_frame-given,
+  sin_cos_f64-given, impl-Resampler-new-given,
+  impl-Resampler-process-given, downsample_box-given,
+  impl-SilkPcmDecoder-note_concealed-given,
+  impl-SilkPcmDecoder-prime_from_48k-given,
+  impl-SilkPcmDecoder-synth_packet_kind-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.opus_silk_synth.specs use
+  fin_le, fin_neg32, fin32,
+  fin_neg_2pow100, fin_2pow100
+
+-- Round 32 attempt 4: field names as generated
+-- (loop-t-else-i-order / loop-idx-then-eq /
+-- loop-c-then-stereo, round-32 log), and
+-- synth_table_check relationally (total/ok grow
+-- by at most one per row: the attempt-3 flat
+-- <= 129 was not preserved at the boundary).
+-- Attempt 3: counter bounds for the counted
+-- loops (iterator/rev/closure loops are gone from the
+-- body), plus the accumulator bounds that are
+-- f32_mac's ensures exactly and the downsample length
+-- its ensures rests on. Index arithmetic in the body
+-- is get()/get_mut()/saturating throughout.
+
+abbrev pub reconstruct_nlsf_q15 {𝓁} :
+  reconstruct_nlsf_q15-given {𝓁, _}
+reconstruct_nlsf_q15 = record {
+  loop-kk = λ now. now.kk ≤ 16;
+  loop-k = λ now. now.k ≤ 16;
+  loop-t = λ now. now.t ≤ 10;
+}
+
+abbrev pub stabilize_nlsf {𝓁} : stabilize_nlsf-given {𝓁, _}
+stabilize_nlsf = record {
+  loop-_step = λ now. now._step ≤ 20;
+  loop-i = λ now. now.i ≤ 17;
+  loop-t = λ now. now.t ≤ 16;
+  loop-t-else-i-order = λ now. now.t ≤ 17;
+  loop-k = λ now. now.k ≤ 16;
+  loop-kk = λ now. now.kk ≤ 16;
+}
+
+abbrev pub find_poly {𝓁} : find_poly-given {𝓁, _}
+find_poly = record {
+  loop-k = λ now. now.k ≤ 8;
+  loop-j = λ now. now.j ≤ 10;
+}
+
+abbrev pub bw_expander_32 {𝓁} : bw_expander_32-given {𝓁, _}
+bw_expander_32 = record {
+  loop-k = λ now. now.k ≤ 16;
+}
+
+abbrev pub lpc_inverse_pred_gain_q30 {𝓁} :
+  lpc_inverse_pred_gain_q30-given {𝓁, _}
+lpc_inverse_pred_gain_q30 = record {
+  loop-k = λ now. now.k ≤ 16;
+  loop-k-2 = λ now. now.k ≤ 16;
+  loop-kk = λ now. now.kk ≤ 16;
+  loop-n = λ now. now.n ≤ 16;
+}
+
+abbrev pub lpc_from_nlsf_q15 {𝓁} :
+  lpc_from_nlsf_q15-given {𝓁, _}
+lpc_from_nlsf_q15 = record {
+  loop-k = λ now. now.k ≤ 16;
+  loop-k-2 = λ now. now.k ≤ 8;
+  loop-round = λ now. now.round ≤ 10;
+  loop-k-3 = λ now. now.k ≤ 16;
+  loop-k-then-round-eq9 = λ now. now.k ≤ 16;
+  loop-i = λ now. now.i ≤ 16;
+  loop-k-4 = λ now. now.k ≤ 16;
+}
+
+abbrev pub synth_table_check {𝓁} :
+  synth_table_check-given {𝓁, _}
+synth_table_check = record {
+  loop-r = λ now.
+    (now.r ≤ 32)
+    × (now.total ≤ now.total-initial + now.r)
+    × (now.ok ≤ now.ok-initial + now.r);
+  loop-w = λ now. now.w ≤ 9;
+  loop-r-2 = λ now.
+    (now.r ≤ 32)
+    × (now.total ≤ now.total-initial + now.r)
+    × (now.ok ≤ now.ok-initial + now.r);
+  loop-w-2 = λ now. now.w ≤ 15;
+  loop-r-3 = λ now.
+    (now.r ≤ 32)
+    × (now.total ≤ now.total-initial + now.r)
+    × (now.ok ≤ now.ok-initial + now.r);
+  loop-w-3 = λ now. now.w ≤ 9;
+  loop-r-4 = λ now.
+    (now.r ≤ 32)
+    × (now.total ≤ now.total-initial + now.r)
+    × (now.ok ≤ now.ok-initial + now.r);
+  loop-w-4 = λ now. now.w ≤ 15;
+  loop-w-5 = λ now. now.w ≤ 128;
+}
+
+abbrev pub excitation {𝓁} : excitation-given {𝓁, _}
+excitation = record {
+  loop-i = λ now. now.i ≤ 320;
+}
+
+abbrev pub synth_frame {𝓁} : synth_frame-given {𝓁, _}
+synth_frame = record {
+  loop-k = λ now. now.k ≤ 16;
+  loop-s = λ now. now.s ≤ 4;
+  loop-idx = λ now. now.idx ≤ 640;
+  loop-k-then-eq = λ now.
+    (now.k ≤ 16)
+    × (fin_le fin_neg_2pow100 now.acc)
+    × (fin_le now.acc fin_2pow100);
+  loop-idx-then-eq = λ now. now.idx ≤ 640;
+  loop-k-then-eq-2 = λ now.
+    (now.k ≤ 16)
+    × (fin_le fin_neg_2pow100 now.acc)
+    × (fin_le now.acc fin_2pow100);
+  loop-n = λ now. now.n ≤ 320;
+  loop-k-then-eq-3 = λ now.
+    (now.k ≤ 5)
+    × (fin_le fin_neg_2pow100 now.acc)
+    × (fin_le now.acc fin_2pow100);
+  loop-n-else-eq = λ now. now.n ≤ 320;
+  loop-n-2 = λ now. now.n ≤ 320;
+  loop-k-2 = λ now.
+    (now.k ≤ 16)
+    × (fin_le fin_neg_2pow100 now.acc)
+    × (fin_le now.acc fin_2pow100);
+}
+
+abbrev pub sin_cos_f64 {𝓁} : sin_cos_f64-given {𝓁, _}
+sin_cos_f64 = record {
+  loop-n = λ now. now.n ≤ 10;
+  loop-n-2 = λ now. now.n ≤ 10;
+}
+
+abbrev pub impl-Resampler-new {𝓁} :
+  impl-Resampler-new-given {𝓁, _}
+impl-Resampler-new = record {
+  loop-phase = λ now. now.phase ≤ 6;
+  loop-tap = λ now.
+    (now.tap ≤ 20)
+    × (fin_le fin_neg32 now.sum)
+    × (fin_le now.sum fin32);
+  loop-tap-2 = λ now. now.tap ≤ 20;
+}
+
+abbrev pub impl-Resampler-process {𝓁} :
+  impl-Resampler-process-given {𝓁, _}
+impl-Resampler-process = record {
+  loop-_step = λ now. now._step ≤ length now.input.now * 6;
+  loop-tap = λ now.
+    (now.tap ≤ 20)
+    × (fin_le fin_neg_2pow100 now.acc)
+    × (fin_le now.acc fin_2pow100);
+}
+
+abbrev pub downsample_box {𝓁} : downsample_box-given {𝓁, _}
+downsample_box = record {
+  loop-i = λ now.
+    (now.i ≤ now.internal)
+    × (length now.down ≡ now.i);
+  loop-k = λ now.
+    (now.k ≤ 6)
+    × (fin_le fin_neg_2pow100 now.acc)
+    × (fin_le now.acc fin_2pow100);
+}
+
+abbrev pub impl-SilkPcmDecoder-note_concealed {𝓁} :
+  impl-SilkPcmDecoder-note_concealed-given {𝓁, _}
+impl-SilkPcmDecoder-note_concealed = record {
+  loop-c = λ now. now.c ≤ 2;
+  loop-i = λ now. now.i ≤ 320;
+}
+
+abbrev pub impl-SilkPcmDecoder-prime_from_48k {𝓁} :
+  impl-SilkPcmDecoder-prime_from_48k-given {𝓁, _}
+impl-SilkPcmDecoder-prime_from_48k = record {
+  loop-c = λ now. now.c ≤ 2;
+}
+
+abbrev pub impl-SilkPcmDecoder-synth_packet_kind {𝓁} :
+  impl-SilkPcmDecoder-synth_packet_kind-given {𝓁, _}
+impl-SilkPcmDecoder-synth_packet_kind = record {
+  loop-interval = λ now. now.interval ≤ 3;
+  loop-i = λ now. now.i ≤ length now.l48;
+  loop-i-then-stereo = λ now. now.i ≤ 320;
+  loop-c = λ now. now.c ≤ 2;
+  loop-c-then-stereo = λ now. now.c ≤ 2;
+  loop-i-then-stereo-2 = λ now. now.i ≤ length now.l48;
+  loop-i-else-stereo = λ now. now.i ≤ 320;
+}

@@ -1,5 +1,60 @@
 # opus-silk-synth — SILK reconstruction to PCM (RFC 6716 §4.2.7.5.2–§4.2.9)
 
+**Round 32 fix attempt 3 (21 Dec 2026, local only, NOT
+proved):** against the VM log
+(/tmp/r32logs2/opus-silk-synth.log: 17 functions,
+238 goals). All 17 rewritten with the proved
+pcm/imdct-fft patterns, both sides, no clause
+weakened (synth_frame ensures strengthened to
+2..=320; new helper ensures + specs/Lib.antt float
+vocabulary; proofs/Invariants.antt counter/accumulator
+bounds): exact order/ratio/n1 by match instead of
+lpc_order()/internal_rate_hz() (ensures too weak /
+absent), counted loops only (no rev/iterator/windows/
+closure loops), get()/get_mut()/saturating arithmetic
+throughout, bounded single-operation float lets with
+literal guards, f32_mac/f32_mac_sub accumulator
+helpers (ensures +/-2^100), i32->f32 by 12-bit halves
+and f64->f32 / f64 trunc by bits (bit-identical;
+direct casts' exact-conversion goals are false),
+coef_q12/tap_q7 helpers, downsample_box extraction,
+synth_frame indices in the usize work-buffer domain.
+Every guard is identity on reachable values:
+differential 25/25 (overflow-checks on), LenaOS host
+regression 10/10, preflight PASS 8 clauses, and PCM
+bit-identical to the pre-round-32 implementation on
+9,216 genuine-packet decodes (all TOCs x fills x
+lengths, state carried). Awaiting VM proved build;
+remaining risk is invariant loop naming/fields and
+tactic depth in synth_frame/synth_packet_kind, not
+known-false goals.
+
+**Round 32 prep (21 Dec 2026, local only, NOT
+proved):** round-30 census was 18 functions with
+open goals (1 error: the ∨ requires clause, since
+replaced by clamps both sides). This slice fixes the
+remaining goal sources found by audit + probe
+(overflow-checks on, verified before fixing):
+crafted pub packet/frame fields panicked
+(frame_samples 0/1/321/MAX, subframes 0/5/MAX, lags
+outside 16..=288, intervals/FEC subframes) or gave
+non-finite PCM (zero voiced gains); extreme stage-2
+residuals and alternating-extreme NLSFs overflowed
+i32; stereo-weight interpolation overflowed across
+packets. Fixes both sides (GUID
+0899c5f7-b4be-5369-998a-952be9a7826c): clamp crafted
+fields to the coded domain (identity on opus-silk
+output), saturating integer arithmetic,
+finite-clamped LPC/residual/unmix/resampler state,
+`synth_frame` ensures result ≤ 320. Differential
+25/25 (overflow-checks on; Jeff boundary +
+seeded-random + type extremes), LenaOS host
+regression
+`tests/rattle_round32_opus_silk_synth_host_test.rs`
+10/10, preflight PASS 1 clause 0 errors/warnings.
+Awaiting VM proved build; float NotNan goals in the
+synthesis/resampler accumulators are the main risk.
+
 **Round 30 (21 Dec 2026): not proved.** First proved
 census: 18 functions with open goals
 (opus-silk-synth-r30.log on VM). The ∨ order clause
@@ -15,38 +70,30 @@ Converted offline; no server was used.
 The differential tests *have* been run against the
 contract-stripped Rust (recipe in the test header, which builds
 the opus/opus-range/opus-silk sibling components as modules
-exactly as hkdf builds sha256): 20/20 passed 20 Dec 2026 with
+exactly as hkdf builds sha256): 25/25 passed 21 Dec 2026 (round 32; originally 20/20 on 20 Dec) with
 `~/.cargo/bin/rustc --edition 2021 -O`. That proves the
 translated bodies behave as the vectors expect — including the
 finding pins below; it proves nothing about the Rattle
 contracts.
 
-**Headline findings: the direct entry points validate almost
-nothing, and `synth_packet` trusts the pub packet/frame
-fields.** `reconstruct_nlsf_q15` panics on `stage1 >= 32` and
-`lpc_from_nlsf_q15` panics on order 11/15/17 (the NB/MB
-ordering table), while order 0/1/2/9/10 compute as given;
-extreme stage-2 residuals (even `i32::MAX`) still stabilise
-to a strictly increasing NLSF vector, and out-of-range NLSF
-inputs are clamped/wrapped through the cosine-table index
-rather than rejected. Crafted `frame_samples` 0/321,
-`subframes` 0/5, `stage1` 32 and pitch lags 0/-1000/100000
-all panic in `synth_packet`, a voiced frame with zero gains
-produces non-finite PCM (division by gain in rewhitening),
-`intervals == 0` returns `Ok(0)`, and intervals beyond the
-coded frames appends the good interval before erroring
-"missing mid frame" — genuine opus-silk output never does any
-of this. Output is not clamped to [-1, 1]: all-0xff WB
-mono/stereo packets peak at 1.08/0.94 (resampler overshoot
-past the clamped synthesis), and an all-zero packet is
-near-silence, not silence (max 0.00043, excitation
-offset/dither). Hybrid, CELT-only and DTX packets error by
-name; a multi-frame packet whose second frame is DTX appends
-the first frame's 960 samples before erroring. FEC with no
-LBRR errors appending nothing; partly covered LBRR is
-silence-padded and counted. Fixing any of this is a LenaOS
-source change for Jeff to commission; the translation is
-verbatim.
+**Headline findings FIXED round 32 (see top):** the
+direct entry points and `synth_packet` trusted the
+pub packet/frame fields — crafted sizes/lags
+panicked, zero voiced gains produced non-finite
+PCM, extreme residuals/NLSFs overflowed. All
+clamped/saturated/finite-guarded both sides,
+identity on genuine opus-silk output. Still pinned:
+`intervals == 0` returns `Ok(0)`, intervals beyond
+the coded frames append the good interval before
+erroring "missing mid frame", output is not clamped
+to [-1, 1] (all-0xff WB mono/stereo peak at
+1.08/0.94), an all-zero packet is near-silence not
+silence (max 0.00043). Hybrid, CELT-only and DTX
+packets error by name; a multi-frame packet whose
+second frame is DTX appends the first frame's 960
+samples before erroring. FEC with no LBRR errors
+appending nothing; partly covered LBRR is
+silence-padded and counted.
 
 This turns the regular frames' side information and
 excitation pulses into real 48 kHz PCM for SILK-only packets,
@@ -90,8 +137,10 @@ Unix/Linux (Hurd-style); no syscalls, no I/O.
 
 ## Limits and bugs preserved (honest list)
 
-- Almost no parameter validation (see headline); the D4
-  requires state the domain instead of fixing the code.
+- Crafted-field validation is by clamping to the
+  coded domain (round 32), not by erroring: a crafted
+  packet synthesises something finite rather than
+  being rejected.
 - Output overshoots [-1, 1]; the linking media server owns
   any final clamping/limiting.
 - Hybrid packets error by name in this single-mode decoder;
@@ -103,7 +152,7 @@ Unix/Linux (Hurd-style); no syscalls, no I/O.
 
 ## Files
 
-- `src/lib.rt` — the translation (1,406 lines).
-- `tests/differential.rs` — 20 checks; strip recipe (with the
+- `src/lib.rt` — the translation (1,529 lines).
+- `tests/differential.rs` — 25 checks; strip recipe (with the
   opus/opus-range/opus-silk siblings) in its header. Generated
   `tests/lib.rs` deleted after each run.
