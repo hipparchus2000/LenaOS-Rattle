@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.net_socket.crate.given use
+  format_socket_addr-given, format_u16-given,
+  host-net-impl-Ipv4Address-format-given
+from Prim.Native.Nat use ◌*◌, ◌≤◌
+from native.List use length
+
+abbrev pub format_socket_addr {𝓁} :
+  format_socket_addr-given {𝓁, _}
+format_socket_addr = record {
+  -- pos only advances under a pos < buf.len() guard,
+  -- so pos ≤ buf length at both loop heads; that is
+  -- what the ensures bound and the final slice need.
+  -- buf is &mut [u8], so its list is .old; addr is
+  -- &str, so its list is .now.
+  loop-i = λ now.
+    (now.i ≤ length now.addr.now)
+    × (now.pos ≤ length now.buf.old);
+  loop-i-2 = λ now.
+    (now.i ≤ 5)
+    × (now.pos ≤ length now.buf.old);
+}
+
+abbrev pub format_u16 {𝓁} : format_u16-given {𝓁, _}
+format_u16 = record {
+  -- pos starts at 5 and only decreases (guarded > 0);
+  -- the rotate loop writes result[i - pos], i < 5.
+  loop-_step = λ now. now.pos ≤ 5;
+  loop-i = λ now.
+    (now.i ≤ 5)
+    × (now.pos ≤ 5);
+}
+
+abbrev pub host-net-impl-Ipv4Address-format {𝓁} :
+  host-net-impl-Ipv4Address-format-given {𝓁, _}
+host-net-impl-Ipv4Address-format = record {
+  -- As net-tcp/net-ip: pos advances at most 4 per octet.
+  loop-i = λ now. now.pos ≤ now.i * 4;
+}

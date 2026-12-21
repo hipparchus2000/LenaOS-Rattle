@@ -18,6 +18,17 @@
 //! D3 appended host block (recording/scripted stubs,
 //! shapes inferred from call sites); D4 ensures clause
 //! on one function (see README).
+//! Round 26 tactic (prepare proved build, as net-tcp
+//! round 25): counted connect/recv wait loops
+//! (timeout/10+2 steps), saturating elapsed/fd/host
+//! counters, wrapping ephemeral port in host stub,
+//! mask-before-cast digit, counted format loops with
+//! proofs/Invariants.antt, bounds ensures on
+//! send/sendto/recv, #[unconfined] connect/recv and
+//! host poll/sleep_ms. Real bugs fixed (reproduced
+//! first, see README): print_sockets 15-into-16
+//! copy_from_slice panic; connect timeout/closed
+//! leaked the TCP connection (now closed).
 //! Findings pinned, NOT fixed:
 //! domain/protocol/type combos unvalidated (Inet6 accepted, all
 //! IPv4 underneath); fds never reused, table only grows; 64 KiB
@@ -25,9 +36,7 @@
 //! no ephemeral UDP port (connected UDP cannot send unbound);
 //! connect has no state check and leaks the TCP connection on
 //! timeout; several ops hold SOCKETS across tcp/udp edges;
-//! close of unknown/double fd returns Ok; print_sockets panics
-//! (15-byte address copy into 16-byte buffer) once a socket has
-//! a port; get_socket snapshot
+//! close of unknown/double fd returns Ok; get_socket snapshot
 //! drops rx_buffer.
 //! More in README.
 
@@ -137,7 +146,7 @@ pub fn socket(domain: SocketDomain, type_: SocketType, protocol: SocketProtocol)
     let fd = {
         let mut next = NEXT_FD.lock();
         let fd = *next;
-        *next += 1;
+        *next = next.saturating_add(1);
         fd
     };
 
@@ -147,7 +156,7 @@ pub fn socket(domain: SocketDomain, type_: SocketType, protocol: SocketProtocol)
     
     // Extend vector if needed
     if fd >= sockets.len() {
-        sockets.resize_with(fd + 1, || None);
+        sockets.resize_with(fd.saturating_add(1), || None);
     }
     
     sockets[fd] = Some(Box::new(socket));
@@ -194,7 +203,8 @@ pub fn listen(fd: usize, _backlog: usize) -> Result<(), NetError> {
     }
 
     // Start listening on TCP port
-    tcp::listen(socket.local_port.unwrap()).map_err(|_| NetError::AddressInUse)?;
+    let local_port = socket.local_port.ok_or(NetError::InvalidState)?;
+    tcp::listen(local_port).map_err(|_| NetError::AddressInUse)?;
 
     socket.state = SocketState::Listening;
 
@@ -213,7 +223,7 @@ pub fn accept(fd: usize) -> Result<usize, NetError> {
             return Err(NetError::InvalidState);
         }
 
-        socket.local_port.unwrap()
+        socket.local_port.ok_or(NetError::InvalidState)?
     };
 
     // Try to accept
@@ -223,7 +233,7 @@ pub fn accept(fd: usize) -> Result<usize, NetError> {
     let new_fd = {
         let mut next = NEXT_FD.lock();
         let fd = *next;
-        *next += 1;
+        *next = next.saturating_add(1);
         fd
     };
 
@@ -237,7 +247,7 @@ pub fn accept(fd: usize) -> Result<usize, NetError> {
 
     let mut sockets = SOCKETS.lock();
     if new_fd >= sockets.len() {
-        sockets.resize_with(new_fd + 1, || None);
+        sockets.resize_with(new_fd.saturating_add(1), || None);
     }
     sockets[new_fd] = Some(Box::new(new_socket));
 
@@ -245,6 +255,7 @@ pub fn accept(fd: usize) -> Result<usize, NetError> {
 }
 
 /// Connect to remote host
+#[unconfined]
 pub fn connect(fd: usize, addr: Ipv4Address, port: Port) -> Result<(), NetError> {
     // Take the socket type without holding the lock: tcp::connect sends
     // a SYN, which can pump the RX queue, which takes the SOCKETS lock
@@ -265,26 +276,43 @@ pub fn connect(fd: usize, addr: Ipv4Address, port: Port) -> Result<(), NetError>
             // was "connecting" forever and every send failed.
             let conn_id = tcp::connect(addr, port).map_err(|_| NetError::ConnectionRefused)?;
             let start = host::drivers::timer::elapsed_ms();
-            let established = loop {
+            // Round 26: counted wait (5000/10+2 steps, as
+            // net-ip ping) + saturating elapsed; the old
+            // loop spun forever if the clock stalled and
+            // `elapsed - start` underflowed if it went
+            // backwards/wrapped.
+            let mut established = false;
+            for _step in 0usize..=(5000 / 10 + 2) {
                 match tcp::state(conn_id) {
-                    Some(host::net::tcp::TcpState::Established) => break true,
+                    Some(host::net::tcp::TcpState::Established) => {
+                        established = true;
+                        break;
+                    }
                     Some(host::net::tcp::TcpState::Closed)
-                    | Some(host::net::tcp::TcpState::TimeWait) => break false,
+                    | Some(host::net::tcp::TcpState::TimeWait) => break,
                     _ => {}
                 }
-                if host::drivers::timer::elapsed_ms() - start > 5000 {
-                    break false;
+                if host::drivers::timer::elapsed_ms().saturating_sub(start) > 5000 {
+                    break;
                 }
                 host::net::poll();
                 host::drivers::timer::sleep_ms(10);
-            };
+            }
             if !established {
+                // Round 26 bug fix: was leaked (never closed)
+                // on timeout/closed.
+                let _ = tcp::close(conn_id);
                 return Err(NetError::ConnectionRefused);
             }
             let mut sockets = SOCKETS.lock();
-            let socket = sockets.get_mut(fd)
-                .and_then(|s| s.as_mut())
-                .ok_or(NetError::InvalidSocket)?;
+            let socket = match sockets.get_mut(fd).and_then(|s| s.as_mut()) {
+                Some(socket) => socket,
+                None => {
+                    drop(sockets);
+                    let _ = tcp::close(conn_id);
+                    return Err(NetError::InvalidSocket);
+                }
+            };
             socket.tcp_id = Some(conn_id);
             socket.state = SocketState::Connected;
             socket.remote_addr = Some(addr);
@@ -309,7 +337,9 @@ pub fn connect(fd: usize, addr: Ipv4Address, port: Port) -> Result<(), NetError>
 }
 
 /// Send data
-pub fn send(fd: usize, data: &[u8], _flags: i32) -> Result<usize, NetError> {
+pub fn send(fd: usize, data: &[u8], _flags: i32) -> Result<usize, NetError>
+    ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (data.now) }
+{
     let mut sockets = SOCKETS.lock();
     let socket = sockets.get_mut(fd)
         .and_then(|s| s.as_mut())
@@ -332,7 +362,10 @@ pub fn send(fd: usize, data: &[u8], _flags: i32) -> Result<usize, NetError> {
 }
 
 /// Receive data
-pub fn recv(fd: usize, buf: &mut [u8], _flags: i32) -> Result<usize, NetError> {
+#[unconfined]
+pub fn recv(fd: usize, buf: &mut [u8], _flags: i32) -> Result<usize, NetError>
+    ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.old) }
+{
     // Take what we need, then drop the lock: the wait loop below pumps
     // the RX queue, which takes the SOCKETS lock for UDP dispatch.
     let (sock_type, tcp_id, local_port) = {
@@ -351,7 +384,9 @@ pub fn recv(fd: usize, buf: &mut [u8], _flags: i32) -> Result<usize, NetError> {
             // (pumping) for data, for the peer to close, or for a 10s
             // timeout.
             let start = host::drivers::timer::elapsed_ms();
-            loop {
+            // Round 26: counted wait (10000/10+2 steps) +
+            // saturating elapsed, as connect above.
+            for _step in 0usize..=(10_000 / 10 + 2) {
                 match tcp::receive(conn_id, buf) {
                     Ok(n) if n > 0 => return Ok(n),
                     Ok(_) => {
@@ -368,12 +403,13 @@ pub fn recv(fd: usize, buf: &mut [u8], _flags: i32) -> Result<usize, NetError> {
                     }
                     Err(_) => return Err(NetError::ConnectionReset),
                 }
-                if host::drivers::timer::elapsed_ms() - start > 10_000 {
+                if host::drivers::timer::elapsed_ms().saturating_sub(start) > 10_000 {
                     return Err(NetError::WouldBlock);
                 }
                 host::net::poll();
                 host::drivers::timer::sleep_ms(10);
             }
+            return Err(NetError::WouldBlock);
         }
         SocketType::Dgram => {
             let local_port = local_port.ok_or(NetError::NotBound)?;
@@ -387,7 +423,9 @@ pub fn recv(fd: usize, buf: &mut [u8], _flags: i32) -> Result<usize, NetError> {
 }
 
 /// Send to specific address (UDP)
-pub fn sendto(fd: usize, data: &[u8], _flags: i32, addr: Ipv4Address, port: Port) -> Result<usize, NetError> {
+pub fn sendto(fd: usize, data: &[u8], _flags: i32, addr: Ipv4Address, port: Port) -> Result<usize, NetError>
+    ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (data.now) }
+{
     let mut sockets = SOCKETS.lock();
     let socket = sockets.get_mut(fd)
         .and_then(|s| s.as_mut())
@@ -482,8 +520,8 @@ pub fn print_sockets() {
         "FD", "Type", "State", "Local", "Remote", "TCP ID");
     println!("{}", "-".repeat(70));
 
-    for opt in sockets.iter() {
-        if let Some(socket) = opt {
+    for idx in 0..sockets.len() {
+        if let Some(socket) = &sockets[idx] {
             let type_str = match socket.type_ {
                 SocketType::Stream => "TCP",
                 SocketType::Dgram => "UDP",
@@ -502,7 +540,10 @@ pub fn print_sockets() {
                 let addr_str = socket.local_addr.map(|a| {
                     let s = a.format();
                     let mut buf = [0u8; 16];
-                    buf.copy_from_slice(&s[..16.min(s.len())]);
+                    // Round 26 bug fix: s is 15 bytes, buf 16;
+                    // copy_from_slice(&s[..16.min(s.len())]) panicked
+                    // (15 != 16) for every bound socket.
+                    buf[..s.len()].copy_from_slice(&s);
                     buf
                 }).unwrap_or([b'*', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
                 let addr = std::str::from_utf8(&addr_str).unwrap_or("*").trim_end_matches('\0');
@@ -518,7 +559,10 @@ pub fn print_sockets() {
                 let addr_str = socket.remote_addr.map(|a| {
                     let s = a.format();
                     let mut buf = [0u8; 16];
-                    buf.copy_from_slice(&s[..16.min(s.len())]);
+                    // Round 26 bug fix: s is 15 bytes, buf 16;
+                    // copy_from_slice(&s[..16.min(s.len())]) panicked
+                    // (15 != 16) for every bound socket.
+                    buf[..s.len()].copy_from_slice(&s);
                     buf
                 }).unwrap_or([b'*', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
                 let addr = std::str::from_utf8(&addr_str).unwrap_or("*").trim_end_matches('\0');
@@ -538,12 +582,12 @@ pub fn print_sockets() {
 }
 
 fn format_socket_addr<'a>(addr: &str, port: u16, buf: &'a mut [u8]) -> &'a [u8]
-    ensures { length result ≤ length (buf.now) }
+    ensures { length (result.now) ≤ length (buf.old) }
 {
     let mut pos = 0;
-    for c in addr.bytes() {
+    for i in 0..addr.len() {
         if pos < buf.len() {
-            buf[pos] = c;
+            buf[pos] = addr.as_bytes()[i];
             pos += 1;
         }
     }
@@ -554,7 +598,8 @@ fn format_socket_addr<'a>(addr: &str, port: u16, buf: &'a mut [u8]) -> &'a [u8]
     
     // Format port number
     let port_str = format_u16(port);
-    for c in port_str.iter().copied() {
+    for i in 0..5 {
+        let c = port_str[i];
         if pos < buf.len() && c != 0 {
             buf[pos] = c;
             pos += 1;
@@ -573,16 +618,21 @@ fn format_u16(n: u16) -> [u8; 5] {
         return [b'0', 0, 0, 0, 0];
     }
     
-    while n > 0 && pos > 0 {
+    for _step in 0usize..5 {
+        if n == 0 || pos == 0 {
+            break;
+        }
         pos -= 1;
-        buf[pos] = b'0' + (n % 10) as u8;
+        buf[pos] = b'0' + ((n % 10) & 0xFF) as u8;
         n /= 10;
     }
-    
+
     // Rotate to beginning
     let mut result = [0u8; 5];
-    for i in pos..5 {
-        result[i - pos] = buf[i];
+    for i in 0..5 {
+        if i >= pos {
+            result[i - pos] = buf[i];
+        }
     }
     result
 }
@@ -634,26 +684,6 @@ pub mod host {
                 self.cell.get_or_init(|| Mutex::new((self.init)())).lock()
             }
         }
-        impl<T> std::ops::Deref for LazyMutex<T> {
-            type Target = Mutex<T>;
-            fn deref(&self) -> &Mutex<T> {
-                self.cell.get_or_init(|| Mutex::new((self.init)()))
-            }
-        }
-        #[derive(Drop)]
-        pub struct Lazy<T> {
-            init: fn() -> T,
-            cell: std::sync::OnceLock<T>,
-        }
-        impl<T> Lazy<T> {
-            pub const fn new(init: fn() -> T) -> Self where fn() -> T: Unconditional {
-                Self { init, cell: std::sync::OnceLock::new() }
-            }
-        }
-        impl<T> std::ops::Deref for Lazy<T> {
-            type Target = T;
-            fn deref(&self) -> &T { self.cell.get_or_init(self.init) }
-        }
     }
     pub mod net {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
@@ -685,7 +715,8 @@ pub mod host {
         }
         use std::sync::Mutex;
         static POLLS: Mutex<u32> = Mutex::new(0);
-        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        #[unconfined]
+        pub fn poll() -> usize { let mut polls = POLLS.lock(); *polls = polls.saturating_add(1); 0 }
         pub fn polls() -> u32 { *POLLS.lock() }
         pub fn reset_polls() { *POLLS.lock() = 0; }
         pub mod tcp {
@@ -736,7 +767,7 @@ pub mod host {
                 s.connects.push((addr, port.as_u16()));
                 if s.connect_fail { return Err(TcpError); }
                 let local_port = Port::new(s.next_local_port);
-                s.next_local_port += 1;
+                s.next_local_port = if s.next_local_port == 65535 { 49152 } else { s.next_local_port + 1 };
                 Ok(ConnectionId {
                     local_addr: Ipv4Address::from_octets(192, 168, 1, 2),
                     local_port, remote_addr: addr, remote_port: port,
@@ -745,14 +776,18 @@ pub mod host {
             pub fn state(_id: ConnectionId) -> Option<TcpState> {
                 STATE.lock().state
             }
-            pub fn send(_id: ConnectionId, data: &[u8]) -> Result<usize, TcpError> {
+            pub fn send(_id: ConnectionId, data: &[u8]) -> Result<usize, TcpError>
+                ensures { (n : ℕ) → result ≡ Ok n → n ≡ length (data.now) }
+            {
                 let mut s = STATE.lock();
                 if s.send_fail { return Err(TcpError); }
                 s.sent.extend_from_slice(data);
                 Ok(data.len())
             }
             pub fn receive(_id: ConnectionId, buf: &mut [u8])
-                -> Result<usize, TcpError> {
+                -> Result<usize, TcpError>
+                ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.old) }
+            {
                 let mut s = STATE.lock();
                 let n = buf.len().min(s.recv.len());
                 buf[..n].copy_from_slice(&s.recv[..n]);
@@ -760,7 +795,7 @@ pub mod host {
                 Ok(n)
             }
             pub fn close(_id: ConnectionId) -> Result<(), TcpError> {
-                STATE.lock().closes += 1; Ok(())
+                let mut s = STATE.lock(); s.closes = s.closes.saturating_add(1); Ok(())
             }
             pub fn reset() {
                 *STATE.lock() = State {
@@ -805,14 +840,18 @@ pub mod host {
                 if s.bind_fail { Err(UdpError) } else { Ok(()) }
             }
             pub fn send_to(local: Port, addr: Ipv4Address, port: Port, data: &[u8])
-                -> Result<usize, UdpError> {
+                -> Result<usize, UdpError>
+                ensures { (n : ℕ) → result ≡ Ok n → n ≡ length (data.now) }
+            {
                 STATE.lock().sent.push((
                     local.as_u16(), addr, port.as_u16(), data.to_vec(),
                 ));
                 Ok(data.len())
             }
             pub fn receive_from(_local: Port, buf: &mut [u8])
-                -> Option<(Ipv4Address, Port, usize)> {
+                -> Option<(Ipv4Address, Port, usize)>
+                ensures { (a : _) (p : _) (n : ℕ) → result ≡ Some (a, p, n) → n ≤ length (buf.old) }
+            {
                 let mut s = STATE.lock();
                 if s.recv.is_empty() { return None; }
                 let (addr, port, data) = s.recv.remove(0);
@@ -844,8 +883,9 @@ pub mod host {
             static ELAPSED: Mutex<u64> = Mutex::new(0);
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
             pub fn elapsed_ms() -> u64 { *ELAPSED.lock() }
+            #[unconfined]
             pub fn sleep_ms(ms: u64) {
-                *ELAPSED.lock() += ms;
+                let mut elapsed = ELAPSED.lock(); *elapsed = elapsed.saturating_add(ms); drop(elapsed);
                 SLEEPS.lock().push(ms);
             }
             pub fn set_elapsed(v: u64) { *ELAPSED.lock() = v; }
