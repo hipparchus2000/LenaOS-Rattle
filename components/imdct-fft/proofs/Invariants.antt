@@ -1,0 +1,82 @@
+from RattleGenerated.Prelude use ThisTarget, ◌≢◌
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.imdct_fft.crate.given use
+  strip_factor-given, sin_cos_f64-given, impl-FftPlan-new-given,
+  fft_rec-given, dct4_via_fft-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub strip_factor {𝓁} : strip_factor-given {𝓁, _}
+strip_factor = record {
+  -- m ≥ 1 is preserved: division only happens when
+  -- m % p == 0 with p ≥ 2, so m ≥ p and m / p ≥ 1.
+  -- m only falls, and never moves at all when the
+  -- entry m is not divisible by p: those two facts
+  -- are fft_smooth's m ≡ 1 / m ≡ 7 clauses.
+  -- (Round 22: the -measure fields are gone -- they
+  -- are not fields of the given records.)
+  loop-step = λ now.
+    (1 ≤ now.m) × (now.step ≤ 64)
+    × (now.m ≤ now.args.m)
+    × (now.args.m % now.args.p ≢ 0 → now.m ≡ now.args.m);
+}
+
+abbrev pub sin_cos_f64 {𝓁} : sin_cos_f64-given {𝓁, _}
+sin_cos_f64 = record {
+  -- Taylor terms, 11 counted steps each; the float
+  -- accumulators are bounded by guards in the body,
+  -- this only bounds the counters (usize now, so
+  -- they type in ℕ).
+  loop-n = λ now. now.n ≤ 12;
+  loop-n-2 = λ now. now.n ≤ 12;
+}
+
+abbrev pub impl-FftPlan-new {𝓁} : impl-FftPlan-new-given {𝓁, _}
+impl-FftPlan-new = record {
+  -- One twiddle pushed per counted step, so the table
+  -- length tracks j up to total = 4*m (m ≤ 65536 by
+  -- requires, so total cannot overflow); this is what
+  -- the ensures length result.tw ≡ 4 * m rests on.
+  loop-j = λ now.
+    (length now.tw ≡ now.j) × (now.j ≤ now.total);
+}
+
+-- Counter bounds only (n ≤ 65536 by requires, r is
+-- 2/3/5, sub = n/r): the index arithmetic itself is
+-- get()/get_mut() in the body (round 22).
+abbrev pub fft_rec {𝓁} : fft_rec-given {𝓁, _}
+fft_rec = record {
+  loop-k = λ now.
+    (now.k ≤ now.args.n) × (now.args.n ≤ 65536);
+  loop-t = λ now.
+    (now.t ≤ now.args.n) × (now.k < now.args.n)
+    × (now.args.n ≤ 65536);
+  loop-k-else-n-eq0 = λ now.
+    (now.k ≤ now.args.n) × (now.args.n ≤ 65536);
+  loop-v = λ now.
+    (now.v ≤ now.r) × (now.r ≤ 5)
+    × (now.args.n ≤ 65536);
+  loop-k0 = λ now.
+    (now.k0 ≤ now.sub) × (now.sub ≤ 65536);
+  loop-k0-else-r-eq2 = λ now.
+    (now.k0 ≤ now.sub) × (now.sub ≤ 65536);
+  loop-v-else-r-eq2 = λ now.
+    (now.v ≤ now.r) × (now.r ≤ 5);
+  loop-q = λ now.
+    (now.q ≤ now.r) × (now.r ≤ 5);
+  loop-v-else-r-eq2-2 = λ now.
+    (now.v ≤ now.r) × (now.r ≤ 5);
+  loop-k-2 = λ now.
+    (now.k ≤ now.args.n) × (now.args.n ≤ 65536);
+}
+
+abbrev pub dct4_via_fft {𝓁} : dct4_via_fft-given {𝓁, _}
+dct4_via_fft = record {
+  loop-k = λ now.
+    (now.k ≤ now.n) × (now.n ≤ 32768);
+  loop-d = λ now.
+    (now.d ≤ now.m) × (now.m ≤ 65536);
+  loop-mm = λ now.
+    (now.mm ≤ now.n) × (now.n ≤ 32768);
+}

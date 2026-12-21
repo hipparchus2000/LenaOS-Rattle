@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.net_ip.crate.given use
+  impl-Ipv4Header-calculate_checksum-given,
+  impl-IcmpHeader-calculate_checksum-given,
+  ping_host-given,
+  host-net-impl-Ipv4Address-format-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub impl-Ipv4Header-calculate_checksum {𝓁} :
+  impl-Ipv4Header-calculate_checksum-given {𝓁, _}
+impl-Ipv4Header-calculate_checksum = record {
+  -- Only 9 of the 10 words are summed (i = 5, the checksum
+  -- field, is skipped), so past i = 5 the bound is
+  -- (i - 1) * 65535; at exit i = 10 gives sum ≤ 589815,
+  -- the fold loop's entry bound. i * 65535 alone gave
+  -- 655350 and the fold-init goal failed.
+  loop-i = λ now.
+    (now.sum ≤ now.i * 65535)
+    × (5 < now.i → now.sum ≤ (now.i - 1) * 65535);
+  loop-_step = λ now. now.sum ≤ 589815;
+}
+
+abbrev pub impl-IcmpHeader-calculate_checksum {𝓁} :
+  impl-IcmpHeader-calculate_checksum-given {𝓁, _}
+impl-IcmpHeader-calculate_checksum = record {
+  loop-i = λ now. now.i ≤ 4;
+  loop-_step = λ now. now.i ≤ length now.data.now + 1;
+  loop-_step-2 = λ now. now._step ≤ 8;
+}
+
+abbrev pub ping_host {𝓁} : ping_host-given {𝓁, _}
+ping_host = record {
+  -- Counted attempt_idx loop (was 1..=count, whose record
+  -- has attempt-iterator, no attempt field): one result is
+  -- pushed per completed attempt.
+  loop-attempt_idx = λ now.
+    length now.results ≤ now.attempt_idx;
+  loop-_step = λ now.
+    length now.results ≤ now.attempt_idx;
+}
+
+abbrev pub host-net-impl-Ipv4Address-format {𝓁} :
+  host-net-impl-Ipv4Address-format-given {𝓁, _}
+host-net-impl-Ipv4Address-format = record {
+  -- As net-dns/net-arp: pos advances at most 4 per octet.
+  loop-i = λ now. now.pos ≤ now.i * 4;
+}

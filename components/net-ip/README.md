@@ -36,3 +36,48 @@ translation is verbatim.
 ## Files
 - `src/lib.rt` — translation.
 - `tests/differential.rs` — 34 checks, strip recipe in header.
+
+## Round 20 proved-log fixes (21 Dec 2026, local only)
+
+First proved build: 7 errors. Fixes, behaviour identical
+(differential **48/48** rerun): ICMP fold loop typed
+`0usize..8` (bare `0..8` made `_step` ℤ vs the ℕ invariant
+bound); ping_host counted `attempt_idx` loop (the
+`1..=count` record has `attempt-iterator`, no `attempt`
+field) with invariants on attempt_idx; IPv4 checksum
+loop-i invariant strengthened (only 9 words summed, i = 5
+skipped: past 5, sum ≤ (i-1)*65535, giving the fold entry
+sum ≤ 589815) and both checksums mask before the u16 cast
+(as net-udp; identical after folding, no cast goal); ICMP
+sum wrapping_add + saturating i step (2^64 == 1 mod 65535,
+same checksum, no overflow goals on long data -- these
+were masked by the invariant type errors); host
+Ipv4Address::format manual digits space-padded (as net-dns;
+format! length was unprovable for buf[..s.len()]) with
+pos ≤ i*4 invariant; host poll/sleep_ms/advance
+`#[unconfined]` plus saturating counter/clock adds (either
+alone discharges the overflow goals; saturating keeps the
+bodies provable if unconfined callers cascade).
+No contract weakened.
+
+## Round 22 proved-log fixes (21 Dec 2026, local only)
+
+Round 21 log: 1 error -- ping_host calls host poll, which
+may do any IO. Fix: `#[unconfined]` on ping_host (it also
+calls unconfined sleep_ms; no in-component caller, so the
+cascade stops there). No contract weakened. Jeff seeded
+samples added to the differential (fixed seed xorshift64*:
+header payload_len in/above/boundary/midpoints, from_bytes
+below/in, send payload in/above, seeded checksum flip):
+differential **75/75**. Preflight PASS.
+
+## Round 23 proved-log fixes (21 Dec 2026, local only)
+
+Round 22 log: 1 error -- ping_host cast-seq goal
+`attempt < 2^16` is false for count > 65535 (count is
+u32). Fix: mask before cast, `(attempt & 0xFFFF) as u16`
+(truncation identical, as the checksums). No contract
+weakened. Jeff seeded samples: seeded small ping counts
+(seq = attempt) plus the u16 wrap boundary (attempt
+65535/65536/65537 -> seq 65535/0/1, timeout 0, fake
+clock): differential **79/79**. Preflight PASS.

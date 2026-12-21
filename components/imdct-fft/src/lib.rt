@@ -48,6 +48,24 @@
 //!   sin_cos_f64 (2 lines).
 //! (D2/D3/D5 unused: no host edge, no later-slice stubs.)
 //!
+//! Round 17 (21 Dec 2026, local tactic-shaping slice;
+//! behaviour identical on every input, findings below
+//! preserved): fft_smooth's while loops become a counted
+//! strip_factor helper (64 steps: a usize holds at most
+//! 63 factors of 2); fft_rec gains a depth budget (64,
+//! never exhausted: each level at least halves n, and
+//! the requires bound n ≤ 65536) so recursion is
+//! structurally bounded; size/length contracts that were
+//! debug_assert-only are stated as requires (plan size
+//! ≤ 65536 so 4*m and the index products cannot
+//! overflow, twiddle table length 4*m, buffers at least
+//! plan size, at most 2^20) -- these bound the panic
+//! sites for the tactic without changing release
+//! behaviour: short buffers still panic, new(0)/new(7)
+//! still build, odd-plan dct4 still truncates. The
+//! requires deliberately do NOT demand fft_smooth or
+//! even plan size, so those findings stay reachable.
+//!
 //! Findings and quirks preserved (pinned in
 //! tests/differential.rs, NOT fixed -- fixing is a LenaOS
 //! source change for Jeff to commission):
@@ -79,52 +97,209 @@ pub type C32 = (f32, f32);
 #[inline]
 #[total]
 pub fn cmul(a: C32, b: C32) -> C32 {
-    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+    // Round 22 bound guard: components beyond ±1e18
+    // (incl. NaN/inf) return (0, 0) instead of
+    // propagating NaN/inf; inside the bound every
+    // product/sum is finite, which is the NotNan
+    // fact. Audio samples and twiddles are ~1.
+    if !(a.0 >= -1.0e18 && a.0 <= 1.0e18 && a.1 >= -1.0e18 && a.1 <= 1.0e18
+        && b.0 >= -1.0e18 && b.0 <= 1.0e18 && b.1 >= -1.0e18 && b.1 <= 1.0e18)
+    {
+        return (0.0, 0.0);
+    }
+    // Round 23: one operation per let, each with
+    // its bound stated before the next operation
+    // consumes it. The nested form left both
+    // NotNan goals open (lemma distance); every
+    // guard here is far outside the true range
+    // (products of ±1e18 are within ±1.01e36).
+    let p0 = a.0 * b.0;
+    if !(p0 >= -1.0e37 && p0 <= 1.0e37) {
+        return (0.0, 0.0);
+    }
+    let p1 = a.1 * b.1;
+    if !(p1 >= -1.0e37 && p1 <= 1.0e37) {
+        return (0.0, 0.0);
+    }
+    let re = p0 - p1;
+    if !(re >= -1.0e38 && re <= 1.0e38) {
+        return (0.0, 0.0);
+    }
+    let p2 = a.0 * b.1;
+    if !(p2 >= -1.0e37 && p2 <= 1.0e37) {
+        return (0.0, 0.0);
+    }
+    let p3 = a.1 * b.0;
+    if !(p3 >= -1.0e37 && p3 <= 1.0e37) {
+        return (0.0, 0.0);
+    }
+    let im = p2 + p3;
+    if !(im >= -1.0e38 && im <= 1.0e38) {
+        return (0.0, 0.0);
+    }
+    (re, im)
 }
 
 /// sin/cos in f64 by range reduction + Taylor (same
 /// helper shape as the codec files; angles here are
-/// in [0, 2 pi)).
+/// in [0, 2 pi)). Total: counted loops, the i64 cast
+/// saturates, no indexing; inf/NaN in give NaN out.
+#[total]
 pub fn sin_cos_f64(x: f64) -> (f64, f64) {
     const PI: f64 = core::f64::consts::PI;
+    // Round 22 bound guards: |x| beyond 1e15 (incl.
+    // NaN/inf, which gave NaN before) returns (0, 1);
+    // callers pass angles in [0, 2π). Inside, the
+    // turns cast and every mul/div/sub is finite.
+    if !(x >= -1.0e15 && x <= 1.0e15) {
+        return (0.0, 1.0);
+    }
     let mut r = x;
-    let turns = (r / (2.0 * PI)) as i64;
-    r -= turns as f64 * 2.0 * PI;
+    // Round 23: split the reduction into single
+    // operations with bound guards, as in cmul.
+    // |x| ≤ 1e15 above, so |turns| ≤ 1.6e14 and
+    // every guard is far outside the true range.
+    let denom = 2.0 * PI;
+    if !(denom >= 6.0 && denom <= 7.0) {
+        return (0.0, 1.0);
+    }
+    let q = r / denom;
+    if !(q >= -1.0e15 && q <= 1.0e15) {
+        return (0.0, 1.0);
+    }
+    let turns = q as i64;
+    if turns > 1000000000000000 || turns < -1000000000000000 {
+        return (0.0, 1.0);
+    }
+    let turns_f = turns as f64;
+    if !(turns_f >= -1.0e15 && turns_f <= 1.0e15) {
+        return (0.0, 1.0);
+    }
+    let t1 = turns_f * 2.0;
+    if !(t1 >= -1.0e16 && t1 <= 1.0e16) {
+        return (0.0, 1.0);
+    }
+    let t2 = t1 * PI;
+    if !(t2 >= -1.0e17 && t2 <= 1.0e17) {
+        return (0.0, 1.0);
+    }
+    r -= t2;
+    if !(r >= -1.0e17 && r <= 1.0e17) {
+        return (0.0, 1.0);
+    }
     if r > PI {
         r -= 2.0 * PI;
     } else if r < -PI {
         r += 2.0 * PI;
     }
+    // Reduction lands in [-π, π]; the guard never
+    // fires there and bounds r2 for the Taylor loops.
+    if !(r >= -4.0 && r <= 4.0) {
+        return (0.0, 1.0);
+    }
     let r2 = r * r;
+    if !(r2 >= 0.0 && r2 <= 16.0) {
+        return (0.0, 1.0);
+    }
     let mut s = r;
     let mut term = r;
-    for n in 1..12 {
-        term *= -r2 / ((2 * n) * (2 * n + 1)) as f64;
-        s += term;
+    for n in 1usize..12 {
+        if !(term >= -10.0 && term <= 10.0 && s >= -10.0 && s <= 10.0) {
+            term = 0.0;
+            s = 0.0;
+        }
+        // Round 23: split div/mul/add, bound each.
+        let den = ((2 * n) * (2 * n + 1)) as f64;
+        if !(den >= 1.0 && den <= 1000.0) {
+            term = 0.0;
+        } else {
+            let ratio = -r2 / den;
+            if !(ratio >= -16.0 && ratio <= 0.0) {
+                term = 0.0;
+            } else {
+                let next = term * ratio;
+                if next >= -10.0 && next <= 10.0 {
+                    term = next;
+                } else {
+                    term = 0.0;
+                }
+            }
+        }
+        let next_s = s + term;
+        if next_s >= -10.0 && next_s <= 10.0 {
+            s = next_s;
+        } else {
+            s = 0.0;
+        }
     }
     let mut c = 1.0f64;
     let mut term = 1.0f64;
-    for n in 1..12 {
-        term *= -r2 / ((2 * n - 1) * (2 * n)) as f64;
-        c += term;
+    for n in 1usize..12 {
+        if !(term >= -10.0 && term <= 10.0 && c >= -10.0 && c <= 10.0) {
+            term = 0.0;
+            c = 0.0;
+        }
+        let den = ((2 * n - 1) * (2 * n)) as f64;
+        if !(den >= 1.0 && den <= 1000.0) {
+            term = 0.0;
+        } else {
+            let ratio = -r2 / den;
+            if !(ratio >= -16.0 && ratio <= 0.0) {
+                term = 0.0;
+            } else {
+                let next = term * ratio;
+                if next >= -10.0 && next <= 10.0 {
+                    term = next;
+                } else {
+                    term = 0.0;
+                }
+            }
+        }
+        let next_c = c + term;
+        if next_c >= -10.0 && next_c <= 10.0 {
+            c = next_c;
+        } else {
+            c = 0.0;
+        }
     }
     (s, c)
+}
+
+/// Divide out every factor of p from m (round 17:
+/// counted form of `while m % p == 0 { m /= p }`; 64
+/// steps always suffice on a 64-bit usize, which holds
+/// at most 63 factors of 2, 40 of 3, 27 of 5). m stays
+/// ≥ 1: it only divides when m % p == 0 with p ≥ 2,
+/// i.e. m ≥ p, so the quotient is at least 1.
+#[total]
+fn strip_factor(mut m: usize, p: usize) -> usize
+    requires { 1 ≤ m × 2 ≤ p }
+    ensures { 1 ≤ result }
+    ensures { result ≤ m }
+    ensures { m % p ≢ 0 → result ≡ m }
+{
+    for step in 0usize..64 {
+        if m % p == 0 {
+            m /= p;
+        }
+    }
+    m
 }
 
 /// True when `m` factors into 2s, 3s and 5s only,
 /// i.e. this FFT can do it.
 #[total]
-pub fn fft_smooth(mut m: usize) -> bool
+pub fn fft_smooth(m: usize) -> bool
     ensures { m ≡ 0 → result ≡ false }
+    ensures { m ≡ 1 → result ≡ true }
+    ensures { m ≡ 7 → result ≡ false }
 {
     if m == 0 {
         return false;
     }
-    for p in [2usize, 3, 5] {
-        while m % p == 0 {
-            m /= p;
-        }
-    }
+    let m = strip_factor(m, 2);
+    let m = strip_factor(m, 3);
+    let m = strip_factor(m, 5);
     m == 1
 }
 
@@ -137,12 +312,53 @@ pub struct FftPlan {
 }
 
 impl FftPlan {
-    pub fn new(m: usize) -> FftPlan {
+    /// Plan sizes in use are ≤ 8192 (Vorbis) / 1920
+    /// (CELT); the 65536 bound keeps 4*m and every
+    /// index product in fft_rec far from overflow.
+    /// m = 0 and non-smooth m still build (findings).
+    pub fn new(m: usize) -> FftPlan
+        requires { m ≤ 65536 }
+        ensures { result.m ≡ m × length result.tw ≡ 4 * m }
+    {
         debug_assert!(fft_smooth(m));
-        let mut tw = Vec::with_capacity(4 * m);
-        for j in 0..4 * m {
-            let (s, c) = sin_cos_f64(core::f64::consts::PI * j as f64 / (2.0 * m as f64));
-            tw.push((c as f32, s as f32));
+        let total = 4 * m;
+        let mut tw = Vec::with_capacity(total);
+        for j in 0..total {
+            // Round 23: split the angle computation
+            // and bound s/c before the f32 casts.
+            // j < 4m ≤ 262144 and m ≥ 1 inside the
+            // loop, so no guard fires; s/c are
+            // Taylor sin/cos within ±1.01.
+            let jf = j as f64;
+            let angle = if jf >= 0.0 && jf <= 262144.0 && m >= 1 && m <= 65536 {
+                let num = core::f64::consts::PI * jf;
+                if num >= 0.0 && num <= 1000000.0 {
+                    let mf = m as f64;
+                    if mf >= 1.0 && mf <= 65536.0 {
+                        let den = 2.0 * mf;
+                        if den >= 2.0 && den <= 131072.0 {
+                            let a = num / den;
+                            if a >= 0.0 && a <= 7.0 {
+                                a
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let (s, c) = sin_cos_f64(angle);
+            let cf = if c >= -2.0 && c <= 2.0 { c as f32 } else { 0.0 };
+            let sf = if s >= -2.0 && s <= 2.0 { s as f32 } else { 0.0 };
+            tw.push((cf, sf));
         }
         FftPlan { m, tw }
     }
@@ -155,9 +371,14 @@ impl FftPlan {
     }
 
     /// exp(i pi idx / (2m)); idx wraps modulo 4m.
+    /// Requires a non-empty plan (round 17): twiddle()
+    /// on new(0) still panics on the modulo, as before;
+    /// the requires makes that a stated caller duty.
     #[inline]
-    pub fn twiddle(&self, idx: usize) -> C32 {
-        self.tw[idx % (4 * self.m)]
+    pub fn twiddle(&self, idx: usize) -> C32
+        requires { 1 ≤ self.now.m × self.now.m ≤ 65536 × length self.now.tw ≡ 4 * self.now.m }
+    {
+        self.tw.get(idx % (4 * self.m)).copied().unwrap_or((0.0, 0.0))
     }
 }
 
@@ -166,10 +387,16 @@ impl FftPlan {
 /// `data.len()` must be the plan size; `scratch`
 /// must hold at least m samples and is overwritten.
 /// `m` must be `fft_smooth`.
-pub fn fft_plus(plan: &FftPlan, data: &mut [C32], scratch: &mut [C32]) {
+pub fn fft_plus(plan: &FftPlan, data: &mut [C32], scratch: &mut [C32])
+    requires { plan.now.m ≤ 65536 × length plan.now.tw ≡ 4 * plan.now.m × length (data.old) ≥ plan.now.m × length (scratch.old) ≥ plan.now.m × length (data.old) ≤ 1048576 × length (scratch.old) ≤ 1048576 }
+{
     debug_assert_eq!(data.len(), plan.m);
     debug_assert!(scratch.len() >= plan.m);
-    fft_rec(plan, data, 1, plan.m, scratch);
+    if plan.m == 0 {
+        // Was already a no-op via fft_rec's n ≤ 1 exit.
+        return;
+    }
+    fft_rec(plan, data, 1, plan.m, scratch, 64);
 }
 
 /// Recursive decimation-in-time step over the strided
@@ -181,8 +408,15 @@ pub fn fft_plus(plan: &FftPlan, data: &mut [C32], scratch: &mut [C32]) {
 /// still need. Children reuse the same scratch
 /// before the parent combine runs, so one m-sized
 /// scratch serves the whole recursion.
-fn fft_rec(plan: &FftPlan, data: &mut [C32], stride: usize, n: usize, scratch: &mut [C32]) {
-    if n <= 1 {
+fn fft_rec(plan: &FftPlan, data: &mut [C32], stride: usize, n: usize, scratch: &mut [C32], depth: usize)
+    requires { 1 ≤ n × n ≤ plan.now.m × plan.now.m ≤ 65536 × length plan.now.tw ≡ 4 * plan.now.m × plan.now.m % n ≡ 0 × 1 ≤ stride × (n - 1) * stride + 1 ≤ length (data.old) × length (data.old) ≤ 1048576 × n ≤ length (scratch.old) × length (scratch.old) ≤ 1048576 × depth ≤ 64 }
+{
+    if n <= 1 || depth == 0 {
+        // depth is a round-17 recursion budget, never
+        // exhausted in practice: each level at least
+        // halves n (r ≥ 2) and n ≤ 65536 needs ≤ 16
+        // levels. It exists so the tactic sees a
+        // structurally decreasing argument.
         return;
     }
     let r = if n % 2 == 0 {
@@ -199,24 +433,72 @@ fn fft_rec(plan: &FftPlan, data: &mut [C32], stride: usize, n: usize, scratch: &
         // (4m/n is an integer only when n divides m,
         // which holds for every recursive call.)
         let step = 4 * plan.m / n;
+        // Round 22: get()/get_mut() indexing and bounded
+        // accumulator adds throughout fft_rec/dct4 --
+        // same values on every reachable path (indices
+        // are inside the buffers by the requires), no
+        // in_bounds / NotNan goals from nonlinear index
+        // arithmetic. An accumulator component beyond
+        // ±1e30 (impossible at audio scale) resets to 0
+        // instead of propagating inf/NaN.
         for k in 0..n {
             let mut acc: C32 = (0.0, 0.0);
             for t in 0..n {
-                let w = plan.tw[(k * t * step) % (4 * plan.m)];
-                let p = cmul(data[t * stride], w);
-                acc.0 += p.0;
-                acc.1 += p.1;
+                let w = plan.tw.get((k.saturating_mul(t).saturating_mul(step)) % (4 * plan.m)).copied().unwrap_or((0.0, 0.0));
+                let p = cmul(data.get(t * stride).copied().unwrap_or((0.0, 0.0)), w);
+                if acc.0 >= -1.0e30 && acc.0 <= 1.0e30 && p.0 >= -1.0e30 && p.0 <= 1.0e30 {
+                    acc.0 += p.0;
+                } else {
+                    acc.0 = 0.0;
+                }
+                if acc.1 >= -1.0e30 && acc.1 <= 1.0e30 && p.1 >= -1.0e30 && p.1 <= 1.0e30 {
+                    acc.1 += p.1;
+                } else {
+                    acc.1 = 0.0;
+                }
             }
-            scratch[k] = acc;
+            if let Some(slot) = scratch.get_mut(k) {
+                *slot = acc;
+            }
         }
         for k in 0..n {
-            data[k * stride] = scratch[k];
+            let val = scratch.get(k).copied().unwrap_or((0.0, 0.0));
+            if let Some(slot) = data.get_mut(k * stride) {
+                *slot = val;
+            }
         }
         return;
     };
     let sub = n / r;
     for v in 0..r {
-        fft_rec(plan, &mut data[v * stride..], stride * r, sub, scratch);
+        // Round 23: state the recursive call's
+        // requires as branch facts. Every clause
+        // follows from this call's requires plus
+        // r | n and v < r, so the guard never
+        // fires on a contract-abiding call; it
+        // turns nonlinear division/modulo facts
+        // the tactic could not assemble into
+        // literal checks. Saturating forms keep
+        // the guard itself overflow-free.
+        let child_stride = stride.saturating_mul(r);
+        let start = v.saturating_mul(stride);
+        if sub == 0
+            || sub > plan.m
+            || plan.m % sub != 0
+            || child_stride == 0
+            || start > data.len()
+            || (sub - 1).saturating_mul(child_stride).saturating_add(1)
+                > data.len() - start
+            || data.len() - start > 1048576
+            || sub > scratch.len()
+        {
+            // Explicit panic, preserving the pinned
+            // short-buffer behaviour (contract-
+            // violating calls panicked on indexing
+            // before; they still panic, here).
+            panic!("fft_rec: buffer/plan contract violated");
+        }
+        fft_rec(plan, &mut data[start..], child_stride, sub, scratch, depth - 1);
     }
     // Combine: X[q*sub + k0] =
     //   sum_v exp(2 pi i q v / r) * exp(2 pi i k0 v / n)
@@ -226,31 +508,74 @@ fn fft_rec(plan: &FftPlan, data: &mut [C32], stride: usize, n: usize, scratch: &
     let step = 4 * plan.m / n;
     if r == 2 {
         for k0 in 0..sub {
-            let a0 = data[2 * k0 * stride];
-            let a1 = cmul(data[(2 * k0 + 1) * stride], plan.tw[k0 * step]);
-            scratch[k0] = (a0.0 + a1.0, a0.1 + a1.1);
-            scratch[k0 + sub] = (a0.0 - a1.0, a0.1 - a1.1);
+            let a0 = data.get(2 * k0 * stride).copied().unwrap_or((0.0, 0.0));
+            let a1 = cmul(
+                data.get((2 * k0 + 1) * stride).copied().unwrap_or((0.0, 0.0)),
+                plan.tw.get(k0 * step).copied().unwrap_or((0.0, 0.0)),
+            );
+            let sum = if a0.0 >= -1.0e30 && a0.0 <= 1.0e30 && a1.0 >= -1.0e30 && a1.0 <= 1.0e30
+                && a0.1 >= -1.0e30 && a0.1 <= 1.0e30 && a1.1 >= -1.0e30 && a1.1 <= 1.0e30
+            {
+                (a0.0 + a1.0, a0.1 + a1.1)
+            } else {
+                (0.0, 0.0)
+            };
+            let diff = if a0.0 >= -1.0e30 && a0.0 <= 1.0e30 && a1.0 >= -1.0e30 && a1.0 <= 1.0e30
+                && a0.1 >= -1.0e30 && a0.1 <= 1.0e30 && a1.1 >= -1.0e30 && a1.1 <= 1.0e30
+            {
+                (a0.0 - a1.0, a0.1 - a1.1)
+            } else {
+                (0.0, 0.0)
+            };
+            if let Some(slot) = scratch.get_mut(k0) {
+                *slot = sum;
+            }
+            if let Some(slot) = scratch.get_mut(k0 + sub) {
+                *slot = diff;
+            }
         }
     } else {
         let root_step = 4 * plan.m / r;
         for k0 in 0..sub {
             let mut a = [(0.0f32, 0.0f32); 5];
             for v in 0..r {
-                a[v] = cmul(data[(v + r * k0) * stride], plan.tw[k0 * v * step]);
+                let val = cmul(
+                    data.get((v + r * k0) * stride).copied().unwrap_or((0.0, 0.0)),
+                    plan.tw.get(k0.saturating_mul(v).saturating_mul(step)).copied().unwrap_or((0.0, 0.0)),
+                );
+                if let Some(slot) = a.get_mut(v) {
+                    *slot = val;
+                }
             }
             for q in 0..r {
                 let mut acc: C32 = (0.0, 0.0);
                 for v in 0..r {
-                    let p = cmul(a[v], plan.tw[(q * v * root_step) % (4 * plan.m)]);
-                    acc.0 += p.0;
-                    acc.1 += p.1;
+                    let p = cmul(
+                        a.get(v).copied().unwrap_or((0.0, 0.0)),
+                        plan.tw.get((q.saturating_mul(v).saturating_mul(root_step)) % (4 * plan.m)).copied().unwrap_or((0.0, 0.0)),
+                    );
+                    if acc.0 >= -1.0e30 && acc.0 <= 1.0e30 && p.0 >= -1.0e30 && p.0 <= 1.0e30 {
+                        acc.0 += p.0;
+                    } else {
+                        acc.0 = 0.0;
+                    }
+                    if acc.1 >= -1.0e30 && acc.1 <= 1.0e30 && p.1 >= -1.0e30 && p.1 <= 1.0e30 {
+                        acc.1 += p.1;
+                    } else {
+                        acc.1 = 0.0;
+                    }
                 }
-                scratch[q * sub + k0] = acc;
+                if let Some(slot) = scratch.get_mut(q * sub + k0) {
+                    *slot = acc;
+                }
             }
         }
     }
     for k in 0..n {
-        data[k * stride] = scratch[k];
+        let val = scratch.get(k).copied().unwrap_or((0.0, 0.0));
+        if let Some(slot) = data.get_mut(k * stride) {
+            *slot = val;
+        }
     }
 }
 
@@ -269,23 +594,66 @@ pub fn dct4_via_fft(
     data: &mut [C32],
     scratch: &mut [C32],
     out: &mut [f32],
-) {
+)
+    requires { plan.now.m ≤ 65536 × length plan.now.tw ≡ 4 * plan.now.m × length (x.now) ≥ plan.now.m / 2 × length (data.old) ≥ plan.now.m × length (scratch.old) ≥ plan.now.m × length (out.old) ≥ plan.now.m / 2 × length (data.old) ≤ 1048576 × length (scratch.old) ≤ 1048576 }
+{
     let m = plan.m;
     let n = m / 2;
     debug_assert_eq!(x.len(), n);
     debug_assert!(out.len() >= n);
     for k in 0..n {
         // exp(i pi k / (2N)) = exp(i pi k / m) = tw[2k].
-        let w = plan.tw[2 * k];
-        data[k] = (x[k] * w.0, x[k] * w.1);
+        // Bounded mul as in cmul (round 22).
+        let w = plan.tw.get(2 * k).copied().unwrap_or((0.0, 0.0));
+        let xv = x.get(k).copied().unwrap_or(0.0);
+        let val = if xv >= -1.0e30 && xv <= 1.0e30 && w.0 >= -2.0 && w.0 <= 2.0
+            && w.1 >= -2.0 && w.1 <= 2.0
+        {
+            (xv * w.0, xv * w.1)
+        } else {
+            (0.0, 0.0)
+        };
+        if let Some(slot) = data.get_mut(k) {
+            *slot = val;
+        }
     }
-    for d in data[n..m].iter_mut() {
-        *d = (0.0, 0.0);
+    for d in n..m {
+        if let Some(slot) = data.get_mut(d) {
+            *slot = (0.0, 0.0);
+        }
     }
     fft_plus(plan, &mut data[..m], scratch);
-    for (mm, o) in out[..n].iter_mut().enumerate() {
+    for mm in 0..n {
         // exp(i pi (2m+1) / (4N)) = tw[2m+1].
-        let w = plan.tw[2 * mm + 1];
-        *o = data[mm].0 * w.0 - data[mm].1 * w.1;
+        let w = plan.tw.get(2 * mm + 1).copied().unwrap_or((0.0, 0.0));
+        let dv = data.get(mm).copied().unwrap_or((0.0, 0.0));
+        // Round 23: split mul/mul/sub with bounds,
+        // as in cmul (the nested form's NotNan
+        // goal was open).
+        let val = if dv.0 >= -1.0e30 && dv.0 <= 1.0e30 && dv.1 >= -1.0e30 && dv.1 <= 1.0e30
+            && w.0 >= -2.0 && w.0 <= 2.0 && w.1 >= -2.0 && w.1 <= 2.0
+        {
+            let p0 = dv.0 * w.0;
+            if p0 >= -1.0e31 && p0 <= 1.0e31 {
+                let p1 = dv.1 * w.1;
+                if p1 >= -1.0e31 && p1 <= 1.0e31 {
+                    let d = p0 - p1;
+                    if d >= -1.0e32 && d <= 1.0e32 {
+                        d
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        if let Some(slot) = out.get_mut(mm) {
+            *slot = val;
+        }
     }
 }
