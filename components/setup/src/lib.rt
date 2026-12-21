@@ -119,11 +119,18 @@ use println;
 //!   which also widened it). (D5 unused: nothing
 //!   duplicated.)
 //!
-//! Findings pinned in README/tests, NOT fixed (fixes
-//! are Jeff's call): handle_command has NO
-//! authorisation check in this file (run/reset/
-//! hostname/timezone/language/welcome for any
-//! caller; shell gating, if any, is elsewhere);
+//! Round 29 security slice (21 Dec 2026, NOT yet
+//! re-proved): the wizard arms the users setup gate
+//! (users::begin_setup) before prompting, the boot
+//! hook also runs when there are no accounts at all
+//! (no default accounts exist any more), and
+//! `setup run`/`setup reset` require an admin/no-
+//! session caller. No clause changed.
+//!
+//! Findings pinned in README/tests: handle_command
+//! run/reset are now gated (above); hostname/
+//! timezone/language/welcome still have no check in
+//! this file;
 //! hostname/timezone/welcome on an Absent (legacy)
 //! image write state=done with no admin created, so
 //! the default accounts stay live and the wizard
@@ -726,6 +733,14 @@ impl WizardUi {
 /// already authenticated then, and setup stays pending).
 #[unconfined]
 pub fn run_wizard() -> bool {
+    // Arm the one-shot replace-all gate (round 29). A
+    // logged-in normal user cannot arm setup, so `setup run`
+    // from their shell stops here; at boot there is no
+    // session yet and arming always succeeds.
+    if !users::begin_setup() {
+        println!("[setup] ERROR: setup requires an admin session.");
+        return false;
+    }
     println!();
     println!("[setup] First-boot setup.");
     println!("[setup] Ctrl-C restarts setup; it cannot be skipped.");
@@ -830,8 +845,8 @@ pub fn run_wizard() -> bool {
     if ui.graphical {
         ui.draw(usize::MAX);
     }
-    // Create the admin, replacing ALL existing accounts (including
-    // the built-in defaults). This writes /users.txt.
+    // Create the admin, replacing ALL existing accounts. This
+    // writes /users.txt and disarms the setup gate.
     if let Err(e) = users::replace_all_with_admin(&admin, &password) {
         println!("[setup] ERROR: could not create admin user: {:?}; setup remains pending.", e);
         return false;
@@ -854,28 +869,33 @@ pub fn run_wizard() -> bool {
         "[setup] Setup complete: hostname={} locale={} timezone={} (UTC{:+} min) admin={}",
         cfg.hostname, cfg.locale, cfg.timezone, cfg.tz_offset_min, cfg.admin
     );
-    println!("[setup] Default accounts removed; log in as {}.", admin);
+    println!("[setup] Log in as {}.", admin);
     println!("[setup] Welcome checklist pending: after login run 'setup welcome' (wallpaper, phone companion, Drive/SMB/WireGuard defaults, on-screen keyboard).");
     true
 }
 
-/// Boot-time hook: run the wizard if this image is pending. Called
-/// from `kernel_main` before the login screen is shown. A pending
-/// wizard is not skippable: aborted/failed attempts restart here,
-/// so control never returns to `kernel_main` (login screen, then
-/// the net/bundle2 service pump) while the well-known default
-/// accounts are still active. Completing setup — which replaces
-/// every account — is the only way through.
+/// Boot-time hook: run the wizard if this image is pending
+/// or has no accounts at all. Called from `kernel_main`
+/// before the login screen is shown. A pending wizard is not
+/// skippable: aborted/failed attempts restart here, so
+/// control never returns to `kernel_main` (login screen,
+/// then the net/bundle2 service pump) before an admin
+/// account exists. Completing setup is the only way through.
 #[unconfined]
 pub fn maybe_run_first_boot() {
     let cfg = load();
-    match cfg.state {
-        SetupState::Pending => {
+    if cfg.state == SetupState::Pending || !users::has_users() {
+        if cfg.state == SetupState::Pending {
             println!("[setup] First boot detected ({} state=pending).", SETUP_FILE);
-            while !run_wizard() {
-                println!("[setup] Setup not completed; restarting. First-boot setup cannot be skipped while default accounts are live.");
-            }
+        } else {
+            println!("[setup] No user accounts; first-boot setup required.");
         }
+        while !run_wizard() {
+            println!("[setup] Setup not completed; restarting. First-boot setup cannot be skipped.");
+        }
+        return;
+    }
+    match cfg.state {
         SetupState::Done => {
             println!(
                 "[setup] hostname={} locale={} timezone={} admin={}",
@@ -883,8 +903,10 @@ pub fn maybe_run_first_boot() {
             );
         }
         SetupState::Absent => {
-            println!("[setup] No {} (legacy/dev image); skipping first-boot setup.", SETUP_FILE);
+            println!("[setup] No {} (legacy/dev image with accounts); skipping first-boot setup.", SETUP_FILE);
         }
+        // Pending was handled above and returned.
+        SetupState::Pending => {}
     }
 }
 
@@ -907,9 +929,20 @@ pub fn handle_command(rest: &str) {
             );
         }
         Some("run") => {
+            // Re-running setup replaces every account: admin
+            // session (or serial console) only, never a
+            // logged-in normal user (round 29).
+            if !users::session_can_administer() {
+                println!("[setup] ERROR: setup requires an admin session.");
+                return;
+            }
             run_wizard();
         }
         Some("reset") => {
+            if !users::session_can_administer() {
+                println!("[setup] ERROR: setup requires an admin session.");
+                return;
+            }
             let mut cfg = load();
             cfg.state = SetupState::Pending;
             if save(&cfg) {

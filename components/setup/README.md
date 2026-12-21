@@ -1,5 +1,11 @@
 # setup — first-boot setup wizard and /SETUP.TXT state
 
+**Round 29 security slice (21 Dec 2026, not yet re-proved)** —
+wizard arms the users setup gate (`begin_setup`), boot hook
+also runs when there are no accounts (no defaults exist),
+`setup run`/`reset` require admin/no-session. Differential
+109/109; preflight PASS, 1 clause.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the

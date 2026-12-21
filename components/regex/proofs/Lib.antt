@@ -1,3 +1,10 @@
+-- proofs/Lib.antt — regex proof answers.
+--
+-- Round 29 fix iteration: default tactic auto ->
+-- with_lists (as bignum/ecdsa/sha256; every value here
+-- is a list model -- Vec<char> text/pattern, Caps,
+-- state lists, group_names). Loop invariants are in
+-- proofs/Invariants.antt.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic

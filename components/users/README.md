@@ -1,5 +1,25 @@
 # users — multi-user accounts, authentication and sessions
 
+**Round 29 security slice (21 Dec 2026, not yet re-proved)** —
+Jeff's fixes for the headline findings below, both sides in
+step: no default accounts (first-boot setup asks for the
+admin details), PBKDF2-HMAC-SHA256 with per-password
+16-byte salt + stored iterations (100,000; legacy
+credentials upgrade on first successful login), credential
+fields private and Debug-redacted, 5-failure 1-hour lockout
+persisted in /users.txt, `replace_all_with_admin` only
+while setup is armed via `begin_setup` and refused after
+completion. Differential now 167/167; preflight PASS,
+14 clauses. Round 29 proved attempt: 1 parse error
+(`expected a pattern`) -- `#[unconfined]` had landed
+inside `create_user`'s parameter list; moved above
+the fn (plus saturating hex-length/time-advance
+arithmetic). R29 rerun: 1 tactic goal,
+host-rng-fill_bytes (iter_mut stub loop; counted
+loop + invariant now, facepin/websocket shape,
+same xorshift sequence). Awaiting VM rerun. The round 27 text
+below is history.
+
 **Proved, round 27 (21 Dec 2026)** — VM
 `bazel build //users/proved:users` exit 0
 (`~/users-r27-final.log` on VM; first attempt 8 errors:

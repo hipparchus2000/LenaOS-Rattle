@@ -4,20 +4,24 @@
 // indices, small \p set, Nd via is_numeric, u ignored),
 // NOT by echoing the implementation. Where the engine
 // deviates from JS the deviation is pinned and labelled
-// FINDING: groups[0] always None, budget-poisoned
-// completion (sticky a* on 199,998 a's is None),
-// MAX_STATES truncation, count-major repeat captures,
-// captures retained across iterations, empty-iteration
-// filtering, lenient syntax (leading quantifiers literal,
+// Round 29 fixes (were FINDING pins, now inverted):
+// groups[0] is the whole match, budget completion is
+// not poisoned (sticky a* truncates at the budget
+// instead of returning None), empty iterations count
+// toward min, parser depth is capped, group_count is
+// capped. Remaining FINDING pins: MAX_STATES
+// truncation, count-major repeat captures,
+// captures retained across iterations, lenient syntax (leading quantifiers literal,
 // duplicate flags, empty/duplicate group names, reversed
 // ranges, unterminated \u{41, identity escapes, \9 empty),
 // Unicode \w, dot matching \r/U+2028, first-lowercase
 // ignore-case, lookbehind earliest-start captures, sticky
 // clamping past the end, flags_string dropping d/u, pub
 // field mutation. NOT run against Rattle.
-//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//     src/lib.rt > tests/lib.rs
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[(targets|total)' \
+//     src/lib.rt | sed -e 's/, Drop)/)/g' > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
+//     -C overflow-checks=on \
 //     tests/differential.rs -o /tmp/diff-regex \
 //     && timeout 60 /tmp/diff-regex
 // (Delete tests/lib.rs afterwards; it is generated.)
@@ -259,12 +263,12 @@ fn main() {
         ("a{2}{3}", "", "aa{3}", Some((0, 5))),
         ("a{2}{3}", "", "aa{{{", None),
         ("a{2", "", "aa{2", Some((1, 4))),      // malformed brace is literal {, rescan
-        // empty-iteration filtering (FINDINGS)
-        ("(a?)+", "", "", None),
-        ("()+", "", "", None),
-        ("(?:)+", "", "", None),
-        ("^+", "", "", None),
-        ("(?=a)+", "", "a", None),
+        // empty iterations count toward min (round 29 fix)
+        ("(a?)+", "", "", Some((0, 0))), // round 29: empty iteration counts
+        ("()+", "", "", Some((0, 0))),
+        ("(?:)+", "", "", Some((0, 0))),
+        ("^+", "", "", Some((0, 0))),
+        ("(?=a)+", "", "a", Some((0, 0))),
         ("(a?)*", "", "a", Some((0, 1))),
         ("(a?)*", "", "", Some((0, 0))),
         // unicode / char indices
@@ -283,48 +287,54 @@ fn main() {
     }
 
     // ---- captures ----
-    // FINDING: groups[0] is always None, whole match is start/end only
-    check!("groups0-always-none",
-        mg("(a)(b)", "", "ab") == Some(((0, 2), vec![None, Some((0, 1)), Some((1, 2))])));
+    // Round 29 fix: groups[0] is the whole match
+    check!("groups0-whole-match",
+        mg("(a)(b)", "", "ab") == Some(((0, 2), vec![Some((0, 2)), Some((0, 1)), Some((1, 2))])));
     check!("groups-unmatched-none",
-        mg("(a)(b)?", "", "a") == Some(((0, 1), vec![None, Some((0, 1)), None])));
+        mg("(a)(b)?", "", "a") == Some(((0, 1), vec![Some((0, 1)), Some((0, 1)), None])));
     check!("groups-nested",
         mg("((a)(b))", "", "ab")
-            == Some(((0, 2), vec![None, Some((0, 2)), Some((0, 1)), Some((1, 2))])));
+            == Some(((0, 2), vec![Some((0, 2)), Some((0, 2)), Some((0, 1)), Some((1, 2))])));
     check!("groups-repeat-last-iteration",
-        mg("(a|b)+", "", "aba") == Some(((0, 3), vec![None, Some((2, 3))])));
+        mg("(a|b)+", "", "aba") == Some(((0, 3), vec![Some((0, 3)), Some((2, 3))])));
     // FINDING: captures not reset between iterations (JS: group 2 undefined)
     check!("groups-retained-across-iterations",
         mg("(a(b)?)+", "", "aba")
-            == Some(((0, 3), vec![None, Some((2, 3)), Some((1, 2))])));
+            == Some(((0, 3), vec![Some((0, 3)), Some((2, 3)), Some((1, 2))])));
     // FINDING: count-major repeat order (JS captures (0,2) here)
     check!("groups-count-major-repeat",
-        mg("(a+)+$", "", "aa") == Some(((0, 2), vec![None, Some((1, 2))])));
+        mg("(a+)+$", "", "aa") == Some(((0, 2), vec![Some((0, 2)), Some((1, 2))])));
     check!("groups-alt-repeat-a-aa",
-        mg("(a|aa)+$", "", "aaa") == Some(((0, 3), vec![None, Some((2, 3))])));
+        mg("(a|aa)+$", "", "aaa") == Some(((0, 3), vec![Some((0, 3)), Some((2, 3))])));
     check!("groups-alt-repeat-aa-a",
-        mg("(aa|a)+$", "", "aaa") == Some(((0, 3), vec![None, Some((2, 3))])));
+        mg("(aa|a)+$", "", "aaa") == Some(((0, 3), vec![Some((0, 3)), Some((2, 3))])));
     check!("groups-lookahead-kept",
-        mg("(?=(a+))a", "", "aa") == Some(((0, 1), vec![None, Some((0, 2))])));
+        mg("(?=(a+))a", "", "aa") == Some(((0, 1), vec![Some((0, 1)), Some((0, 2))])));
     check!("groups-negative-lookahead-discarded",
-        mg("(?!(a))b", "", "b") == Some(((0, 1), vec![None, None])));
+        mg("(?!(a))b", "", "b") == Some(((0, 1), vec![Some((0, 1)), None])));
     // FINDING: lookbehind earliest start (JS captures (1,2) here)
     check!("groups-lookbehind-earliest-start",
-        mg("(?<=(a|aa))b", "", "aab") == Some(((2, 3), vec![None, Some((0, 2))])));
+        mg("(?<=(a|aa))b", "", "aab") == Some(((2, 3), vec![Some((2, 3)), Some((0, 2))])));
     check!("groups-alt-branch-untaken",
-        mg("(a)|(b)", "", "b") == Some(((0, 1), vec![None, None, Some((0, 1))])));
+        mg("(a)|(b)", "", "b") == Some(((0, 1), vec![Some((0, 1)), None, Some((0, 1))])));
     check!("groups-empty-alt",
-        mg("(a|)b", "", "b") == Some(((0, 1), vec![None, Some((0, 0))])));
+        mg("(a|)b", "", "b") == Some(((0, 1), vec![Some((0, 1)), Some((0, 0))])));
     check!("groups-lazy-capture",
-        mg("(a+?)a", "", "aaa") == Some(((0, 2), vec![None, Some((0, 1))])));
+        mg("(a+?)a", "", "aaa") == Some(((0, 2), vec![Some((0, 2)), Some((0, 1))])));
     check!("groups-greedy-backtrack-capture",
-        mg("(a+)a", "", "aaa") == Some(((0, 3), vec![None, Some((0, 2))])));
+        mg("(a+)a", "", "aaa") == Some(((0, 3), vec![Some((0, 3)), Some((0, 2))])));
 
     // ---- compile metadata ----
     let rx = Regex::compile(r"(?<year>\d{4})-(?:\d{2})-(?<day>\d{2})", "gimsy").unwrap();
     check!("meta-group-count", rx.group_count == 2);
     check!("meta-group-names",
         rx.group_names == vec![Some("year".to_string()), Some("day".to_string())]);
+    // Multibyte group name kept whole (byte-length
+    // guard truncated it in the fourth fix).
+    check!("meta-group-name-multibyte",
+        Regex::compile("(?<\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}>a)", "")
+            .unwrap().group_names
+            == vec![Some("\u{1f600}".repeat(10))]);
     check!("meta-pattern-stored", rx.pattern == r"(?<year>\d{4})-(?:\d{2})-(?<day>\d{2})");
     check!("meta-flags-fields",
         rx.global && rx.ignore_case && rx.multiline && rx.dot_all && rx.sticky);
@@ -399,15 +409,16 @@ fn main() {
     let mut rx = Regex::compile("(a)", "").unwrap();
     rx.group_count = 0;
     check!("mut-group-count-shrink",
-        rx.exec_from("a", 0).map(|x| x.groups) == Some(vec![None]));
+        rx.exec_from("a", 0).map(|x| x.groups) == Some(vec![Some((0, 1))]));
     let mut rx = Regex::compile("a", "").unwrap();
     rx.group_count = 3;
     check!("mut-group-count-grow",
-        rx.exec_from("a", 0).map(|x| x.groups) == Some(vec![None, None, None, None]));
+        rx.exec_from("a", 0).map(|x| x.groups) == Some(vec![Some((0, 1)), None, None, None]));
 
     // ---- depth: moderate nesting/sequence is fine ----
-    // (No depth limit exists; a 200,001-char literal pattern
-    // stack-overflowed in a probe -- not pinned, it aborts.)
+    // (Round 29: nesting is capped at MAX_DEPTH and
+    // seq_states is iterative, so a long literal no
+    // longer stack-overflows; boundary checks below.)
     let pat = "(".repeat(200) + "a" + &")".repeat(200);
     let rx = Regex::compile(&pat, "").unwrap();
     check!("deep-groups-200",
@@ -417,15 +428,19 @@ fn main() {
     check!("long-literal-2000",
         Regex::compile(&pat, "y").unwrap().exec_from(&text, 0).map(|x| x.end) == Some(2000));
 
-    // ---- budget and state caps (FINDINGS) ----
-    // Sticky a*: 199,997 matches; 199,998 spends the last
-    // budget unit and seq completion is poisoned -> None.
-    let t = "a".repeat(199_997);
-    check!("budget-astar-199997",
-        Regex::compile("a*", "y").unwrap().exec_from(&t, 0).map(|x| x.end) == Some(199_997));
-    let t = "a".repeat(199_998);
-    check!("budget-astar-199998-none",
-        Regex::compile("a*", "y").unwrap().exec_from(&t, 0).is_none());
+    // ---- budget and state caps ----
+    // Round 29 fix: completion is checked before the
+    // budget, so sticky a* matches up to the budget
+    // (199,999) and truncates there instead of the old
+    // poisoned None at 199,998. Truncation past the
+    // budget remains a documented bounded-engine limit.
+    for (n, want) in [(199_996usize, 199_996usize), (199_997, 199_997),
+                      (199_998, 199_998), (199_999, 199_999),
+                      (200_000, 199_999), (300_000, 199_999)] {
+        let t = "a".repeat(n);
+        check!(&format!("budget-astar-{n}"),
+            Regex::compile("a*", "y").unwrap().exec_from(&t, 0).map(|x| x.end) == Some(want));
+    }
     // Lookbehind over 300k chars exhausts the budget before
     // reaching the real start: positive and negative both None.
     let t = "a".repeat(300_000) + "b";
@@ -446,6 +461,61 @@ fn main() {
     check!("maxstates-alt513-scan-finds-later",
         Regex::compile(&pat, "").unwrap().exec_from(&t, 0).map(|x| (x.start, x.end))
             == Some((1, 514)));
+
+    // ---- round 29 boundaries (Jeff method) ----
+    // limit-1/limit/limit+1, ~3 seeded-random in range,
+    // 2 above, 2 below, storage-type extremes/midpoints.
+    let mut seed = 0x2545F491u64;
+    let mut rnd = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1); (seed >> 33) as usize };
+    // Depth cap: 511 nested groups compile, 512 is Err.
+    for d in [510usize, 511, 512, 513] {
+        let pat = "(".repeat(d) + "a" + &")".repeat(d);
+        check!(&format!("depth-{d}"), Regex::compile(&pat, "").is_ok() == (d <= 511));
+    }
+    let mut depths = vec![1usize, 255, 510];
+    for _ in 0..3 { depths.push(1 + rnd() % 511); }
+    for _ in 0..2 { depths.push(512 + rnd() % 500); }
+    for d in depths {
+        let pat = "(".repeat(d) + "a" + &")".repeat(d);
+        check!(&format!("depth-rand-{d}"), Regex::compile(&pat, "").is_ok() == (d <= 511));
+    }
+    // Long literal: iterative seq_states, no stack overflow.
+    for n in [1999usize, 2000, 2001, 5000] {
+        let pat = "a".repeat(n); let t = "a".repeat(n);
+        check!(&format!("long-literal-{n}"),
+            Regex::compile(&pat, "y").unwrap().exec_from(&t, 0).map(|x| x.end) == Some(n));
+    }
+    // group_count cap: MAX panicked before (overflow).
+    for gc in [0usize, 1, 99_998, 99_999, 100_000, usize::MAX / 2, usize::MAX] {
+        let mut rx = Regex::compile("(a)", "").unwrap();
+        rx.group_count = gc;
+        let want = gc.min(99_999) + 1;
+        check!(&format!("caps-cap-{gc}"),
+            rx.exec_from("a", 0).map(|x| x.groups.len()) == Some(want));
+    }
+    // Quantifier {n,m} boundaries + seeded random.
+    let mut quants: Vec<(u32, u32, usize)> = vec![(0,0,0),(0,1,1),(1,1,1),(2,3,2),(2,3,3),(2,3,4),(3,3,2)];
+    for _ in 0..3 { let lo = (rnd() % 5) as u32; quants.push((lo, lo + (rnd() % 4) as u32, rnd() % 9)); }
+    for _ in 0..2 { quants.push((5 + (rnd() % 5) as u32, 12, rnd() % 4)); }
+    for _ in 0..2 { quants.push((0, 2, 5 + rnd() % 5)); }
+    for (lo, hi, n) in quants {
+        let pat = format!("^a{{{lo},{hi}}}$");
+        let t = "a".repeat(n);
+        let want = if n >= lo as usize && n <= hi as usize { Some((0, n)) } else { None };
+        check!(&format!("quant-{lo}-{hi}-{n}"), m(&pat, "", &t) == want);
+    }
+    check!("quant-u32-max", m("a{4294967295}", "", "a").is_none());
+    check!("quant-u32-max-pair", Regex::compile("a{4294967295,4294967295}", "").is_ok());
+    // exec_from offsets around the end + type extremes.
+    let rx = Regex::compile("a*", "y").unwrap();
+    for from in [0usize, 1, 2, 3, 4, 100, usize::MAX / 2, usize::MAX] {
+        let want = from.min(3);
+        check!(&format!("from-{from}"),
+            rx.exec_from("aaa", from).map(|x| (x.start, x.end)) == Some((want, 3)));
+    }
+    // Empty-iteration fill captures.
+    check!("empty-fill-capture",
+        mg("(a?){2}", "", "a") == Some(((0, 1), vec![Some((0, 1)), Some((1, 1))])));
 
     println!("regex: {}/{} passed", unsafe { std::ptr::addr_of!(PASS).read() }, unsafe { std::ptr::addr_of!(PASS).read() + std::ptr::addr_of!(FAIL).read() });
     if unsafe { std::ptr::addr_of!(FAIL).read() } > 0 { std::process::exit(1); }

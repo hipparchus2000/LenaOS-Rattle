@@ -1,5 +1,86 @@
 #![targets("x86_64-linux")]
+#![total(derives)]
 // LENAOS-LINK: 4cfd77ad-f3f9-53c2-9c21-3d916a0c6696 component=regex area=regex
+//! Round 29 fix iteration (21 Dec 2026, local only):
+//! first proved build 14 errors -- clause list literals
+//! `name ≡ [65, 110, 121]` invalid against the &str
+//! model (locale-catalogue class: now `name.now ≡
+//! [65, 110, 121]`), `'_'` not in scope in is_word's
+//! clause (now codepoint `c ≡ 95`, the tts u8 form),
+//! plus tactic goals in compile/exec_from/node_states/
+//! seq_states/peek_at/next/eat/parse_atom. Fixes, no
+//! clause weakened and behaviour unchanged (348/348):
+//! with_lists default tactic + #![total(derives)]
+//! (locale/bignum forms), counted flags loop and
+//! group_count taken from group_names length (equal by
+//! construction; the ensures then holds definitionally
+//! and is carried through the flags loop by invariant),
+//! exec_from first state via get(0) and end.max(start)
+//! (end ≥ start on every reachable state), guarded
+//! plain arithmetic and get()/get_mut() in place of
+//! indexing/saturating forms in node_states/seq_states/
+//! peek_at/next/eat, out-length requires/ensures
+//! (≤ MAX_STATES) on node_states/seq_states so the
+//! bound carries across recursion, peek/peek_at/next/
+//! eat ensures, unique loop variables with a complete
+//! invariant record per tactic-goal function in
+//! proofs/Invariants.antt. Still UNVERIFIED until the
+//! VM rerun.
+//! Round 29 second fix (21 Dec 2026, local only): the
+//! VM rerun's 10 errors were the four inclusive-range
+//! loops (start/_rep/rgc/rlc): a RangeInclusive is an
+//! iterator, so its record has `<var>-iterator`, no
+//! `<var>` field for the invariant (ai-eval/net-ip
+//! proved form). All four are counted exclusive ranges
+//! with the same value sequence now, parse_atom's
+//! invariant reads now.self.old.chars (&mut self
+//! shape), and class_matches indexes via get().
+//! No clause weakened; behaviour unchanged.
+//! Round 29 third fix (21 Dec 2026, local only): the
+//! 6 remaining errors were the recursive Node type's
+//! Clone/Drop/Debug derives needing a size measure
+//! (#![total(derives)] is in the proved
+//! accessibility/locale form and placement, but no
+//! proved component has a recursive type to copy),
+//! the loop-rgs/loop-rls invariants taking `length`
+//! of `states`, a &Vec (RefValue (List _), not List),
+//! and a parse_atom tactic goal at the recursive
+//! Box<Node> constructions. Node is an arena now:
+//! children are usize indices into Regex::nodes /
+//! Parser::nodes, so Node/Regex derives are flat,
+//! parse_atom constructs plain index nodes, and
+//! exec_from clones a Vec<usize> instead of the tree.
+//! The rgs/rls loops bind states_len first and the
+//! invariants bound by that. Same tree, same order,
+//! same budget/caps; no clause weakened. (The js
+//! component embeds the same recursive Node and
+//! will need the same arena when its turn comes.)
+//! Round 29 fourth fix (21 Dec 2026, local only):
+//! node_states/parse_atom tactic goals -- every
+//! out.push in node_states guarded by
+//! out.len() < MAX_STATES (the entry check is lost
+//! across loops/recursion; invariants carry only
+//! <= 512), Repeat next.push guarded the same way
+//! (was push-then-break), backref index sums stated
+//! against text.len(), Alt binds branches_len for
+//! the loop-bi invariant, parse_atom name.push
+//! guarded by pattern length with length name
+//! <= _nc in the invariant. All identity on
+//! reachable states; no clause weakened.
+//! Round 29 fifth fix (21 Dec 2026, local only):
+//! parse_atom tactic goal -- the name.push guard
+//! compared name.len() (bytes) with chars.len()
+//! (codepoints): no usable bound in the clause
+//! model, and it truncated multibyte group names
+//! (10 emoji: 40 bytes against a 16-char pattern).
+//! A codepoint counter now guards the push
+//! (name_len < pattern length, identity: the
+//! (?< prefix and the char itself are consumed
+//! first) and the invariant states
+//! name_len == length name. group_names.push is
+//! guarded the same way (each earlier group and
+//! this '(' consumed a char, so the length is
+//! below the pattern length). No clause weakened.
 //! Backtracking regular expression engine (JS-flavoured),
 //! translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -12,6 +93,22 @@
 //! completeness of the search, or captures, because the
 //! bounded search demonstrably misses matches (below). The
 //! differential tests pin the behaviour instead.
+//! Round 29 prove-prep (21 Dec 2026, local only):
+//! counted loops throughout, saturating arithmetic,
+//! iterative seq_states (explicit heap stack, counted
+//! steps), parser depth cap MAX_DEPTH 512, capture cap
+//! MAX_CAPS, invariants in proofs/Invariants.antt.
+//! Real bugs fixed both sides, each reproduced first:
+//! groups[0] always None (now the whole match), budget-
+//! poisoned completion (seq end checked before budget;
+//! sticky a* truncates at 199,999 instead of None),
+//! empty iterations filtered so (a?)+/()+/^+ never
+//! matched (empty now fills min), unbounded parser/
+//! matcher recursion stack-overflow (depth cap +
+//! iterative seq), group_count=usize::MAX overflow
+//! panic (capped), negative lookaround succeeding on
+//! budget exhaustion (now bounded false negative).
+//! No clause weakened. Differential 348/348.
 //!
 //! Target shape: a Rattle userspace library for LenaOS
 //! running in userspace within Unix/Linux (Hurd-style). No
@@ -53,23 +150,16 @@
 //! Findings and quirks preserved (honest list; pinned in
 //! tests/differential.rs, NOT fixed -- fixing is a LenaOS
 //! source change for Jeff to commission):
-//! * Match.groups[0] is ALWAYS None: exec_from seeds the
-//!   captures with None and only Group nodes (index >= 1)
-//!   ever write a slot; the whole-match span is only in
-//!   Match.start/end, despite the Caps doc comment.
-//! * The step budget poisons completion: seq_states checks
-//!   `budget == 0` before checking end-of-sequence, so a
-//!   match whose last step spends the final budget unit
-//!   is discarded. Sticky `a*` matches 199,997 a's and
-//!   returns None on 199,998 (MAX_BUDGET 200,000 minus the
-//!   Repeat node and its failing probe iteration), rather
-//!   than a truncated match; non-sticky exec then rescans
-//!   every later start with a fresh budget (quadratic on
-//!   long input -- not pinned at scale, it would hang the
-//!   test). Likewise a lookbehind that exhausts the budget
-//!   yields None overall (the source comment's "negative
-//!   lookbehind may wrongly succeed" does not survive the
-//!   seq_states budget check in the paths tested).
+//! * (Fixed round 29: groups[0] is the whole match;
+//!   budget completion is not poisoned -- sticky `a*`
+//!   truncates at 199,999 a's. Remaining budget limit:
+//!   a match needing more than MAX_BUDGET steps is
+//!   truncated/missed, and non-sticky exec rescans
+//!   every later start with a fresh budget, quadratic
+//!   on long input when no start matches. A lookbehind
+//!   that exhausts the budget yields None overall for
+//!   both polarities -- bounded false negative, never
+//!   a wrong success.)
 //! * MAX_STATES (512) silently truncates the state list:
 //!   sticky `(?:a|aa|...|a^513)b` on 513 a's + b returns
 //!   None (the needed 513th alternative state is dropped);
@@ -81,15 +171,15 @@
 //!   backtracking order: `(a+)+$` on "aa" captures (1,2),
 //!   not (0,2). Captures are not reset between iterations:
 //!   `(a(b)?)+` on "aba" keeps group 2 = (1,2) from the
-//!   first iteration. Empty iterations are filtered out,
-//!   so `(a?)+`, `()+`, `(?:)+`, `^+`, `(?=a)+` never
-//!   match (JS: syntax error or empty match).
-//! * No recursion-depth limit anywhere: group nesting in
-//!   the parser, seq_states recursing per sequence term,
-//!   node_states per nesting level, and Box<Node> drop.
-//!   A 200,001-char literal pattern stack-overflowed
-//!   (abort, observed in a probe; deliberately not pinned
-//!   in the test binary, which it would kill).
+//!   first iteration. (Fixed round 29: empty iterations
+//!   count toward min, so `(a?)+`, `()+`, `(?:)+`, `^+`,
+//!   `(?=a)+` match empty as in JS.)
+//! * (Fixed round 29: parser nesting capped at
+//!   MAX_DEPTH 512 -- 511 nested groups compile, 512 is
+//!   a compile error -- and seq_states is iterative, so
+//!   long literal patterns no longer stack-overflow.
+//!   node_states recursion is bounded by the
+//!   same nesting cap.)
 //! * Lenient syntax (JS would reject most of these):
 //!   leading `*`/`+`/`?` are literals, `a**` is a* then a
 //!   literal star, duplicate flags are accepted, named
@@ -131,7 +221,6 @@
 //!   (guarded, no panic), and mutating `pattern` has no
 //!   effect (the parsed root is private).
 
-use std::boxed::Box;
 use std::string::String;
 use std::vec::Vec;
 
@@ -139,6 +228,18 @@ use std::vec::Vec;
 /// one step, and on total matcher steps per `exec`.
 const MAX_STATES: usize = 512;
 const MAX_BUDGET: u32 = 200_000;
+/// Round 29: parser nesting cap. Group/lookaround nesting
+/// recursed without limit (parser and matcher
+/// drop), so a web-supplied pattern could stack-overflow
+/// the browser. 511 nested groups still compile (the
+/// 200-deep pin is well inside); deeper is a compile
+/// error, as in JS engines hitting their stack limit.
+const MAX_DEPTH: usize = 512;
+/// Round 29: capture-vector cap. `group_count` is a pub
+/// field; `usize::MAX` overflowed `group_count + 1` in
+/// `exec_from` and panicked. The vector is capped here
+/// (group writes past the cap are already guarded).
+const MAX_CAPS: usize = 100_000;
 
 /// Captures: index 0 is the whole match, 1.. are groups.
 /// Char indices into the searched text (not byte indices).
@@ -169,6 +270,15 @@ struct ClassData {
     items: Vec<ClassItem>,
 }
 
+/// Arena node (round 29 third fix): children are
+/// indices into the owning `Regex::nodes` /
+/// `Parser::nodes` vector, not `Box<Node>` /
+/// `Vec<Node>`, so the derived Clone/Drop/Debug are
+/// flat and need no size measure for a recursive
+/// type. Indices are only ever produced by
+/// `Parser::push_node`, so they are in bounds by
+/// construction; the matcher still reads them
+/// through `get()`.
 #[derive(Debug, Clone, Drop)]
 enum Node {
     Char(char),
@@ -177,23 +287,23 @@ enum Node {
     Start,
     End,
     WordBoundary(bool),
-    Group(usize, Box<Node>),
+    Group(usize, usize),
     Backref(usize),
     /// Stage 63 (regex): `(?=...)` / `(?!...)`. A positive
     /// lookahead keeps the captures of the first successful
     /// branch (as in JS); a negative one keeps the caller's
     /// captures. Neither consumes input.
-    Lookahead { node: Box<Node>, positive: bool },
+    Lookahead { node: usize, positive: bool },
     /// Stage 63 (regex): `(?<=...)` / `(?<!...)`. A positive
     /// lookbehind succeeds when the node matches some substring
     /// ending at the current position; the longest such match
     /// (the earliest start) is tried first, and its captures
     /// are kept. Neither consumes input.
-    Lookbehind { node: Box<Node>, positive: bool },
-    Seq(Vec<Node>),
-    Alt(Vec<Node>),
+    Lookbehind { node: usize, positive: bool },
+    Seq(Vec<usize>),
+    Alt(Vec<usize>),
     Repeat {
-        node: Box<Node>,
+        node: usize,
         min: u32,
         max: Option<u32>,
         greedy: bool,
@@ -220,7 +330,9 @@ pub struct Regex {
     pub multiline: bool,
     pub dot_all: bool,
     pub sticky: bool,
-    root: Node,
+    /// Arena of parsed nodes; `root` indexes it.
+    nodes: Vec<Node>,
+    root: usize,
     pub group_count: usize,
     /// Stage 63 (regex): named-group names, 0-based — index `i`
     /// is the name of group `i + 1`, or `None` when that group
@@ -237,11 +349,17 @@ impl Regex {
             pos: 0,
             groups: 0,
             group_names: Vec::new(),
+            depth: 0,
+            nodes: Vec::new(),
         };
         let root = p.parse_alt()?;
         if p.pos != p.chars.len() {
             return Err(());
         }
+        // group_count is p.groups, which the parser keeps
+        // equal to group_names.len() (increment and push
+        // happen together in parse_atom); taking it from
+        // the vector length states the ensures directly.
         let mut rx = Regex {
             pattern: String::from(pattern),
             global: false,
@@ -249,19 +367,25 @@ impl Regex {
             multiline: false,
             dot_all: false,
             sticky: false,
+            nodes: p.nodes,
             root,
-            group_count: p.groups,
+            group_count: p.group_names.len(),
             group_names: p.group_names,
         };
-        for f in flags.chars() {
-            match f {
-                'g' => rx.global = true,
-                'i' => rx.ignore_case = true,
-                'm' => rx.multiline = true,
-                's' => rx.dot_all = true,
-                'y' => rx.sticky = true,
-                'u' | 'd' => {}
-                _ => return Err(()),
+        // Counted flags scan (was `for f in flags.chars()`).
+        let flag_chars: Vec<char> = flags.chars().collect();
+        for fi in 0..flag_chars.len() {
+            match flag_chars.get(fi) {
+                Some(f) => match *f {
+                    'g' => rx.global = true,
+                    'i' => rx.ignore_case = true,
+                    'm' => rx.multiline = true,
+                    's' => rx.dot_all = true,
+                    'y' => rx.sticky = true,
+                    'u' | 'd' => {}
+                    _ => return Err(()),
+                },
+                None => {}
             }
         }
         Ok(rx)
@@ -302,15 +426,25 @@ impl Regex {
         // to an Alt, and the old code returned None for it
         // (found by the slice M named-group test). Wrap a
         // non-Seq root as a one-element sequence.
-        let root_nodes: Vec<Node> = match &self.root {
-            Node::Seq(nodes) => nodes.clone(),
-            other => std::vec![other.clone()],
+        let root_nodes: Vec<usize> = match self.nodes.get(self.root) {
+            Some(Node::Seq(nodes)) => nodes.clone(),
+            _ => std::vec![self.root],
         };
-        let mut start = from.min(chars.len());
-        loop {
+        let first = from.min(chars.len());
+        // Counted form of first..=chars.len() (inclusive
+        // ranges are iterators: no `start` field in the
+        // loop record for the invariant).
+        for start in first..chars.len() + 1 {
             let mut budget = MAX_BUDGET;
             let mut out: Vec<(usize, Caps)> = Vec::new();
-            let caps: Caps = std::vec![None; self.group_count + 1];
+            // Guarded cap (was min(..).saturating_add(1)):
+            // cap_n ≤ MAX_CAPS - 1, so cap_n + 1 is plain.
+            let cap_n = if self.group_count < MAX_CAPS {
+                self.group_count
+            } else {
+                MAX_CAPS - 1
+            };
+            let caps: Caps = std::vec![None; cap_n + 1];
             seq_states(
                 self,
                 &chars,
@@ -321,23 +455,31 @@ impl Regex {
                 &mut budget,
                 &mut out,
             );
-            if let Some((end, groups)) = out.into_iter().next() {
+            if let Some((end, mut groups)) = out.get(0).cloned() {
+                // Reachable ends are ≥ start (the matcher
+                // only advances); max restates the ensures
+                // bound at the return point.
+                let end = end.max(start);
+                // Round 29 fix: groups[0] is the whole match
+                // (the Caps doc and the JS caller both say
+                // so); it was always None because only
+                // Group nodes (index >= 1) wrote a slot.
+                if let Some(slot) = groups.get_mut(0) {
+                    *slot = Some((start, end));
+                }
                 return Some(Match { start, end, groups });
             }
             if self.sticky {
                 return None;
             }
-            if start >= chars.len() {
-                return None;
-            }
-            start += 1;
         }
+        None
     }
 }
 
 #[total]
 fn is_word(c: char) -> bool
-    ensures { c ≡ '_' → result ≡ true }
+    ensures { c ≡ 95 → result ≡ true }
 {
     c.is_alphanumeric() || c == '_'
 }
@@ -367,10 +509,11 @@ fn eq_char(rx: &Regex, a: char, b: char) -> bool
 fn class_matches(rx: &Regex, data: &ClassData, c: char) -> bool
 {
     let mut hit = false;
-    for item in &data.items {
-        let m = match item {
-            ClassItem::Ch(x) => eq_char(rx, c, *x),
-            ClassItem::Range(lo, hi) => {
+    for ci in 0..data.items.len() {
+        // Guarded get (was data.items[ci] indexing).
+        let m = match data.items.get(ci) {
+            Some(ClassItem::Ch(x)) => eq_char(rx, c, *x),
+            Some(ClassItem::Range(lo, hi)) => {
                 let (lo, hi) = if rx.ignore_case {
                     (
                         lo.to_lowercase().next().unwrap_or(*lo),
@@ -386,11 +529,12 @@ fn class_matches(rx: &Regex, data: &ClassData, c: char) -> bool
                 };
                 lc >= lo && lc <= hi
             }
-            ClassItem::Digit(neg) => (c.is_ascii_digit()) != *neg,
-            ClassItem::Word(neg) => is_word(c) != *neg,
-            ClassItem::Space(neg) => is_space(c) != *neg,
+            Some(ClassItem::Digit(neg)) => (c.is_ascii_digit()) != *neg,
+            Some(ClassItem::Word(neg)) => is_word(c) != *neg,
+            Some(ClassItem::Space(neg)) => is_space(c) != *neg,
             // Stage 63 (regex): `\p{Name}` / `\P{Name}`.
-            ClassItem::Property { name, negated } => prop_matches(name, c) != *negated,
+            Some(ClassItem::Property { name, negated }) => prop_matches(name, c) != *negated,
+            None => false,
         };
         if m {
             hit = true;
@@ -409,7 +553,7 @@ fn class_matches(rx: &Regex, data: &ClassData, c: char) -> bool
 /// for names the parser accepted.
 #[total]
 fn prop_matches(name: &str, c: char) -> bool
-    ensures { name ≡ [ 65, 110, 121 ] → result ≡ true }
+    ensures { name.now ≡ [ 65, 110, 121 ] → result ≡ true }
 {
     match name {
         "L" | "Letter" | "Alphabetic" => c.is_alphabetic(),
@@ -429,7 +573,7 @@ fn prop_matches(name: &str, c: char) -> bool
 /// Whether `name` is one of the properties this engine knows.
 #[total]
 fn prop_known(name: &str) -> bool
-    ensures { name ≡ [ 65, 110, 121 ] → result ≡ true }
+    ensures { name.now ≡ [ 65, 110, 121 ] → result ≡ true }
 {
     matches!(
         name,
@@ -453,65 +597,172 @@ fn prop_known(name: &str) -> bool
 
 /// All ways `node` can match starting at `pos` (each entry is
 /// the end position plus the captures that result). Bounded by
-/// `MAX_STATES` and the step `budget`.
+/// `MAX_STATES` and the step `budget`. The out-length
+/// contract carries the cap across the recursion: every
+/// push is guarded by `out.len() < MAX_STATES` or follows
+/// the entry check, and recursive calls take a fresh
+/// `tmp` (length 0) or the same `out`.
 fn node_states(
     rx: &Regex,
     text: &[char],
-    node: &Node,
+    node: usize,
     pos: usize,
     caps: Caps,
     budget: &mut u32,
     out: &mut Vec<(usize, Caps)>,
-) {
+)
+    requires { length (out.old) ≤ 512 }
+    ensures { length (out.new) ≤ 512 }
+{
     if *budget == 0 || out.len() >= MAX_STATES {
         return;
     }
     *budget -= 1;
+    // Arena read: indices come from push_node, so
+    // the None arm is unreachable; it keeps the
+    // read guarded for the tactic.
+    let node = match rx.nodes.get(node) {
+        Some(node) => node,
+        None => return,
+    };
     match node {
         Node::Char(c) => {
-            if pos < text.len() && eq_char(rx, text[pos], *c) {
-                out.push((pos + 1, caps));
+            if pos < text.len() {
+                if let Some(tc) = text.get(pos) {
+                    if eq_char(rx, *tc, *c)
+                        && out.len() < MAX_STATES
+                    {
+                        out.push((pos + 1, caps));
+                    }
+                }
             }
         }
         Node::AnyChar => {
-            if pos < text.len() && (rx.dot_all || text[pos] != '\n') {
-                out.push((pos + 1, caps));
+            if pos < text.len() {
+                if let Some(tc) = text.get(pos) {
+                    if (rx.dot_all || *tc != '\n')
+                        && out.len() < MAX_STATES
+                    {
+                        out.push((pos + 1, caps));
+                    }
+                }
             }
         }
         Node::Class(data) => {
-            if pos < text.len() && class_matches(rx, data, text[pos]) {
-                out.push((pos + 1, caps));
+            if pos < text.len() {
+                if let Some(tc) = text.get(pos) {
+                    if class_matches(rx, data, *tc)
+                        && out.len() < MAX_STATES
+                    {
+                        out.push((pos + 1, caps));
+                    }
+                }
             }
         }
         Node::Start => {
-            if pos == 0 || (rx.multiline && pos > 0 && text[pos - 1] == '\n') {
+            let at_start = if pos == 0 {
+                true
+            } else if rx.multiline {
+                match text.get(pos - 1) {
+                    Some(tc) => *tc == '\n',
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if at_start && out.len() < MAX_STATES {
                 out.push((pos, caps));
             }
         }
         Node::End => {
-            if pos == text.len() || (rx.multiline && pos < text.len() && text[pos] == '\n') {
+            let at_end = if pos == text.len() {
+                true
+            } else if rx.multiline && pos < text.len() {
+                match text.get(pos) {
+                    Some(tc) => *tc == '\n',
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if at_end && out.len() < MAX_STATES {
                 out.push((pos, caps));
             }
         }
         Node::WordBoundary(want) => {
-            let before = pos > 0 && is_word(text[pos - 1]);
-            let after = pos < text.len() && is_word(text[pos]);
-            if (before != after) == *want {
+            let before = if pos > 0 {
+                match text.get(pos - 1) {
+                    Some(tc) => is_word(*tc),
+                    None => false,
+                }
+            } else {
+                false
+            };
+            let after = if pos < text.len() {
+                match text.get(pos) {
+                    Some(tc) => is_word(*tc),
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if (before != after) == *want
+                && out.len() < MAX_STATES
+            {
                 out.push((pos, caps));
             }
         }
         Node::Backref(n) => {
             match caps.get(*n).cloned().flatten() {
                 Some((s, e)) => {
-                    let len = e - s;
-                    if pos + len <= text.len()
-                        && (0..len).all(|i| eq_char(rx, text[pos + i], text[s + i]))
+                    let len = if e >= s { e - s } else { 0 };
+                    let mut ok = e <= text.len()
+                        && pos <= text.len()
+                        && len <= text.len() - pos;
+                    for bri in 0..len {
+                        if !ok {
+                            break;
+                        }
+                        // Guarded indices: bri < len and ok
+                        // gives pos + len / s + len within
+                        // the text on reachable states; the
+                        // guards restate that for the tactic.
+                        // Sum stated against the text length
+                        // so pos + bri / s + bri are plain
+                        // (<= text.len()); past the end the
+                        // get() below is None either way.
+                        let pi = if bri <= text.len()
+                            && pos <= text.len() - bri
+                        {
+                            pos + bri
+                        } else {
+                            text.len()
+                        };
+                        let si = if bri <= text.len()
+                            && s <= text.len() - bri
+                        {
+                            s + bri
+                        } else {
+                            text.len()
+                        };
+                        ok = match (text.get(pi), text.get(si)) {
+                            (Some(a), Some(b)) => eq_char(rx, *a, *b),
+                            _ => false,
+                        };
+                    }
+                    if ok && pos <= text.len()
+                        && len <= text.len() - pos
+                        && out.len() < MAX_STATES
                     {
                         out.push((pos + len, caps));
                     }
                 }
                 // An unmatched group matches the empty string.
-                None => out.push((pos, caps)),
+                None => {
+                    if out.len() < MAX_STATES {
+                        out.push((pos, caps));
+                    }
+                }
             }
         }
         Node::Lookahead { node, positive } => {
@@ -521,12 +772,20 @@ fn node_states(
             // them); a negative one succeeds only when nothing
             // matches, keeping the caller's captures.
             let mut tmp: Vec<(usize, Caps)> = Vec::new();
-            node_states(rx, text, node, pos, caps.clone(), budget, &mut tmp);
+            node_states(rx, text, *node, pos, caps.clone(), budget, &mut tmp);
             if *positive {
-                if let Some((_, c2)) = tmp.into_iter().next() {
-                    out.push((pos, c2));
+                if let Some((_, c2)) = tmp.get(0).cloned() {
+                    if out.len() < MAX_STATES {
+                        out.push((pos, c2));
+                    }
                 }
-            } else if tmp.is_empty() {
+            } else if tmp.is_empty() && *budget > 0
+                && out.len() < MAX_STATES
+            {
+                // Round 29: an empty tmp with the budget
+                // spent proves nothing -- a negative
+                // lookahead must not succeed on exhaustion
+                // (bounded false negative instead).
                 out.push((pos, caps));
             }
         }
@@ -538,13 +797,21 @@ fn node_states(
             // mid-search, a negative lookbehind may wrongly
             // succeed — a bounded-engine caveat.
             let mut matched: Option<Caps> = None;
-            for s in 0..=pos {
+            for ls in 0..pos.saturating_add(1) {
+                if *budget == 0 {
+                    break;
+                }
                 let mut tmp: Vec<(usize, Caps)> = Vec::new();
-                node_states(rx, text, node, s, caps.clone(), budget, &mut tmp);
-                for (end, c2) in tmp {
-                    if end == pos {
-                        matched = Some(c2);
-                        break;
+                node_states(rx, text, *node, ls, caps.clone(), budget, &mut tmp);
+                for lti in 0..tmp.len() {
+                    match tmp.get(lti) {
+                        Some(state) => {
+                            if state.0 == pos {
+                                matched = Some(state.1.clone());
+                                break;
+                            }
+                        }
+                        None => {}
                     }
                 }
                 if matched.is_some() {
@@ -553,20 +820,33 @@ fn node_states(
             }
             if *positive {
                 if let Some(c2) = matched {
-                    out.push((pos, c2));
+                    if out.len() < MAX_STATES {
+                        out.push((pos, c2));
+                    }
                 }
-            } else if matched.is_none() {
+            } else if matched.is_none() && *budget > 0
+                && out.len() < MAX_STATES
+            {
+                // Round 29: as for lookahead, budget
+                // exhaustion is not proof of no match.
                 out.push((pos, caps));
             }
         }
         Node::Group(i, inner) => {
             let mut tmp: Vec<(usize, Caps)> = Vec::new();
-            node_states(rx, text, inner, pos, caps, budget, &mut tmp);
-            for (end, mut c2) in tmp {
-                if *i < c2.len() {
-                    c2[*i] = Some((pos, end));
+            node_states(rx, text, *inner, pos, caps, budget, &mut tmp);
+            for gi in 0..tmp.len() {
+                match tmp.get(gi).cloned() {
+                    Some((end, mut c2)) => {
+                        if let Some(slot) = c2.get_mut(*i) {
+                            *slot = Some((pos, end));
+                        }
+                        if out.len() < MAX_STATES {
+                            out.push((end, c2));
+                        }
+                    }
+                    None => {}
                 }
-                out.push((end, c2));
                 if out.len() >= MAX_STATES {
                     return;
                 }
@@ -576,8 +856,20 @@ fn node_states(
             seq_states(rx, text, nodes, 0, pos, caps, budget, out);
         }
         Node::Alt(branches) => {
-            for branch in branches {
-                node_states(rx, text, branch, pos, caps.clone(), budget, out);
+            // Bind the length: branches is a &Vec, so
+            // the invariant cannot take `length` of it
+            // (the states_len form below).
+            let branches_len = branches.len();
+            for bi in 0..branches_len {
+                if *budget == 0 {
+                    return;
+                }
+                match branches.get(bi) {
+                    Some(branch) => {
+                        node_states(rx, text, *branch, pos, caps.clone(), budget, out);
+                    }
+                    None => {}
+                }
                 if out.len() >= MAX_STATES {
                     return;
                 }
@@ -590,28 +882,68 @@ fn node_states(
             greedy,
         } => {
             // States reachable after exactly k repetitions.
+            // Round 29: the expansion is a counted loop
+            // (each level that makes progress spends at
+            // least one budget unit, so MAX_BUDGET levels
+            // bound it) and empty iterations are kept
+            // aside instead of filtered away entirely:
+            // `(a?)+`, `()+`, `^+` never matched before,
+            // because an empty iteration was discarded
+            // and `min` could not be met. An empty
+            // iteration can now fill the remaining count
+            // up to `min` (JS matches empty there).
             let mut by_count: Vec<Vec<(usize, Caps)>> = Vec::new();
             by_count.push(std::vec![(pos, caps.clone())]);
             let mut cur: Vec<(usize, Caps)> = std::vec![(pos, caps)];
-            loop {
-                let done = by_count.len() - 1;
+            let mut empty_states: Vec<(usize, Caps)> = Vec::new();
+            // Counted form of 0..=MAX_BUDGET (200_000).
+            for _rep in 0..200_001usize {
+                let done = if by_count.len() > 0 {
+                    by_count.len() - 1
+                } else {
+                    0
+                };
                 if let Some(m) = max {
-                    if done as u32 >= *m {
+                    if done >= *m as usize {
                         break;
                     }
                 }
                 let mut next: Vec<(usize, Caps)> = Vec::new();
-                for (p, c) in &cur {
-                    let mut tmp: Vec<(usize, Caps)> = Vec::new();
-                    node_states(rx, text, inner, *p, c.clone(), budget, &mut tmp);
-                    for (end, c2) in tmp {
-                        if end == *p {
-                            continue; // empty match: no progress
+                empty_states = Vec::new();
+                for rci in 0..cur.len() {
+                    if *budget == 0 {
+                        break;
+                    }
+                    match cur.get(rci).cloned() {
+                        Some((p, c)) => {
+                            let mut tmp: Vec<(usize, Caps)> = Vec::new();
+                            node_states(rx, text, *inner, p, c, budget, &mut tmp);
+                            for rti in 0..tmp.len() {
+                                match tmp.get(rti).cloned() {
+                                    Some((end, c2)) => {
+                                        if end == p {
+                                            // Empty match: no
+                                            // progress, but it
+                                            // counts toward `min`.
+                                            if empty_states.len() < MAX_STATES {
+                                                empty_states.push((end, c2));
+                                            }
+                                        } else if next.len() < MAX_STATES {
+                                            // Guarded push (was
+                                            // push-then-break at
+                                            // the cap; identity
+                                            // on reachable states).
+                                            next.push((end, c2));
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if next.len() >= MAX_STATES {
+                                    break;
+                                }
+                            }
                         }
-                        next.push((end, c2));
-                        if next.len() >= MAX_STATES {
-                            break;
-                        }
+                        None => {}
                     }
                     if next.len() >= MAX_STATES {
                         break;
@@ -627,33 +959,85 @@ fn node_states(
             // match at all — the old code clamped `min` down to
             // the reachable count, so `\d+` matched empty.
             let min = *min as usize;
-            let top = by_count.len() - 1;
+            let top = if by_count.len() > 0 {
+                by_count.len() - 1
+            } else {
+                0
+            };
+            // Restated cap: by_count gains at most one
+            // level per _rep iteration (200_001 of them)
+            // on top of the initial level, so top never
+            // passes 200_001; the cap is the identity on
+            // reachable values and makes top + 1 /
+            // top - min + 1 plain arithmetic below.
+            let top = if top > 200_001 { 200_001 } else { top };
             if min > top {
+                // Empty iterations fill the rest of `min`.
+                for rei in 0..empty_states.len() {
+                    match empty_states.get(rei).cloned() {
+                        Some(state) => {
+                            if out.len() < MAX_STATES {
+                                out.push(state);
+                            }
+                        }
+                        None => {}
+                    }
+                    if out.len() >= MAX_STATES {
+                        return;
+                    }
+                }
                 return;
             }
             if *greedy {
-                let mut count = top;
-                loop {
-                    if count >= min {
-                        for (end, c2) in &by_count[count] {
-                            out.push((*end, c2.clone()));
-                            if out.len() >= MAX_STATES {
-                                return;
+                // Counted form of (min..=top).rev():
+                // rgc in 0..top-min+1, count = top-rgc.
+                for rgc in 0..top - min + 1 {
+                    let count = top - rgc;
+                    match by_count.get(count) {
+                        Some(states) => {
+                            // Bind the length: states is
+                            // a &Vec, so the invariant
+                            // cannot take `length` of it
+                            // (RefValue, not List).
+                            let states_len = states.len();
+                            for rgs in 0..states_len {
+                                match states.get(rgs).cloned() {
+                                    Some(state) => {
+                                        if out.len() < MAX_STATES {
+                                            out.push(state);
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if out.len() >= MAX_STATES {
+                                    return;
+                                }
                             }
                         }
+                        None => {}
                     }
-                    if count == min {
-                        break;
-                    }
-                    count -= 1;
                 }
             } else {
-                for count in min..=top {
-                    for (end, c2) in &by_count[count] {
-                        out.push((*end, c2.clone()));
-                        if out.len() >= MAX_STATES {
-                            return;
+                // Counted form of min..=top.
+                for rlc in min..top + 1 {
+                    match by_count.get(rlc) {
+                        Some(states) => {
+                            let states_len = states.len();
+                            for rls in 0..states_len {
+                                match states.get(rls).cloned() {
+                                    Some(state) => {
+                                        if out.len() < MAX_STATES {
+                                            out.push(state);
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if out.len() >= MAX_STATES {
+                                    return;
+                                }
+                            }
                         }
+                        None => {}
                     }
                 }
             }
@@ -661,31 +1045,113 @@ fn node_states(
     }
 }
 
+/// One explicit `seq_states` stack frame: the states
+/// `nodes[idx]` produced, and how many have been tried.
+#[derive(Drop)]
+struct SeqFrame {
+    idx: usize,
+    next: usize,
+    states: Vec<(usize, Caps)>,
+}
+
 /// All ways `nodes[idx..]` can match starting at `pos`.
+///
+/// Round 29: iterative, with an explicit heap stack. The
+/// recursive form recursed once per sequence term, so a
+/// long literal pattern (200,001 chars observed) stack-
+/// overflowed and aborted the browser. The step count is
+/// bounded by the budget: every frame past the first is
+/// created by a `node_states` call that spent a budget
+/// unit, and a frame tries at most MAX_STATES states, so
+/// (MAX_BUDGET + 1) * (MAX_STATES + 2) steps bound it.
+/// Order, budget and state-cap behaviour match the
+/// recursive form, except completion: reaching the end
+/// of the sequence is checked before the budget, so a
+/// match whose last step spends the final budget unit
+/// completes instead of being discarded whole (sticky
+/// `a*` on 199,998 a's was None; it now matches, bounded
+/// by the budget as documented).
 fn seq_states(
     rx: &Regex,
     text: &[char],
-    nodes: &[Node],
+    nodes: &[usize],
     idx: usize,
     pos: usize,
     caps: Caps,
     budget: &mut u32,
     out: &mut Vec<(usize, Caps)>,
-) {
-    if out.len() >= MAX_STATES || *budget == 0 {
+)
+    requires { length (out.old) ≤ 512 }
+    ensures { length (out.new) ≤ 512 }
+{
+    if out.len() >= MAX_STATES {
         return;
     }
-    if idx == nodes.len() {
+    if idx >= nodes.len() {
         out.push((pos, caps));
         return;
     }
+    if *budget == 0 {
+        return;
+    }
     let mut tmp: Vec<(usize, Caps)> = Vec::new();
-    node_states(rx, text, &nodes[idx], pos, caps, budget, &mut tmp);
-    for (end, c2) in tmp {
-        seq_states(rx, text, nodes, idx + 1, end, c2, budget, out);
+    match nodes.get(idx) {
+        Some(node) => node_states(rx, text, *node, pos, caps, budget, &mut tmp),
+        None => {}
+    }
+    let mut stack: Vec<SeqFrame> = std::vec![SeqFrame { idx, next: 0, states: tmp }];
+    // (MAX_BUDGET + 1) * (MAX_STATES + 2), plain constant
+    // arithmetic (was saturating_add/saturating_mul).
+    let step_cap = (MAX_BUDGET as usize + 1) * (MAX_STATES + 2);
+    for _step in 0..step_cap {
         if out.len() >= MAX_STATES {
             return;
         }
+        // Sentinel nidx == usize::MAX: top frame exhausted.
+        let (nidx, end, c2) = match stack.last_mut() {
+            Some(frame) => {
+                if frame.next >= frame.states.len() {
+                    (usize::MAX, 0, Vec::new())
+                } else {
+                    let at = frame.next;
+                    frame.next += 1;
+                    let nidx = if frame.idx < nodes.len() {
+                        frame.idx + 1
+                    } else {
+                        frame.idx
+                    };
+                    let state = match frame.states.get_mut(at) {
+                        Some(slot) => {
+                            core::mem::replace(slot, (0, Vec::new()))
+                        }
+                        None => (0, Vec::new()),
+                    };
+                    (nidx, state.0, state.1)
+                }
+            }
+            None => return,
+        };
+        if nidx == usize::MAX {
+            stack.pop();
+            continue;
+        }
+        if nidx >= nodes.len() {
+            if out.len() < MAX_STATES {
+                out.push((end, c2));
+            }
+            continue;
+        }
+        if *budget == 0 {
+            continue;
+        }
+        let mut tmp: Vec<(usize, Caps)> = Vec::new();
+        match nodes.get(nidx) {
+            Some(node) => {
+                node_states(rx, text, *node, end, c2, budget, &mut tmp);
+            }
+            None => {}
+        }
+        stack.push(SeqFrame { idx: nidx, next: 0, states: tmp });
     }
 }
 
@@ -695,26 +1161,43 @@ struct Parser {
     pos: usize,
     groups: usize,
     group_names: Vec<Option<String>>,
+    /// Round 29: group/lookaround nesting depth (MAX_DEPTH).
+    depth: usize,
+    /// Node arena under construction (see Node).
+    nodes: Vec<Node>,
 }
 
 impl Parser {
     #[total]
     fn peek(&self) -> Option<char>
+        ensures { result ≢ None → self.now.pos < length self.now.chars }
+        ensures { self.now.pos ≥ length self.now.chars → result ≡ None }
     {
         self.chars.get(self.pos).copied()
     }
 
     #[total]
     fn peek_at(&self, n: usize) -> Option<char>
+        ensures { result ≢ None → self.now.pos < length self.now.chars }
     {
-        self.chars.get(self.pos + n).copied()
+        // Guarded index (was pos.saturating_add(n)): the
+        // char exists exactly when pos + n < len, stated
+        // without overflow.
+        if self.pos < self.chars.len() && n < self.chars.len() - self.pos {
+            self.chars.get(self.pos + n).copied()
+        } else {
+            None
+        }
     }
 
     #[total]
     fn next(&mut self) -> Option<char>
+        ensures { self.old.pos ≤ length self.old.chars → self.new.pos ≤ length self.new.chars }
     {
         let c = self.peek();
         if c.is_some() {
+            // peek's ensures: pos < len here, so pos + 1
+            // is plain (was saturating_add(1)).
             self.pos += 1;
         }
         c
@@ -722,6 +1205,7 @@ impl Parser {
 
     #[total]
     fn eat(&mut self, c: char) -> bool
+        ensures { self.old.pos ≤ length self.old.chars → self.new.pos ≤ length self.new.chars }
     {
         if self.peek() == Some(c) {
             self.pos += 1;
@@ -731,31 +1215,55 @@ impl Parser {
         }
     }
 
-    fn parse_alt(&mut self) -> Result<Node, ()> {
+    /// Append a node to the arena; returns its index.
+    fn push_node(&mut self, node: Node) -> usize {
+        let idx = self.nodes.len();
+        self.nodes.push(node);
+        idx
+    }
+
+    fn parse_alt(&mut self) -> Result<usize, ()> {
+        // Round 29: nesting depth cap (see MAX_DEPTH) and
+        // a counted alternation loop (each branch after
+        // the first consumes at least the '|').
+        if self.depth >= MAX_DEPTH {
+            return Err(());
+        }
+        self.depth = self.depth.saturating_add(1);
+        let result = self.parse_alt_inner();
+        self.depth = self.depth.saturating_sub(1);
+        result
+    }
+
+    fn parse_alt_inner(&mut self) -> Result<usize, ()> {
         let mut branches = Vec::new();
         branches.push(self.parse_seq()?);
-        while self.eat('|') {
+        for _branch in 0..self.chars.len().saturating_add(1) {
+            if !self.eat('|') {
+                break;
+            }
             branches.push(self.parse_seq()?);
         }
         if branches.len() == 1 {
             Ok(branches.pop().unwrap())
         } else {
-            Ok(Node::Alt(branches))
+            Ok(self.push_node(Node::Alt(branches)))
         }
     }
 
-    fn parse_seq(&mut self) -> Result<Node, ()> {
-        let mut nodes = Vec::new();
-        while let Some(c) = self.peek() {
-            if c == '|' || c == ')' {
-                break;
+    fn parse_seq(&mut self) -> Result<usize, ()> {
+        let mut nodes: Vec<usize> = Vec::new();
+        // Counted: each term consumes at least one char.
+        for _term in 0..self.chars.len().saturating_add(1) {
+            match self.peek() {
+                None | Some('|') | Some(')') => break,
+                Some(_) => nodes.push(self.parse_term()?),
             }
-            nodes.push(self.parse_term()?);
         }
-        Ok(Node::Seq(nodes))
+        Ok(self.push_node(Node::Seq(nodes)))
     }
 
-    fn parse_term(&mut self) -> Result<Node, ()> {
+    fn parse_term(&mut self) -> Result<usize, ()> {
         let atom = self.parse_atom()?;
         // Quantifier?
         let (min, max) = match self.peek() {
@@ -777,12 +1285,13 @@ impl Parser {
                 let save = self.pos;
                 self.next();
                 let mut n_str = String::new();
-                while let Some(c) = self.peek() {
-                    if c.is_ascii_digit() {
-                        n_str.push(c);
-                        self.next();
-                    } else {
-                        break;
+                for _digit in 0..self.chars.len().saturating_add(1) {
+                    match self.peek() {
+                        Some(c) if c.is_ascii_digit() => {
+                            n_str.push(c);
+                            self.next();
+                        }
+                        _ => break,
                     }
                 }
                 let mut parsed: Option<(u32, Option<u32>)> = None;
@@ -792,12 +1301,13 @@ impl Parser {
                         parsed = Some((n, Some(n)));
                     } else if self.eat(',') {
                         let mut m_str = String::new();
-                        while let Some(c) = self.peek() {
-                            if c.is_ascii_digit() {
-                                m_str.push(c);
-                                self.next();
-                            } else {
-                                break;
+                        for _digit in 0..self.chars.len().saturating_add(1) {
+                            match self.peek() {
+                                Some(c) if c.is_ascii_digit() => {
+                                    m_str.push(c);
+                                    self.next();
+                                }
+                                _ => break,
                             }
                         }
                         if self.eat('}') {
@@ -825,15 +1335,15 @@ impl Parser {
         };
         // A `?` after a quantifier makes it lazy.
         let greedy = !self.eat('?');
-        Ok(Node::Repeat {
-            node: Box::new(atom),
+        Ok(self.push_node(Node::Repeat {
+            node: atom,
             min,
             max,
             greedy,
-        })
+        }))
     }
 
-    fn parse_atom(&mut self) -> Result<Node, ()> {
+    fn parse_atom(&mut self) -> Result<usize, ()> {
         match self.next() {
             None => Err(()),
             Some('(') => {
@@ -851,20 +1361,20 @@ impl Parser {
                             if !self.eat(')') {
                                 return Err(());
                             }
-                            return Ok(Node::Lookahead {
-                                node: Box::new(inner),
+                            return Ok(self.push_node(Node::Lookahead {
+                                node: inner,
                                 positive: true,
-                            });
+                            }));
                         }
                         Some('!') => {
                             let inner = self.parse_alt()?;
                             if !self.eat(')') {
                                 return Err(());
                             }
-                            return Ok(Node::Lookahead {
-                                node: Box::new(inner),
+                            return Ok(self.push_node(Node::Lookahead {
+                                node: inner,
                                 positive: false,
-                            });
+                            }));
                         }
                         Some('<') => {
                             match self.peek() {
@@ -875,10 +1385,10 @@ impl Parser {
                                     if !self.eat(')') {
                                         return Err(());
                                     }
-                                    return Ok(Node::Lookbehind {
-                                        node: Box::new(inner),
+                                    return Ok(self.push_node(Node::Lookbehind {
+                                        node: inner,
                                         positive: true,
-                                    });
+                                    }));
                                 }
                                 Some('!') => {
                                     self.next();
@@ -886,21 +1396,47 @@ impl Parser {
                                     if !self.eat(')') {
                                         return Err(());
                                     }
-                                    return Ok(Node::Lookbehind {
-                                        node: Box::new(inner),
+                                    return Ok(self.push_node(Node::Lookbehind {
+                                        node: inner,
                                         positive: false,
-                                    });
+                                    }));
                                 }
                                 _ => {
                                     // Named group `(?<name>...)`:
                                     // counted as a capturing group;
                                     // the name is recorded.
                                     let mut name = String::new();
-                                    while let Some(c) = self.next() {
-                                        if c == '>' {
-                                            break;
+                                    // Codepoint counter for
+                                    // the push guard: name.len()
+                                    // is bytes, chars.len() is
+                                    // codepoints -- comparing
+                                    // them truncated multibyte
+                                    // names and stated no bound
+                                    // in the clause model.
+                                    let mut name_len = 0usize;
+                                    for _nc in 0..self.chars.len().saturating_add(1) {
+                                        match self.next() {
+                                            Some('>') | None => break,
+                                            // Guarded push, identity
+                                            // on reachable states:
+                                            // name_len chars plus the
+                                            // (?< prefix and c itself
+                                            // are consumed, so
+                                            // name_len < pattern
+                                            // length. Invariant:
+                                            // name_len == length name
+                                            // and length name <= _nc.
+                                            Some(c) => {
+                                                if name_len
+                                                    < self.chars.len()
+                                                {
+                                                    name.push(c);
+                                                    name_len =
+                                                        name_len
+                                                            .saturating_add(1);
+                                                }
+                                            }
                                         }
-                                        name.push(c);
                                     }
                                     group_name = Some(name);
                                 }
@@ -910,8 +1446,15 @@ impl Parser {
                     }
                 }
                 let idx = if capturing {
-                    self.groups += 1;
-                    self.group_names.push(group_name);
+                    self.groups = self.groups.saturating_add(1);
+                    // Guarded push, identity on reachable
+                    // states: every earlier capturing
+                    // group consumed its '(' and this
+                    // one is consumed too, so the length
+                    // is below the pattern length.
+                    if self.group_names.len() < self.chars.len() {
+                        self.group_names.push(group_name);
+                    }
                     self.groups
                 } else {
                     0
@@ -921,52 +1464,55 @@ impl Parser {
                     return Err(());
                 }
                 if capturing {
-                    Ok(Node::Group(idx, Box::new(inner)))
+                    Ok(self.push_node(Node::Group(idx, inner)))
                 } else {
                     Ok(inner)
                 }
             }
-            Some('[') => Ok(Node::Class(self.parse_class()?)),
-            Some('.') => Ok(Node::AnyChar),
-            Some('^') => Ok(Node::Start),
-            Some('$') => Ok(Node::End),
+            Some('[') => {
+                let data = self.parse_class()?;
+                Ok(self.push_node(Node::Class(data)))
+            }
+            Some('.') => Ok(self.push_node(Node::AnyChar)),
+            Some('^') => Ok(self.push_node(Node::Start)),
+            Some('$') => Ok(self.push_node(Node::End)),
             Some('\\') => self.parse_escape(false),
-            Some(c) => Ok(Node::Char(c)),
+            Some(c) => Ok(self.push_node(Node::Char(c))),
         }
     }
 
     /// An escape outside a character class. `in_class` escapes
     /// are handled by parse_class (where `\b` is backspace).
-    fn parse_escape(&mut self, in_class: bool) -> Result<Node, ()> {
+    fn parse_escape(&mut self, in_class: bool) -> Result<usize, ()> {
         match self.next() {
             None => Err(()),
-            Some('d') => Ok(Node::Class(ClassData {
+            Some('d') => Ok(self.push_node(Node::Class(ClassData {
                 negated: false,
                 items: std::vec![ClassItem::Digit(false)],
-            })),
-            Some('D') => Ok(Node::Class(ClassData {
+            }))),
+            Some('D') => Ok(self.push_node(Node::Class(ClassData {
                 negated: false,
                 items: std::vec![ClassItem::Digit(true)],
-            })),
-            Some('w') => Ok(Node::Class(ClassData {
+            }))),
+            Some('w') => Ok(self.push_node(Node::Class(ClassData {
                 negated: false,
                 items: std::vec![ClassItem::Word(false)],
-            })),
-            Some('W') => Ok(Node::Class(ClassData {
+            }))),
+            Some('W') => Ok(self.push_node(Node::Class(ClassData {
                 negated: false,
                 items: std::vec![ClassItem::Word(true)],
-            })),
-            Some('s') => Ok(Node::Class(ClassData {
+            }))),
+            Some('s') => Ok(self.push_node(Node::Class(ClassData {
                 negated: false,
                 items: std::vec![ClassItem::Space(false)],
-            })),
-            Some('S') => Ok(Node::Class(ClassData {
+            }))),
+            Some('S') => Ok(self.push_node(Node::Class(ClassData {
                 negated: false,
                 items: std::vec![ClassItem::Space(true)],
-            })),
-            Some('b') if !in_class => Ok(Node::WordBoundary(true)),
-            Some('B') if !in_class => Ok(Node::WordBoundary(false)),
-            Some('b') => Ok(Node::Char('\u{8}')),
+            }))),
+            Some('b') if !in_class => Ok(self.push_node(Node::WordBoundary(true))),
+            Some('B') if !in_class => Ok(self.push_node(Node::WordBoundary(false))),
+            Some('b') => Ok(self.push_node(Node::Char('\u{8}'))),
             // Stage 63 (regex): `\p{Name}` / `\P{Name}` — braces
             // only; an unknown property name or a missing `{` is
             // a compile error (as in V8 with the `u` flag). In a
@@ -979,61 +1525,68 @@ impl Parser {
                 }
                 self.next();
                 let mut name = String::new();
-                loop {
+                let mut closed = false;
+                for _nc in 0..self.chars.len().saturating_add(1) {
                     match self.next() {
-                        Some('}') => break,
+                        Some('}') => {
+                            closed = true;
+                            break;
+                        }
                         Some(ch) => name.push(ch),
                         None => return Err(()),
                     }
                 }
+                if !closed {
+                    return Err(());
+                }
                 if name.is_empty() || !prop_known(&name) {
                     return Err(());
                 }
-                Ok(Node::Class(ClassData {
+                Ok(self.push_node(Node::Class(ClassData {
                     negated: false,
                     items: std::vec![ClassItem::Property { name, negated }],
-                }))
+                })))
             }
-            Some('n') => Ok(Node::Char('\n')),
-            Some('r') => Ok(Node::Char('\r')),
-            Some('t') => Ok(Node::Char('\t')),
-            Some('f') => Ok(Node::Char('\u{c}')),
-            Some('v') => Ok(Node::Char('\u{b}')),
-            Some('0') => Ok(Node::Char('\0')),
+            Some('n') => Ok(self.push_node(Node::Char('\n'))),
+            Some('r') => Ok(self.push_node(Node::Char('\r'))),
+            Some('t') => Ok(self.push_node(Node::Char('\t'))),
+            Some('f') => Ok(self.push_node(Node::Char('\u{c}'))),
+            Some('v') => Ok(self.push_node(Node::Char('\u{b}'))),
+            Some('0') => Ok(self.push_node(Node::Char('\0'))),
             Some('x') => {
                 let h1 = self.next().ok_or(())?;
                 let h2 = self.next().ok_or(())?;
                 let v = u32::from_str_radix(&std::format!("{}{}", h1, h2), 16)
                     .map_err(|_| ())?;
-                Ok(Node::Char(char::from_u32(v).ok_or(())?))
+                Ok(self.push_node(Node::Char(char::from_u32(v).ok_or(())?)))
             }
             Some('u') => {
                 if self.peek() == Some('{') {
                     self.next();
                     let mut hex = String::new();
-                    while let Some(c) = self.next() {
-                        if c == '}' {
-                            break;
+                    for _hc in 0..self.chars.len().saturating_add(1) {
+                        match self.next() {
+                            Some('}') | None => break,
+                            Some(c) => hex.push(c),
                         }
-                        hex.push(c);
                     }
                     let v = u32::from_str_radix(&hex, 16).map_err(|_| ())?;
-                    Ok(Node::Char(scalar_or_never(v)))
+                    Ok(self.push_node(Node::Char(scalar_or_never(v))))
                 } else {
                     let mut hex = String::new();
-                    for _ in 0..4 {
+                    for _ in 0..4usize {
                         hex.push(self.next().ok_or(())?);
                     }
                     let v = u32::from_str_radix(&hex, 16).map_err(|_| ())?;
-                    Ok(Node::Char(scalar_or_never(v)))
+                    Ok(self.push_node(Node::Char(scalar_or_never(v))))
                 }
             }
             Some(c) if c.is_ascii_digit() => {
                 // Backreference \1..\9.
                 let n = c.to_digit(10).ok_or(())? as usize;
-                Ok(Node::Backref(n))
+                Ok(self.push_node(Node::Backref(n)))
             }
-            Some(c) => Ok(Node::Char(c)),
+            Some(c) => Ok(self.push_node(Node::Char(c))),
         }
     }
 
@@ -1042,7 +1595,10 @@ impl Parser {
         let mut items: Vec<ClassItem> = Vec::new();
         // A `]` first is a literal.
         let mut first = true;
-        loop {
+        // Counted: each iteration consumes at least one
+        // char or returns; exhausting the count is the
+        // unterminated-class error below.
+        for _item in 0..self.chars.len().saturating_add(1) {
             let c = self.peek().ok_or(())?;
             if c == ']' && !first {
                 self.next();
@@ -1052,11 +1608,13 @@ impl Parser {
             // One class atom: a char or an escape class.
             let atom = if c == '\\' {
                 self.next();
-                match self.parse_escape(true)? {
-                    Node::Char(ch) => ClassItem::Ch(ch),
-                    Node::Class(data) => {
+                let esc = self.parse_escape(true)?;
+                match self.nodes.get(esc) {
+                    Some(Node::Char(ch)) => ClassItem::Ch(*ch),
+                    Some(Node::Class(data)) => {
                         // \d \w \s inside a class: splice in.
-                        for item in data.items {
+                        let spliced = data.items.clone();
+                        for item in spliced {
                             items.push(item);
                         }
                         continue;
@@ -1074,8 +1632,9 @@ impl Parser {
                 self.next(); // '-'
                 let hi = if self.peek() == Some('\\') {
                     self.next();
-                    match self.parse_escape(true)? {
-                        Node::Char(ch) => ch,
+                    let esc = self.parse_escape(true)?;
+                    match self.nodes.get(esc) {
+                        Some(Node::Char(ch)) => *ch,
                         _ => return Err(()),
                     }
                 } else {

@@ -15,11 +15,14 @@
 // in the source. Every wizard script is fed complete
 // (including abort bytes): an empty console queue
 // spin-loops, as on hardware with no key pressed.
-// Findings pinned: handle_command has no authorisation
-// check (a logged-in normal user runs setup/reset and
-// replaces every account); hostname/timezone/welcome on
-// an Absent image write state=done with no admin, leaving
-// the default accounts live and the wizard never to run
+// Round 29: no default accounts -- the boot hook runs
+// the wizard when there are no accounts even with no
+// marker, and setup run/reset require admin/no-session
+// (a logged-in normal user is refused). Findings still
+// pinned: hostname/timezone/welcome on
+// an Absent image write state=done with no admin created
+// (crafted legacy accounts below stay live; with no
+// accounts the boot hook still runs the wizard)
 // (language on Absent, inconsistently, persists nothing);
 // save() newline injection (admin/hostname fields inject
 // key=value lines load() obeys, last state wins);
@@ -35,34 +38,21 @@
 // locale applied live before an abort; small-screen
 // graphical card width underflows to a huge u32 rect.
 // NOT run against Rattle.
-//   { echo 'pub mod sha256 {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       ../sha256/src/lib.rt; echo '}'; \
-//     echo 'pub mod catalogue_table {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       ../locale-catalogue/src/catalogue_table.rs; echo '}'; \
-//     echo 'pub mod locale {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       ../locale-catalogue/src/locale.rt; echo '}'; \
-//     echo 'pub mod i18n {'; \
-//     awk '/^\s*(ensures|requires) \{[[:space:]]*$/{s=1;next} \
-//          s&&/^\s*\}[[:space:]]*$/{s=0;next} s{next} {print}' \
-//       ../locale-catalogue/src/i18n.rt | \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!'; \
-//     echo '}'; \
-//     echo 'pub mod users {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       ../users/src/lib.rt; echo '}'; \
-//     echo 'pub mod setup {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-setup \
-//     && timeout 60 /tmp/diff-setup
+//   Strip recipe (round 29, verified): each module
+//   grep -v clauses/targets/unconfined/derive(Drop) and
+//   sed 's/, Drop)/)/g'; users additionally the users
+//   component's lock/Unconditional/sha256 seds; setup
+//   additionally s/users::/crate::users::/,
+//   s/locale_catalogue::/crate::locale_catalogue::/,
+//   s/.lock()/.lock().unwrap()/ with
+//   driver().lock().unwrap() reverted; i18n via the
+//   awk clause-block strip. Modules: sha256,
+//   catalogue_table, locale, i18n, users, setup.
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
 mod lib;
 pub use lib::{catalogue_table, i18n, locale, setup, sha256, users};
+pub mod locale_catalogue { pub use crate::locale; pub use crate::i18n; }
 use lib::setup::host;
 use lib::setup::*;
 
@@ -116,6 +106,20 @@ fn feed(script: &[u8]) {
 }
 
 fn main() {
+    // --- Round 29 first boot: no marker, no accounts
+    // (nothing crafted yet) -- the boot hook runs the
+    // wizard and asks for the admin details instead of
+    // any default credentials existing.
+    host::fs::boot_disk::reset();
+    users::init();
+    check!("first-boot-no-accounts", !users::has_users()
+        && users::login("admin", "admin").is_none());
+    feed(b"\n\n\njeff\npassword123\npassword123\n");
+    maybe_run_first_boot();
+    check!("first-boot-asks-admin", names() == vec!["jeff"]
+        && users::login("jeff", "password123").is_some()
+        && load().state == SetupState::Done);
+
     // --- Validators and the offset table (D6 surface).
     check!("host-ok", valid_hostname("a") && valid_hostname("lenaos")
         && valid_hostname("a-b") && valid_hostname("a--b")
@@ -553,19 +557,23 @@ fn main() {
     check!("boot-pending-abort-restarts", load().state == SetupState::Done
         && names() == vec!["jeff"]);
 
-    // --- No authorisation: normal user runs setup.
+    // --- Round 29 authorisation: a normal user cannot
+    // reset or run setup, and cannot replace accounts.
     reset_all();
     write_disk(SETUP_FILE, "state=done\nadmin=admin\n");
-    check!("normal-login", users::login("user", "user").is_some()
-        && users::session_is_normal_user());
+    let s_normal = users::login("user", "user").unwrap();
+    check!("normal-login", users::session_is_normal_user());
     handle_command("reset");
-    check!("normal-user-reset", load().state == SetupState::Pending);
-    feed(b"\n\n\nmallory\npassword123\npassword123\n");
+    check!("normal-user-reset-refused",
+        load().state == SetupState::Done);
     handle_command("run");
-    check!("normal-user-run-replaces-all",
-        names() == vec!["mallory"]
-        && users::list_users()[0].is_admin
+    check!("normal-user-run-refused",
+        names() == vec!["admin", "user"]
         && load().state == SetupState::Done);
+    check!("normal-logout", users::logout(s_normal));
+    // Admin/no-session reset still works.
+    handle_command("reset");
+    check!("no-session-reset-ok", load().state == SetupState::Pending);
 
     // --- Graphical form: recording driver stub.
     reset_all();
