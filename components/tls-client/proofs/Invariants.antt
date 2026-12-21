@@ -1,0 +1,58 @@
+from RattleGenerated.Prelude use ThisTarget, ◌⊎◌
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.tls_client.crate.given use
+  impl-TlsConnection-process_server_hello-given,
+  validate_encrypted_extensions-given,
+  parse_certificate_message-given,
+  impl-TlsStream-read_exact-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌, ◌%◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 34 invariants. The extension/certificate parser
+-- while loops carry their position bounds so the pair
+-- indexing body[pos+1] etc. is in range; read_exact
+-- carries its fill bound. read_exact's buf is a &mut
+-- slice: in the loop record it is a MutValue (List ℕ),
+-- so its length is length now.buf.old (attempt 4: bare
+-- now.buf is the MutValue itself, not the list; a
+-- slice's length does not change).
+-- parse_certificate_message also carries
+-- length certs ≤ 8 through both loops so its ensures
+-- (1 ≤ certs ≤ 8) is provable at the return.
+
+abbrev pub impl-TlsConnection-process_server_hello {𝓁} :
+  impl-TlsConnection-process_server_hello-given {𝓁, _}
+impl-TlsConnection-process_server_hello = record {
+  loop-pos = λ now.
+    (now.pos ≤ now.exts_end)
+    × (now.exts_end ≡ length now.body.now);
+}
+
+abbrev pub validate_encrypted_extensions {𝓁} :
+  validate_encrypted_extensions-given {𝓁, _}
+validate_encrypted_extensions = record {
+  loop-pos = λ now.
+    (now.pos ≤ now.end)
+    × (now.end ≡ length now.body.now);
+}
+
+abbrev pub parse_certificate_message {𝓁} :
+  parse_certificate_message-given {𝓁, _}
+parse_certificate_message = record {
+  loop-pos = λ now.
+    (now.pos ≤ now.list_end)
+    × (now.list_end ≤ length now.body.now)
+    × (length now.certs ≤ 8);
+  loop-epos = λ now.
+    (now.epos ≤ now.eend)
+    × (now.eend ≤ length now.body.now)
+    × (length now.certs ≤ 8);
+}
+
+abbrev pub impl-TlsStream-read_exact {𝓁} :
+  impl-TlsStream-read_exact-given {𝓁, _}
+impl-TlsStream-read_exact = record {
+  loop-filled = λ now.
+    (now.filled ≤ length now.buf.old);
+}

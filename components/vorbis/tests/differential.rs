@@ -1,25 +1,34 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
-// expected results are hand-built Vorbis headers (bit writer
-// below; minimal 1-codebook/floor-1/residue-1/mapping/mode
-// setup worked from the layout the source parses) plus the
-// direct IMDCT/window definitions computed in f64 here, and
-// as-is error behaviour. The strip recipe builds the
-// imdct-fft sibling as a module (as hkdf builds sha256) and
-// re-exports it at the crate root so `crate::imdct_fft`
-// resolves unchanged. Findings pinned: a 1-6 byte setup
-// header starting 0x05 panics instead of erroring, PCM is
-// never clipped to [-1, 1], trailing bytes are ignored,
-// a sparse-unused codebook parses, residue ranges clamp /
-// oversized partitions silently skip, floor-1 y above the
-// range is accepted, floor 0 errors by name at decode.
-// NOT run against Rattle.
+// Differential vectors for src/lib.rt. Round 34 prep
+// (UNVERIFIED as Rattle until the proved build runs).
+// Expected results are hand-built Vorbis headers (bit
+// writer below; minimal 1-codebook/floor-1/residue-1/
+// mapping/mode setup worked from the layout the source
+// parses) plus the direct IMDCT/window definitions
+// computed in f64 here. Round 34 bug fixes pinned below:
+// short setup header errors instead of panicking, PCM
+// clipped to [-1, 1] (NaN to 0), non-finite codebook
+// lookup values rejected, floor-1 y at/above the range
+// rejected, neighbour-prediction overflow crafted case
+// decodes without panicking. Limits kept pinned with
+// justification in README: trailing bytes ignored
+// (tolerant decoder), sparse-unused codebook parses
+// (decode then errors by name), residue ranges clamp /
+// oversized partitions silently skip (spec partition
+// arithmetic), floor 0 errors by name at decode.
+// Boundary method (Jeff): limit-1/limit/limit+1, ~3
+// seeded-random in range, 2 above, 2 below, storage-type
+// extremes and halfway points (setup length, channels,
+// blocksize exponents, sample rate, comment count,
+// codebook dimensions/entries, floor-1 y range, Xiph
+// sizes, mutated headers/packets).
 //   { echo 'pub mod imdct_fft {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       ../imdct-fft/src/lib.rt; echo '}'; \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!|^#!\[targets' \
+//       ../imdct-fft/src/lib.rt | sed -e 's/, Drop)/)/g'; echo '}'; \
 //     echo 'pub mod vorbis {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!|^#!\[targets' \
+//       src/lib.rt | sed -e 's/, Drop)/)/g' \
+//       -e 's/^use imdct_fft/use super::imdct_fft/'; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on \
 //     tests/differential.rs -o /tmp/diff-vorbis \
 //     && timeout 60 /tmp/diff-vorbis
 // (Delete tests/lib.rs afterwards; it is generated.)
@@ -88,6 +97,7 @@ fn f32_pack(exp: u32, mantissa: u32) -> u32 { (exp << 21) | mantissa }
 // 1 mapping, the given modes.
 struct Cfg {
     min_pack: u32,
+    delta_pack: u32,
     floor_kind: u32,
     residue_end: u32,
     partition: u32, // written value; actual size is +1
@@ -96,13 +106,22 @@ struct Cfg {
     rangebits: u32,
     codebook_entries: u32,
     sparse_unused: bool,
+    sparse_used: Option<usize>,
+    floor_partitions: usize,
+    class_dimensions: u32,
+    subclass_book_plus1: u32,
+    floor_x: Vec<u32>,
 }
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { min_pack: f32_pack(788, 1), floor_kind: 1,
+        Cfg { min_pack: f32_pack(788, 1),
+              delta_pack: f32_pack(788, 0), floor_kind: 1,
               residue_end: 32, partition: 31, modes: vec![false],
               multiplier_bits: 0, rangebits: 5,
-              codebook_entries: 1, sparse_unused: false }
+              codebook_entries: 1, sparse_unused: false,
+              sparse_used: None, floor_partitions: 0,
+              class_dimensions: 1, subclass_book_plus1: 0,
+              floor_x: Vec::new() }
     }
 }
 fn setup(cfg: &Cfg) -> Vec<u8> {
@@ -117,13 +136,18 @@ fn setup(cfg: &Cfg) -> Vec<u8> {
     if cfg.sparse_unused {
         bw.w(1, 1);
         for _ in 0..cfg.codebook_entries { bw.w(0, 1); }
+    } else if let Some(used) = cfg.sparse_used {
+        bw.w(1, 1);
+        for e in 0..cfg.codebook_entries as usize {
+            if e == used { bw.w(1, 1); bw.w(0, 5); } else { bw.w(0, 1); }
+        }
     } else {
         bw.w(0, 1); // not sparse
         for _ in 0..cfg.codebook_entries { bw.w(0, 5); } // length 1
     }
     bw.w(2, 4); // lookup type 2
     bw.w(cfg.min_pack, 32);
-    bw.w(f32_pack(788, 0), 32); // delta 0
+    bw.w(cfg.delta_pack, 32);
     bw.w(0, 4); // value_bits 1
     bw.w(0, 1); // sequence
     for _ in 0..cfg.codebook_entries { bw.w(0, 1); }
@@ -135,9 +159,16 @@ fn setup(cfg: &Cfg) -> Vec<u8> {
         bw.w(6, 6); bw.w(0, 8); bw.w(0, 4); bw.w(0, 8);
     } else {
         bw.w(1, 16);
-        bw.w(0, 5); // 0 partitions
+        bw.w(cfg.floor_partitions as u32, 5);
+        for _ in 0..cfg.floor_partitions { bw.w(0, 4); } // class 0
+        if cfg.floor_partitions > 0 {
+            bw.w(cfg.class_dimensions - 1, 3);
+            bw.w(0, 2); // 0 subclasses
+            bw.w(cfg.subclass_book_plus1, 8);
+        }
         bw.w(cfg.multiplier_bits, 2);
         bw.w(cfg.rangebits, 4);
+        for &x in &cfg.floor_x { bw.w(x, cfg.rangebits); }
     }
     bw.w(0, 6); // 1 residue
     bw.w(1, 16); // type 1
@@ -198,7 +229,8 @@ fn flat_tail_maxdiff(tail: &[f32], n: usize) -> f64 {
             + std::f64::consts::PI / (2.0 * n as f64)
             + std::f64::consts::PI / 2.0).sin();
         let w = (std::f64::consts::PI / 2.0 * sn * sn).sin();
-        maxdiff = maxdiff.max((acc * w - tail[s] as f64).abs());
+        // Round 34: PCM is clipped to [-1, 1].
+        maxdiff = maxdiff.max(((acc * w).clamp(-1.0, 1.0) - tail[s] as f64).abs());
     }
     maxdiff
 }
@@ -244,8 +276,9 @@ fn main() {
     let mut out = Vec::new();
     d.decode_packet(&p, &mut out).unwrap();
     let r = d.decode_packet(&p, &mut out);
-    check!("nonzero floor decodes 32, peak outside [-1,1] unclipped",
-        r == Ok(32) && peak(&out) > 15.0 && peak(&out) < 15.6);
+    check!("nonzero floor decodes 32, PCM clipped to [-1,1]",
+        r == Ok(32) && peak(&out) == 1.0
+        && out.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
     let mut tail = Vec::new();
     check!("direct IMDCT tail matches spec formula",
         d.flush(&mut tail) == 32 && flat_tail_maxdiff(&tail, 64) < 2e-6);
@@ -255,8 +288,9 @@ fn main() {
     let mut out = Vec::new();
     d.decode_packet(&p, &mut out).unwrap();
     d.decode_packet(&p, &mut out).unwrap();
-    check!("FINDING no PCM clipping (min 128 peaks ~1957)",
-        peak(&out) > 1000.0);
+    check!("PCM clipping (min 128 would peak ~1957, clipped to 1)",
+        peak(&out) == 1.0
+        && out.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
 
     // Packet errors name themselves and advance nothing.
     let mut d = decoder(&cfg).unwrap();
@@ -275,7 +309,7 @@ fn main() {
     check!("invalid residue codeword named",
         d.decode_packet(&p_bad, &mut out)
             == Err("vorbis: residue decode failed"));
-    check!("FINDING trailing packet garbage ignored",
+    check!("trailing packet garbage ignored (pinned)",
         d.decode_packet(&[0, 0xff, 0xff], &mut out) == Ok(32));
 
     // Floor 0 parses/summarises, errors by name at decode.
@@ -288,19 +322,18 @@ fn main() {
             == Err("vorbis: floor 0 not decoded yet")
         && d.packets == 0);
 
-    // FINDING: short setup header starting 0x05 panics.
-    let short_panics = [b"\x05".as_slice(), b"\x05vo".as_slice(),
-                        b"\x05vorb".as_slice()].iter().all(|data| {
+    // Round 34: short setup header errors, never panics
+    // (lengths 0..=6 below the 7-byte signature, 7 at it).
+    let short_ok = (0..=6usize).all(|len| {
+        let mut data = b"\x05vorbis".to_vec();
+        data.truncate(len);
         std::panic::catch_unwind(|| {
-            let _ = VorbisDecoder::from_headers(&id_header(1, 8000, 6, 6),
-                &comment_header(b"v", &[]), data);
-        }).is_err()
+            VorbisDecoder::from_headers(&id_header(1, 8000, 6, 6),
+                &comment_header(b"v", &[]), &data).err()
+        }).ok() == Some(Some("vorbis: setup header signature missing"))
     });
-    check!("FINDING 1-6 byte setup header starting 0x05 panics",
-        short_panics
-        && VorbisDecoder::from_headers(&id_header(1, 8000, 6, 6),
-            &comment_header(b"v", &[]), b"").err()
-            == Some("vorbis: setup header signature missing")
+    check!("short setup header (0..=6 bytes) errors, no panic",
+        short_ok
         && VorbisDecoder::from_headers(&id_header(1, 8000, 6, 6),
             &comment_header(b"v", &[]), b"\x04vorbis").err()
             == Some("vorbis: setup header signature missing")
@@ -320,7 +353,7 @@ fn main() {
     let mut cm = comment_header(&[0xff, 0xfe], &[]);
     cm.extend([7, 7]);
     let d = VorbisDecoder::from_headers(&id, &cm, &setup(&cfg)).unwrap();
-    check!("FINDING header trailing bytes ignored, vendor lossy",
+    check!("header trailing bytes ignored (pinned), vendor lossy",
         d.info().vendor == "\u{fffd}\u{fffd}");
 
     // CodecPrivate splitting and round-trip.
@@ -349,7 +382,7 @@ fn main() {
     let cfg_sparse = Cfg { sparse_unused: true, ..Cfg::default() };
     let mut d = decoder(&cfg_sparse).unwrap();
     let mut out = Vec::new();
-    check!("FINDING sparse-unused codebook parses, decode fails",
+    check!("sparse-unused codebook parses (pinned), decode fails",
         d.decode_packet(&[0], &mut out) == Ok(0)
         && d.decode_packet(&packet(0, 0, false, true, 255, 8, 4), &mut out)
             == Err("vorbis: residue classbook decode failed"));
@@ -365,7 +398,7 @@ fn main() {
     let mut d = decoder(&cfg_tail).unwrap();
     let mut out = Vec::new();
     let p_nz = packet(0, 0, false, true, 255, 8, 0);
-    check!("FINDING partition larger than range silently skips residue",
+    check!("partition larger than range silently skips residue (pinned)",
         d.decode_packet(&p_nz, &mut out) == Ok(0)
         && d.decode_packet(&p_nz, &mut out) == Ok(32)
         && peak(&out) == 0.0);
@@ -376,14 +409,27 @@ fn main() {
         d.decode_packet(&packet(0, 0, false, true, 255, 8, 8), &mut out)
             == Ok(0));
 
-    // Multiplier 3 (range 86): y=127 accepted, curve clamps.
+    // Multiplier 3 (range 86): y=85 (limit-1) decodes,
+    // y=86/87/127 (limit and above) error by name and
+    // advance nothing (round 34; was accepted/clamped).
     let cfg_m3 = Cfg { multiplier_bits: 2, ..Cfg::default() };
     let mut d = decoder(&cfg_m3).unwrap();
     let mut out = Vec::new();
-    let p = packet(0, 0, false, true, 127, 7, 8);
-    d.decode_packet(&p, &mut out).unwrap();
-    check!("FINDING floor1 y above range accepted",
-        d.decode_packet(&p, &mut out) == Ok(32) && peak(&out) > 15.0);
+    let p85 = packet(0, 0, false, true, 85, 7, 8);
+    d.decode_packet(&p85, &mut out).unwrap();
+    check!("floor1 y=85 (range-1) decodes clipped",
+        d.decode_packet(&p85, &mut out) == Ok(32) && peak(&out) <= 1.0);
+    let mut d = decoder(&cfg_m3).unwrap();
+    let mut out = Vec::new();
+    check!("floor1 y at/above range (86/87/127) errors by name",
+        [86u32, 87, 127].iter().all(|&y| {
+            d.decode_packet(&packet(0, 0, false, true, y, 7, 8), &mut out)
+                == Err("vorbis: floor1 y out of range")
+        }) && d.packets == 0 && out.is_empty());
+    // Halfway y=43 also decodes.
+    check!("floor1 y=43 (halfway) decodes",
+        d.decode_packet(&packet(0, 0, false, true, 43, 7, 8), &mut out)
+            == Ok(0));
 
     // Mixed short/long modes: overlap count (64+256)/4.
     let cfg_mix = Cfg { modes: vec![false, true], residue_end: 128,
@@ -435,6 +481,191 @@ fn main() {
     let mut tail = Vec::new();
     check!("FFT IMDCT tail matches direct formula",
         d.flush(&mut tail) == 128 && flat_tail_maxdiff(&tail, 256) < 1e-5);
+
+    // ---- Round 34 boundary checks (Jeff method) ----
+    // Channels 0/1/4(halfway)/8/9 and storage extremes.
+    check!("channel boundaries 0,1,4,8,9,255",
+        [0u8, 9, 255].iter().all(|&c| VorbisDecoder::from_headers(
+            &id_header(c, 8000, 6, 6), &comment_header(b"v", &[]),
+            &setup(&cfg)).is_err())
+        && [1u8, 4, 8].iter().all(|&c| VorbisDecoder::from_headers(
+            &id_header(c, 8000, 6, 6), &comment_header(b"v", &[]),
+            &setup(&cfg)).is_ok()));
+    // Blocksize exponents 5/6/13/14 (32/64/8192/16384),
+    // short>long, halfway 9/10.
+    check!("blocksize exponent boundaries",
+        VorbisDecoder::from_headers(&id_header(1, 8000, 5, 6),
+            &comment_header(b"v", &[]), &setup(&cfg)).is_err()
+        && VorbisDecoder::from_headers(&id_header(1, 8000, 6, 14),
+            &comment_header(b"v", &[]), &setup(&cfg)).is_err()
+        && VorbisDecoder::from_headers(&id_header(1, 8000, 7, 6),
+            &comment_header(b"v", &[]), &setup(&cfg)).is_err()
+        && VorbisDecoder::from_headers(&id_header(1, 8000, 6, 13),
+            &comment_header(b"v", &[]), &setup(&cfg)).is_ok()
+        && VorbisDecoder::from_headers(&id_header(1, 8000, 9, 10),
+            &comment_header(b"v", &[]), &setup(&cfg)).is_ok());
+    // Sample rate 0/1/halfway 2^31/u32::MAX.
+    check!("sample rate boundaries",
+        VorbisDecoder::from_headers(&id_header(1, 0, 6, 6),
+            &comment_header(b"v", &[]), &setup(&cfg)).is_err()
+        && [1u32, 1 << 31, u32::MAX].iter().all(|&r|
+            VorbisDecoder::from_headers(&id_header(1, r, 6, 6),
+                &comment_header(b"v", &[]), &setup(&cfg)).is_ok()));
+    // Comment count 4096 (limit) ok, 4097 rejected;
+    // vendor length overrun rejected.
+    let many: Vec<&[u8]> = vec![b"x".as_slice(); 4096];
+    let many_over: Vec<&[u8]> = vec![b"x".as_slice(); 4097];
+    let mut cm_over = comment_header(b"v", &[]);
+    cm_over[7..11].copy_from_slice(&u32::MAX.to_le_bytes());
+    check!("comment count/vendor boundaries",
+        VorbisDecoder::from_headers(&id_header(1, 8000, 6, 6),
+            &comment_header(b"v", &many), &setup(&cfg)).is_ok()
+        && VorbisDecoder::from_headers(&id_header(1, 8000, 6, 6),
+            &comment_header(b"v", &many_over), &setup(&cfg)).err()
+            == Some("vorbis: comment count out of range")
+        && VorbisDecoder::from_headers(&id_header(1, 8000, 6, 6),
+            &cm_over, &setup(&cfg)).is_err());
+    // Codebook dimensions 0/64/65 and entries
+    // 262144/262145, crafted minimal setups (the size
+    // check fires before the length list is read).
+    let cb_setup = |dim: u32, entries: u32| {
+        let mut bw = BW::new();
+        bw.w(5, 8);
+        for b in b"vorbis" { bw.w(*b as u32, 8); }
+        bw.w(0, 8);
+        bw.w(0x56_43_42, 24);
+        bw.w(dim, 16);
+        bw.w(entries, 24);
+        bw.bytes()
+    };
+    let cb_err = |dim: u32, entries: u32| {
+        VorbisDecoder::from_headers(&id_header(1, 8000, 6, 6),
+            &comment_header(b"v", &[]), &cb_setup(dim, entries)).err()
+    };
+    check!("codebook dimension/entry boundaries",
+        cb_err(0, 1) == Some("vorbis: codebook size out of range")
+        && cb_err(65, 1) == Some("vorbis: codebook size out of range")
+        && cb_err(64, 1) != Some("vorbis: codebook size out of range")
+        && cb_err(32, 131072) != Some("vorbis: codebook size out of range")
+        && cb_err(1, 262145) == Some("vorbis: codebook size out of range")
+        && cb_err(1, 262144) != Some("vorbis: codebook size out of range")
+        && cb_err(1, 0) == Some("vorbis: codebook size out of range")
+        && cb_err(1, (1 << 24) - 1)
+            == Some("vorbis: codebook size out of range"));
+    // Non-finite codebook lookup values rejected (round
+    // 34): min/delta at 2^127 finite, 2^128 infinite in
+    // f32; negative infinity via the sign bit.
+    let cfg_min_fin = Cfg { min_pack: f32_pack(788 + 127, 1),
+                            ..Cfg::default() };
+    let cfg_min_inf = Cfg { min_pack: f32_pack(788 + 128, 1),
+                            ..Cfg::default() };
+    let cfg_delta_inf = Cfg { delta_pack: f32_pack(788 + 128, 1),
+                              ..Cfg::default() };
+    let cfg_min_neg_inf = Cfg {
+        min_pack: 0x8000_0000 | f32_pack(788 + 128, 1),
+        ..Cfg::default() };
+    check!("non-finite codebook min/delta rejected, 2^127 ok",
+        decoder(&cfg_min_fin).is_ok()
+        && decoder(&cfg_min_inf).err()
+            == Some("vorbis: codebook lookup value non-finite")
+        && decoder(&cfg_delta_inf).err()
+            == Some("vorbis: codebook lookup value non-finite")
+        && decoder(&cfg_min_neg_inf).err()
+            == Some("vorbis: codebook lookup value non-finite"));
+    // Xiph size boundaries 254/255/256 (255-chain).
+    let xiph = |id_len: usize| {
+        let mut cp = vec![2u8];
+        let mut left = id_len;
+        loop {
+            let b = left.min(255);
+            cp.push(b as u8);
+            left -= b;
+            if b < 255 { break; }
+        }
+        cp.push(0);
+        cp.extend(vec![7u8; id_len]);
+        cp.extend([9u8; 3]);
+        split_codec_private(&cp).map(|(a, b, c)| (a.len(), b.len(), c.len()))
+    };
+    check!("Xiph size boundaries 254/255/256/510",
+        xiph(254) == Ok((254, 0, 3)) && xiph(255) == Ok((255, 0, 3))
+        && xiph(256) == Ok((256, 0, 3)) && xiph(510) == Ok((510, 0, 3))
+        && split_codec_private(&[2, 255]).err()
+            == Some("vorbis: CodecPrivate truncated"));
+    // Neighbour-prediction overflow (round 34): a
+    // subclass value of 262143 (only used codebook entry,
+    // codeword 0) makes y_final huge; predicting the next
+    // point at x=30000 of 32768 overflowed i32 in
+    // render_point (ady * (x - x0) ~ 7.9e9). Must decode
+    // (clipped) without panicking under overflow checks.
+    let cfg_big_y = Cfg {
+        codebook_entries: 262144,
+        sparse_used: Some(262143),
+        floor_partitions: 2,
+        class_dimensions: 2,
+        subclass_book_plus1: 1,
+        rangebits: 15,
+        floor_x: vec![100, 20000, 30000, 31000],
+        ..Cfg::default()
+    };
+    let big_y = std::panic::catch_unwind(|| {
+        let mut d = decoder(&cfg_big_y).unwrap();
+        let mut bw = BW::new();
+        bw.w(0, 1); // audio packet
+        bw.w(1, 1); // floor nonzero
+        bw.w(0, 8); bw.w(0, 8); // y0, y1
+        bw.w(0, 4); // 4 subclass codewords, each bit 0
+        let mut p = bw.bytes();
+        p.extend(vec![0u8; 16]);
+        let mut out = Vec::new();
+        let r1 = d.decode_packet(&p, &mut out);
+        let r2 = d.decode_packet(&p, &mut out);
+        (r1, r2, peak(&out),
+         out.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0))
+    });
+    check!("floor neighbour prediction overflow crafted case",
+        big_y.ok() == Some((Ok(0), Ok(32), 1.0, true)));
+    // Seeded-random mutated headers/packets: never panic,
+    // output always finite and clipped. Three seeds in
+    // range; mutations also push bytes above/below the
+    // valid ranges (0x00/0xff extremes included by LCG).
+    let mut rng_state = 0x1234_5678u32;
+    let mut rnd = move || {
+        rng_state = rng_state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (rng_state >> 24) as u8
+    };
+    let (base_id, base_cm, base_st) = (id_header(1, 8000, 6, 6),
+        comment_header(b"v", &[]), setup(&cfg));
+    let mut random_ok = true;
+    for _ in 0..300 {
+        let mut id = base_id.clone();
+        let mut cm = base_cm.clone();
+        let mut st = base_st.clone();
+        for v in [&mut id, &mut cm, &mut st] {
+            for _ in 0..3 {
+                let i = (rnd() as usize) % v.len();
+                v[i] = rnd();
+            }
+        }
+        let pkt: Vec<u8> = (0..24).map(|_| rnd()).collect();
+        let r = std::panic::catch_unwind(|| {
+            if let Ok(mut d) = VorbisDecoder::from_headers(&id, &cm, &st) {
+                let mut out = Vec::new();
+                for _ in 0..3 {
+                    let _ = d.decode_packet(&pkt, &mut out);
+                }
+                let _ = d.flush(&mut out);
+                out.iter().all(|v| v.is_finite()
+                    && *v >= -1.0 && *v <= 1.0)
+            } else {
+                true
+            }
+        });
+        if r.ok() != Some(true) { random_ok = false; break; }
+    }
+    check!("seeded-random mutated headers/packets: no panic, clipped",
+        random_ok);
+
 
     unsafe {
         println!("vorbis differential: {}/{} passed", PASS, PASS + FAIL);
