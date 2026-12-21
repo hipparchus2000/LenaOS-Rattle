@@ -1,8 +1,14 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: f9e5c110-8da8-5dbc-b91d-aa305610e94c component=net-dns area=net-dns
 //! DNS client, cache, CNAME chasing, translated Rust -> Rattle.
-//! UNVERIFIED: not proved with Rattle yet (round 14 tactic
-//! prep, local only): counted encode_name byte scan +
+//! UNVERIFIED: not proved with Rattle yet (round 15 fix of
+//! round 14 proved-log errors, local only): #[unconfined]
+//! on query_once/resolve (IO via query_once_port/lookup,
+//! as net-ntp sync), masked query ID (& 0xFFFF, same value
+//! as the old truncating cast), Invariants.antt from-lines
+//! hoisted to the top so the encode_name and host Ipv4
+//! format invariants actually load. Round 14: counted
+//! encode_name byte scan +
 //! invariant (clause in Some-bound form), counted
 //! decode_name, counted wait + saturating_sub deadline,
 //! saturating offsets/expiry, manual-digit host Ipv4
@@ -185,6 +191,7 @@ fn parse_response(data: &[u8], expected_id: u16, qname: &str) -> Option<Answer> 
     Some(found)
 }
 
+#[unconfined]
 pub fn query_once(server: Ipv4Address, hostname: &str, timeout_ms: u64) -> Option<Answer> {
     query_once_port(server, DNS_PORT, hostname, timeout_ms)
 }
@@ -192,7 +199,7 @@ pub fn query_once(server: Ipv4Address, hostname: &str, timeout_ms: u64) -> Optio
 #[unconfined]
 pub fn query_once_port(server: Ipv4Address, server_port: Port, hostname: &str, timeout_ms: u64) -> Option<Answer> {
     let name = encode_name(hostname)?;
-    let id = host::crypto::rng::random_u64() as u16;
+    let id = (host::crypto::rng::random_u64() & 0xFFFF) as u16;
     let src_port = Port::new(49152 + ((host::crypto::rng::random_u64() % 16384) as u16).min(16383));
     let _ = udp::bind(src_port);
     // Header + question + EDNS0 OPT (1232-byte UDP size).
@@ -286,6 +293,7 @@ pub fn lookup(hostname: &str) -> Option<Ipv4Address> {
     None
 }
 
+#[unconfined]
 pub fn resolve(hostname: &str) -> Option<Ipv4Address> {
     if let Some(ip) = parse_ipv4(hostname) {
         return Some(ip);

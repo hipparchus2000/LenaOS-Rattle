@@ -1,10 +1,19 @@
 # net-dns — DNS client, cache, CNAME chasing
 
-**UNVERIFIED — not proved with Rattle yet.** Round 14 tactic
-prep (21 Dec 2026, local only): counted encode/decode/wait,
-saturating offsets, manual-digit host format + invariants.
+**UNVERIFIED — not proved with Rattle yet.** Round 15
+(21 Dec 2026, local only) fixes the round 14 proved log:
+`#[unconfined]` on `query_once`/`resolve` (IO through
+`query_once_port`/`lookup`), query ID masked `& 0xFFFF`
+before the `as u16` cast (same value as truncation), and
+all `from` lines in `proofs/Invariants.antt` hoisted to
+the top — the mid-file `from` voided the whole file, so
+neither the encode_name nor the host Ipv4 format
+invariant (both already the proven net-arp/net-ntp form)
+was loading. Round 14 tactic prep: counted
+encode/decode/wait, saturating offsets, manual-digit
+host format + invariants.
 Differential tests against contract-stripped Rust:
-**32/32 passed 21 Dec 2026** (incl. 253-char name boundary). Preflight
+**32/32 passed 21 Dec 2026, rerun round 15** (incl. 253-char name boundary; strip recipe in the test header now also removes `#[unconfined]`, `#![targets]`, `, Drop`, the `Unconditional` bound, and adds `.unwrap()` to std `Mutex::lock` calls). Preflight
 (`tools/preflight/preflight.py net-dns`): contract lint only,
 not proof.
 

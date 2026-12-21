@@ -7,9 +7,10 @@
 //     src/lib.rt | sed 's/, Drop)\]/)]/' > tests/lib.rs
 //   rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-bignum && /tmp/diff-bignum
 // (rustc on this machine: ~/.cargo/bin/rustc.) The -O matters
-// for two pins below: sub() precondition violations wrap in
-// release and panic on debug_assert in debug; the tests
-// accept either and say which happened. Rattle verification
+// for two pins below: sub() precondition violations wrap
+// (the source's debug_assert was removed round 15, so
+// they now wrap in debug too); the tests accept either
+// wrap or panic and say which happened. Rattle verification
 // is still outstanding (next VM session) — a stripped-Rust
 // pass proves the bodies, not the contracts.
 #[path = "lib.rs"]

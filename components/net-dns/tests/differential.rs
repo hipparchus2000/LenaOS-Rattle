@@ -1,6 +1,6 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: component globals are shared.
-//   { echo 'pub mod net_dns {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+//   { echo 'pub mod net_dns {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' src/lib.rt | sed -e 's/, Drop)/)/g' -e 's/ where fn() -> T: Unconditional//' -e 's/\.lock()/.lock().unwrap()/g' -e 's/DNS_CACHE\.lock()\.unwrap()/DNS_CACHE.lock()/g' -e 's/))\.lock()\.unwrap()/)).lock()/g'; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-net-dns && timeout 60 /tmp/diff-net-dns
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]

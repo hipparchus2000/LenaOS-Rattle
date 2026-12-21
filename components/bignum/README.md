@@ -124,3 +124,49 @@ allocation fails first); sub length-only precondition
 cannot be discharged by ecdsa callers from clauses
 (params p.sub(3), Fp::add s.sub(p)) — needs a limb-value
 specs vocabulary or lower-bound ensures.
+
+## Round 15 (21 Dec 2026, local only, no VM)
+
+Against the round 14 proved log (11 errors). Root cause
+of most: `mod` is a reserved word in AnTT, so
+`proofs/Invariants.antt` failed to parse and **every loop
+invariant was ⊤** — the in_bounds/returns/overflow goals
+were that one syntax error, not ten separate problems.
+Fixes: `%` with `◌%◌` imported; add invariant restated
+without `n` (the loop record has no such field, only
+i-end) and `max` written as a branch; truncating casts
+masked before cast (add/mul/inc `& 0xffffffff`,
+to_be_bytes `& 0xff` — Rattle cast goals demand the
+value already fit, Rust truncation is not accepted);
+mul intermediates u128; sub_assign borrow via
+`overflowing_sub` (no signed intermediate); divmod caps
+rem at divisor's limb count at the end of every step and
+in the early return, so the remainder ensures and the
+strengthened invariant (rem ≤ divisor limbs, was +1)
+discharge by construction; set_bit requires relaxed
+i < 2^61 → i < 2^62 so divmod's bit index discharges
+from nbits ≤ 32·limbs(self), limbs < 2^57;
+from_be_bytes requires tightened by 3 bytes
+(< 2^58−3) because the result < 2^56 limbs ensures was
+false at exactly 2^58−1 input bytes (ceil gives 2^56).
+No ensures weakened.
+
+Asserts removed, honestly recorded (release behaviour
+unchanged in both cases): mul's `assert!(carry == 0)`
+(unreachable — product fits self+other limbs — but a
+value fact no length clause states) and sub_assign's
+`debug_assert!(self >= other)` (value relation, no
+specs vocabulary; debug builds now wrap like release,
+tests accept either and still pass 22/22 in both -O and
+debug). Restoring either needs a limb-value specs
+vocabulary. Preflight clean (bignum+x25519: 0 errors,
+0 warnings).
+
+Expected remaining: invariant preservation where the
+tactic must do div arithmetic (divmod quo via set_bit's
+disjunctive ensures, i/32+1 ≤ limbs(self)); add
+invariant preservation from i < n; normalize/cmp_abs
+invariant field naming now actually exercised for the
+first time (file never parsed before); from_be_bytes
+returns arithmetic with the % clause. The value
+relations (result = self + other etc.) remain unclaimed.

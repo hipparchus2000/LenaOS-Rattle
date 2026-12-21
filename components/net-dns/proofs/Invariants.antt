@@ -1,7 +1,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Rattle.net_dns.crate.given use host-net-impl-Ipv4Address-format-given
+from Rattle.net_dns.crate.given use
+  host-net-impl-Ipv4Address-format-given, encode_name-given
 from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
 abbrev pub host-net-impl-Ipv4Address-format {𝓁} :
   host-net-impl-Ipv4Address-format-given {𝓁, _}
 host-net-impl-Ipv4Address-format = record {
@@ -13,9 +16,6 @@ host-net-impl-Ipv4Address-format = record {
   loop-i = λ now. now.pos ≤ now.i * 4;
 }
 
-from Rattle.net_dns.crate.given use encode_name-given
-from std.Path use ◌≡◌
-from native.List use length
 abbrev pub encode_name {𝓁} : encode_name-given {𝓁, _}
 encode_name = record {
   -- After each completed label the length bytes have
