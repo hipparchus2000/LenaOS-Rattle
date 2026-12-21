@@ -121,3 +121,12 @@ fin_2pow24 = fin false 1 (pos 24)
 
 abbrev pub fin_neg_2pow24 : Float
 fin_neg_2pow24 = fin true 1 (pos 24)
+
+-- Round 25: FIR accumulator clamp bound
+-- 10000000 = 78125 * 2^7 (fir_step ensures /
+-- loop-i-2 invariant).
+abbrev pub fin10000000 : Float
+fin10000000 = fin false 78125 (pos 7)
+
+abbrev pub fin_neg10000000 : Float
+fin_neg10000000 = fin true 78125 (pos 7)

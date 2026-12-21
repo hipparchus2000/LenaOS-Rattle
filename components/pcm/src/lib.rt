@@ -136,6 +136,166 @@ const VAD_MAX_FRAMES: usize = 469;
 /// Trailing silence kept after last speech: 0.5 s (8 frames).
 const VAD_TAIL_FRAMES: usize = 8;
 
+/// Bounded cast helpers (round 25): the float ->
+/// int and f64 -> f32 casts are exact-conversion
+/// goals in the model, false for fractional /
+/// non-representable values (round-25b
+/// counterexamples: whole = false, rounded
+/// binary32 mean != mean) -- not merely grind
+/// limits. So truncation/rounding is done from
+/// the IEEE bits (sbc trunc_i64 / imdct-fft
+/// patterns), bit-identical to the casts on the
+/// guarded ranges. Guards/clamps are no-ops on
+/// true values at every call site.
+fn trunc_i64(x: f32) -> i64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) & 0xff) as i64 - 127;
+    let mant = ((bits & 0x007f_ffff) | 0x0080_0000) as u64;
+    let mag = if exp < 0 {
+        0
+    } else if exp >= 63 {
+        i64::MAX as u64
+    } else if exp >= 23 {
+        mant.wrapping_shl((exp - 23) as u32)
+    } else {
+        mant >> (23 - exp) as u32
+    };
+    let mag = mag & 0x7fff_ffff_ffff_ffff;
+    if bits & 0x8000_0000 != 0 {
+        (mag as i64).wrapping_neg()
+    } else {
+        mag as i64
+    }
+}
+
+/// f64 -> f32 rounding (round-to-nearest-even) by
+/// bits for mean in [0, 2^30] (2^30 outside):
+/// `mean as f32` is an exact-conversion goal,
+/// false for a general mean (round-25b
+/// counterexample: rounded binary32 mean !=
+/// mean), so the rounding is done from the bits
+/// (imdct-fft f64_to_f32_2 pattern, exponent
+/// range widened). Bit-identical to `mean as
+/// f32` on the guarded range, subnormals incl.
+fn f64_to_f32_bounded(mean: f64) -> f32 {
+    if !(mean >= 0.0 && mean <= 1073741824.0) {
+        return 1073741824.0;
+    }
+    let bits = mean.to_bits();
+    let sign = ((bits >> 63) as u32) << 31;
+    let exp = ((bits >> 52) & 0x7ff).min(1053);
+    if exp < 873 {
+        return f32::from_bits(sign);
+    }
+    let m = ((1u64 << 52) | (bits & 0x000f_ffff_ffff_ffff))
+        .min(0x001f_ffff_ffff_ffff);
+    let shift = if exp >= 897 {
+        29u64
+    } else {
+        (926 - exp).min(53).max(30)
+    };
+    let sh = shift.min(63) as u32;
+    let mut q = (m >> sh).min(0x00ff_ffff);
+    let rem = m & (1u64 << sh).saturating_sub(1);
+    let half = 1u64 << (sh - 1);
+    if rem > half || (rem == half && q % 2 == 1) {
+        q = (q + 1).min(0x0100_0000);
+    }
+    if exp >= 897 {
+        let (q, fexp) = if q >= 0x0100_0000 {
+            (0x0080_0000u64, exp - 895)
+        } else {
+            (q, exp - 896)
+        };
+        let frac = q.saturating_sub(0x0080_0000).min(0x007f_ffff) as u32;
+        let fexp = fexp.min(254) as u32;
+        f32::from_bits(sign | (fexp << 23) | frac)
+    } else {
+        f32::from_bits(sign | (q.min(0x0080_0000) as u32))
+    }
+}
+
+fn f32_to_u64_bounded(r: f32) -> u64 {
+    if r >= 0.0 && r <= 32768.0 {
+        trunc_i64(r).max(0) as u64
+    } else {
+        0
+    }
+}
+
+fn f32_to_usize_bounded(pos: f32) -> usize {
+    if pos >= 0.0 && pos <= 2147483648.0 {
+        trunc_i64(pos).clamp(0, 2147483648) as usize
+    } else {
+        2147483648
+    }
+}
+
+/// Clamp to i16 range, fallback on NaN (the exact
+/// interp/decimate tail semantics).
+fn clamp_f32_to_i16(v: f32, fallback: i16) -> i16 {
+    if v < -32768.0 {
+        -32768
+    } else if v > 32767.0 {
+        32767
+    } else if v >= -32768.0 && v <= 32767.0 {
+        trunc_i64(v).clamp(-32768, 32767) as i16
+    } else {
+        fallback
+    }
+}
+
+/// Cast to i16 or 0 outside range (the exact
+/// tone_sample tail semantics).
+fn f32_to_i16_or_zero(v: f32) -> i16 {
+    if v >= -32768.0 && v <= 32767.0 {
+        trunc_i64(v).clamp(-32768, 32767) as i16
+    } else {
+        0
+    }
+}
+
+/// One FIR tap accumulation (round 25): extracted
+/// so the loop invariant is this ensures exactly
+/// (acc in [-10^7, 10^7], the body's own clamp)
+/// instead of the wider [-2^24, 2^24] the tactic
+/// had to re-derive through the clamp in the
+/// whole decimate context (loop-i-2-preserved
+/// steps limit, cast-acc instance limit).
+/// Identical for every input: acc is first
+/// clamped to [-2^24, 2^24] (NaN to -2^24, which
+/// the final clamp then sends to -10^7 exactly
+/// as the inline NaN path did; |acc| > 2^24
+/// still ends clamped to +/-10^7 after a tap
+/// product of at most 65536), the tap product
+/// is added only inside the element guards,
+/// and the final clamp is the original one.
+fn fir_step(acc: f32, cv: f32, mv: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg10000000 result × specs.fin_le result specs.fin10000000 }
+{
+    let acc0 = if acc >= -16777216.0 && acc <= 16777216.0 {
+        acc
+    } else if acc > 16777216.0 {
+        16777216.0
+    } else {
+        -16777216.0
+    };
+    let acc2 = if cv >= -2.0 && cv <= 2.0
+        && mv >= -32768.0 && mv <= 32768.0
+    {
+        acc0 + cv * mv
+    } else {
+        acc0
+    };
+    if acc2 > 10000000.0 {
+        10000000.0
+    } else if !(acc2 >= -10000000.0) {
+        -10000000.0
+    } else {
+        acc2
+    }
+}
+
 /// RMS level of 16-bit mono samples (0..32768 scale, Python `_rms`).
 pub fn rms(samples: &[i16]) -> f32
     ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin32768 }
@@ -182,18 +342,17 @@ pub fn rms(samples: &[i16]) -> f32
     if !(mean >= 0.0 && mean <= 1073741824.0) {
         return 32768.0;
     }
-    sqrt_f32(mean as f32)
+    let mean32 = f64_to_f32_bounded(mean);
+    if !(mean32 >= 0.0 && mean32 <= 1073741824.0) {
+        return 32768.0;
+    }
+    sqrt_f32(mean32)
 }
 
 /// rms as u64 for selftest detail tuples, with the
 /// literal bound the float -> int cast goal needs.
 fn rms_u64(samples: &[i16]) -> u64 {
-    let r = rms(samples);
-    if r >= 0.0 && r <= 32768.0 {
-        r as u64
-    } else {
-        0
-    }
+    f32_to_u64_bounded(rms(samples))
 }
 
 /// Peak absolute sample (0..32768).
@@ -295,11 +454,18 @@ fn interp_sample(mono: &[i16], i: usize, step: f32) -> i16 {
     if i > 2147483648 || !(step >= 0.0 && step <= 100000.0) {
         return mono[mono.len() - 1];
     }
-    let pos = usize_to_f32_bounded(i) * step;
+    // Round 25: bounded let for the mul NotNan
+    // goal (usize_to_f32_bounded has no ensures,
+    // so its result was an unknown Float).
+    let base = usize_to_f32_bounded(i);
+    if !(base >= 0.0 && base <= 2147483648.0) {
+        return mono[mono.len() - 1];
+    }
+    let pos = base * step;
     if !(pos >= 0.0 && pos <= 2147483648.0) {
         return mono[mono.len() - 1];
     }
-    let idx = pos as usize;
+    let idx = f32_to_usize_bounded(pos);
     if idx > 2147483648 {
         return mono[mono.len() - 1];
     }
@@ -313,7 +479,8 @@ fn interp_sample(mono: &[i16], i: usize, step: f32) -> i16 {
     } else {
         0.0
     };
-    let a = mono[idx.min(mono.len() - 1)] as f32;
+    let a_sample = mono[idx.min(mono.len() - 1)];
+    let a = a_sample as f32;
     let b = mono[idx.saturating_add(1).min(mono.len() - 1)] as f32;
     // Round 22: literal element bounds and the
     // interpolation decomposed (sub/mul/add NotNan
@@ -333,15 +500,7 @@ fn interp_sample(mono: &[i16], i: usize, step: f32) -> i16 {
         return mono[mono.len() - 1];
     }
     let v = a + prod;
-    if v < -32768.0 {
-        -32768
-    } else if v > 32767.0 {
-        32767
-    } else if v >= -32768.0 && v <= 32767.0 {
-        v as i16
-    } else {
-        a as i16
-    }
+    clamp_f32_to_i16(v, a_sample)
 }
 
 /// Linear-interpolation resample, mono `rate` -> stereo 48 kHz
@@ -352,7 +511,13 @@ pub fn resample_to_stereo48(mono: &[i16], rate: u32) -> Vec<i16> {
     }
     let out_frames = ((mono.len() as u64).saturating_mul(48_000) / rate as u64) as usize;
     let mut out = Vec::with_capacity(out_frames.saturating_mul(2));
-    let step = u32_to_f32(rate) / 48_000.0;
+    // Round 25: bounded let for the div NotNan
+    // goal (u32_to_f32 has no ensures).
+    let rate_f = u32_to_f32(rate);
+    if !(rate_f >= 0.0 && rate_f <= 4294967296.0) {
+        return Vec::new();
+    }
+    let step = rate_f / 48_000.0;
     for i in 0..out_frames {
         let v = interp_sample(mono, i, step);
         out.push(v);
@@ -475,32 +640,14 @@ pub fn decimate48_stereo_to_16k_mono(stereo: &[i16]) -> Vec<i16> {
         for i in 0..TAPS {
             let idx = centre + i as i64 - HALF as i64;
             if idx >= 0 && idx < frames as i64 && idx <= 2147483648 {
-                // Element guards (round 21): coef/mono
-                // elements are unknown Floats to the
-                // tactic; true values are in [-2, 2]
-                // and [-32768, 32768].
-                let cv = coef[i];
-                let mv = mono[idx as usize];
-                if cv >= -2.0 && cv <= 2.0 && mv >= -32768.0 && mv <= 32768.0 {
-                    acc += cv * mv;
-                }
-                if acc > 10000000.0 {
-                    acc = 10000000.0;
-                } else if !(acc >= -10000000.0) {
-                    // NaN-catching clamp (round 22).
-                    acc = -10000000.0;
-                }
+                // fir_step (round 25): element guards
+                // and the NaN-catching clamp live in
+                // the helper; its ensures is the
+                // loop invariant bound exactly.
+                acc = fir_step(acc, coef[i], mono[idx as usize]);
             }
         }
-        out.push(if acc < -32768.0 {
-            -32768
-        } else if acc > 32767.0 {
-            32767
-        } else if acc >= -32768.0 && acc <= 32767.0 {
-            acc as i16
-        } else {
-            0
-        });
+        out.push(clamp_f32_to_i16(acc, 0));
     }
     out
 }
@@ -567,7 +714,11 @@ pub fn resample_mono_to_16k(mono: &[i16], rate: u32) -> Vec<i16> {
     }
     let out_len = ((mono.len() as u64).saturating_mul(CAPTURE_RATE as u64) / rate as u64) as usize;
     let mut out = Vec::with_capacity(out_len);
-    let step = u32_to_f32(rate) / 16000.0;
+    let rate_f = u32_to_f32(rate);
+    if !(rate_f >= 0.0 && rate_f <= 4294967296.0) {
+        return Vec::new();
+    }
+    let step = rate_f / 16000.0;
     for i in 0..out_len {
         out.push(interp_sample(mono, i, step));
     }
@@ -768,11 +919,7 @@ fn tone_sample(i: usize) -> i16 {
     } else {
         0.0
     };
-    if prod >= -32768.0 && prod <= 32767.0 {
-        prod as i16
-    } else {
-        0
-    }
+    f32_to_i16_or_zero(prod)
 }
 
 /// Golden self-test on synthetic PCM (`audio vadtest`): silence,

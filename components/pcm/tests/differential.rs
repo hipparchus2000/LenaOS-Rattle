@@ -284,6 +284,51 @@ fn main() {
             == vec![-2571, -4495];
     check!("round23-boundary-samples", r23);
 
+    // Round 25 (Jeff testing): rate boundaries
+    // limit-1/limit/limit+1 at both caps, type
+    // boundary u32::MAX, midpoints, seeded random
+    // rates in/above/below the good range; lengths
+    // against the rate formula, values in range.
+    // Decimate/rms at i16 storage extremes.
+    let mut r25 = true;
+    let mono = vec![1000i16; 48000];
+    for rate in [479_999_999u32, 480_000_000, 480_000_001,
+                 240_000_000, u32::MAX] {
+        let out = resample_to_stereo48(&mono, rate);
+        let want = if rate > 480_000_000 { 0 }
+            else { (48000u64 * 48000 / rate as u64) as usize * 2 };
+        r25 &= out.len() == want
+            && out.iter().all(|&v| v == 1000);
+    }
+    for rate in [159_999_999u32, 160_000_000, 160_000_001,
+                 80_000_000, u32::MAX] {
+        let out = resample_mono_to_16k(&mono, rate);
+        let want = if rate > 160_000_000 { 0 }
+            else { (48000u64 * 16000 / rate as u64) as usize };
+        r25 &= out.len() == want
+            && out.iter().all(|&v| v == 1000);
+    }
+    let mut seed25 = 0x2545F491u32;
+    for _ in 0..7 {
+        seed25 = seed25.wrapping_mul(1664525)
+            .wrapping_add(1013904223);
+        // 3 good-range, 2 above cap, 2 below via mix
+        let rate = 1 + seed25 % 500_000_000;
+        let out = resample_to_stereo48(&mono, rate);
+        let want = if rate > 480_000_000 { 0 }
+            else { (48000u64 * 48000 / rate as u64) as usize * 2 };
+        r25 &= out.len() == want;
+    }
+    // Mid-buffer only: zero-padded edges settle
+    // from below (see edge-overshoot finding).
+    r25 &= decimate48_stereo_to_16k_mono(&vec![i16::MAX; 96000])
+            [4000..12000].iter().all(|&v| v > 32000)
+        && decimate48_stereo_to_16k_mono(&vec![i16::MIN; 96000])
+            [4000..12000].iter().all(|&v| v < -32000)
+        && (rms(&[i16::MIN; 100]) - 32768.0).abs() < 1.0
+        && (rms(&[i16::MAX; 100]) - 32767.0).abs() < 1.0;
+    check!("round25-boundary-seeded", r25);
+
     // Golden self-test, whole.
     check!("vad_selftest 20/20", vad_selftest() == (20, 20));
 
