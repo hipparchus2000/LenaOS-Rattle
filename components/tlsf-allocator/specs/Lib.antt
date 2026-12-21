@@ -298,11 +298,23 @@ bitSet bits i = (bits / pow2 i) % 2 ≡ 1
 -- One free list: doubly linked via mem[base+8] (next) and
 -- mem[base+16] (prev), every block free, in class (fl, sl),
 -- inside the window. Fuel bounds the walk.
+-- Round 14: block-size bounds are part of the chain clause.
+-- Without 32 ≤ blockSize and head + blockSize ≤ end, a list
+-- member of size 16 satisfied ListCoherence (mappingInsert 16
+-- is class (0, 4)), so remove_free's mapping_insert call
+-- (requires 32 ≤ size) and its base+8/base+16 writes were
+-- unprovable from ListInvariant alone -- false safety by
+-- omission, same shape as round 12's bitmap ranges. Real
+-- members are tiling blocks, so both bounds hold at every
+-- call site (alloc/dealloc neighbours, split remainder,
+-- init's single block).
 abbrev pub ListChain : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 ListChain h mem head prev fl sl zero = head ≡ 0
 ListChain h mem head prev fl sl (suc fuel) =
   head ≡ 0
   ⊎ (h.start ≤ head × head + 32 ≤ h.end × head % 16 ≡ 0
+     × 32 ≤ blockSize mem head
+     × head + blockSize mem head ≤ h.end
      × mem head % 2 ≡ 0 × headerFooter mem head
      × mappingInsert (blockSize mem head) ≡ (fl, sl)
      × mem (head + 16) ≡ prev
@@ -472,10 +484,45 @@ ChurnConsistent h live =
   h.alloc_count ≡ h.free_count + length live
   × (freedBytes : ℕ) × h.alloc_bytes ≡ h.used + freedBytes
 
+-- Owned-bytes separation (round 14). The window's words
+-- partition into allocator-owned words (block headers and
+-- footers, free-list link words, the base word before each
+-- user pointer, free-block interiors and alignment slack)
+-- and user-owned words (the live regions [user, user +
+-- req_size)). Every dereference in src/lib.rt touches an
+-- allocator-owned word; no allocator write lands in a user
+-- region. That is the fact the by-hand raw-pointer proofs
+-- (28 sites in the round-13 log) need stated over the ghost
+-- mem, since the requires*/ensures* owned-bytes vocabulary
+-- is not confirmed available to specs and inventing it
+-- would break the typechecking rounds 9-13 reached. The
+-- clause is implied by Structural + LiveCorrespondence
+-- (tiling blocks are disjoint, user regions lie inside
+-- their allocated block before its footer), so conjoining
+-- it into GhostValid strengthens the statement consumers
+-- can cite without changing which heaps are valid; the
+-- frame clauses (MemFrameOutside/LiveBytesPreserved) are
+-- its dynamic counterpart. Stated as disjointness of each
+-- allocator word/span from each user region, in the
+-- ≤-disjunction form the rest of this file uses.
+abbrev pub OwnedSeparation :
+  Heap → (ℕ → ℕ) → List LiveEntry → Type 0
+OwnedSeparation h mem live =
+  ((b : ℕ) → IsFreeBlockAt h mem b →
+    (e : LiveEntry) → InLive e live →
+    b + blockSize mem b ≤ e.user
+    ⊎ e.user + e.req_size ≤ b)
+  × ((e x : LiveEntry) → InLive e live → InLive x live →
+      (e.base < x.user ⊎ x.user + x.req_size ≤ e.base)
+      × (e.base + e.block_size - 8 < x.user
+         ⊎ x.user + x.req_size ≤ e.base + e.block_size - 8)
+      × (e.user - 8 < x.user
+         ⊎ x.user + x.req_size ≤ e.user - 8))
+
 abbrev pub GhostValid : Heap → (ℕ → ℕ) → List LiveEntry → Type 0
 GhostValid h mem live =
   Structural h mem × LiveCorrespondence h mem live
-  × ChurnConsistent h live
+  × ChurnConsistent h live × OwnedSeparation h mem live
 
 abbrev pub ValidHeap : Heap → Type 0
 ValidHeap h = (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
@@ -569,12 +616,22 @@ InsertableFreeBlock h base size =
       ChainContains mem head b (h.total / 32 + 1) →
       b + blockSize mem b ≤ base ⊎ base + size ≤ b)
 
+-- Round 14: explicit bounds, derivable at every call site
+-- from ValidHeap's tiling (chosen block in alloc, coalescing
+-- neighbours in dealloc) but not from ListCoherence alone,
+-- which is all remove_free's contract sees. Without them
+-- remove_free's overflow goals (base + 8, base + 16) and
+-- mapping_insert's 32 ≤ size precondition had nothing to
+-- consume. InsertableSize's size < 2^31 follows from
+-- base + size ≤ end, start ≤ base and total ≤ 2^31 - 16.
 abbrev pub ListedFreeBlock : Heap → ℕ → ℕ → Type 0
 ListedFreeBlock h base size =
-  (mem : ℕ → ℕ) → ListCoherence h mem →
-  (head : ℕ) × ClassHead h size head
-  × ChainContains mem head base (h.total / 32 + 1)
-  × blockSize mem base ≡ size × mem base % 2 ≡ 0
+  InsertableSize size × base % 16 ≡ 0
+  × h.start ≤ base × base + size ≤ h.end
+  × ((mem : ℕ → ℕ) → ListCoherence h mem →
+    (head : ℕ) × ClassHead h size head
+    × ChainContains mem head base (h.total / 32 + 1)
+    × blockSize mem base ≡ size × mem base % 2 ≡ 0)
 
 abbrev pub FieldsUnchangedExceptLists : Heap → Heap → Type 0
 FieldsUnchangedExceptLists h h' =

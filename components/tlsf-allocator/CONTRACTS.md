@@ -279,3 +279,62 @@ the confirming proved build was not run (see the round-12
 report); treat the goal reduction as intended, not measured,
 until `bazel build //tlsf-allocator/proved:tlsf_allocator`
 is run and the error count compared with the 49 baseline.
+
+## Round 14 owned-bytes separation pass (21 Dec 2026, local, UNVERIFIED)
+
+VM SSH was denied at the egress proxy this round, so nothing
+here is compiled or proved; preflight passes (28 clauses).
+Baseline is the round-13 proved log: 48 errors — 28 raw-pointer
+by-hand sites, 9 functions with unanswered goals, 9 tactic-
+unproved functions, 2 grind-limit errors in proofs/.
+
+Done, all strengthening or value-preserving, bodies untouched:
+
+- **`OwnedSeparation` stated and conjoined into `GhostValid`**
+  (`specs/Lib.antt`): every free-block span and every allocated
+  block's header/footer/base word is disjoint from every live
+  user region. This is the owned-bytes partition (allocator
+  words vs user words) the 28 by-hand dereference proofs need,
+  stated over the ghost `mem` because no `requires*`/`ensures*`
+  `bytes_at` vocabulary is confirmed available to specs —
+  inventing it would break the typechecking rounds 9–13
+  reached. It is implied by `Structural` +
+  `LiveCorrespondence`, so which heaps are valid is unchanged;
+  consumers (by-hand proofs, frame clauses) can now cite it
+  by name instead of re-deriving tiling disjointness per site.
+- **`ListChain` block bounds**: `32 ≤ blockSize` and
+  `head + blockSize ≤ end` added. Without them a size-16 list
+  member satisfied `ListCoherence` (`mappingInsert 16` is
+  class (0, 4)), so `remove_free`'s `mapping_insert`
+  precondition and `base+8`/`base+16` writes were unprovable
+  from `ListInvariant` alone.
+- **`ListedFreeBlock` explicit bounds**: `InsertableSize`,
+  alignment, and `start ≤ base`, `base + size ≤ end`, all
+  derivable from tiling at the alloc/dealloc call sites.
+  `remove_free`'s overflow goals now have a hypothesis to
+  consume.
+- **`mask_round_down` restricted to `k ≤ 28`** (proof lemma
+  only, no clause weakened): the sole call site is
+  `mapping_search` with `need ≤ 2^31`, so `k = e - 3 ≤ 28`;
+  the `k ≤ 64` form made grind abstract `2^k` to `2^64 - 1`
+  and fail on a spurious counterexample (round-13 log).
+
+Checked locally by a Python port of the `src/lib.rt` bodies
+over a bytearray window (20,000 random alloc/dealloc ops,
+5 window sizes incl. unaligned): `OwnedSeparation`, the new
+`ListChain`/`ListedFreeBlock` bounds, and
+`LiveBytesPreserved` held after every operation, and freeing
+everything restored one free block. That validates the spec
+clauses against the algorithm, not the AnTT encoding.
+
+Still open, unchanged in kind: the 28 by-hand raw-pointer
+proofs in `proofs/Invariants.antt` (their `given` types are
+generated on the VM; the owned-bytes vocabulary they consume
+is in Rattle's BY_HAND.md, not in this repo), loop invariants
+for largest_free/find_block_fallback/live_histogram/validate
+carrying the ghost existential, and the tactic `returns`
+goals. Expected error movement on the next VM run: the two
+grind-limit errors and remove_free's overflow/mapping goals
+should reduce if grind consumes the new bounds; the 28
+by-hand sites will not move until the BY_HAND vocabulary is
+available. No LenaOS merge-back: no body or behaviour change.

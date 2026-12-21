@@ -182,3 +182,19 @@ ReadableWindow still not bounding validate's chain reads
 (F5). No points-to vocabulary invented: none is confirmed
 available to specs, and guessing would break the
 typechecking round 9 reached.
+
+Round 14 (21 Dec 2026, local only, VM SSH denied, unproved):
+owned-bytes separation stated over the ghost mem
+(`OwnedSeparation`, conjoined into `GhostValid` — allocator
+words disjoint from live user regions, implied by tiling so
+validity is unchanged); `ListChain` gained block-size bounds
+(a size-16 member previously satisfied `ListCoherence`);
+`ListedFreeBlock` gained explicit InsertableSize/window
+bounds for remove_free's overflow goals; `mask_round_down`
+restricted to its used range k ≤ 28. Bodies untouched, no
+clause weakened. Preflight PASS (28 clauses); spec clauses
+checked against a Python port of the bodies over 20k random
+ops. The 28 by-hand raw-pointer proofs still need Rattle's
+BY_HAND owned-bytes vocabulary, which is not in this repo —
+that, not the ghost spec, is now the blocker. Detail in
+CONTRACTS.md round 14.

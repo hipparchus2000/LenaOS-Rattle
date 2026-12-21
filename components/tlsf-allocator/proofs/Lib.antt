@@ -42,8 +42,14 @@ bit_and_seven n = omega only (bit_and-two-pow-sub-one 3 n)
 -- 64-bit word: bit_and x (2^64 - 2^k) = (x / 2^k) * 2^k.
 -- This is mapping_search's `(need + step - 1) & !(step - 1)`
 -- with step = 2^k, stated against the division form the
--- model (mappingSearch) uses.
-pub mask_round_down : (k x : ℕ) → x < 2 ^ 64 → k ≤ 64
+-- model (mappingSearch) uses. Round 14: k ≤ 28, not 64 --
+-- the only call site is mapping_search with need ≤ 2^31,
+-- so e = floor_log2(need) ≤ 31 and k = e - 3 ≤ 28; the
+-- k ≤ 64 form left grind abstracting 2^k to 2^64 - 1 and
+-- failing on a spurious counterexample (round-13 log).
+-- This restricts a proof lemma to its used range; no
+-- contract clause is weakened.
+pub mask_round_down : (k x : ℕ) → x < 2 ^ 64 → k ≤ 28
   → bit_and x (2 ^ 64 - 2 ^ k) ≡ (x / 2 ^ k) * 2 ^ k
 mask_round_down k x below kle = grind only (bit_and_step)
 

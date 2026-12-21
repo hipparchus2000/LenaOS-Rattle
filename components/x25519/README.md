@@ -90,3 +90,28 @@ shared-secret check below.
    that had to weaken (a weakening is a finding). Discharge
    or bound `fe_mul`'s carry loop.
 3. Re-run `tests/differential.rs` against the Rattle build.
+
+## Round 14 (21 Dec 2026, local only, no VM)
+
+Proved sha-family patterns applied: all loops counted
+(ladder/is_ge_p descending by step; fe_mul carry counted
+to k < 8 with assert keeping the old out-of-bounds panic
+as an explicit obligation), byte conversion by counted
+index loops (no try_into().unwrap()/copy_from_slice),
+fe_inv loops named `_step`, clause blank lines removed,
+clamp ensures propagated to public_key_from_private,
+add/sub_words tuple ensures, `proofs/Invariants.antt`
+for every loop function. No clause weakened. Preflight
+clean; differential 13/13 re-run against stripped Rust.
+
+Expected remaining tactic goals: fe_mul carry-absorbed
+assert (256-bit product fits 512 bits); fe_add
+debug_assert(!carry) — reduced inputs (< p) are a value
+invariant no clause states, false for arbitrary Fe;
+fe_reduce_512's three debug_asserts (true for all
+512-bit inputs, value bounds); specs.nth clamp clauses
+over the [u8; 32] model; tuple projection `result.0`;
+invariant record/field naming to confirm. Real bugs
+unchanged and still pinned: no all-zero shared-secret
+rejection, branchy conditional swap (not constant-time),
+public_key_from_private clamps caller's key in place.
