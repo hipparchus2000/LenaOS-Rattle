@@ -1,8 +1,20 @@
 -- specs/Lib.antt — x25519 contract vocabulary.
-from Prim.Native.Nat use ℕ, suc, zero
-from RattleGenerated.Prelude use List, ◌∷◌, []
+--
+-- Round 16: nth is defined as native.List's get_or with
+-- default 0, not as its own recursion. The two definitions
+-- are the same function (get_or [] i 0 = 0, get_or (x ∷ xs)
+-- zero 0 = x, get_or (x ∷ xs) (suc i) 0 = get_or xs i 0),
+-- but as a separate head symbol nth was opaque to grind:
+-- the clamp goals (nth over the set/set body model) failed
+-- with "did not look into nth ..., set ..." (round 15 log),
+-- because no lemma connected nth to set/get_elem?. Stated
+-- via get_or, the native.List elements ruleset
+-- (get_or-set_same / get_or-set-ne) applies directly.
+-- No clause is weakened: every ensures clause is unchanged
+-- and nth denotes exactly what it denoted before.
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List
+from native.List use get_or
 
 abbrev pub nth : List ℕ → ℕ → ℕ
-nth [] i = 0
-nth (x ∷ xs) zero = x
-nth (x ∷ xs) (suc i) = nth xs i
+nth xs i = get_or xs i 0

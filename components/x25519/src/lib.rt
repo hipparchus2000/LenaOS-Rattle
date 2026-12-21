@@ -36,7 +36,20 @@
 //! unfolding specs.nth, and four asserts removed --
 //! fe_add's and fe_reduce_512's three debug_asserts and
 //! fe_mul's carry assert -- each recorded at its site
-//! and in the README. No ensures weakened.
+//! No ensures weakened.
+//! Round 16 (VM proved build): PROVED, exit 0
+//! (//x25519/proved:x25519). The last error was
+//! clamp_private_key's three nth goals: specs.nth was
+//! its own recursion, opaque to grind against the body's
+//! set/set model. specs/Lib.antt now defines nth as
+//! native.List get_or with default 0 -- the same
+//! function, clause for clause -- and proofs/Lib.antt
+//! answers the three goals with grind (with_lists,
+//! elements) (get_or-set_same / get_or-set-ne). No
+//! clause weakened, no body changed; differential
+//! 13/13. Contracts remain deliberately weak (shapes
+//! and clamp bits): proved means those clauses, not
+//! RFC 7748 correctness.
 //!
 //! Target shape: a Rattle userspace library for LenaOS in
 //! userspace within Unix/Linux. No syscalls, no allocation;

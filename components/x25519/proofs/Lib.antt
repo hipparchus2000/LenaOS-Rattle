@@ -1,18 +1,41 @@
 -- proofs/Lib.antt — x25519 proof answers.
 --
--- Round 15 (21 Dec 2026, local only, no VM): default
--- tactic auto -> with_lists (as sha256/bignum; every
--- value here is a list model), plus explicit answers for
--- clamp_private_key's three returns goals from the round
--- 14 proved log. Those goals are stated over specs.nth
--- while the body's hypotheses are get_elem?/set facts, so
--- the answers unfold nth and grind with the list lemmas
--- and bit_and_step (key[0] & 248 is a multiple of 8;
--- (key[31] & 127) | 64 lies in [64, 128)). If the
--- unfolding spelling or lemma names are wrong this is
--- the expected next error, not a clause weakening: the
--- clamp ensures are unchanged.
+-- Round 15: default tactic auto -> with_lists (as
+-- sha256/bignum; every value here is a list model).
+-- Round 16: explicit answers for clamp_private_key's
+-- three returns goals, the last error in the round 15
+-- proved log. The goals are stated over specs.nth, which
+-- round 16 defines as native.List get_or with default 0
+-- (see specs/Lib.antt), while the body's model is
+-- set (set key.old 0 (v0 - v0 % 8)) 31 (v31 % 64 + 64)
+-- with length key.old = 32. grind with the native.List
+-- elements ruleset (get_or-set_same / get_or-set-ne)
+-- therefore reads byte 0 through the outer set at 31
+-- (31 ≠ 0) to the inner set's value, and byte 31 as the
+-- outer set's value; the arithmetic (v - v % 8 is a
+-- multiple of 8; v % 64 + 64 lies in [64, 128)) is then
+-- plain div/mod. No ensures clause is weakened.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from native.List use elements
+from Rattle.x25519.crate.needs use
+  clamp_private_key-returns-goal,
+  clamp_private_key-returns-clause-unnamed-2-goal,
+  clamp_private_key-returns-clause-unnamed-3-goal
+
 pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic
 
+pub clamp_private_key-returns {𝓁} : clamp_private_key-returns-goal {𝓁}
+clamp_private_key-returns known = grind (with_lists, elements)
+
+pub clamp_private_key-returns-clause-unnamed-2 {𝓁}
+  : clamp_private_key-returns-clause-unnamed-2-goal {𝓁}
+clamp_private_key-returns-clause-unnamed-2 known =
+  grind (with_lists, elements)
+
+pub clamp_private_key-returns-clause-unnamed-3 {𝓁}
+  : clamp_private_key-returns-clause-unnamed-3-goal {𝓁}
+clamp_private_key-returns-clause-unnamed-3 known =
+  grind (with_lists, elements)

@@ -155,3 +155,28 @@ strength on the array-as-list goals generally. Real
 bugs unchanged and still pinned: no all-zero
 shared-secret rejection, branchy conditional swap,
 public_key_from_private clamps caller's key in place.
+
+## Round 16 (21 Dec 2026, VM proved build)
+
+**Proved: `bazel build //x25519/proved:x25519` exit 0.**
+The round 15 log's last error was clamp_private_key's
+three returns goals over specs.nth, against a body model
+of set (set key.old 0 ..) 31 .. -- grind "did not look
+into nth .., set .." because nth was a private recursion
+with no lemma connecting it to set/get_elem?. Fix, in
+specs/proofs only, no body or clause change:
+specs/Lib.antt defines nth xs i = get_or xs i 0
+(native.List), which is the same function clause for
+clause (empty -> 0, head at zero, recurse at suc), and
+proofs/Lib.antt answers the three goals with
+grind (with_lists, elements), the native.List ruleset
+carrying get_or-set_same / get_or-set-ne. Byte 0 reads
+through the outer set at 31 to the inner value
+(v - v % 8, a multiple of 8); byte 31 is the outer
+value (v % 64 + 64 in [64, 128)). Differential 13/13
+re-run (contract-stripped Rust, rustc -O on the VM).
+Preflight clean (see round report). Proved means the
+stated clauses -- output shapes and clamp bits -- not
+RFC 7748 correctness, reducedness, or constant-time;
+the findings above (no all-zero rejection, branchy
+swap, clamp mutates caller's key) are unchanged.

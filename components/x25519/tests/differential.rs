@@ -1,4 +1,6 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
+// Differential vectors for src/lib.rt. Proved as Rattle
+// round 16 (//x25519/proved:x25519 exit 0); these vectors
+// pin the bodies, which the weak shape/clamp contracts do not.
 // vectors are RFC 7748 known answers (section 5.2 pairs,
 // section 6.1 Alice, iterated ladder) cross-checked
 // 20 Dec 2026 against an independent pure-Python RFC 7748

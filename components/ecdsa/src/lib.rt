@@ -2,8 +2,30 @@
 // LENAOS-LINK: c7fbf963-0bf3-5289-9a35-e6eb14e8bff4 component=ecdsa area=ecdsa
 //! ECDSA verify (NIST P-256/P-384/P-521) + P-256 sign
 //! (RFC 6979 deterministic k), translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle (compiles/
-//! proves next VM session; offline conversion, no server).
+//! Round 16 (VM proved build): PROVED, exit 0
+//! (//ecdsa/proved:ecdsa), once bignum was proved.
+//! Contracts remain deliberately weak (limb-length
+//! bounds and shapes, below): proved means those
+//! clauses, not signature correctness. Round 16 fixes,
+//! each recorded at its site: hex clause `mod` -> `%`
+//! (AnTT reserves the word) with a counted loop and a
+//! total hex_digit (invalid byte -> 0; private, called
+//! only on curve constants); generate_keypair_p256
+//! #[unconfined] (rng may do any IO); limb-length
+//! requires/ensures on Fp/pt_*/scalar_mul/params/order
+//! with bounds by construction (Fp add via rem, sub via
+//! add(a, p - b), params b/gx/gy rem p, nonzero_or_one
+//! flooring p/n at one limb, qx/qy rem p after the < p
+//! check, bits2octets via rem n -- all value-identical
+//! under the reduced-input assumptions below, several
+//! slower, proof-driven, not LenaOS merge material);
+//! verify input-length requires (from_be_bytes' bound);
+//! hmac closure replaced by fixed-arity hmac_parts2/4
+//! stating sha256::hmac's length bounds; scalar_mul
+//! counted descending. And one real bug fix: verify's
+//! excess computation is saturating (finding below).
+//! Differential 26/26, including with overflow checks
+//! on, where P-521 verify previously panicked.
 //! Contract clauses are in the documented Rattle shape
 //! (`requires`/`ensures`, `result`, `length`), as in
 //! components/sha256; exact AnTT syntax (incl. `∨`, `mod`,
@@ -38,37 +60,34 @@
 //!
 //! Dependencies (stub boundaries, honest):
 //! * bignum::BigUint (source: super::bignum) --
-//!   THERE IS NO bignum COMPONENT YET. This component
-//!   cannot compile or prove until bignum (255 lines,
-//!   inventory CONVERT) is converted; the API surface used
-//!   is: zero/one/from_u32/from_be_bytes/to_be_bytes,
-//!   is_zero/bit_len/bit/cmp_abs/add/sub/mul/divmod/rem/
-//!   modpow, Clone. Fp::add/sub silently assume inputs
-//!   already reduced mod p (single conditional subtract /
-//!   add); that invariant lives in the callers, not in any
-//!   contract yet -- it is the first contract bignum/Fp
-//!   needs. BigUint::sub likewise assumes self >= other.
+//!   components/bignum, proved round 15; its contracts
+//!   are limb-length bounds only. Fp::add/sub assume
+//!   inputs already reduced mod p in value; round 16
+//!   states the limb-length half of that invariant in
+//!   contracts, the value half still lives in callers.
+//!   BigUint::sub likewise assumes self >= other in
+//!   value, with a limb-count requires as its contract.
 //! * sha256::hmac (source: super::sha256::hmac) --
-//!   components/sha256 exists; sibling linking spelling is
-//!   the same compile-later question as components/hkdf.
-//! * rng::fill_bytes (source: super::rng) -- no rng
-//!   component; entropy is the linking server's business,
-//!   as in components/x25519. Nothing here supplies it.
+//!   components/sha256, proved; length-bounds requires.
+//! * rng::fill_bytes (source: super::rng) --
+//!   components/rng boundary; entropy is the linking
+//!   server's business, as in components/x25519.
+//!   generate_keypair_p256 is #[unconfined] for it.
 //!
 //! Quirks / findings preserved, not fixed:
-//! * FINDING (debug panic): verify computes
-//!   `digest.len() * 8 - n.bit_len()` in usize BEFORE
-//!   checking the digest is long enough. A digest shorter
-//!   than the order underflows -- that includes the
-//!   STANDARD pairing SHA-512 (512 bits) on P-521 (521
-//!   bits), not just exotic short digests. Panic with
-//!   overflow checks on (proved 20 Dec 2026: stripped-Rust
-//!   debug build traps in p521-verify), silently wraps
-//!   and then behaves correctly with them off (the second
-//!   conjunct short-circuits). Release behaviour is pinned
-//!   in tests.
-//!   Fix is one reordering, but it is a source change for
-//!   Jeff, not a translation edit.
+//! * FINDING (debug panic), FIXED round 16 here: verify
+//!   computed `digest.len() * 8 - n.bit_len()` in usize
+//!   BEFORE checking the digest is long enough. A digest
+//!   shorter than the order underflowed -- that includes
+//!   the STANDARD pairing SHA-512 (512 bits) on P-521
+//!   (521 bits). Panic with overflow checks on
+//!   (stripped-Rust debug build trapped in p521-verify,
+//!   20 Dec 2026), silently wraps and then behaves
+//!   correctly with them off. Round 16: saturating
+//!   arithmetic (excess 0, the wrapped release result),
+//!   truncation by repeated halving. LenaOS merge
+//!   candidate: same release behaviour, no debug panic.
+//!   Differential 26/26 with overflow checks on.
 //! * Not constant-time, and signing handles secrets:
 //!   scalar_mul branches on scalar bits, modpow/divmod in
 //!   bignum are data-dependent. The source states this
@@ -82,10 +101,11 @@
 //!   0 < r, s < n; it does not check coordinate lengths
 //!   (leading zeros / short encodings accepted) and
 //!   cannot see a point-at-infinity Q (affine input).
-//! * Curve params are re-parsed from hex strings (with
-//!   unwrap()s) on every params()/order() call -- every
-//!   verify/sign. Correct, allocation-heavy; hex() also
-//!   silently drops a trailing odd nibble, safe only
+//! * Curve params are re-parsed from hex strings on
+//!   every params()/order() call -- every verify/sign.
+//!   Correct, allocation-heavy; hex() requires even
+//!   length and (round 16) maps a non-hex byte to 0
+//!   instead of unwrap-panicking, safe only
 //!   because its inputs are internal constants (contract
 //!   requires even length).
 //! * bits2octets in sign_p256 subtracts n at most once:
@@ -114,8 +134,26 @@ impl Curve {
             Curve::P521 => 66,
         }
     }
+    // Round 16: limb-length contracts. p is floored at one
+    // limb by construction (nonzero_or_one; the constants
+    // are nonzero, so values are unchanged) and a = p - 3
+    // inherits length <= p from sub's ensures; b/gx/gy are
+    // reduced mod p by construction (their values are < p,
+    // so rem is the identity on them) for the same length
+    // bound. Length-only contracts cannot state "the hex
+    // constant is nonzero / below p" -- these constructions
+    // are what make the bounds provable without a value
+    // abstraction. Proof-driven; not a LenaOS merge
+    // recommendation (params already re-parses hex per call).
     #[total]
-    fn params(self) -> (BigUint, BigUint, BigUint, BigUint, BigUint) {
+    fn params(self) -> (BigUint, BigUint, BigUint, BigUint, BigUint)
+    ensures { length result.0.limbs ≥ 1 }
+    ensures { length result.0.limbs < 72057594037927936 }
+    ensures { length result.1.limbs ≤ length result.0.limbs }
+    ensures { length result.2.limbs ≤ length result.0.limbs }
+    ensures { length result.3.limbs ≤ length result.0.limbs }
+    ensures { length result.4.limbs ≤ length result.0.limbs }
+    {
         // (p, a, b, gx, gy); a = p-3 for all three curves.
         let (p, b, gx, gy): (&str, &str, &str, &str) = match self {
             Curve::P256 => (
@@ -137,40 +175,86 @@ impl Curve {
                 "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650",
             ),
         };
-        let p = BigUint::from_be_bytes(&hex(p));
+        let p = nonzero_or_one(BigUint::from_be_bytes(&hex(p)));
         let a = p.sub(&BigUint::from_u32(3));
         (
-            p,
+            p.clone(),
             a,
-            BigUint::from_be_bytes(&hex(b)),
-            BigUint::from_be_bytes(&hex(gx)),
-            BigUint::from_be_bytes(&hex(gy)),
+            BigUint::from_be_bytes(&hex(b)).rem(&p),
+            BigUint::from_be_bytes(&hex(gx)).rem(&p),
+            BigUint::from_be_bytes(&hex(gy)).rem(&p),
         )
     }
     #[total]
-    fn order(self) -> BigUint {
+    fn order(self) -> BigUint
+    ensures { length result.limbs ≥ 1 }
+    ensures { length result.limbs < 72057594037927936 }
+    {
         let n = match self {
             Curve::P256 => "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
             Curve::P384 => "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
             Curve::P521 => "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
         };
-        BigUint::from_be_bytes(&hex(n))
+        nonzero_or_one(BigUint::from_be_bytes(&hex(n)))
+    }
+}
+
+/// Floor a value at one limb: identity on every nonzero
+/// input (length >= 1), one() on zero. Round 16: the
+/// curve constants are nonzero, so this changes no value
+/// in params/order; it exists so their ensures can state
+/// the >= 1 limb bound that sub/modpow/rem requires need,
+/// which length-only from_be_bytes ensures cannot give
+/// (all-zero bytes are the counterexample).
+#[total]
+fn nonzero_or_one(x: BigUint) -> BigUint
+ensures { length result.limbs ≥ 1 }
+ensures { length x.limbs ≥ 1 → length result.limbs ≡ length x.limbs }
+ensures { length x.limbs ≡ 0 → length result.limbs ≡ 1 }
+{
+    if x.is_zero() {
+        BigUint::one()
+    } else {
+        x
+    }
+}
+
+/// One hex digit's value; a non-hex byte maps to 0.
+/// Round 16: total by construction instead of
+/// to_digit(16).unwrap() -- hex is private and only ever
+/// called on the curve constants, so no reachable value
+/// changes; the old form panicked on invalid digits,
+/// which no clause excluded (even length was the only
+/// requires, and `mod` in it did not even parse: AnTT
+/// reserves the word, `%` is the operator).
+#[total]
+fn hex_digit(c: u8) -> u8
+ensures { result < 16 }
+{
+    if c >= b'0' && c <= b'9' {
+        c - b'0'
+    } else if c >= b'a' && c <= b'f' {
+        c - b'a' + 10
+    } else if c >= b'A' && c <= b'F' {
+        c - b'A' + 10
+    } else {
+        0
     }
 }
 
 #[total]
 fn hex(s: &str) -> Vec<u8>
-requires { length (s.now) mod 2 ≡ 0 }
+requires { length (s.now) % 2 ≡ 0 }
+requires { length (s.now) < 2305843009213693952 }
 ensures { length result ≡ length (s.now) / 2 }
 {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len() / 2);
-    let mut i = 0;
-    while i + 1 < b.len() {
-        let hi = (b[i] as char).to_digit(16).unwrap() as u8;
-        let lo = (b[i + 1] as char).to_digit(16).unwrap() as u8;
+    // Counted (round 16): one output byte per step.
+    for step in 0..b.len() / 2 {
+        let hi = hex_digit(b[step * 2]);
+        let lo = hex_digit(b[step * 2 + 1]);
         out.push((hi << 4) | lo);
-        i += 2;
     }
     out
 }
@@ -180,29 +264,59 @@ struct Fp {
     p: BigUint,
 }
 impl Fp {
+    // Round 16 contracts: limb-length bounds only (the
+    // reduced-input value invariant a, b < p is still not
+    // clause-stated; see header). Inputs at most p's limb
+    // count, p itself 1..2^56 limbs, result at most p's
+    // limb count -- the last by construction via rem,
+    // whose ensures is exactly that bound. add via rem
+    // is value-identical for reduced inputs (a + b < 2p)
+    // and in fact correct mod p for all inputs; sub via
+    // add(a, p - b) is value-identical for b <= p (in
+    // particular reduced b) and needs only b's limb
+    // count <= p's for sub's requires, where the old
+    // branch form needed a value comparison to imply a
+    // limb-count comparison, which no contract states.
+    // Proof-driven restructures; rem in add is slower
+    // than one conditional subtract, so this is not a
+    // LenaOS merge recommendation.
     #[total]
-    fn add(&self, a: &BigUint, b: &BigUint) -> BigUint {
-        let s = a.add(b);
-        if s.cmp_abs(&self.p) != Ordering::Less {
-            s.sub(&self.p)
-        } else {
-            s
-        }
+    fn add(&self, a: &BigUint, b: &BigUint) -> BigUint
+    requires { length (self.now.p.limbs) ≥ 1 }
+    requires { length (self.now.p.limbs) < 72057594037927936 }
+    requires { length (a.now.limbs) ≤ length (self.now.p.limbs) }
+    requires { length (b.now.limbs) ≤ length (self.now.p.limbs) }
+    ensures { length result.limbs ≤ length (self.now.p.limbs) }
+    {
+        a.add(b).rem(&self.p)
     }
     #[total]
-    fn sub(&self, a: &BigUint, b: &BigUint) -> BigUint {
-        if a.cmp_abs(b) != Ordering::Less {
-            a.sub(b)
-        } else {
-            a.add(&self.p).sub(b)
-        }
+    fn sub(&self, a: &BigUint, b: &BigUint) -> BigUint
+    requires { length (self.now.p.limbs) ≥ 1 }
+    requires { length (self.now.p.limbs) < 72057594037927936 }
+    requires { length (a.now.limbs) ≤ length (self.now.p.limbs) }
+    requires { length (b.now.limbs) ≤ length (self.now.p.limbs) }
+    ensures { length result.limbs ≤ length (self.now.p.limbs) }
+    {
+        self.add(a, &self.p.sub(b))
     }
     #[total]
-    fn mul(&self, a: &BigUint, b: &BigUint) -> BigUint {
+    fn mul(&self, a: &BigUint, b: &BigUint) -> BigUint
+    requires { length (self.now.p.limbs) ≥ 1 }
+    requires { length (self.now.p.limbs) < 72057594037927936 }
+    requires { length (a.now.limbs) ≤ length (self.now.p.limbs) }
+    requires { length (b.now.limbs) ≤ length (self.now.p.limbs) }
+    ensures { length result.limbs ≤ length (self.now.p.limbs) }
+    {
         a.mul(b).rem(&self.p)
     }
     #[total]
-    fn inv(&self, a: &BigUint) -> BigUint {
+    fn inv(&self, a: &BigUint) -> BigUint
+    requires { length (self.now.p.limbs) ≥ 1 }
+    requires { length (self.now.p.limbs) < 72057594037927936 }
+    requires { length (a.now.limbs) ≤ length (self.now.p.limbs) }
+    ensures { length result.limbs ≤ length (self.now.p.limbs) }
+    {
         a.modpow(&self.p.sub(&BigUint::from_u32(2)), &self.p)
     }
 }
@@ -216,7 +330,17 @@ struct Pt {
 }
 
 #[total]
-fn pt_double(fp: &Fp, a: &BigUint, pt: &Pt) -> Pt {
+fn pt_double(fp: &Fp, a: &BigUint, pt: &Pt) -> Pt
+requires { length (fp.now.p.limbs) ≥ 1 }
+requires { length (fp.now.p.limbs) < 72057594037927936 }
+requires { length (a.now.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (pt.now.x.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (pt.now.y.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (pt.now.z.limbs) ≤ length (fp.now.p.limbs) }
+ensures { length result.x.limbs ≤ length (fp.now.p.limbs) }
+ensures { length result.y.limbs ≤ length (fp.now.p.limbs) }
+ensures { length result.z.limbs ≤ length (fp.now.p.limbs) }
+{
     if pt.z.is_zero() || pt.y.is_zero() {
         return Pt { x: BigUint::one(), y: BigUint::one(), z: BigUint::zero() };
     }
@@ -237,7 +361,20 @@ fn pt_double(fp: &Fp, a: &BigUint, pt: &Pt) -> Pt {
 }
 
 #[total]
-fn pt_add(fp: &Fp, a: &BigUint, p1: &Pt, p2: &Pt) -> Pt {
+fn pt_add(fp: &Fp, a: &BigUint, p1: &Pt, p2: &Pt) -> Pt
+requires { length (fp.now.p.limbs) ≥ 1 }
+requires { length (fp.now.p.limbs) < 72057594037927936 }
+requires { length (a.now.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (p1.now.x.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (p1.now.y.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (p1.now.z.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (p2.now.x.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (p2.now.y.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (p2.now.z.limbs) ≤ length (fp.now.p.limbs) }
+ensures { length result.x.limbs ≤ length (fp.now.p.limbs) }
+ensures { length result.y.limbs ≤ length (fp.now.p.limbs) }
+ensures { length result.z.limbs ≤ length (fp.now.p.limbs) }
+{
     if p1.z.is_zero() {
         return p2.clone();
     }
@@ -270,9 +407,23 @@ fn pt_add(fp: &Fp, a: &BigUint, p1: &Pt, p2: &Pt) -> Pt {
 }
 
 #[total]
-fn scalar_mul(fp: &Fp, a: &BigUint, k: &BigUint, pt: &Pt) -> Pt {
+fn scalar_mul(fp: &Fp, a: &BigUint, k: &BigUint, pt: &Pt) -> Pt
+requires { length (fp.now.p.limbs) ≥ 1 }
+requires { length (fp.now.p.limbs) < 72057594037927936 }
+requires { length (a.now.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (pt.now.x.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (pt.now.y.limbs) ≤ length (fp.now.p.limbs) }
+requires { length (pt.now.z.limbs) ≤ length (fp.now.p.limbs) }
+ensures { length result.x.limbs ≤ length (fp.now.p.limbs) }
+ensures { length result.y.limbs ≤ length (fp.now.p.limbs) }
+ensures { length result.z.limbs ≤ length (fp.now.p.limbs) }
+{
     let mut result = Pt { x: BigUint::one(), y: BigUint::one(), z: BigUint::zero() };
-    for i in (0..k.bit_len()).rev() {
+    // Counted descending (round 16; no .rev()): step 0 is
+    // the top bit. Invariant in proofs/Invariants.antt.
+    let nbits = k.bit_len();
+    for step in 0..nbits {
+        let i = nbits - 1 - step;
         result = pt_double(fp, a, &result);
         if k.bit(i) {
             result = pt_add(fp, a, &result, pt);
@@ -291,7 +442,18 @@ pub fn verify(
     digest: &[u8],
     r_bytes: &[u8],
     s_bytes: &[u8],
-) -> bool {
+) -> bool
+// Round 16: input-length bounds are from_be_bytes'
+// requires (2^58 - 3 bytes), propagated to the public
+// boundary; real encodings are <= 66 bytes. Without
+// them the from_be_bytes goals are false as stated
+// (a slice can in principle be longer than that).
+requires { length (qx.now) < 288230376151711741 }
+requires { length (qy.now) < 288230376151711741 }
+requires { length (digest.now) < 288230376151711741 }
+requires { length (r_bytes.now) < 288230376151711741 }
+requires { length (s_bytes.now) < 288230376151711741 }
+{
     let (p, a, b, gx, gy) = curve.params();
     let n = curve.order();
     let fp = Fp { p: p.clone() };
@@ -301,6 +463,11 @@ pub fn verify(
     if qx.cmp_abs(&p) != Ordering::Less || qy.cmp_abs(&p) != Ordering::Less {
         return false;
     }
+    // Round 16: qx, qy < p in value here (checked above),
+    // so rem is the identity on them; by construction it
+    // gives the limb-count bound Fp::mul requires.
+    let qx = qx.rem(&p);
+    let qy = qy.rem(&p);
     let lhs = fp.mul(&qy, &qy);
     let rhs = fp.add(
         &fp.add(&fp.mul(&fp.mul(&qx, &qx), &qx), &fp.mul(&a, &qx)),
@@ -318,15 +485,22 @@ pub fn verify(
         return false;
     }
     // e = leftmost bits of digest, truncated to order length.
+    // Round 16: saturating arithmetic -- the old
+    // `digest.len() * 8 - n.bit_len()` underflowed (panic
+    // with overflow checks) whenever the digest was
+    // shorter than the order, including SHA-512 on
+    // P-521; saturating gives excess 0 there, which is
+    // what the wrapped release behaviour computed.
+    // The shift is repeated halving (divmod by 2, excess
+    // times) instead of one divmod by 2^excess built by
+    // doubling: same value, and divmod's divisor bound
+    // is then the constant 2 rather than a loop-built
+    // value whose limb count no contract lower-bounds.
     let mut e = BigUint::from_be_bytes(digest);
-    let excess = digest.len() * 8 - n.bit_len();
-    if excess > 0 && digest.len() * 8 > n.bit_len() {
-        // shift right by excess bits via division by 2^excess
-        let mut d = BigUint::one();
-        for _ in 0..excess {
-            d = d.add(&d);
-        }
-        e = e.divmod(&d).0;
+    let excess = digest.len().saturating_mul(8).saturating_sub(n.bit_len());
+    let two = BigUint::from_u32(2);
+    for step in 0..excess {
+        e = e.divmod(&two).0;
     }
     let w = s.modpow(&n.sub(&BigUint::from_u32(2)), &n);
     let u1 = e.mul(&w).rem(&n);
@@ -387,6 +561,7 @@ pub fn public_from_private_p256(private_key: &[u8; 32]) -> Option<([u8; 32], [u8
 }
 
 /// Generate a fresh P-256 keypair: (private scalar, qx, qy).
+#[unconfined]
 pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32])
 ensures { length result.0 ≡ 32 }
 ensures { length result.1 ≡ 32 }
@@ -402,6 +577,40 @@ ensures { length result.2 ≡ 32 }
     }
 }
 
+/// HMAC-SHA-256 over the concatenation of two parts.
+/// Round 16: replaces sign_p256's closure over
+/// `&[&[u8]]` parts, whose pre-contract could not bound
+/// the concatenated length sha256::hmac requires
+/// (key < 2^61, data + 64 < 2^61) -- the parts list's
+/// total length is not in the closure's type. Fixed-arity
+/// helpers state the bound in requires; call sites pass
+/// fixed-size arrays. Same bytes hashed, same order.
+#[total]
+fn hmac_parts2(key: &[u8], a: &[u8], b: &[u8]) -> [u8; 32]
+requires { length (key.now) < 2305843009213693952 }
+requires { length (a.now) + length (b.now) + 64 < 2305843009213693952 }
+{
+    let mut data = Vec::new();
+    data.extend_from_slice(a);
+    data.extend_from_slice(b);
+    sha256::hmac(key, &data)
+}
+
+/// HMAC-SHA-256 over the concatenation of four parts
+/// (see hmac_parts2).
+#[total]
+fn hmac_parts4(key: &[u8], a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> [u8; 32]
+requires { length (key.now) < 2305843009213693952 }
+requires { length (a.now) + length (b.now) + length (c.now) + length (d.now) + 64 < 2305843009213693952 }
+{
+    let mut data = Vec::new();
+    data.extend_from_slice(a);
+    data.extend_from_slice(b);
+    data.extend_from_slice(c);
+    data.extend_from_slice(d);
+    sha256::hmac(key, &data)
+}
+
 /// Sign a SHA-256 digest with a P-256 private scalar, RFC 6979
 /// deterministic k, low-s normalised. Returns (r, s) big-endian.
 pub fn sign_p256(private_key: &[u8; 32], digest: &[u8; 32]) -> Option<([u8; 32], [u8; 32])> {
@@ -412,33 +621,29 @@ pub fn sign_p256(private_key: &[u8; 32], digest: &[u8; 32]) -> Option<([u8; 32],
         return None;
     }
     // bits2octets(digest): the digest as an integer mod n.
-    let mut z = BigUint::from_be_bytes(digest);
-    if z.cmp_abs(&n) != Ordering::Less {
-        z = z.sub(&n);
-    }
+    // Round 16: rem instead of subtract-once -- identical
+    // here (digest and n are both 256-bit, z < 2n), and
+    // rem's ensures gives z's limb bound by construction
+    // where sub needed a limb-count comparison that the
+    // value comparison does not imply in the contracts.
+    let z = BigUint::from_be_bytes(digest).rem(&n);
 
     // RFC 6979 §3.2 HMAC_DRBG with H = SHA-256.
-    let mut bx = Vec::with_capacity(64);
-    bx.extend_from_slice(private_key);
-    bx.extend_from_slice(&z.to_be_bytes(32));
+    // bx = private_key || bits2octets(digest), passed to
+    // hmac_parts4 as its two 32-byte halves (round 16;
+    // see hmac_parts2 for why there is no closure).
+    let z_bytes = z.to_be_bytes(32);
     let mut v = [0x01u8; 32];
     let mut k = [0x00u8; 32];
-    let hmac = |key: &[u8], parts: &[&[u8]]| -> [u8; 32] {
-        let mut data = Vec::new();
-        for part in parts {
-            data.extend_from_slice(part);
-        }
-        sha256::hmac(key, &data)
-    };
-    k = hmac(&k, &[&v, &[0x00], &bx]);
-    v = hmac(&k, &[&v]);
-    k = hmac(&k, &[&v, &[0x01], &bx]);
-    v = hmac(&k, &[&v]);
+    k = hmac_parts4(&k, &v, &[0x00], private_key, &z_bytes);
+    v = hmac_parts2(&k, &v, &[]);
+    k = hmac_parts4(&k, &v, &[0x01], private_key, &z_bytes);
+    v = hmac_parts2(&k, &v, &[]);
 
     let fp = Fp { p };
     let g = Pt { x: gx, y: gy, z: BigUint::one() };
     loop {
-        v = hmac(&k, &[&v]);
+        v = hmac_parts2(&k, &v, &[]);
         let candidate = BigUint::from_be_bytes(&v);
         if !candidate.is_zero() && candidate.cmp_abs(&n) == Ordering::Less {
             let point = scalar_mul(&fp, &a, &candidate, &g);
@@ -467,7 +672,7 @@ pub fn sign_p256(private_key: &[u8; 32], digest: &[u8; 32]) -> Option<([u8; 32],
                 }
             }
         }
-        k = hmac(&k, &[&v, &[0x00]]);
-        v = hmac(&k, &[&v]);
+        k = hmac_parts2(&k, &v, &[0x00]);
+        v = hmac_parts2(&k, &v, &[]);
     }
 }
