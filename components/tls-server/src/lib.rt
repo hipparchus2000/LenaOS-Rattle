@@ -588,14 +588,14 @@ impl TlsServerSession {
 
     #[total]
     pub fn is_established(&self) -> bool
-        ensures { result ≡ true ↔ self.phase ≡ types.Phase.Established }
+        ensures { result ≡ true ↔ self.now.phase ≡ types.Phase.Established }
     {
         self.phase == Phase::Established
     }
 
     #[total]
     pub fn is_closed(&self) -> bool
-        ensures { result ≡ true ↔ self.phase ≡ types.Phase.Closed }
+        ensures { result ≡ true ↔ self.now.phase ≡ types.Phase.Closed }
     {
         self.phase == Phase::Closed
     }

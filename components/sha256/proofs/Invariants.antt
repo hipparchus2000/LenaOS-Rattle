@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.sha256.crate.given use impl-Sha256-update-given, impl-Sha256-finalize-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+abbrev pub impl-Sha256-update {𝓁} : impl-Sha256-update-given {𝓁, _}
+impl-Sha256-update = record {
+  loop-data_offset = λ now. (now.data_offset ≤ length now.data.now) × (now.self.old.buffer_len ≤ 64) × (now.self.old.total_len ≡ now.args.self.old.total_len + length now.data.now);
+  loop-data_offset-measure = λ now. length now.data - now.data_offset;
+}
+abbrev pub impl-Sha256-finalize {𝓁} : impl-Sha256-finalize-given {𝓁, _}
+impl-Sha256-finalize = record {
+  loop-i = λ now. (length now.digest ≡ 32) × (now.i ≤ 8);
+}

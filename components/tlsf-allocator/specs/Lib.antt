@@ -222,7 +222,7 @@ AllocBlockCount h mem addr (suc fuel) =
       (AllocBlockCount h mem (addr + blockSize mem addr) fuel)
       (1 + AllocBlockCount h mem (addr + blockSize mem addr) fuel))
 
-abbrev pub Nth {A : Type 0} : List A → ℕ → A → Type 0
+abbrev pub Nth : {A : Type 0} → List A → ℕ → A → Type 0
 Nth [] i x = ⊥
 Nth (y ∷ ys) zero x = x ≡ y
 Nth (y ∷ ys) (suc i) x = Nth ys i x
@@ -674,8 +674,7 @@ StructuralExists h = (mem : ℕ → ℕ) × Structural h mem
 
 -- Ok exactly when StructuralValid (validate cannot check
 -- the ghost live set or churn history).
-abbrev pub ValidateResult {E : Type 0} :
-  Heap → Result Unit E → Type 0
+abbrev pub ValidateResult : {E : Type 0} → Heap → Result Unit E → Type 0
 ValidateResult h r =
   (r ≡ Ok (record {}) → StructuralExists h)
   × (StructuralExists h → (e : E) → r ≡ Err e → ⊥)

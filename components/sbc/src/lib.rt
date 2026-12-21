@@ -222,7 +222,7 @@ pub fn allocate(
 /// plus scale-factor bytes.
 #[total]
 pub fn crc8(data: &[u8]) -> u8
-    ensures { length (data.now) ≡ 0 ⇒ result ≡ 15 }
+    ensures { length (data.now) ≡ 0 → result ≡ 15 }
 {
     let mut crc = 0x0fu8;
     for &b in data {

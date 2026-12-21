@@ -232,7 +232,7 @@ pub mod host {
             cell: std::sync::OnceLock<Mutex<T>>,
         }
         impl<T> LazyMutex<T> {
-            pub const fn new(init: fn() -> T) -> Self {
+            pub const fn new(init: fn() -> T) -> Self where fn() -> T: Unconditional {
                 Self { init, cell: std::sync::OnceLock::new() }
             }
             pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
@@ -251,7 +251,7 @@ pub mod host {
             cell: std::sync::OnceLock<T>,
         }
         impl<T> Lazy<T> {
-            pub const fn new(init: fn() -> T) -> Self {
+            pub const fn new(init: fn() -> T) -> Self where fn() -> T: Unconditional {
                 Self { init, cell: std::sync::OnceLock::new() }
             }
         }
