@@ -15,6 +15,17 @@
 //! field elements stay reduced mod p -- is not stated,
 //! because stating it needs a field-element abstraction the
 //! source does not have. Weakening is recorded, not hidden.
+//! Round 14 (local, no VM): proved sha-family patterns
+//! applied -- every loop counted (ladder and is_ge_p
+//! descending by step, fe_mul's carry propagation bounded
+//! by the 8-word product with the old out-of-bounds panic
+//! kept as an explicit assert obligation), byte conversion
+//! by counted index loops instead of try_into().unwrap()/
+//! copy_from_slice, loop invariants in
+//! proofs/Invariants.antt, clause blank lines removed and
+//! clamp ensures propagated to public_key_from_private.
+//! No clause weakened; semantics preserved (differential
+//! tests pin the RFC vectors).
 //!
 //! Target shape: a Rattle userspace library for LenaOS in
 //! userspace within Unix/Linux. No syscalls, no allocation;
@@ -73,11 +84,16 @@
 //!   rather than trapping.
 //! * Internal reducedness invariants are debug_assert!s
 //!   only (fe_add carry, fe_reduce_512 bounds); they vanish
-//!   in release and are not contracts. fe_mul's carry-
-//!   propagation `while c != 0` indexes p8[k] with no
-//!   explicit bound: totality/safety rests on the product
-//!   of two 256-bit values fitting 512 bits, a proof
-//!   obligation for the VM session, not yet discharged.
+//!   in release and are not contracts. fe_mul's carry
+//!   propagation was a `while c != 0` indexing p8[k] with
+//!   no explicit bound; round 14 counted it to k < 8 with
+//!   an assert, so totality/safety now rests explicitly
+//!   on the product of two 256-bit values fitting 512
+//!   bits -- a proof obligation for the VM session, not
+//!   yet discharged. fe_reduce_512's three debug_asserts
+//!   are true for every 512-bit input (bounds in the
+//!   header of that function); fe_add's is not (see the
+//!   note at the assert).
 
 /// Field element: value mod p = 2^255 - 19, little-endian words.
 type Fe = [u64; 4];
@@ -112,7 +128,9 @@ const A24: Fe = [121665, 0, 0, 0];
 
 /// Word-wise addition; returns (sum, carry-out).
 #[total]
-fn add_words(a: &Fe, b: &Fe) -> (Fe, bool) {
+fn add_words(a: &Fe, b: &Fe) -> (Fe, bool)
+ensures { length result.0 ≡ 4 }
+{
     let mut r = [0u64; 4];
     let mut carry: u64 = 0;
     for i in 0..4 {
@@ -125,7 +143,9 @@ fn add_words(a: &Fe, b: &Fe) -> (Fe, bool) {
 
 /// Word-wise subtraction; returns (difference, borrow-out).
 #[total]
-fn sub_words(a: &Fe, b: &Fe) -> (Fe, bool) {
+fn sub_words(a: &Fe, b: &Fe) -> (Fe, bool)
+ensures { length result.0 ≡ 4 }
+{
     let mut r = [0u64; 4];
     let mut borrow: u64 = 0;
     for i in 0..4 {
@@ -140,7 +160,9 @@ fn sub_words(a: &Fe, b: &Fe) -> (Fe, bool) {
 /// True if `a >= p` (both sides already < 2^256, so a plain compare works).
 #[total]
 fn is_ge_p(a: &Fe) -> bool {
-    for i in (0..4).rev() {
+    // Counted descending (round 14; no .rev()).
+    for step in 0..4 {
+        let i = 3 - step;
         if a[i] != P[i] {
             return a[i] > P[i];
         }
@@ -168,6 +190,14 @@ fn fe_add(a: &Fe, b: &Fe) -> Fe
 ensures { length result ≡ 4 }
 {
     let (s, carry) = add_words(a, b);
+    // NOTE (round 14): not implied by any clause -- a, b
+    // reduced (< p) is a value invariant the contracts do
+    // not state, so for arbitrary Fe inputs carry can be
+    // set. Every internal caller passes cond_sub_p outputs
+    // (reduced in value, unproved in clauses). If the
+    // proved build treats debug_assert as an obligation
+    // this is an expected remaining goal, needing a
+    // reducedness specs predicate; do not delete it.
     debug_assert!(!carry, "fe_add inputs must already be reduced");
     cond_sub_p(&s)
 }
@@ -255,14 +285,22 @@ ensures { length result ≡ 4 }
             p8[i + j] = t as u64;
             carry = (t >> 64) as u64;
         }
-        let mut k = i + 4;
+        // Counted carry propagation (round 14): the old
+        // `while c != 0` indexed p8[k] unbounded. The
+        // product of two 256-bit values fits in 512 bits,
+        // so the carry is absorbed before k reaches 8;
+        // the assert keeps the old out-of-bounds panic as
+        // an explicit proof obligation.
         let mut c = carry;
-        while c != 0 {
+        for k in (i + 4)..8 {
+            if c == 0 {
+                break;
+            }
             let t = p8[k] as u128 + c as u128;
             p8[k] = t as u64;
             c = (t >> 64) as u64;
-            k += 1;
         }
+        assert!(c == 0, "fe_mul carry must fit in 512 bits");
     }
     fe_reduce_512(&p8)
 }
@@ -299,43 +337,43 @@ ensures { length result ≡ 4 }
     b5 = fe_mul(&b5, &b2);
     // b10 = b5^(2^5) * b5 = a^1023.
     let mut b10 = b5;
-    for _ in 0..5 {
+    for _step in 0..5 {
         b10 = fe_sq(&b10);
     }
     b10 = fe_mul(&b10, &b5);
     // b20 = b10^(2^10) * b10 = a^(2^20 - 1).
     let mut b20 = b10;
-    for _ in 0..10 {
+    for _step in 0..10 {
         b20 = fe_sq(&b20);
     }
     b20 = fe_mul(&b20, &b10);
     // b40 = b20^(2^20) * b20 = a^(2^40 - 1).
     let mut b40 = b20;
-    for _ in 0..20 {
+    for _step in 0..20 {
         b40 = fe_sq(&b40);
     }
     b40 = fe_mul(&b40, &b20);
     // b50 = b40^(2^10) * b10 = a^(2^50 - 1).
     let mut b50 = b40;
-    for _ in 0..10 {
+    for _step in 0..10 {
         b50 = fe_sq(&b50);
     }
     b50 = fe_mul(&b50, &b10);
     // b100 = b50^(2^50) * b50 = a^(2^100 - 1).
     let mut b100 = b50;
-    for _ in 0..50 {
+    for _step in 0..50 {
         b100 = fe_sq(&b100);
     }
     b100 = fe_mul(&b100, &b50);
     // b200 = b100^(2^100) * b100 = a^(2^200 - 1).
     let mut b200 = b100;
-    for _ in 0..100 {
+    for _step in 0..100 {
         b200 = fe_sq(&b200);
     }
     b200 = fe_mul(&b200, &b100);
     // b250 = b200^(2^50) * b50 = a^(2^250 - 1).
     let mut b250 = b200;
-    for _ in 0..50 {
+    for _step in 0..50 {
         b250 = fe_sq(&b250);
     }
     b250 = fe_mul(&b250, &b50);
@@ -344,7 +382,7 @@ ensures { length result ≡ 4 }
     let b11 = fe_mul(&a8, &b2);
     // a^(2^255 - 21) = b250^32 * b11.
     let mut result = b250;
-    for _ in 0..5 {
+    for _step in 0..5 {
         result = fe_sq(&result);
     }
     fe_mul(&result, &b11)
@@ -356,9 +394,15 @@ ensures { length result ≡ 4 }
 fn fe_from_bytes(s: &[u8; 32]) -> Fe
 ensures { length result ≡ 4 }
 {
+    // Counted byte assembly (round 14): no slice
+    // try_into().unwrap() panic obligation.
     let mut w = [0u64; 4];
     for i in 0..4 {
-        w[i] = u64::from_le_bytes(s[i * 8..i * 8 + 8].try_into().unwrap());
+        let mut word: u64 = 0;
+        for j in 0..8 {
+            word |= (s[i * 8 + j] as u64) << (8 * j);
+        }
+        w[i] = word;
     }
     w[3] &= 0x7fffffffffffffff;
     cond_sub_p(&w)
@@ -372,7 +416,9 @@ ensures { length result ≡ 32 }
     let v = cond_sub_p(a);
     let mut result = [0u8; 32];
     for i in 0..4 {
-        result[i * 8..i * 8 + 8].copy_from_slice(&v[i].to_le_bytes());
+        for j in 0..8 {
+            result[i * 8 + j] = (v[i] >> (8 * j)) as u8;
+        }
     }
     result
 }
@@ -392,7 +438,9 @@ ensures { length result ≡ 32 }
 
     let mut swap = 0u8;
 
-    for pos in (0..=254).rev() {
+    // Counted descending (round 14): step 0 is bit 254.
+    for step in 0..255 {
+        let pos = 254 - step;
         let bit = (scalar[pos / 8] >> (pos % 8)) & 1;
         swap ^= bit;
 
@@ -444,7 +492,6 @@ ensures { length result ≡ 32 }
 fn clamp_private_key(key: &mut [u8; 32])
 ensures { specs.nth key.new 0 % 8 ≡ 0 }
 ensures { 64 ≤ specs.nth key.new 31 }
-
 ensures { specs.nth key.new 31 < 128 }
 {
     key[0] &= 248;
@@ -456,7 +503,8 @@ ensures { specs.nth key.new 31 < 128 }
 #[total]
 pub fn public_key_from_private(private_key: &mut PrivateKey) -> PublicKey
 ensures { length result ≡ 32 }
-
+ensures { specs.nth private_key.new 0 % 8 ≡ 0 }
+ensures { 64 ≤ specs.nth private_key.new 31 }
 ensures { specs.nth private_key.new 31 < 128 }
 {
     clamp_private_key(private_key);
@@ -469,7 +517,6 @@ ensures { specs.nth private_key.new 31 < 128 }
 /// exchange at all.
 pub fn generate_keypair() -> (PrivateKey, PublicKey)
 ensures { length result.0 ≡ 32 }
-
 ensures { length result.1 ≡ 32 }
 {
     let mut private_key = [0u8; 32];
