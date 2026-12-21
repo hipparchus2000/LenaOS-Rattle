@@ -1,0 +1,47 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.fs_boot_disk.crate.given use
+  gpt_partitions-given,
+  copy_file_streaming-given,
+  mbr_partitions-given
+from Prim.Native.Nat use ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 33 iteration 3: the 5 tactic goals were the
+-- two partition-count ensures, copy_file_streaming's
+-- done/size + chunk-fit goals, and two host-stub
+-- bounds (fixed in the stub code, not here). Each
+-- counted loop pushes at most one entry per index,
+-- so length out ≤ i is the whole story; the GPT
+-- loop also carries the num_entries ≤ 1024 guard
+-- fact its ensures needs at exit (early returns
+-- before the loop have out empty).
+
+abbrev pub gpt_partitions {𝓁} :
+  gpt_partitions-given {𝓁, _}
+gpt_partitions = record {
+  loop-i = λ now.
+    (length now.out ≤ now.i)
+    × (now.i ≤ now.num_entries)
+    × (now.num_entries ≤ 1024);
+}
+
+-- want = min(size - done, 64 KiB) each chunk, so
+-- done never passes size and want always fits the
+-- 64 KiB buffer; those are the three goals.
+abbrev pub copy_file_streaming {𝓁} :
+  copy_file_streaming-given {𝓁, _}
+copy_file_streaming = record {
+  loop-size = λ now.
+    (now.done ≤ now.size)
+    × (length now.buf ≡ 65536);
+}
+
+abbrev pub mbr_partitions {𝓁} :
+  mbr_partitions-given {𝓁, _}
+mbr_partitions = record {
+  loop-i = λ now.
+    (length now.out ≤ now.i)
+    × (now.i ≤ 4);
+}

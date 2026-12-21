@@ -98,3 +98,113 @@ no I/O.
 - `src/lib.rt` — the translation (1,801 lines).
 - `tests/differential.rs` — 15 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.
+
+## Round 33 prep (21 Dec 2026)
+
+Prepared for proof (not yet proved; proved count stays
+80/124 until the VM run). Differential 23/23 with
+overflow-checks on (was 15), preflight 5 clauses clean,
+new `specs/Lib.antt` float vocabulary with bounded
+ensures on sin_f32/pow43 via bound_f32. LenaOS host
+regression `tests/rattle_round33_mp3_host_test.rs` 11/11
+(8/11 fail against pre-fix mp3.rs).
+
+Bugs fixed both sides: probe format from first audio
+frame (was skipped Xing frame's), per-frame duration +
+byte-weighted rounded average bitrate (was first-header
+pricing + per-frame mean), oversized ID3v2 claims the
+file (was scan tag payload from byte 0), trailing ID3v1
+stripped (was syncs in tag text counted as frames),
+part2_3_length past available main data is a silent
+granule (was invented zero bits as loud audio), Decoder
+believes after an info frame like probe, info frames
+prune the reservoir, main-data clone capped at 2112
+bytes, duration_ms saturates. Proof-shaping guards:
+sin_f32/pow43 finite-input guards (inf looped forever),
+BitReader::bits cap 32, sfb_starts saturating, huff
+-e widened, synth_d clamp, requantise q clamp, stereo
+shift guard, reservoir-base guard.
+
+Limits kept pinned: first-frame format lock for later
+frames, confirming-sync rejection, info-frame main data
+feeds reservoir, reserved Huffman tables 4/14 as table
+0, CRC/private/emphasis ignored (CRC validation source-
+documented unsupported), decode() output unbounded
+(streaming Decoder is the bounded path). Float DSP
+(NotNan goals) is the proof risk, as with dequant/
+transformer/matmul.
+
+## Round 33 proof-goal fix (21 Dec 2026)
+
+From the VM log `mp3-r33.log` (22 functions with
+open goals, ~150 goals): goal-shape rewrite both
+sides (LenaOS `mp3.rs` synced identical body),
+no clause weakened — the five existing clauses
+stand and six literal bound ensures were added
+(channels/granules 1..2, samples <= 1152,
+side_info_len <= 32, sr_class <= 7, cos_f32 in
+[-2, 2] like sin_f32). Saturating positions/
+counters and get() slices in probe/find_frame/
+next_frame/prune (no loop invariant needed);
+counted range-reduction/scaling loops with
+literal guards and bounded lets in sin_f32/
+pow43, guarded cos_f32 shift; bounded DSP
+helpers bound_big/mul_big/add_big/sub_big
+(clamp 1e18, NaN to 0 — real requantised values
+<= ~2e8, synthesis sums <= ~1e13, so never fires
+on a decodable stream) through requantise/
+stereo/alias/IMDCT/synthesis; IEEE-bits
+trunc_i64 and 12-bit-split u32_to_f32/i32_to_f32/
+usize_to_f32 for synth_d/build_imdct/requantise/
+float_to_i16 casts; bits() capped at 31 bits and
+i32::MAX so every cast is in range; min()-capped
+indices/casts and saturating gain/region maths
+in side-info/scalefactors/Huffman/line-map;
+table-form illegal intensity position.
+Behaviour changes only outside decodable ranges:
+cos_f32 returns 0 for |x| > 102 (callers < 7),
+pow2_quarter factor saturates at 1e18 in
+requantise (real q <= 45), DSP magnitudes
+saturate at 1e18 instead of inf/NaN propagation,
+probe average saturates instead of wrapping.
+Differential 25/25 (extreme-gain determinism and
+500-frame probe pins added), LenaOS host
+regression 13/13, preflight PASS 11 clauses.
+Expected next VM round: the 22 error functions
+addressed at every listed goal site; residual
+risk is tactic reach on the new ensures and
+counted-loop preserved goals, not open goal
+shapes.
+
+## Round 33 iteration 3 (21 Dec 2026)
+
+From `mp3-r33b.log`: down to 4 functions / 5 goals,
+all addressed both sides (LenaOS `mp3.rs` synced
+identical body), no clause changed. sin_f32
+`not_nan_div-ratio` and pow43 `not_nan_div-q`: the
+numerator bound was stated before the loop and the
+denominator bound inside it, and grind did not
+combine stale and fresh branch facts (sin's
+numerator was also a negation with no bound of its
+own) — extracted `div_small(num, den)` in the
+ai-knowledge `idf_ratio` shape (entry guard
+num in [0, 16], den in [0.25, 256], goal alone in
+a small context; guard never fires at either call
+site), sin's sign factored out as
+`-div_small(x2, denom)`, bit-identical to
+`(-x2) / denom`. read_huffman `cast-v`: array
+iterator gives only v < 2^32, so `v.min(15) as i32`
+inside the loop (identity, both elements <= 15);
+`cast-v-then-pos-part_end`: count1 `b` was i32 and
+`min(31)` states no lower bound, replaced
+`(0..4).rev()` + cast with literal `[3u32, 2, 1, 0]`
+shifts. imdct_and_synth `in_bounds-sb_samples-2`:
+`step_by`'s next_gives does not unfold, replaced
+with a while loop whose test states i < 18
+directly (same odd indices 1..17, saturating step).
+Differential 25/25 overflow-checks on, LenaOS host
+regression 13/13, preflight PASS 11 clauses.
+Residual risk: grind reach on `div_small`'s own
+NotNan goal (mitigated by the proved idf_ratio /
+ratio / capped_div precedents); the other three
+goal shapes are removed, not re-stated.
