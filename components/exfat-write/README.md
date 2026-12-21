@@ -1,16 +1,17 @@
 # exfat-write — write path, entry sets not quite spec-valid
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used. The differential tests
-*have* been run against the contract-stripped Rust (recipe in
-the test header): 61/61 passed 20 Dec 2026 with
-`~/.cargo/bin/rustc --edition 2021 -O`. That proves the
-translated bodies behave as the vectors expect — including
-the finding pins below; it proves nothing about the Rattle
-contracts.
+**UNVERIFIED — round 34 prove attempt 2 failed with 3
+errors (21 Dec 2026); fix iteration 2 applied locally,
+not yet re-proved** (VM session is the coordinator's;
+exfat-read proved round 30, 85/124 proved before this
+slice). Never present this slice as verified.
+The differential tests *have* been run against the
+contract-stripped Rust (recipe in the test header):
+69/69 passed 21 Dec 2026, overflow-checks on. That proves
+the translated bodies behave as the vectors expect —
+including the finding pins below; it proves nothing about
+the Rattle contracts. Preflight clean, 16 clauses,
+0 warnings.
 
 **The headline findings are spec-validity, not crashes.** The
 source header claims entry sets are built "with correct
@@ -31,15 +32,12 @@ written at all, so PercentInUse stays stale (documented hint),
 VolumeDirty is never set/cleared, and the boot checksum stays
 as found. LenaOS reads by chain and full name comparison, so
 it round-trips its own volumes; a strict external reader or
-fsck is the risk. The other headline: **the write side assumes
-FAT-chained files**, so renaming a contiguous (NoFatChain)
-file strips the flag without building a chain and the renamed
-file no longer reads, while deleting/overwriting one frees
-only its first cluster and leaks the rest. Pinned in
-`write-new-file-spec-findings`, `rename-contig-strips-nofatchain`
-and `delete-contig-leaks-tail`. Fixing any of this is a LenaOS
-source change for Jeff to commission, not a translation change;
-the translation is verbatim.
+fsck is the risk. (The former second headline — NoFatChain
+rename stripping the flag and delete/overwrite leaking the
+tail — was fixed both sides in round 34, below; the
+AllocationPossible/NameHash/directory-DataLength/boot-
+sector findings remain Jeff's call, pinned in
+`write-new-file-spec-findings`.)
 
 This component complements `components/exfat-read` (the read
 path): everything that mutates an image. The mount/read
@@ -111,7 +109,7 @@ mutable image and writes back `image_snapshot()`.
   ExFatStreamWriter → `&'a ExFatFs` borrow. D6 logging
   dropped. D7 trait impl → `fs_*` inherent methods
   (`fs_write_metadata` is ReadOnly in the source itself).
-- Contracts (13 single-line clauses) claim only bounds:
+- Contracts (16 single-line clauses) claim only bounds:
   decode/read/write lengths, next-cluster range, name length,
   entry-set size, StreamWriter written ≤ size. "A write never
   corrupts/leaks/loses data, and what is written is spec-valid
@@ -129,42 +127,28 @@ mutable image and writes back `image_snapshot()`.
   2026-12-11 22:00 and attrs reset to ARCHIVE/DIRECTORY on
   every new/renamed/overwritten set (read-only/hidden/system
   lost; read-only files can be overwritten/deleted anyway).
-- **NoFatChain destruction** (above): rename strips the flag
-  and builds no chain (renamed file unreadable); delete/
-  overwrite frees via the FAT, leaking all but the first
-  cluster — or freeing an unrelated chain if the FAT entries
-  are stale. `copy_file` is safe; trait `fs_write` walks the
+- **NoFatChain** (fixed round 34): rename preserves the
+  flag, delete/overwrite/`fs_remove`/stream-overwrite free
+  the contiguous tail. Trait `fs_write` still walks the
   FAT (documented, as `fs_read` does in exfat-read).
-- **Rename checks are lexical and case-sensitive:** renaming
-  `/sub` to `/SUB/inner` is allowed — the new set is created
-  inside sub itself and the root entry deleted, orphaning the
-  subtree as a self-referential cycle. Case-only and self
-  renames are AlreadyExists. Rename is create-then-delete, so
-  a failure between them leaves two live sets sharing one
-  chain; deleting either of any duplicate sets frees the
-  other's data (pinned).
-- **Allocation trusts the bitmap, and the bitmap is
-  trusted:** an all-clear bitmap hands out the root cluster
-  itself to the next write (pinned). On a short FAT,
-  `alloc_cluster` marks the bitmap cache and advances the
-  hint before the FAT write fails IoError — cache and disk
-  diverge, cluster lost for the session (pinned).
-  `alloc_chain_batched` rolls back cleanly on NoSpace but not
-  on that error or a final flush error (by construction).
-  `free_chain` on a cyclic chain frees the cycle entry twice
-  (idempotent, no counter to inflate); deleting an entry
-  pointing at the root cluster frees the root chain and then
-  errors marking it deleted.
-- **Directory mutation on a zero/invalid directory cluster**
-  (crafted entry, parent inode 0): the scan reads it as
-  empty, `extend_dir_chain` allocates a cluster and links it
-  by writing FAT[0] in both copies, then the patch fails
-  IoError — extension cluster leaked, reserved entry
-  clobbered. `fs_create` leaks its file cluster the same way
-  (create_dir_in rolls back; fs_create does not). An
-  oversized SecondaryCount makes `find_free_set_slot` append
-  past the end marker, so the new file is written, extended
-  for, and then invisible to the scan (pinned).
+- **Rename:** subtree refusal is case-insensitive via the
+  up-case table (round 34). Case-only and self renames are
+  AlreadyExists. Rename is create-then-delete, so a failure
+  between them leaves two live sets sharing one chain;
+  deleting either of any duplicate sets frees the other's
+  data (pinned).
+- **Allocation trusts the bitmap for ordinary clusters:**
+  a clear bit for a live file's cluster hands that cluster
+  out. System clusters (root/bitmap/upcase) and past-FAT
+  clusters are never handed out, freed, or trait-written,
+  and bitmap/upcase entries aliasing system clusters
+  refuse mount (round 34). `free_chain` on a cyclic chain
+  frees the cycle entry twice (idempotent).
+- **Directory mutation on a zero/invalid directory
+  cluster** is refused before allocating (round 34; was
+  FAT[0] clobber + leak), as is an oversized
+  SecondaryCount set running past the directory stream
+  (was: new file written Ok but invisible).
 - **write_file allocates before looking up the old entry:**
   overwriting on a full volume fails NoSpace even at the same
   size (old file intact), writing over a directory allocates
@@ -184,8 +168,11 @@ mutable image and writes back `image_snapshot()`.
   the size, size update scans only the root for the first
   matching start cluster (subdir files grow data but not
   size; shared-cluster alias loses; size never shrinks),
-  INode truncates u64 → u32, and an invalid inode (999)
-  happily creates FAT[999]. `fs_create` with Symlink/etc.
+  INode above u32::MAX, an invalid inode (999) and
+  root/bitmap/upcase inodes are refused, and the offset
+  span is checked against volume/free space with cyclic
+  chains refused before mutating (round 34).
+  `fs_create` with Symlink/etc.
   silently creates a regular file with a zeroed cluster and
   DataLength 0; empty `write_file` files get cluster 0, which
   `fs_write` then refuses. `fs_remove` does not validate the
@@ -210,9 +197,10 @@ mutable image and writes back `image_snapshot()`.
 
 ## Files
 
-- `src/lib.rt` — the translation (2018 lines), findings in
-  its header.
-- `tests/differential.rs` — 61 checks over a hand-built
+- `src/lib.rt` — the translation (2468 lines), findings in
+  its header. `proofs/Invariants.antt` — counted-loop
+  invariants (round 34).
+- `tests/differential.rs` — 69 checks over a hand-built
   spec-shaped synthetic image (layout in the test header; no
   mkfs.exfat/fsck.exfat on this machine, checked 20 Dec
   2026): create/overwrite/delete/rename/mkdir/copy/stream/
@@ -220,21 +208,23 @@ mutable image and writes back `image_snapshot()`.
   parser (own FAT/bitmap/chain/entry-set/SetChecksum/
   NameHash/upcase-table code) and by remount round-trips,
   plus the finding pins above. Run against stripped Rust,
-  61/61 passed. `tests/lib.rs` is generated by the recipe
-  and deleted afterwards.
+  69/69 passed, overflow-checks on. `tests/lib.rs` is
+  generated by the recipe and deleted afterwards.
 
 ## Compile-later checklist (VM session)
 
 1. Confirm AnTT clause syntax and the `types.ExFatFs` model
    reference in the mount clause; adjust syntax, not
    semantics.
-2. Decide with Jeff whether the headline findings
-   (AllocationPossible/NameHash/directory DataLength,
-   NoFatChain rename/delete, rename case-cycle, zero-cluster
-   FAT[0] clobber) get fixed in the LenaOS source first —
-   then re-translate and invert the finding pins into pass
-   criteria, ideally including a Microsoft-formatted image
-   and fsck.exfat as external oracles — or proved as-is.
+2. Decide with Jeff whether the remaining headline
+   findings (AllocationPossible/NameHash/directory
+   DataLength, boot sector) get fixed in the LenaOS source
+   first — then re-translate and invert the finding pins
+   into pass criteria, ideally including a Microsoft-
+   formatted image and fsck.exfat as external oracles — or
+   proved as-is. (NoFatChain rename/delete, rename
+   case-cycle and zero-cluster FAT[0] clobber were fixed
+   both sides in round 34.)
 3. `rattle build --unproved`, then proved; record any clause
    that had to weaken (a weakening is a finding).
 4. Re-run `tests/differential.rs` against the Rattle build;
@@ -242,3 +232,94 @@ mutable image and writes back `image_snapshot()`.
    malformed images) differentially against the Rust
    original, including device-error behaviour (D1) that this
    component models as IoError.
+
+## Round 34 prove-prep (21 Dec 2026, local only)
+
+Counted loops with unique names + `proofs/Invariants.antt`,
+saturating/checked arithmetic, clause forms corrected to
+the exfat-read proved shapes (16 clauses), scaffolding
+synced with the round-30 kernel fixes (bitmap/upcase caps,
+chain volume cap, resolve caps, scan cap, huge-INode
+refusal). Bugs fixed both sides (LenaOS `fs/exfat/mod.rs`,
+host regression `tests/rattle_round34_exfat_write_host_
+test.rs`, reproduced first: 17 FAIL + cyclic `fs_write`
+hang pre-fix, 23/23 after): `fs_write` invalid/system
+cluster, huge-offset cyclic hang, cyclic-chain write,
+past-volume/past-free extension and offset overflow;
+zero/invalid directory FAT[0]/FAT[999] clobber + leaks;
+oversized SecondaryCount invisible file; alloc/free/
+trait-write system-cluster aliasing and bitmap/upcase
+alias mount; NoFatChain tail leak + rename flag strip;
+rename case-sensitive subtree bypass; short-FAT cache/
+disk divergence and batched-alloc partial leaks; alloc
+caps upfront (absurd stream/write size NoSpace, image
+untouched); `build_entry_set` u8 truncation refusal,
+stream cluster-count and `write_chunk` overflow checks,
+path/name caps. Differential 69/69 stripped,
+overflow-checks on (Jeff boundary + seeded random + type
+extremes); generated `tests/lib.rs` deleted. Preflight
+clean, 16 clauses, 0 warnings. Not yet proved; VM build
+is the coordinator's. Spec-validity findings
+(AllocationPossible, raw NameHash, directory DataLength,
+boot sector) and trait `fs_write` directory-cluster/
+NoFatChain limits remain pinned for Jeff.
+
+## Round 34 prove attempt 1 fix iteration (21 Dec 2026)
+
+Attempt 1: 19 errors — 6× `∧` not in scope (3 clauses,
+duplicated), 1 given-name (lifetime segment missing:
+`impl-ExFatStreamWriter-a-write_chunk-given`; its
+invariants were ⊤), 12 functions with tactic goals
+(25 goals). Fixes, no clause weakened: `∧` → `×` in
+`next_cluster`/`build_entry_set`/`validate_name`;
+given-name corrected; invariants strengthened
+(`2 ≤ c` alloc/alloc-batched scan, `2 ≤ first`
+free_contig + explicit `first < 2` guard, directory
+`i/j ≤ blen` find_free_set_slot, `start ≤ end ≤
+length bytes` split_parent, `entries_per_sector * 4 ≤
+length sector` write_fat_sector); unreachable-bound
+guards where the fact is not invariant-carried
+(write_fat_sector slice, split_parent name/parent
+bytes, rename component slices, write_chunk zeroing).
+`write_chunk` ensures was false as stated for a
+corrupt writer (`written > size` early-returns Err):
+added `requires { self.old.written ≤ self.old.size }`
+(16 clauses), ensures unchanged. Real overflow bugs
+fixed: `free_cluster_count`/`count_allocatable`
+computed `i as u32 + 2` (overflow at cluster_count
+near u32::MAX; now bitmap index directly / u64
+cluster — kernel count loop already saturating, no
+kernel change there); `rollback_batched` `cc - 2`
+underflow for cc < 2 and `fs_write`
+`offset / bpc + 1` overflow — both fixed both sides
+(kernel `fs/exfat/mod.rs`, u64::MAX empty-write pin
+added to differential + host test). Differential
+69/69 stripped overflow-checks on, host 23/23,
+preflight clean 16 clauses 0 warnings, generated
+`tests/lib.rs` deleted. Re-prove is the coordinator's.
+
+## Round 34 prove attempt 2 fix iteration (21 Dec 2026)
+
+Attempt 2: 3 errors, all tactic goals, no clause
+weakened. (1) `write_file` `overflow_mul-set_entries`
+and (2) `finish` closure
+`result-requires-overflow_mul-set_entries`: both were
+`set.len() != old.set_entries * 32` with no bound on
+`set_entries` in `find_in_dir`'s contract (scan caps it
+at 256 via the SecondaryCount byte, but that fact is
+not contract-carried). Simplified both sides to
+`old.set_entries.saturating_mul(32)` — same check for
+every reachable value, absurd values saturate and
+refuse InvalidArgument instead of overflowing (the
+`update_set_sizes` pattern, already proved in this
+component). (3) `write_chunk`
+`loop-wc_zero_i-preserved`: the zeroing invariant
+`wc_zero_i ≤ length buf` is not preservable because
+nothing ties the mutated buffer's length to the loop
+end. Simplified both sides to `self.buf.fill(0)`
+(kernel was `iter_mut` zeroing), removing the counted
+loop and its invariant; `loop-wc_step` invariant and
+the written ≤ size clauses unchanged. Differential
+69/69 stripped overflow-checks on, host 23/23,
+preflight clean 16 clauses 0 warnings, generated
+`tests/lib.rs` deleted. Re-prove is the coordinator's.

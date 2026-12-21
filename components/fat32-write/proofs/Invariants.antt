@@ -1,0 +1,281 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.fat32_write.crate.given use
+  impl-Fat32Fs-new-given,
+  impl-Fat32Fs-read_clusters-given,
+  impl-Fat32Fs-scan_dir_entries-given,
+  impl-Fat32Fs-char_count_bytes-given,
+  impl-Fat32Fs-raw_short_name-given,
+  impl-Fat32Fs-to_short_name-given,
+  impl-Fat32Fs-lookup-given,
+  impl-Fat32Fs-write_fat_sector-given,
+  impl-Fat32Fs-free_chain_inner-given,
+  impl-Fat32Fs-find_free_cluster-given,
+  impl-Fat32Fs-rollback_chain-given,
+  impl-Fat32Fs-update_fsinfo-given,
+  impl-Fat32Fs-mark_lfn_before-given,
+  impl-Fat32Fs-to_83_name-given,
+  impl-Fat32Fs-write_file-given,
+  impl-Fat32Fs-create_stream_writer-given,
+  impl-Fat32Fs-fs_write-given,
+  impl-StreamWriter-a-write_chunk-given
+from Prim.Native.Nat use ◌+◌, ◌*◌, ◌/◌, ◌≤◌
+from RattleGenerated.Prelude use ◌++◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.fat32_write.specs use charCount
+
+-- Round 34 prove iteration 2 (attempt 2: 22 tactic
+-- errors, no Invariants.antt existed): every loop in a
+-- failing function is a counted range loop with a name
+-- unique in its function; invariants are counter bounds
+-- plus the length/count relations the goals need.
+-- Shapes mirror fat-read-path (proved round 31: mount,
+-- read_clusters, scan, short names) and exfat-write
+-- (3 left: write_file, fs_write, StreamWriter).
+-- &self method fields are now.args.self.now.<field>,
+-- &mut slice args now.args.<arg>.old, & slice args
+-- now.args.<arg>.now, &mut self fields now.self.old.*.
+
+abbrev pub impl-Fat32Fs-new {𝓁} : impl-Fat32Fs-new-given {𝓁, _}
+impl-Fat32Fs-new = record {
+  loop-fat_ci = λ now.
+    (now.fat_ci ≤ now.fat_chunks)
+    × (now.sectors_read ≤ now.fat_sectors)
+    × (length now.fat ≤ now.fat_entries);
+  loop-fat_ei = λ now.
+    (now.fat_ei ≤ now.nbytes / 4)
+    × (now.nbytes ≤ length now.chunk)
+    × (length now.fat ≤ now.fat_entries);
+  loop-free_i = λ now.
+    (now.free_i ≤ length now.fat + 2)
+    × (now.free_clusters ≤ now.free_i);
+}
+
+abbrev pub impl-Fat32Fs-read_clusters {𝓁} :
+  impl-Fat32Fs-read_clusters-given {𝓁, _}
+impl-Fat32Fs-read_clusters = record {
+  loop-skip_step = λ now. now.skip_step ≤ now.skip_n;
+  loop-full_step = λ now.
+    (now.full_step ≤ length now.args.buf.old)
+    × (now.buf_offset ≤ length now.args.buf.old)
+    × (now.bytes_read ≡ now.buf_offset);
+}
+
+abbrev pub impl-Fat32Fs-scan_dir_entries {𝓁} :
+  impl-Fat32Fs-scan_dir_entries-given {𝓁, _}
+impl-Fat32Fs-scan_dir_entries = record {
+  loop-chain_step = λ now.
+    (now.chain_step ≤ now.chain_bound)
+    × (length now.cluster_data
+       ≡ now.args.self.now.bytes_per_cluster)
+    × (length now.lfn_buffer ≤ 255);
+  loop-scan_i = λ now.
+    (now.scan_i ≤ now.entry_count)
+    × (length now.cluster_data
+       ≡ now.args.self.now.bytes_per_cluster)
+    × (length now.lfn_buffer ≤ 255);
+  loop-lfn_a = λ now.
+    (now.lfn_a ≤ 5) × (length now.chunk ≤ now.lfn_a);
+  loop-lfn_b = λ now.
+    (now.lfn_b ≤ 6)
+    × (length now.chunk ≤ 5 + now.lfn_b);
+  loop-lfn_c = λ now.
+    (now.lfn_c ≤ 2)
+    × (length now.chunk ≤ 11 + now.lfn_c);
+  loop-lfn_d = λ now.
+    (now.lfn_d ≤ length now.lfn_buffer)
+    × (length now.lfn_buffer ≤ 255)
+    × (length now.chunk ≤ 13 + now.lfn_d);
+  loop-name_i = λ now.
+    (now.name_i ≤ length now.lfn_buffer)
+    × (length now.name ≤ now.name_i + now.name_i);
+}
+
+abbrev pub impl-Fat32Fs-char_count_bytes {𝓁} :
+  impl-Fat32Fs-char_count_bytes-given {𝓁, _}
+impl-Fat32Fs-char_count_bytes = record {
+  loop-count_i = λ now.
+    (now.count_i ≤ length now.args.bytes.now)
+    × (now.char_n ≤ now.count_i)
+    × (now.char_n ≡ charCount now.counted)
+    × (length now.rest_bytes + now.count_i
+       ≡ length now.args.bytes.now)
+    × (now.counted ++ now.rest_bytes
+       ≡ now.args.bytes.now);
+}
+
+abbrev pub impl-Fat32Fs-raw_short_name {𝓁} :
+  impl-Fat32Fs-raw_short_name-given {𝓁, _}
+impl-Fat32Fs-raw_short_name = record {
+  loop-rs_stem_j = λ now.
+    (now.rs_stem_j ≤ 8)
+    × (length now.name
+       ≤ now.rs_stem_j + now.rs_stem_j);
+  loop-rs_ext_j = λ now.
+    (now.rs_ext_j ≤ 3)
+    × (length now.name
+       ≤ 17 + now.rs_ext_j + now.rs_ext_j);
+}
+
+abbrev pub impl-Fat32Fs-to_short_name {𝓁} :
+  impl-Fat32Fs-to_short_name-given {𝓁, _}
+impl-Fat32Fs-to_short_name = record {
+  loop-dot_i = λ now. now.dot_i ≤ length now.chars;
+  loop-stem_j = λ now.
+    (now.stem_j ≤ 8)
+    × (length now.short
+       ≤ now.stem_j + now.stem_j
+         + now.stem_j + now.stem_j);
+  loop-ext_j = λ now.
+    (now.ext_j ≤ 3)
+    × (length now.short
+       ≤ 33 + now.ext_j + now.ext_j
+         + now.ext_j + now.ext_j);
+  loop-none_j = λ now.
+    (now.none_j ≤ 8)
+    × (length now.short
+       ≤ now.none_j + now.none_j
+         + now.none_j + now.none_j);
+}
+
+abbrev pub impl-Fat32Fs-lookup {𝓁} :
+  impl-Fat32Fs-lookup-given {𝓁, _}
+impl-Fat32Fs-lookup = record {
+  loop-lookup_idx = λ now.
+    (now.lookup_idx ≤ now.num_components)
+    × (now.num_components ≤ 4096);
+}
+
+abbrev pub impl-Fat32Fs-write_fat_sector {𝓁} :
+  impl-Fat32Fs-write_fat_sector-given {𝓁, _}
+impl-Fat32Fs-write_fat_sector = record {
+  loop-wfs_i = λ now.
+    (now.wfs_i ≤ now.entries_per_sector)
+    × (now.entries_per_sector * 4
+       ≤ length now.sector);
+  loop-wfs_copy = λ now. now.wfs_copy ≤ now.copies;
+}
+
+abbrev pub impl-Fat32Fs-free_chain_inner {𝓁} :
+  impl-Fat32Fs-free_chain_inner-given {𝓁, _}
+impl-Fat32Fs-free_chain_inner = record {
+  loop-fc_step = λ now.
+    (now.fc_step ≤ now.bound)
+    × (now.freed ≤ now.fc_step)
+    × (now.bound ≤ 4194306);
+}
+
+abbrev pub impl-Fat32Fs-find_free_cluster {𝓁} :
+  impl-Fat32Fs-find_free_cluster-given {𝓁, _}
+impl-Fat32Fs-find_free_cluster = record {
+  loop-ff_i = λ now.
+    (now.ff_i ≤ now.fat_len)
+    × (now.fat_len ≤ 4194304);
+  loop-ff_j = λ now.
+    (now.ff_j ≤ now.start)
+    × (now.fat_len ≤ 4194304);
+}
+
+abbrev pub impl-Fat32Fs-rollback_chain {𝓁} :
+  impl-Fat32Fs-rollback_chain-given {𝓁, _}
+impl-Fat32Fs-rollback_chain = record {
+  loop-rb_i = λ now.
+    now.rb_i ≤ length now.args.chain.now;
+}
+
+abbrev pub impl-Fat32Fs-update_fsinfo {𝓁} :
+  impl-Fat32Fs-update_fsinfo-given {𝓁, _}
+impl-Fat32Fs-update_fsinfo = record {
+  -- +2: the counter starts at 2 even when the FAT
+  -- has 0/1 entries (range empty, FSInfo still
+  -- written), so fsinfo_i ≤ fat_len_usize was false
+  -- at init (attempt 3). Indexing is via .get() now,
+  -- so no goal needs the stronger bound.
+  loop-fsinfo_i = λ now.
+    (now.fsinfo_i ≤ now.fat_len_usize + 2)
+    × (now.fat_len_usize ≤ 4194304);
+}
+
+abbrev pub impl-Fat32Fs-mark_lfn_before {𝓁} :
+  impl-Fat32Fs-mark_lfn_before-given {𝓁, _}
+impl-Fat32Fs-mark_lfn_before = record {
+  loop-mlb_collect_step = λ now.
+    (now.mlb_collect_step ≤ now.bound)
+    × (length now.chain
+       ≤ now.mlb_collect_step + 1)
+    × (now.bound ≤ 4194306);
+  loop-mlb_step = λ now.
+    (now.mlb_step ≤ length now.chain + 1)
+    × (now.ci + 1 ≤ length now.chain)
+    × (now.i ≤ now.slots)
+    × (now.slots * 32
+       ≤ now.args.self.now.bytes_per_cluster);
+  loop-mlb_slot = λ now.
+    (now.mlb_slot ≤ now.slots + 1)
+    × (now.i ≤ now.slots)
+    × (now.slots * 32
+       ≤ length now.cluster_data);
+}
+
+abbrev pub impl-Fat32Fs-to_83_name {𝓁} :
+  impl-Fat32Fs-to_83_name-given {𝓁, _}
+impl-Fat32Fs-to_83_name = record {
+  loop-t83_stem_i = λ now.
+    (now.t83_stem_i ≤ length now.stem_bytes)
+    × (length now.stem_bytes ≤ 8);
+  loop-t83_ext_i = λ now.
+    (now.t83_ext_i ≤ length now.ext_bytes)
+    × (length now.ext_bytes ≤ 3);
+}
+
+abbrev pub impl-Fat32Fs-write_file {𝓁} :
+  impl-Fat32Fs-write_file-given {𝓁, _}
+impl-Fat32Fs-write_file = record {
+  loop-wf_alloc_i = λ now.
+    (now.wf_alloc_i ≤ now.clusters_needed)
+    × (length now.chain ≤ now.wf_alloc_i);
+  loop-wf_link_i = λ now.
+    now.wf_link_i ≤ length now.chain;
+  loop-wf_write_i = λ now.
+    now.wf_write_i ≤ length now.chain;
+}
+
+abbrev pub impl-Fat32Fs-create_stream_writer {𝓁} :
+  impl-Fat32Fs-create_stream_writer-given {𝓁, _}
+impl-Fat32Fs-create_stream_writer = record {
+  loop-cs_alloc_i = λ now.
+    (now.cs_alloc_i ≤ now.clusters_needed)
+    × (length now.chain ≤ now.cs_alloc_i);
+  loop-cs_link_i = λ now.
+    now.cs_link_i ≤ length now.chain;
+}
+
+abbrev pub impl-Fat32Fs-fs_write {𝓁} :
+  impl-Fat32Fs-fs_write-given {𝓁, _}
+impl-Fat32Fs-fs_write = record {
+  loop-fw_count_step = λ now.
+    (now.fw_count_step ≤ now.fat_len + 2)
+    × (now.existing_clusters
+       ≤ now.fw_count_step + 1)
+    × (now.fat_len ≤ 4194304);
+  loop-fw_walk_step = λ now.
+    now.fw_walk_step ≤ now.remaining;
+  loop-fw_write_step = λ now.
+    (now.fw_write_step ≤ now.write_steps)
+    × (now.written ≤ length now.args.buf.now)
+    × (now.byte_off
+       ≤ now.args.self.now.bytes_per_cluster);
+  loop-fw_scan_i = λ now.
+    now.fw_scan_i ≤ length now.entries;
+}
+
+abbrev pub impl-StreamWriter-a-write_chunk {𝓁} :
+  impl-StreamWriter-a-write_chunk-given {𝓁, _}
+impl-StreamWriter-a-write_chunk = record {
+  loop-wc_step = λ now.
+    (now.wc_step ≤ now.total)
+    × (now.off ≤ now.total)
+    × (now.self.old.written
+       ≤ now.self.old.size);
+}

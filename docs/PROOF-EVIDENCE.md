@@ -556,3 +556,25 @@ Demo binary expanded 1,232,016 bytes, 85 linked deps in BUILD
 c435308c2148470e22098ac1b4eea4273469fefa618f615289b286cd0442406a
 verified local = VM, runs ending silk_table=(129, 129).
 Unproved demo, not an OS image.
+
+## Round 34 update (21 Dec 2026)
+
+Round 34: 85 -> **91/124 proved (73.4%)** — all six targets
+proved exit 0 on the VM: bundle2-drive attempt 2; vorbis,
+bundle2-smb and exfat-write attempt 3; fat32-write attempt 4;
+tls-client attempt 6. First-attempt pass 0/6 (attempt-1 errors:
+vorbis 14, tls-client 2, bundle2-smb 22, bundle2-drive 6,
+exfat-write 19, fat32-write 3). Preflight: 124 components,
+1117 clauses, 0 errors, 73 warnings, PASS (lint, not proof).
+No clause weakened. Differentials: vorbis 39, tls-client 260,
+smb 120, drive 68, exfat-write 69, fat32-write 61. Host
+regressions: 12+80+120+25+23+23. Bugs merged both sides incl.
+Drive plaintext secret/api_base redirection, SMB session/tree
+gating, TLS client re-translation from current LenaOS, Vorbis
+short-setup panic/PCM clipping, exFAT NoFatChain tail freeing,
+FAT32 write INode truncation. Demo binary expanded 1,237,096
+bytes, sha256
+e6661a17989e4f7c92198aed27575cb62badee73bccef8ce2984ae34511fd7c6
+verified local = VM, runs ending r34 vorbis_ilog=4 tls_now=true
+smb=false drive=false exfat_hash=65 fat_name_err=true.
+Unproved demo, not an OS image.

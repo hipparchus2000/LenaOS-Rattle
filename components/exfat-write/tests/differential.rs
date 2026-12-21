@@ -18,11 +18,11 @@
 // clear with an allocated cluster) and a NameHash over the
 // raw, not up-cased, units, while their SetChecksum is
 // correct. NOT run against Rattle.
-//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
-//     src/lib.rt > tests/lib.rs
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[(targets|total)' \
+//     src/lib.rt | sed -e 's/, Drop)/)/g' -e 's/#\[derive(Drop)\]//' > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-exfat-write \
-//     && /tmp/diff-exfat-write
+//     -C overflow-checks=on tests/differential.rs \
+//     -o /tmp/diff-exfat-write && timeout 60 /tmp/diff-exfat-write
 // (Delete tests/lib.rs afterwards; it is generated.)
 //
 // Pinned by construction, not run: delete_file/fs_remove
@@ -32,9 +32,20 @@
 // fail the second write while succeeding at the first.
 // Likewise rename's create-then-delete window leaving two
 // live sets on one chain, and stream write_chunk counting
-// `written` before a failing cluster write. fs_write with
-// an offset near u64::MAX extends until NoSpace rather
-// than overflowing.
+// `written` before a failing cluster write.
+//
+// Round 34 (21 Dec 2026): pins for the fixed bugs inverted
+// (delete/overwrite-contig frees tail, rename-contig
+// preserves flag, rename-subtree-case refused, alloc skips
+// system clusters, short-FAT NoSpace clean, trait-write
+// invalid/system inode refused, zero-parent refused clean,
+// oversized-secondary refused, delete-root-pointer
+// refused), alloc-cap/offset/inode boundaries and a
+// seeded-random op sequence added (Jeff method:
+// limit-1/limit/limit+1, seeded random, type extremes).
+// Spec-validity pins (flags AllocationPossible clear,
+// raw NameHash, directory DataLength 0, boot sector
+// untouched) remain.
 //
 // Layout: 512-byte sectors, 1 sector/cluster, FAT at sector
 // 24 (8 sectors, 2 FATs; the second is 0xFF garbage, so a
@@ -465,18 +476,19 @@ fn main() {
         && fs.delete_file("/sub") == Err(FsError::IsDirectory)
         && fs.delete_file("/empty.txt").is_ok()
         && !fs.list_dir("").unwrap().contains(&"chain.bin".to_string()));
-    // Delete a NoFatChain file: only cluster 8 freed, 9 leaks.
+    // Delete a NoFatChain file: whole tail freed (round 34;
+    // was: only cluster 8 freed, 9 leaked).
     let fs = mount(base_image());
     fs.delete_file("/contig.bin").unwrap();
     let img = fs.image_snapshot();
-    check("delete-contig-leaks-tail", !bitmap_bit(&img, 8) && bitmap_bit(&img, 9)
-        && fat(&img, 9) == 0xFFFFFFFF && fs.free_cluster_count() == 112);
-    // Overwrite a NoFatChain file: same leak.
+    check("delete-contig-frees-tail", !bitmap_bit(&img, 8) && !bitmap_bit(&img, 9)
+        && fat(&img, 8) == 0 && fat(&img, 9) == 0 && fs.free_cluster_count() == 113);
+    // Overwrite a NoFatChain file: same.
     let fs = mount(base_image());
     fs.write_file("/contig.bin", b"new").unwrap();
     let img = fs.image_snapshot();
-    check("overwrite-contig-leaks-tail", root_entry(&img, "contig.bin").first == 12
-        && !bitmap_bit(&img, 8) && bitmap_bit(&img, 9));
+    check("overwrite-contig-frees-tail", root_entry(&img, "contig.bin").first == 12
+        && !bitmap_bit(&img, 8) && !bitmap_bit(&img, 9));
     // Shared chain: deleting one set frees the other's data.
     let mut img0 = base_image();
     append_root(&mut img0, &file_set(&units("alias.txt"), 0x20, 1, 5, 17, 17));
@@ -489,7 +501,7 @@ fn main() {
 
     // Cyclic chain delete terminates (cycle entry freed
     // twice, bitmap clear idempotent); an entry pointing at
-    // the root cluster frees the root chain.
+    // the root cluster is refused (round 34).
     let mut img0 = base_image();
     fat_set(&mut img0, 11, 10);
     let fs = mount(img0);
@@ -500,15 +512,14 @@ fn main() {
     let mut img0 = base_image();
     append_root(&mut img0, &file_set(&units("rootptr.bin"), 0x20, 1, 2, 512, 512));
     let fs = mount(img0);
-    // Freeing the root chain first breaks the mark-deleted
-    // step (the root stream is now one cluster), so the
-    // delete errors after the damage is done.
     let r = fs.delete_file("/rootptr.bin");
     let img = fs.image_snapshot();
-    check("delete-root-pointer-frees-root", r == Err(FsError::IoError)
-        && !bitmap_bit(&img, 2)
-        && !bitmap_bit(&img, 16) && !bitmap_bit(&img, 17)
-        && fat(&img, 2) == 0 && fat(&img, 16) == 0 && fat(&img, 17) == 0);
+    check("delete-root-pointer-refused", r == Err(FsError::InvalidFilesystem)
+        && bitmap_bit(&img, 2)
+        && bitmap_bit(&img, 16) && bitmap_bit(&img, 17)
+        && fat(&img, 2) == 16 && fat(&img, 16) == 17
+        && fs.list_dir("").unwrap().contains(&"rootptr.bin".to_string())
+        && fs.read_file("/hello.txt").unwrap() == b"hello exfat world");
     // Rename basic: new set in the ghost run, old set deleted,
     // chain/attrs/timestamps rebuilt, flags/hash findings.
     let fs = mount(base_image());
@@ -522,15 +533,14 @@ fn main() {
         && stream[96] == 0x05
         && remount(&fs).read_file("/greeting.txt").unwrap() == b"hello exfat world"
         && fs.read_file("/hello.txt") == Err(FsError::NotFound));
-    // Rename a NoFatChain file strips the flag, builds no
-    // chain: the renamed file no longer reads.
+    // Rename a NoFatChain file preserves the flag (round
+    // 34; was stripped, renamed file unreadable).
     let fs = mount(base_image());
     fs.rename_file("/contig.bin", "/moved.bin").unwrap();
     let img = fs.image_snapshot();
     let e = root_entry(&img, "moved.bin");
-    check("rename-contig-strips-nofatchain", e.flags == 0 && e.first == 8 && e.data == 700
-        && fat(&img, 8) == 0xFFFFFFFF
-        && fs.read_file("/moved.bin") == Err(FsError::IoError));
+    check("rename-contig-preserves-nofatchain", e.flags == 2 && e.first == 8 && e.data == 700
+        && fs.read_file("/moved.bin").unwrap().len() == 700);
     // Rename preserves valid_len.
     let fs = mount(base_image());
     fs.rename_file("/valid.bin", "/v2.bin").unwrap();
@@ -545,16 +555,13 @@ fn main() {
         && fs.rename_file("/nope.txt", "/x.txt") == Err(FsError::NotFound)
         && fs.rename_file("/hello.txt", "/chain.bin/x.txt") == Err(FsError::NotDirectory)
         && fs.rename_file("/sub", "/sub/inner") == Err(FsError::InvalidArgument));
-    // Subtree refusal is case-sensitive: /sub -> /SUB/inner
-    // orphans the subtree into itself.
+    // Subtree refusal is case-insensitive (round 34; was
+    // /sub -> /SUB/inner orphaning the subtree).
     let fs = mount(base_image());
-    fs.rename_file("/sub", "/SUB/inner").unwrap();
-    let img = fs.image_snapshot();
-    let inner = find(&img, 6, "inner").unwrap();
-    check("rename-subtree-case-bypass", find(&img, 2, "sub").is_none()
-        && inner.first == 6 && inner.attrs & 0x10 != 0
-        && fs.read_file("/sub/nested.txt") == Err(FsError::NotFound)
-        && !fs.list_dir("").unwrap().contains(&"sub".to_string()));
+    check("rename-subtree-case-refused",
+        fs.rename_file("/sub", "/SUB/inner") == Err(FsError::InvalidArgument)
+        && fs.rename_file("/sub", "/Sub/Inner") == Err(FsError::InvalidArgument)
+        && fs.read_file("/sub/nested.txt").unwrap() == b"nest\n");
     // Move a directory across parents works.
     let fs = mount(base_image());
     fs.create_dir("/dest").unwrap();
@@ -761,8 +768,8 @@ fn main() {
     check("stream-finish-dir-meanwhile", w.finish() == Err(FsError::IsDirectory)
         && fs.free_cluster_count() == 110
         && fs.list_dir("/x").unwrap().is_empty());
-    // NoSpace rollbacks leave bitmap/FAT-copy-0 as found
-    // (the second FAT's touched sector gets mirrored).
+    // NoSpace is refused upfront (round 34): the image,
+    // second FAT garbage included, is byte-identical.
     let mut img0 = base_image();
     for b in &mut img0[coff(3)..coff(3) + 16] { *b = 0xFF; }
     img0[coff(3) + 2] &= !(1 << 0); // cluster 18 free
@@ -773,9 +780,7 @@ fn main() {
     let after = fs.image_snapshot();
     check("write-nospace-rollback", r == Err(FsError::NoSpace)
         && fs.free_cluster_count() == 2
-        && after[coff(3)..coff(3) + 16] == before[coff(3)..coff(3) + 16]
-        && after[24 * 512..25 * 512] == before[24 * 512..25 * 512]
-        && after[32 * 512..33 * 512] == after[24 * 512..25 * 512]);
+        && after == before);
     let fs = mount(img0);
     check("stream-nospace-rollback",
         matches!(fs.create_stream_writer("/big.bin", 1500), Err(FsError::NoSpace))
@@ -790,18 +795,22 @@ fn main() {
     let img = fs.image_snapshot();
     check("alloc-hint-skips-freed", root_entry(&img, "two.txt").first == 18
         && !bitmap_bit(&img, 12));
-    // Bitmap trusted: all-clear bitmap hands out the root
-    // cluster itself to the next write.
+    // Clear bitmap: alloc skips root/bitmap/upcase
+    // (round 34; was: root cluster handed out and
+    // overwritten). Ordinary live clusters are still
+    // trusted to the bitmap (cluster 5 here).
     let mut img0 = base_image();
     for b in &mut img0[coff(3)..coff(3) + 16] { *b = 0; }
     let fs = mount(img0);
     fs.write_file("/x.txt", b"destroy").unwrap();
     let img = fs.image_snapshot();
-    check("bitmap-trusted-root-allocated", fs.free_cluster_count() == 127
-        && &img[coff(2)..coff(2) + 7] == b"destroy"
-        && fat(&img, 2) == 0xFFFFFFFF);
-    // Short FAT: allocating past the cached FAT fails IoError
-    // with the bitmap bit set in cache but clear on disk.
+    check("alloc-skips-system-clusters", fs.free_cluster_count() == 127
+        && &img[coff(2)..coff(2) + 7] != b"destroy"
+        && fat(&img, 2) == 16
+        && root_entry(&img, "x.txt").first == 5
+        && fs.read_file("/x.txt").unwrap() == b"destroy");
+    // Short FAT: allocating past the cached FAT is
+    // NoSpace, cache and disk in agreement (round 34).
     let mut img0 = base_image();
     wr32(&mut img0, 84, 1); // fat_length 1 sector = 128 entries
     for b in &mut img0[coff(3)..coff(3) + 16] { *b = 0xFF; }
@@ -810,9 +819,9 @@ fn main() {
     let before_free = fs.free_cluster_count();
     let r = fs.write_file("/x.txt", b"x");
     let img = fs.image_snapshot();
-    check("short-fat-alloc-divergence", before_free == 1
-        && r == Err(FsError::IoError)
-        && fs.free_cluster_count() == 0
+    check("short-fat-alloc-nospace-clean", before_free == 1
+        && r == Err(FsError::NoSpace)
+        && fs.free_cluster_count() == 1
         && !bitmap_bit(&img, 129));
 
     // Trait create/write/remove.
@@ -885,41 +894,49 @@ fn main() {
         && root_entry(&img, "alias.txt").data == 17
         && root_entry(&img, "hello.txt").csum_stored
             == root_entry(&img, "hello.txt").csum_calc);
-    // fs_write trusts the inode: directory cluster, invalid
-    // cluster, cluster 0.
+    // fs_write trusts the inode for directory clusters
+    // (pinned), but invalid/system clusters are refused
+    // (round 34).
     let fs = mount(base_image());
     fs.fs_write(INode::new(6), 0, b"XXXX").unwrap();
     check("trait-write-directory-cluster", fs.list_dir("/sub").unwrap().is_empty()
         && fs.read_file("/sub/nested.txt") == Err(FsError::NotFound));
     let fs = mount(base_image());
+    let before = fs.image_snapshot();
     let r = fs.fs_write(INode::new(999), 512, b"hi");
     let img = fs.image_snapshot();
-    check("trait-write-invalid-inode", r == Ok(2) && fat(&img, 999) == 12
-        && fat2(&img, 999) == 12 && bitmap_bit(&img, 12)
+    check("trait-write-invalid-inode", r == Err(FsError::InvalidArgument)
+        && fat(&img, 999) == 0 && img == before
+        && fs.fs_write(INode::new(130), 0, b"x") == Err(FsError::InvalidArgument)
+        && fs.fs_write(INode::new(129), 0, b"Z").unwrap() == 1
         && fs.fs_write(INode::new(0), 0, b"x") == Err(FsError::InvalidArgument)
-        && fs.fs_write(INode::new(1), 0, b"x") == Err(FsError::InvalidArgument));
-    // fs_create entry failure leaks its cluster and clobbers
-    // FAT[0] via directory extension from cluster 0.
+        && fs.fs_write(INode::new(1), 0, b"x") == Err(FsError::InvalidArgument)
+        && fs.fs_write(INode::new(2), 0, b"x") == Err(FsError::InvalidArgument)
+        && fs.fs_write(INode::new(3), 0, b"x") == Err(FsError::InvalidArgument)
+        && fs.fs_write(INode::new(4), 0, b"x") == Err(FsError::InvalidArgument));
+    // Zero/invalid parent refused clean (round 34; was
+    // FAT[0] clobber + leaked clusters).
     let fs = mount(base_image());
+    let before = fs.image_snapshot();
     let r = fs.fs_create(INode::new(0), "x.txt", FileType::Regular);
     let img = fs.image_snapshot();
-    check("trait-create-zero-parent-leaks", r == Err(FsError::IoError)
-        && bitmap_bit(&img, 12) && bitmap_bit(&img, 18)
-        && fat(&img, 0) == 18 && fat2(&img, 0) == 18);
-    // Same via a crafted zero-cluster directory entry:
-    // write_file frees its data cluster, the extension
-    // cluster and FAT[0] damage remain.
+    check("trait-create-zero-parent-refused", r == Err(FsError::InvalidArgument)
+        && img == before && fat(&img, 0) == 0xFFFFFFF8
+        && fs.fs_create(INode::new(999), "x.txt", FileType::Regular)
+            == Err(FsError::InvalidArgument)
+        && fs.fs_remove(INode::new(0), "hello.txt") == Err(FsError::InvalidArgument)
+        && fs.image_snapshot() == before);
+    // Same via a crafted zero-cluster directory entry.
     let mut img0 = base_image();
     append_root(&mut img0, &file_set(&units("zdir"), 0x10, 0, 0, 0, 0));
     let fs = mount(img0);
+    let before = fs.image_snapshot();
     let r = fs.write_file("/zdir/x.txt", b"x");
     let img = fs.image_snapshot();
-    check("write-into-zero-cluster-dir", r == Err(FsError::IoError)
-        && !bitmap_bit(&img, 12) && bitmap_bit(&img, 18)
-        && fat(&img, 0) == 18 && fat2(&img, 0) == 18);
-    // Oversized SecondaryCount swallows the append area: the
-    // new file is written past the stream, extended, and
-    // then invisible to the scan.
+    check("write-into-zero-cluster-dir", r.is_err()
+        && img == before && fat(&img, 0) == 0xFFFFFFF8);
+    // Oversized SecondaryCount: writing a new file is
+    // refused (round 34; was Ok but invisible).
     let mut img0 = base_image();
     let mut swallow = file_set(&units("swallow.txt"), 0x20, 1, 14, 4, 4);
     swallow[1] = 20;
@@ -927,10 +944,10 @@ fn main() {
     let fs = mount(img0);
     let long = "z".repeat(40) + ".txt";
     let r = fs.write_file(&format!("/{long}"), b"z");
-    check("oversized-secondary-swallows-new-file", r.is_ok()
+    check("oversized-secondary-write-refused", r == Err(FsError::InvalidFilesystem)
         && fs.read_file(&format!("/{long}")) == Err(FsError::NotFound)
-        && fs.list_dir("").unwrap().contains(&"swallow.txt".to_string())
-        && fs.free_cluster_count() == 109);
+        && fs.list_dir("").unwrap().contains(&"hello.txt".to_string())
+        && fs.free_cluster_count() == 111);
 
     // Boot sector never written: PercentInUse and the whole
     // sector byte-identical after a pile of writes; reserved
@@ -973,6 +990,126 @@ fn main() {
             "hello-copy.txt", "stream.bin"].contains(&p.name.as_str()))
             .all(|p| p.flags == 0
                 && p.hash_stored == raw_name_hash(&p.units)));
+
+    // Round 34: huge INode must not alias a low cluster
+    // in write/create/remove (u32 limit-1/limit/limit+1,
+    // type extremes).
+    let fs = mount(base_image());
+    let before = fs.image_snapshot();
+    check("huge-inode-write-create-remove",
+        fs.fs_write(INode::new(4294967295), 0, b"x") == Err(FsError::InvalidArgument)
+        && fs.fs_write(INode::new(4294967296 + 5), 0, b"evil") == Err(FsError::InvalidArgument)
+        && fs.fs_write(INode::new(u64::MAX), 0, b"x") == Err(FsError::InvalidArgument)
+        && fs.fs_create(INode::new(4294967296 + 2), "evil.txt", FileType::Regular)
+            == Err(FsError::InvalidArgument)
+        && fs.fs_remove(INode::new(4294967296 + 2), "hello.txt")
+            == Err(FsError::InvalidArgument)
+        && fs.image_snapshot() == before
+        && fs.read_file("/hello.txt").unwrap() == b"hello exfat world");
+
+    // Round 34: bitmap/upcase aliasing system clusters
+    // refuses mount (flush_bitmap would overwrite root).
+    let mut img0 = base_image();
+    write_root(&mut img0, 0, &sys_entry(0x81, 2, 16));
+    let a = ExFatFs::new(img0, 512, 1 << 30).err();
+    let mut img0 = base_image();
+    write_root(&mut img0, 32, &sys_entry(0x82, 3, 100));
+    let b = ExFatFs::new(img0, 512, 1 << 30).err();
+    let mut img0 = base_image();
+    write_root(&mut img0, 0, &sys_entry(0x81, 0, 16));
+    let c = ExFatFs::new(img0, 512, 1 << 30).err();
+    let mut img0 = base_image();
+    write_root(&mut img0, 32, &sys_entry(0x82, 130, 100));
+    let d = ExFatFs::new(img0, 512, 1 << 30).err();
+    check("bitmap-upcase-alias-mount-refused",
+        a == Some(FsError::InvalidFilesystem) && b == Some(FsError::InvalidFilesystem)
+        && c == Some(FsError::InvalidFilesystem) && d == Some(FsError::InvalidFilesystem));
+
+    // Round 34: fs_write span boundaries (volume 128
+    // clusters, 111 free, hello chain 1): past-volume and
+    // past-free refused with the image untouched, cyclic
+    // chain refused at any offset including u64 extremes.
+    let fs = mount(base_image());
+    let before = fs.image_snapshot();
+    check("fs-write-offset-boundaries",
+        fs.fs_write(INode::new(5), 128 * 512, b"x") == Err(FsError::NoSpace)
+        && fs.fs_write(INode::new(5), 112 * 512, b"x") == Err(FsError::NoSpace)
+        && fs.fs_write(INode::new(5), u64::MAX - 10, b"0123456789abcdef")
+            == Err(FsError::NoSpace)
+        && fs.fs_write(INode::new(5), u64::MAX, b"") == Err(FsError::NoSpace)
+        && fs.image_snapshot() == before
+        && fs.fs_write(INode::new(5), 511, b"xy").unwrap() == 2
+        && fs.read_file("/hello.txt").unwrap().len() == 513);
+    let mut img0 = base_image();
+    fat_set(&mut img0, 11, 10);
+    let fs = mount(img0);
+    let before = fs.image_snapshot();
+    check("fs-write-cyclic-chain-refused",
+        fs.fs_write(INode::new(10), u64::MAX - 512, b"x") == Err(FsError::NoSpace)
+        && fs.fs_write(INode::new(10), 512 * 5, &vec![9u8; 600])
+            == Err(FsError::InvalidFilesystem)
+        && fs.image_snapshot() == before);
+
+    // Round 34: stream size boundaries (free 111 clusters,
+    // volume 128) and type extremes, image untouched on
+    // upfront NoSpace.
+    let fs = mount(base_image());
+    let before = fs.image_snapshot();
+    check("stream-size-boundaries",
+        matches!(fs.create_stream_writer("/big.bin", u64::MAX / 2), Err(FsError::NoSpace))
+        && matches!(fs.create_stream_writer("/big.bin", 128 * 512 + 1), Err(FsError::NoSpace))
+        && matches!(fs.create_stream_writer("/big.bin", 112 * 512), Err(FsError::NoSpace))
+        && fs.image_snapshot() == before);
+    let mut w = fs.create_stream_writer("/full.bin", 111 * 512).unwrap();
+    w.write_chunk(&vec![1u8; 111 * 512]).unwrap();
+    w.abort();
+    check("stream-free-exact-abort", fs.free_cluster_count() == 111
+        && fs.write_file("/after.txt", b"ok").is_ok());
+
+    // Round 34: path/name caps at the boundaries.
+    let fs = mount(base_image());
+    check("path-name-caps",
+        fs.write_file(&format!("/{}", "y".repeat(254)), b"m").is_ok()
+        && fs.write_file(&format!("/{}", "y".repeat(5000)), b"m")
+            == Err(FsError::InvalidArgument)
+        && fs.fs_remove(INode::new(2), &"y".repeat(5000))
+            == Err(FsError::InvalidArgument)
+        && fs.rename_file("/hello.txt", &format!("/{}", "y".repeat(5000)))
+            == Err(FsError::InvalidArgument));
+
+    // Seeded-random op sequence against a model, boundary
+    // sizes mixed in (Jeff method).
+    let fs = mount(base_image());
+    let mut model: std::collections::BTreeMap<String, Vec<u8>> = Default::default();
+    let mut s = 0x2545F491u32;
+    let mut rnd = move || { s = s.wrapping_mul(1664525).wrapping_add(1013904223); s >> 8 };
+    let sizes = [0usize, 1, 511, 512, 513, 1024, 1500];
+    let mut ok = true;
+    for step in 0..120 {
+        let name = format!("/r{}.bin", rnd() % 6);
+        match rnd() % 3 {
+            0 => {
+                let n = sizes[(rnd() as usize) % sizes.len()];
+                let data: Vec<u8> = (0..n).map(|i| ((i + step) % 251) as u8).collect();
+                if fs.write_file(&name, &data).is_ok() { model.insert(name, data); }
+            }
+            1 => {
+                if fs.delete_file(&name).is_ok() { model.remove(&name); }
+            }
+            _ => {
+                let dst = format!("/r{}.bin", rnd() % 6);
+                if dst != name && fs.rename_file(&name, &dst).is_ok() {
+                    if let Some(v) = model.remove(&name) { model.insert(dst, v); }
+                }
+            }
+        }
+        for (n, v) in &model {
+            ok &= fs.read_file(n).map_or(false, |got| &got == v);
+        }
+    }
+    check("seeded-random-ops", ok
+        && fs.read_file("/hello.txt").unwrap() == b"hello exfat world"
+        && remount(&fs).list_dir("").unwrap().contains(&"hello.txt".to_string()));
 
     println!("ALL {pass} PASS");
 }

@@ -1,3 +1,58 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.fat32_write.specs use charCount, isContinuation
+from RattleGenerated.Prelude use List, ◌++◌, ◌∷◌, []
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Path use ◌≡◌
+from std.Bool use cond
+from Rattle.fat32_write.crate.needs use
+  impl-Fat32Fs-char_count_bytes-returns-goal,
+  impl-Fat32Fs-char_count_bytes-loop-count_i-preserved-goal
+
+-- Round 34 attempt 3: char_count_bytes is byte-for-byte
+-- the fat-read-path function (proved round 31) with the
+-- same invariant, but its explicit grind answers were
+-- not copied with it, so preserved/returns failed.
+-- Lemmas below are fat-read-path's, unchanged; no
+-- clause weakened.
+
+pub append_assoc : {A : Type 0}
+  → (xs ys zs : List A)
+  → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] ys zs = grind
+append_assoc (x ∷ xs) ys zs =
+  grind (append_assoc xs ys zs)
+
+pub append_cons : (xs : List ℕ) → (y : ℕ)
+  → (ys : List ℕ)
+  → xs ++ (y ∷ ys) ≡ (xs ++ [ y ]) ++ ys
+append_cons [] y ys = grind
+append_cons (x ∷ xs) y ys =
+  grind (append_cons xs y ys)
+
+pub append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+append_nil [] = grind
+append_nil (x ∷ xs) = grind (append_nil xs)
+
+pub charCount_append_byte_eq : (xs : List ℕ)
+  → (b : ℕ)
+  → charCount (xs ++ [ b ])
+    ≡ charCount xs + cond (isContinuation b) 0 1
+unfolding charCount isContinuation
+charCount_append_byte_eq [] b = grind
+charCount_append_byte_eq (x ∷ xs) b =
+  grind (charCount_append_byte_eq xs b)
+
+pub impl-Fat32Fs-char_count_bytes-loop-count_i-preserved {𝓁}
+  : impl-Fat32Fs-char_count_bytes-loop-count_i-preserved-goal {𝓁}
+unfolding charCount isContinuation
+impl-Fat32Fs-char_count_bytes-loop-count_i-preserved known =
+  grind (charCount_append_byte_eq, append_assoc,
+    append_cons) steps 12800000
+
+pub impl-Fat32Fs-char_count_bytes-returns {𝓁}
+  : impl-Fat32Fs-char_count_bytes-returns-goal {𝓁}
+unfolding charCount isContinuation
+impl-Fat32Fs-char_count_bytes-returns known =
+  grind (append_nil) steps 12800000
