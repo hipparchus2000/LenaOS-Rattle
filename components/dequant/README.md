@@ -184,3 +184,76 @@ Jeff: non-finite scale/x policy (clamp-to-zero /
 Err where the API allows + NaN-fill in block fns /
 leave dequant in the float hard tail with matmul
 and transformer).
+
+## Round 31 non-finite decision (21 Dec 2026, Jeff)
+
+Jeff chose the loud-failure option: reject non-finite
+weights at load/dequant, no silent clamp-to-zero
+(silent wrong inference is worse than loud failure).
+Implemented both sides (this component + LenaOS
+`dequant.rs`, GUID preserved; matmul/stream callers
+propagate `StreamError::NonFiniteWeight`,
+`read_f32_tensor` rejects non-finite norm/bias
+weights at load):
+
+- Every entry point returns `Err("non-finite weight")`
+  for a NaN/+-inf F32/F16 element or quant block
+  scale/min. Finite f16 scale bound is the literal
+  [-65504, 65504] guard (NaN fails both comparisons).
+- Block fns now return `Result` — their only LenaOS
+  caller was `dequant_row`, so the Err path is
+  feasible everywhere and no NaN-fill fallback is
+  needed. Short block/out is `Err("block too short")`
+  (round-30 no-op inverted).
+- `dequant_row` validates all scales/elements before
+  writing: Err leaves `out` untouched.
+- Dot paths: scale/element guards per block, plus a
+  finite-total check — non-finite x/xsums (including
+  the 0 * inf case) or finite-input overflow is
+  `Err("non-finite dot result")`. No extra pass over
+  x per row (gemv calls this per row; the total check
+  catches every non-finite activation that reaches
+  the result).
+- Guarded intermediates in Q4_K/Q6_K/Q4_0 block fns
+  (unreachable Err bounds 65504*63 etc., never clamp).
+- New ensures: Ok dot results lie within +-f32::MAX
+  (`specs.fin_max`/`fin_neg_max`). No clause weakened.
+  The implicit false NotNan assumption is corrected
+  to this Err contract; counterexample recorded:
+  Q8_0 scale bits 0x7E00 (NaN), qs[0]=1 gave
+  out[0]=NaN with Ok, and an F32 NaN weight gave
+  Ok(NaN) from `dequant_dot` (reproduced pre-fix).
+
+Differential 41/41 stripped, overflow-checks on
+(inf/NaN Ok pins inverted; all-types/all-paths Err,
+second-block-bad out-untouched, x/xsums/overflow,
+boundary +-65504/subnormal/-0, seeded random).
+Host regression
+`tests/rattle_round31_dequant_host_test.rs` 6/6
+(Jeff boundary + seeded random 3 good/2 above/2
+below + type extremes/midpoints + NaN/+-inf/-0/
+subnormal). Kernel `cargo check` passes. Preflight
+PASS, 18 clauses.
+
+VM proved attempts (sync only this component +
+`lena-build/dequant{,/proved}`; logs
+`~/dequant-r31-decision.log`, `-b.log` on VM):
+attempt 1 exit 1, 14 errors, NotNan goals 223
+(r30c baseline) -> 198, and `dequant_q8_0_block`
+now proves outright. Attempt 2 (guarded block
+intermediates) exit 1, 14 errors, NotNan 196.
+Remaining, by function (attempt 2): multiacc 100
+NotNan + 44 in-bounds, scalar 51 + 38, dot_sse2 15,
+sum_sse2 11, xsums 5, q6k 7 + 8 cast, row 2 + 31
+in-bounds (validate-first loops added ~10 in-bounds
+goals vs r30c), q4k 2, q4_0 1, dot_scalar 2,
+f16_to_f32 1 loop-preserved; plus pre-existing
+cast/index/returns goals. Dequant is NOT proved:
+the dot paths still need bounded x elements and
+accumulator invariants (~40 sites) — that is the
+remaining float hard tail, now with the Err
+contract in place to shape it against. Duplicated
+dequant copies in components/matmul and
+components/whisper still carry the old () block
+signature and non-finite semantics; re-translate
+when those components are next touched.

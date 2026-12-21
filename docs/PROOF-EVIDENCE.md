@@ -485,3 +485,44 @@ proved exit 0 on the VM. No push at snapshot; VM left up.
   same way and its proved build passes. FAT is nevertheless linked
   into the unproved demo binary (since round 9), which is linkage,
   not proof.
+
+## Round 31 update (21 Dec 2026, ~13:35–14:10 GMT)
+
+Proved now **76/124 (61.3%)** (71 + 5): `fat-read-path`,
+`tls-server`, `bundle2-wireguard`, `ext4-read`, `revocation`
+proved exit 0 on the VM. First-attempt pass 0/7 slices (baselines:
+fat 11 tactic fns, transformer 7 syntax, tls-server 1 specs,
+wireguard 1 parse, ext4 5 syntax, revocation 17 errors, dequant
+14 errors).
+
+- **Preflight (full, local):** PASS — 124 scanned, 997 clauses,
+  0 errors, 95 warnings, 92 clean (round 30: 956/98).
+- **Demo binary:** `lena_main` 1,027,512 bytes, 76 linked
+  (76 proved − platform + tlsf-allocator), sha256
+  `54a5ff570ad7c6fc49b79b71c85a67eae9f7fef4341ecc326344e52abd26c508`
+  verified local = VM, runs exit 0 both, tail
+  `revoc=0 wg_on=false ext4_err=true tls_fp=95`. Unproved demo.
+- **fat-read-path:** huge-INode truncation fixed both sides
+  (refused InvalidArgument, reproduced pre-fix), offset/scan
+  truncation, read_file alloc cap, false read_file clause corrected
+  to existential with counterexample. Differential 12/12, host 9/9.
+  LenaOS write/create/remove INode patterns left for follow-up.
+- **tls-server:** re-translated from current LenaOS (findings already
+  fixed there round crypto-2); differential 71/71, host 29/29.
+- **bundle2-wireguard:** replay/counter/nonce-reuse, reserved bytes,
+  allowed_ips validation, timestamp persistence, bind failure;
+  differential 41/41, host 71/71.
+- **ext4-read:** 128-byte inode metadata panic, INode truncation
+  alias, geometry/walk caps; differential 49/49, host 16/16 real images.
+- **revocation:** CRL/OCSP strict validation (extensions, trailing
+  data, producedAt, hex fail-closed, freshness overflow);
+  differential 77/77, host 152/152. Policy left for Jeff: CRL
+  without nextUpdate has no age cap.
+- **transformer NOT proved:** 15 errors/118 goals, 103 NotNan float
+  (hard tail). Bugs merged both sides, differential 97/97, host 38/38.
+- **dequant decision implemented (Jeff 13:36):** loud Err on
+  non-finite weights/scales at load and dequant, no clamp-to-zero,
+  Err feasible in all callers; NotNan goals 223 → 196, still
+  14 errors, NOT proved. Differential 41/41, host 6/6.
+  Duplicated dequant copies in matmul/whisper still old semantics.
+- LenaOS `cargo check -p kernel` exit 0, 16 warnings.

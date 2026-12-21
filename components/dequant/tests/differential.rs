@@ -10,9 +10,11 @@
 //     -C overflow-checks=on tests/differential.rs \
 //     -o /tmp/diff-dequant && timeout 60 /tmp/diff-dequant
 // (Delete tests/lib.rs afterwards; it is generated.)
-// Round 30: short blocks are a no-op and short xsums is
-// Err (were panic pins, inverted); BF16 has one message;
-// MAX_COLS boundary checks below (Jeff method).
+// Round 30: short xsums is Err (was a panic pin,
+// inverted); BF16 has one message; MAX_COLS boundary
+// checks below (Jeff method). Round 31: non-finite
+// weights/scales are Err on every path (inf/NaN Ok pins
+// inverted), block fns return Result, short block Err.
 #[path = "lib.rs"]
 mod lib;
 use lib::*;
@@ -158,7 +160,7 @@ fn main() {
         blk[2 + l] = (((15 - l) as u8) << 4) | l as u8;
     }
     let mut out = [0.0f32; 32];
-    dequant_q4_0_block(&blk, &mut out);
+    dequant_q4_0_block(&blk, &mut out).unwrap();
     check("q4_0-exact", (0..16).all(|l| out[l] == 0.5 * (l as f32 - 8.0)
         && out[16 + l] == 0.5 * (7.0 - l as f32)));
 
@@ -171,7 +173,7 @@ fn main() {
         blk[2 + l] = (l as i8 - 16) as u8;
     }
     let mut out = [0.0f32; 32];
-    dequant_q8_0_block(&blk, &mut out);
+    dequant_q8_0_block(&blk, &mut out).unwrap();
     check("q8_0-exact", out[0] == -32.0 && out[1] == 31.75
         && (2..32).all(|l| out[l] == 0.25 * (l as f32 - 16.0)));
 
@@ -219,7 +221,7 @@ fn main() {
         blk[16 + i] = (((i % 16) as u8) << 4) | ((i * 7) % 16) as u8;
     }
     let mut out = [0.0f32; 256];
-    dequant_q4k_block(&blk, &mut out);
+    dequant_q4k_block(&blk, &mut out).unwrap();
     let spots = [(0, -4.0), (1, 3.0), (31, 5.0), (32, -3.5), (33, -1.5),
         (63, 26.5), (64, -3.0), (96, -2.5), (128, -10.0), (160, -20.0),
         (192, -30.0), (224, -31.5), (255, 913.5)];
@@ -235,14 +237,14 @@ fn main() {
     }
     blk[208..210].copy_from_slice(&f16b(0x3800));
     let mut out = [0.0f32; 256];
-    dequant_q6k_block(&blk, &mut out);
+    dequant_q6k_block(&blk, &mut out).unwrap();
     check("q6k-zero-q", (0..16).all(|g| (0..16).all(|l|
         out[g * 16 + l] == -16.0 * (g as f32 - 4.0))));
     // ql=qh=0xFF -> q=31, out = 15.5*scale.
     for b in blk[0..192].iter_mut() {
         *b = 0xFF;
     }
-    dequant_q6k_block(&blk, &mut out);
+    dequant_q6k_block(&blk, &mut out).unwrap();
     check("q6k-max-q", (0..16).all(|g| (0..16).all(|l|
         out[g * 16 + l] == 15.5 * (g as f32 - 4.0))));
     // Lane mapping: d=1, scales[g]=g+1, ql[0]=0x21,
@@ -258,23 +260,36 @@ fn main() {
         blk[192 + g] = (g + 1) as u8;
     }
     blk[208..210].copy_from_slice(&f16b(0x3c00));
-    dequant_q6k_block(&blk, &mut out);
+    dequant_q6k_block(&blk, &mut out).unwrap();
     check("q6k-lanes", out[0] == -31.0 && out[32] == -39.0 && out[64] == 10.0
         && out[96] == 140.0 && out[16] == -64.0 && out[128] == -288.0);
     check("q6k-vs-ref", out == ref_row(14, &blk, 256).as_slice());
 
-    // F32 / F16 rows exact, incl f16 subnormal/inf/NaN/-0.
+    // F32 / F16 rows exact, incl f16 subnormal/-0. Round
+    // 31: inf/NaN elements are Err (was Ok pin, inverted),
+    // out untouched.
     let data: Vec<u8> = [1.5f32, -0.25, 100.0].iter().flat_map(|v| v.to_le_bytes()).collect();
     let mut out = [0.0f32; 3];
     dequant_row(0, &data, &mut out).unwrap();
     check("f32-row", out == [1.5, -0.25, 100.0]);
-    let data: Vec<u8> = [0x3c00u16, 0x0001, 0x7c00, 0x8000, 0x7e00]
+    let data: Vec<u8> = [0x3c00u16, 0x0001, 0x8000, 0x7bff, 0xfbff]
         .iter().flat_map(|v| v.to_le_bytes()).collect();
     let mut out = [0.0f32; 5];
     dequant_row(1, &data, &mut out).unwrap();
     check("f16-row", out[0] == 1.0 && out[1] == 5.960464477539063e-8
-        && out[2] == f32::INFINITY && out[3] == 0.0
-        && out[3].is_sign_negative() && out[4].is_nan());
+        && out[2] == 0.0 && out[2].is_sign_negative()
+        && out[3] == 65504.0 && out[4] == -65504.0);
+    check("f16-row-nonfinite-err", {
+        let mut ok = true;
+        for bits in [0x7c00u16, 0xfc00, 0x7e00, 0xffff, 0x7d00] {
+            let data: Vec<u8> = [0x3c00u16, bits].iter()
+                .flat_map(|v| v.to_le_bytes()).collect();
+            let mut o = [7.0f32; 2];
+            ok &= dequant_row(1, &data, &mut o) == Err("non-finite weight")
+                && o == [7.0, 7.0];
+        }
+        ok
+    });
 
     // Random rows vs independent reference, every implemented
     // type, multi-block where applicable (exact equality:
@@ -286,6 +301,12 @@ fn main() {
         let nbytes = if ty <= 1 { n * bb } else { n / 32 * bb.min(34) };
         let nbytes = if ty >= 12 { n / 256 * bb } else { nbytes };
         let mut data = lcg_bytes(nbytes, 0xC0FFEE + ty);
+        if ty == 0 {
+            data = (0..n).flat_map(|i| ((i % 13) as f32 * 0.5 - 3.0).to_le_bytes()).collect();
+        }
+        if ty == 1 {
+            data = (0..n).flat_map(|i| f16b(0x3400 + ((i % 32) as u16) * 32)).collect();
+        }
         // Keep d/dmin/scales sane: overwrite f16 scale fields
         // with 0.5-ish values so magnitudes stay finite.
         if ty >= 2 {
@@ -300,7 +321,8 @@ fn main() {
         }
         let mut out = vec![0.0f32; n];
         dequant_row(ty, &data, &mut out).unwrap();
-        // Bitwise compare: random F16 bytes include NaNs.
+        // Bitwise compare (finite data; round 31 rejects
+        // non-finite weights, pinned separately).
         let r = ref_row(ty, &data, n);
         ok &= out.iter().zip(&r).all(|(a, b)| a.to_bits() == b.to_bits());
     }
@@ -349,23 +371,22 @@ fn main() {
             && dequant_dot_scalar(ty, &[], &[]) == Ok(0.0)
     }));
 
-    // Block fns: short input is a no-op (round 30; was a
-    // panic), over-long truncated, extra out untouched.
-    check("block-short-noop", {
+    // Block fns: short input is Err (round 30 no-op,
+    // round 31 Err; was a panic), over-long truncated,
+    // extra out untouched.
+    check("block-short-err", {
         let mut o = [7.0f32; 256];
-        dequant_q4k_block(&[0; 143], &mut o);
-        let a = o.iter().all(|&v| v == 7.0);
-        dequant_q6k_block(&[0; 210], &mut o[..255]);
-        let b = o.iter().all(|&v| v == 7.0);
-        dequant_q4_0_block(&[0; 17], &mut o[..32]);
-        dequant_q8_0_block(&[0; 34], &mut o[..31]);
-        a && b && o.iter().all(|&v| v == 7.0)
+        dequant_q4k_block(&[0; 143], &mut o) == Err("block too short")
+            && dequant_q6k_block(&[0; 210], &mut o[..255]) == Err("block too short")
+            && dequant_q4_0_block(&[0; 17], &mut o[..32]) == Err("block too short")
+            && dequant_q8_0_block(&[0; 34], &mut o[..31]) == Err("block too short")
+            && o.iter().all(|&v| v == 7.0)
     });
     check("block-overlong-truncates", {
         let mut blk = vec![0u8; 200];
         blk[0..2].copy_from_slice(&f16b(0x3c00));
         let mut out = [7.0f32; 300];
-        dequant_q4k_block(&blk, &mut out);
+        dequant_q4k_block(&blk, &mut out).unwrap();
         out[256..].iter().all(|&v| v == 7.0)
     });
 
@@ -530,6 +551,134 @@ fn main() {
     check("helper-spots", f16_to_f32(0x3c00) == 1.0
         && ggml_block(12) == Some((256, 144))
         && ggml_block(31).is_none());
+
+
+    // Round 31 (Jeff decision): non-finite weight/scale
+    // is Err on every path, never clamp-to-zero. Every
+    // quant type, scale and min, NaN/+inf/-inf; second
+    // block bad leaves out untouched (validate-first).
+    check("nonfinite-scale-err-all-types", {
+        let mut ok = true;
+        for (ty, n, bb, d_off) in [(2u32, 64usize, 18usize, 0usize),
+            (3, 64, 20, 0), (6, 64, 22, 0), (7, 64, 24, 0),
+            (8, 64, 34, 0), (12, 512, 144, 0), (14, 512, 210, 208)] {
+            for bits in [0x7e00u16, 0x7c00, 0xfc00] {
+                // Bad scale in second block only.
+                let mut data = vec![0u8; n / 32 * bb.min(34)];
+                if ty >= 12 { data = vec![0u8; n / 256 * bb]; }
+                let blk2 = if ty >= 12 { bb } else { bb };
+                data[blk2 + d_off..blk2 + d_off + 2]
+                    .copy_from_slice(&f16b(bits));
+                let mut o = vec![7.0f32; n];
+                ok &= dequant_row(ty, &data, &mut o)
+                    == Err("non-finite weight")
+                    && o.iter().all(|&v| v == 7.0);
+                let x = vec![1.0f32; n];
+                ok &= dequant_dot(ty, &data, &x)
+                    == Err("non-finite weight");
+                ok &= dequant_dot_scalar(ty, &data, &x)
+                    == Err("non-finite weight");
+                let xsums = vec![32.0f32; n / 32];
+                ok &= dequant_dot_xsums(ty, &data, &x, &xsums)
+                    == Err("non-finite weight");
+                if matches!(ty, 2 | 3 | 6 | 7 | 8 | 12 | 14) {
+                    ok &= dequant_dot_multiacc(ty, &data, &x, &xsums)
+                        == Err("non-finite weight");
+                }
+            }
+            // Bad min (Q4_1/Q5_1 dmin, Q4_K dmin at +2).
+            if matches!(ty, 3 | 7 | 12) {
+                let mut data = vec![0u8; if ty >= 12 { bb } else { bb }];
+                data[2..4].copy_from_slice(&f16b(0x7e00));
+                let nn = if ty >= 12 { 256 } else { 32 };
+                let mut o = vec![7.0f32; nn];
+                ok &= dequant_row(ty, &data, &mut o)
+                    == Err("non-finite weight")
+                    && o.iter().all(|&v| v == 7.0);
+                ok &= dequant_dot(ty, &data, &vec![1.0; nn])
+                    == Err("non-finite weight");
+            }
+        }
+        ok
+    });
+    check("nonfinite-f32-f16-dot-err", {
+        let mut ok = true;
+        for w in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let data = w.to_le_bytes();
+            let mut o = [7.0f32; 1];
+            ok &= dequant_row(0, &data, &mut o)
+                == Err("non-finite weight") && o == [7.0];
+            ok &= dequant_dot(0, &data, &[1.0])
+                == Err("non-finite weight");
+            ok &= dequant_dot_scalar(0, &data, &[1.0])
+                == Err("non-finite weight");
+            ok &= dequant_dot_xsums(0, &data, &[1.0], &[])
+                == Err("non-finite weight");
+        }
+        for bits in [0x7e00u16, 0x7c00, 0xfc00] {
+            let data = f16b(bits);
+            ok &= dequant_dot(1, &data, &[1.0])
+                == Err("non-finite weight");
+            ok &= dequant_dot_scalar(1, &data, &[1.0])
+                == Err("non-finite weight");
+        }
+        ok
+    });
+    // Non-finite activation / xsums / overflow: total
+    // check makes it Err, not Ok(NaN/inf). Includes the
+    // 0 * inf counterexample (zero weight, inf x).
+    check("nonfinite-x-and-overflow-err", {
+        let blk = [0u8; 34]; // Q8_0 d=0, qs=0
+        dequant_dot(8, &blk, &[f32::INFINITY; 32])
+            == Err("non-finite dot result")
+            && dequant_dot_scalar(8, &blk, &[f32::NAN; 32])
+                == Err("non-finite dot result")
+            && dequant_dot_xsums(2, &[0; 18], &[1.0; 32], &[f32::NAN])
+                == Err("non-finite dot result")
+            && dequant_dot_multiacc(2, &[0; 18], &[1.0; 32],
+                    &[f32::INFINITY])
+                == Err("non-finite dot result")
+            // Finite inputs, overflowing total: Err.
+            && dequant_dot(0, &f32::MAX.to_le_bytes(), &[2.0])
+                == Err("non-finite dot result")
+            && dequant_dot(0, &f32::MAX.to_le_bytes(), &[1.0])
+                == Ok(f32::MAX)
+            && dequant_dot(0, &(-f32::MAX).to_le_bytes(), &[1.0])
+                == Ok(-f32::MAX)
+    });
+    // Boundary scales: +-65504 (f16 max finite) Ok,
+    // subnormal and -0 scales Ok, seeded random finite
+    // f16 scales Ok / non-finite patterns Err (Jeff:
+    // boundary + seeded random + type extremes).
+    check("scale-boundary-and-seeded", {
+        let mut ok = true;
+        for bits in [0x7bffu16, 0xfbff, 0x0001, 0x8001, 0x8000,
+                     0x0000, 0x03ff, 0x7bfe] {
+            let mut blk = [0u8; 34];
+            blk[0..2].copy_from_slice(&f16b(bits));
+            blk[2] = 1;
+            let mut o = [0.0f32; 32];
+            ok &= dequant_q8_0_block(&blk, &mut o).is_ok()
+                && o.iter().all(|v| v.is_finite());
+        }
+        let mut s = 0x31DEADu32;
+        for _ in 0..256 {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            let bits = (s >> 16) as u16;
+            let mut blk = [0u8; 34];
+            blk[0..2].copy_from_slice(&f16b(bits));
+            blk[2] = 3;
+            let mut o = [7.0f32; 32];
+            let r = dequant_q8_0_block(&blk, &mut o);
+            if (bits >> 10) & 0x1f == 0x1f {
+                ok &= r == Err("non-finite weight")
+                    && o.iter().all(|&v| v == 7.0);
+            } else {
+                ok &= r.is_ok() && o.iter().all(|v| v.is_finite());
+            }
+        }
+        ok
+    });
 
     println!("{pass} passed");
 }

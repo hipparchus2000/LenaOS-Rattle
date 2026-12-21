@@ -23,9 +23,12 @@ from native.List use length
 -- are the counter bounds (plus the xsums push length
 -- and the f16 subnormal bounds, ai-math form). Plain
 -- slice args are now.<arg>.now, &mut out is now.out.old.
--- Float accumulators carry no bound: no clause states
--- one, and f32 add/mul cannot panic (inf/NaN propagate
--- as in the source).
+-- Float accumulators carry no bound yet: round 31
+-- rejects non-finite weights/scales with Err and a
+-- non-finite dot total with Err, but x elements and
+-- intermediate accumulators are still unbounded, so
+-- the generated NotNan goals for dot arithmetic remain
+-- open (see README round 31).
 
 abbrev pub dequant_q4k_block {𝓁} :
   dequant_q4k_block-given {𝓁, _}
@@ -56,6 +59,15 @@ dequant_q8_0_block = record {
 
 abbrev pub dequant_row {𝓁} : dequant_row-given {𝓁, _}
 dequant_row = record {
+  loop-row_val_b = λ now.
+    (now.row_val_b ≤ length now.out.old)
+    × (length now.out.old ≤ 1048576);
+  loop-row_f32_v = λ now.
+    (now.row_f32_v ≤ length now.out.old)
+    × (length now.out.old ≤ 1048576);
+  loop-row_f16_v = λ now.
+    (now.row_f16_v ≤ length now.out.old)
+    × (length now.out.old ≤ 1048576);
   loop-row_f32_i = λ now.
     (now.row_f32_i ≤ length now.out.old)
     × (length now.out.old ≤ 1048576);
