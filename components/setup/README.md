@@ -1,5 +1,83 @@
 # setup — first-boot setup wizard and /SETUP.TXT state
 
+## Round 32 fix attempt 2 (21 Dec 2026, local only, NOT proved)
+
+Server log `/tmp/r32logs/setup.log`: 7 errors, all fixed
+in code, no invariants needed and nothing weakened:
+draw/draw_language remaining plain `+`/`-` geometry
+(loop `y`, `cx+12/48`, `cx+col_w-52`, footer rows) is
+now saturating; enumerate `i+1` (draw_language,
+prompt_language, handle_command) is `i.saturating_add(1)`;
+`run_wizard` refuses a >64-char password in the loop and
+re-checks the bound before arming replace-all (its
+requires is `length password + 6 < 2^61`; prompt fields
+cap at 64, so this is unreachable defence, mirrored in
+LenaOS with the geometry/index changes); the bundle2
+host stub's `STATE` held `&'static str` fields (no
+generatable first-value proof) and now holds owned
+`String`s, empty = "off" (describe/settings_value return
+String; set_all signature unchanged). Differential
+**263/263** (2 new bundle2 describe pins), LenaOS host
+**191/191** with overflow-checks, preflight PASS 3
+clauses. Awaiting server re-prove.
+
+## Round 32 prove-prep (21 Dec 2026, local only, NOT proved)
+
+Local prep only: no VM/SSH/push. Differential
+**261/261**, LenaOS host regression
+`tests/rattle_round32_setup_host_test.rs` **191/191**
+(pre-fix verified **27/191**, 164 failures),
+preflight PASS **3 clauses** (was 1: the old
+`valid_timezone` ensures `!result + length ≤ 48` was
+false as stated for long invalid input, corrected to
+the implication form — not weakened; hostname/admin
+length ensures added in the same form). Round 29
+users security preserved (first-boot no-accounts,
+PBKDF2/lockout in users, replace-all only while
+armed); setup now arms that gate only just before use.
+
+Fixed both sides (LenaOS `kernel/src/common/setup/mod.rs`
++ this component, GUID 340d4d37-eb60-5566-a8a4-520d96b7e239):
+
+- Mutating `setup hostname/timezone/language/welcome`
+  require admin/no-session (run/reset already did);
+  on an Absent image they no longer write `state=done`
+  with no admin (legacy accounts stayed live, wizard
+  never ran) — not persisted, run setup first.
+- `save()` refuses invalid/newline-injecting fields,
+  non-canonical locale, out-of-range or table-
+  mismatching tz offset, and done-with-no-admin.
+- `load()` strips a BOM, duplicate `state=` and
+  done-with-no-valid-admin fail safe to pending,
+  admin is validated, tz offset is range-checked
+  (-720..=840) and recomputed for known zones.
+- Wizard usernames validated (`a/b`, `..`, `a=b`
+  refused; home is `/home/<name>`); timezone segments
+  must be non-empty (`Europe/`, `A//B` refused).
+- Wizard proves SETUP.TXT writable (pending) before
+  replacing accounts, and arms replace-all only then
+  (an abort previously left it armed, no disarm API).
+- Graphical geometry clamped/saturating: screens
+  <40px and `u32::MAX` widths no longer produce huge
+  rects / wrapped casts; prompt field index guarded;
+  stub counters saturating; save/draw/draw_language
+  `#[unconfined]` (host edges, as load/wizard already).
+- Jeff boundary method in both tests: limit-1/limit/
+  limit+1 (hostname/admin 32, timezone 48, offset
+  -720/840), seeded-random strings vs independent
+  rules, i32/u32 type extremes and halfway points.
+
+Remaining as-is: 64-char wizard fields (silent
+password truncation), ASCII-printable input, locale
+applied live before an abort, fixed offsets/no DST,
+language on Absent applies live only, two-file
+(users.txt + SETUP.TXT) update is not atomic if the
+final done-write fails after replace (pending +
+redo recovers), armed gate still has no disarm if
+replace itself fails after arming. A legacy
+done-with-empty-admin image now re-runs the wizard
+(fail-safe; accounts replaced on completion).
+
 **Round 29 security slice (21 Dec 2026, not yet re-proved)** —
 wizard arms the users setup gate (`begin_setup`), boot hook
 also runs when there are no accounts (no defaults exist),

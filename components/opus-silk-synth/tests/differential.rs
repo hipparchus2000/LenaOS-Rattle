@@ -1,29 +1,41 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
-// expected results are the RFC 6716 section 4.2.7.5 NLSF/LPC
-// arithmetic (codebook reconstruction, stabilisation, P/Q
-// conversion) plus as-is behaviour on zero/0xff fixture
-// packets through the real sibling chain. The strip recipe
-// builds the opus/opus-range/opus-silk siblings as modules
-// (as hkdf builds sha256) and re-exports them at the crate
-// root so `crate::opus` etc. resolve unchanged. Findings
-// pinned: direct entry points validate almost nothing
-// (stage1 >= 32 and order 11/15/17 panic, order 0/1/2/9/10
-// compute, extreme residuals still stabilise), synth_packet
-// trusts the pub packet/frame fields (crafted sizes/lags
-// panic, zero voiced gains give non-finite PCM, intervals
-// beyond the coded frames append before erroring), output
-// overshoots [-1, 1], and a DTX second frame errors after
-// the first frame has been appended. NOT run against Rattle.
-//   { for m in opus:opus opus-range:opus_range \
-//       opus-silk:opus_silk; do \
-//       echo "pub mod ${m#*:} {"; \
-//       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//         ../${m%%:*}/src/lib.rt; echo '}'; done; \
-//     echo 'pub mod opus_silk_synth {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
+// Differential vectors for src/lib.rt. Round 32 prep
+// (UNVERIFIED as Rattle until the proved build runs);
+// expected results are the RFC 6716 section 4.2.7.5
+// NLSF/LPC arithmetic plus as-is behaviour on
+// zero/0xff fixture packets through the real sibling
+// chain. Findings FIXED round 32 (both sides, GUID
+// 0899c5f7-b4be-5369-998a-952be9a7826c): crafted pub
+// fields no longer panic or produce non-finite PCM --
+// stage1/order/stage2/subframes/frame_samples/lags/
+// gains/weights/intervals clamped to the coded domain
+// (identity on opus-silk output), saturating integer
+// arithmetic (alternating-extreme NLSFs overflowed
+// the LPC combine; extreme stage-2 residuals
+// overflowed reconstruction), finite-clamped LPC/
+// residual/unmix/resampler state (zero voiced gains
+// divided by zero in rewhitening). Still pinned as
+// findings: output overshoots [-1, 1], a DTX second
+// frame errors after the first frame has been
+// appended, intervals beyond the coded frames append
+// before erroring, intervals == 0 is Ok(0). Jeff
+// boundary method: limit-1/limit/limit+1, seeded
+// random in-range plus above/below, storage-type
+// extremes (i32/usize MIN/MAX).
+// Strip (ensures/requires/total/unconfined/Drop/
+// targets out; sibling paths rewritten to crate::):
+//   for m in opus:opus opus-range:opus_range \
+//       opus-silk:opus_silk \
+//       opus-silk-synth:opus_silk_synth; do \
+//     echo "pub mod ${m#*:} {"; \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' \
+//       ../${m%%:*}/src/lib.rt | sed -e 's/, Drop)/)/g' \
+//       -e 's/#\[derive(Drop)\]//' \
+//       -e 's/^use \(opus\|opus_range\|opus_silk\)::/use crate::\1::/' \
+//       -e 's/\bopus::parse_packet/crate::opus::parse_packet/'; \
+//     echo '}'; done > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-opus-silk-synth \
+//     -C overflow-checks=on tests/differential.rs \
+//     -o /tmp/diff-opus-silk-synth \
 //     && timeout 60 /tmp/diff-opus-silk-synth
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
@@ -33,7 +45,6 @@ use lib::opus::{Bandwidth, Mode, PacketInfo};
 use lib::opus_range::RangeDecoder;
 use lib::opus_silk::{SignalType, SilkBandwidth, SilkDecoder, SilkPacket};
 use lib::opus_silk_synth::*;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 static mut PASS: u32 = 0;
 static mut FAIL: u32 = 0;
@@ -45,7 +56,6 @@ macro_rules! check {
         }
     };
 }
-fn panics<F: FnOnce()>(f: F) -> bool { catch_unwind(AssertUnwindSafe(f)).is_err() }
 fn info(mode: Mode, bw: Bandwidth, stereo: bool, spf: u32) -> PacketInfo {
     PacketInfo { config: 0, mode, bandwidth: bw, stereo, code: 0,
         samples_per_frame: spf, frame_count: 1, frames: [(0, 0); 48] }
@@ -84,13 +94,40 @@ fn main() {
         }
         ok
     });
-    check!("FINDING stage1 >= 32 panics, extreme residuals stabilise", {
+    check!("stage1 clamped 31/32/33/MAX; stage2 clamped +-10, stabilises", {
         let mono = |v: i32| {
             let n = reconstruct_nlsf_q15(SilkBandwidth::Wide, 0, &[v; 16]);
             n.windows(2).all(|w| w[0] < w[1]) && n[0] >= 100 && n[15] <= 32421
         };
-        panics(|| { reconstruct_nlsf_q15(SilkBandwidth::Wide, 32, &[0; 16]); })
-            && mono(10) && mono(-10) && mono(1000) && mono(i32::MAX) && mono(i32::MIN)
+        let at31 = reconstruct_nlsf_q15(SilkBandwidth::Wide, 31, &[0; 16]);
+        [32usize, 33, 1000, usize::MAX].iter().all(|&s| {
+            reconstruct_nlsf_q15(SilkBandwidth::Wide, s, &[0; 16]) == at31
+        }) && mono(9) && mono(10) && mono(11) && mono(-9) && mono(-10) && mono(-11)
+            && reconstruct_nlsf_q15(SilkBandwidth::Wide, 0, &[i32::MAX; 16])
+                == reconstruct_nlsf_q15(SilkBandwidth::Wide, 0, &[10; 16])
+            && reconstruct_nlsf_q15(SilkBandwidth::Wide, 0, &[i32::MIN; 16])
+                == reconstruct_nlsf_q15(SilkBandwidth::Wide, 0, &[-10; 16])
+    });
+    check!("NLSF/LPC seeded-random extremes never panic, LPC bounded", {
+        let mut s: u32 = 0x87654321;
+        let mut ok = true;
+        for _ in 0..2000 {
+            let mut n = [0i32; 16];
+            for k in 0..16 {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                n[k] = s as i32;
+            }
+            let r = reconstruct_nlsf_q15(
+                SilkBandwidth::Wide, (s % 1000) as usize, &n);
+            ok &= r.windows(2).all(|w| w[0] < w[1]);
+            // Three in-range, two above, two below the
+            // coded NLSF range, via the raw extremes.
+            for order in [10usize, 16] {
+                let a = lpc_from_nlsf_q15(&n, order);
+                ok &= a.iter().all(|x| x.abs() <= 32768);
+            }
+        }
+        ok
     });
     check!("LPC from NLSF exact, WB and NB", {
         let wb = reconstruct_nlsf_q15(SilkBandwidth::Wide, 0, &[0; 16]);
@@ -106,18 +143,22 @@ fn main() {
         lpc_from_nlsf_q15(&spread, 16)
             == [4092, 0, 0, -4, 4, -3, 3, -3, 3, -4, 5, 0, 0, 1, -1, 0]
     });
-    check!("FINDING LPC order domain: 0/1/2/9/10 compute, 11/15/17 panic", {
+    check!("LPC order clamped: 16 stays, else 10 (9/10/11/15/17/MAX)", {
         let n = reconstruct_nlsf_q15(SilkBandwidth::Wide, 0, &[0; 16]);
-        lpc_from_nlsf_q15(&n, 0) == [0; 16]
-            && lpc_from_nlsf_q15(&n, 1) == [0; 16]
-            && lpc_from_nlsf_q15(&n, 2)[..2] == [4081, -15]
-            && !panics(|| { lpc_from_nlsf_q15(&n, 9); })
-            && !panics(|| { lpc_from_nlsf_q15(&n, 10); })
-            && panics(|| { lpc_from_nlsf_q15(&n, 11); })
-            && panics(|| { lpc_from_nlsf_q15(&n, 15); })
-            && panics(|| { lpc_from_nlsf_q15(&n, 17); })
+        let nb = lpc_from_nlsf_q15(&n, 10);
+        [0usize, 1, 2, 9, 11, 15, 17, usize::MAX].iter()
+            .all(|&o| lpc_from_nlsf_q15(&n, o) == nb)
             && lpc_from_nlsf_q15(&[0; 16], 16)[0] == 9292
             && lpc_from_nlsf_q15(&[i32::MAX; 16], 16)[0] == -9292
+            && lpc_from_nlsf_q15(&[i32::MIN; 16], 16)[0] == 9292
+    });
+    check!("LPC alternating-extreme NLSFs saturate, no panic", {
+        let alt = [i32::MAX, i32::MIN, i32::MAX, i32::MIN,
+            i32::MAX, i32::MIN, i32::MAX, i32::MIN,
+            i32::MAX, i32::MIN, i32::MAX, i32::MIN,
+            i32::MAX, i32::MIN, i32::MAX, i32::MIN];
+        lpc_from_nlsf_q15(&alt, 16)[..4] == [0, -2733, 0, -228]
+            && lpc_from_nlsf_q15(&alt, 10)[..4] == [0, -2731, 0, -199]
     });
     check!("PCM WB 20ms zero packet: 960 near-silence, not silence", {
         let mut p = SilkPcmDecoder::new(); let mut o = Vec::new();
@@ -198,57 +239,153 @@ fn main() {
             && (p3.fec_intervals, p3.fec_missing_intervals) == (2, 1)
             && side == Ok(960) && o4.len() == 1920 && p4.fec_side_missing == 1
     });
-    check!("synth_packet intervals 0 is Ok(0); extra interval appends then errors", {
+    check!("synth_packet intervals 0 Ok(0); 2/3/4/MAX append then error", {
         let good = good_packet();
         let mut zero = good.clone(); zero.intervals = 0;
-        let mut extra = good.clone(); extra.intervals = 5;
         let mut p = SilkPcmDecoder::new(); let mut o = Vec::new();
-        let mut p2 = SilkPcmDecoder::new(); let mut o2 = Vec::new();
-        p.synth_packet(&zero, &mut o) == Ok(0) && o.is_empty()
-            && p2.synth_packet(&extra, &mut o2)
+        let mut ok = p.synth_packet(&zero, &mut o) == Ok(0) && o.is_empty();
+        for iv in [2usize, 3, 4, usize::MAX] {
+            let mut extra = good.clone(); extra.intervals = iv;
+            let mut p2 = SilkPcmDecoder::new(); let mut o2 = Vec::new();
+            ok &= p2.synth_packet(&extra, &mut o2)
                 == Err("opus silk synth: missing mid frame")
-            && o2.len() == 960
+                && o2.len() == 960
+                && o2.iter().all(|x| x.is_finite());
+        }
+        ok
     });
-    check!("FINDING synth_packet crafted frame fields panic", {
+    check!("crafted frame fields clamped: no panic, finite PCM", {
         // frames[1] is the regular frame of the all-0xff packet.
-        let crafted = |mutate: fn(&mut lib::opus_silk::SilkFrame)| {
+        fn crafted<F: Fn(&mut lib::opus_silk::SilkFrame)>(mutate: F) -> bool {
             let mut bad = good_packet();
             if let Some(f) = bad.frames[1].as_mut() { mutate(f); }
-            panics(|| {
-                let mut s = SilkPcmDecoder::new(); let mut o = Vec::new();
-                let _ = s.synth_packet(&bad, &mut o);
-            })
-        };
-        crafted(|f| f.frame_samples = 0)
-            && crafted(|f| f.frame_samples = 321)
-            && crafted(|f| f.subframes = 0)
-            && crafted(|f| f.subframes = 5)
-            && crafted(|f| f.nlsf_stage1 = 32)
-            && crafted(|f| { f.signal = SignalType::Voiced; f.pitch_lags = [0; 4]; })
-            && crafted(|f| { f.signal = SignalType::Voiced; f.pitch_lags = [-1000; 4]; })
-            && crafted(|f| { f.signal = SignalType::Voiced; f.pitch_lags = [100000; 4]; })
-    });
-    check!("FINDING zero voiced gains non-finite; extreme pulses finite", {
-        let mut zero_gain = good_packet();
-        if let Some(f) = zero_gain.frames[1].as_mut() { f.gains_q16 = [0; 4]; }
-        let mut big_pulses = good_packet();
-        if let Some(f) = big_pulses.frames[1].as_mut() { f.pulses = [i32::MAX; 320]; }
-        let mut interp = good_packet();
-        if let Some(f) = interp.frames[1].as_mut() {
-            f.lsf_interp_effective = Some(255);
+            let mut s = SilkPcmDecoder::new(); let mut o = Vec::new();
+            let r = s.synth_packet(&bad, &mut o);
+            r.is_ok() && o.iter().all(|x| x.is_finite())
         }
+        // limit-1/limit/limit+1 + type extremes per field.
+        [0usize, 1, 2, 79, 80, 81, 319, 320, 321, usize::MAX].iter()
+            .all(|&n| crafted(move |f| f.frame_samples = n))
+            && [0usize, 1, 2, 3, 4, 5, usize::MAX].iter()
+                .all(|&n| crafted(move |f| f.subframes = n))
+            && crafted(|f| f.nlsf_stage1 = 32)
+            && crafted(|f| f.nlsf_stage1 = usize::MAX)
+            && crafted(|f| f.nlsf_stage2 = [i32::MAX; 16])
+            && crafted(|f| f.nlsf_stage2 = [i32::MIN; 16])
+            && [0i32, 1, 15, 16, 17, 287, 288, 289, i32::MAX, i32::MIN].iter()
+                .all(|&lag| crafted(move |f| {
+                    f.signal = SignalType::Voiced; f.pitch_lags = [lag; 4];
+                }))
+            && crafted(|f| f.ltp_scaling_q14 = i32::MAX)
+            && crafted(|f| f.ltp_scaling_q14 = i32::MIN)
+            && crafted(|f| {
+                f.signal = SignalType::Voiced;
+                f.ltp_taps_q7 = [[127; 5]; 4];
+            })
+    });
+    check!("zero/negative/extreme gains finite; extreme pulses finite", {
         let run = |pkt: &SilkPacket| {
             let mut s = SilkPcmDecoder::new(); let mut o = Vec::new();
             let r = s.synth_packet(pkt, &mut o);
             (r, o)
         };
-        let (r1, o1) = run(&zero_gain);
+        let mut ok = true;
+        for g in [0i32, -1, 1, 81919, 81920, 81921,
+                  1_686_110_207, 1_686_110_208, 1_686_110_209,
+                  i32::MAX, i32::MIN] {
+            let mut pkt = good_packet();
+            if let Some(f) = pkt.frames[1].as_mut() {
+                f.signal = SignalType::Voiced;
+                f.gains_q16 = [g; 4];
+            }
+            let (r, o) = run(&pkt);
+            ok &= r == Ok(960) && o.iter().all(|x| x.is_finite());
+        }
+        let mut big_pulses = good_packet();
+        if let Some(f) = big_pulses.frames[1].as_mut() { f.pulses = [i32::MAX; 320]; }
+        let mut neg_pulses = good_packet();
+        if let Some(f) = neg_pulses.frames[1].as_mut() { f.pulses = [i32::MIN; 320]; }
+        let mut interp = good_packet();
+        if let Some(f) = interp.frames[1].as_mut() {
+            f.lsf_interp_effective = Some(255);
+        }
         let (r2, o2) = run(&big_pulses);
-        let (_, o3) = run(&interp);
+        let (r3, o3) = run(&neg_pulses);
+        let (_, o4) = run(&interp);
         let (_, o_good) = run(&good_packet());
-        r1 == Ok(960) && !o1.iter().all(|x| x.is_finite())
-            && r2 == Ok(960) && o2.iter().all(|x| x.is_finite())
-            && o3 == o_good // interp >= 4 means no interpolation, as coded
+        ok && r2 == Ok(960) && o2.iter().all(|x| x.is_finite())
+            && r3 == Ok(960) && o3.iter().all(|x| x.is_finite())
+            && o4 == o_good // interp >= 4 means no interpolation, as coded
+    });
+    check!("stereo weights extremes clamped, incl. second packet", {
+        let mut pkt = good_packet();
+        pkt.stereo = true;
+        if let Some(f) = pkt.frames[1].as_mut() {
+            f.stereo_weights_q13 = Some([i32::MAX, i32::MIN]);
+        }
+        let mut s = SilkPcmDecoder::new(); let mut o = Vec::new();
+        let r1 = s.synth_packet(&pkt, &mut o);
+        if let Some(f) = pkt.frames[1].as_mut() {
+            f.stereo_weights_q13 = Some([i32::MIN, i32::MAX]);
+        }
+        let r2 = s.synth_packet(&pkt, &mut o);
+        r1 == Ok(960) && r2 == Ok(960) && o.len() == 3840
+            && o.iter().all(|x| x.is_finite())
+    });
+    check!("seeded-random crafted packets: finite, no panic (state carries)", {
+        let mut s: u32 = 0xdeadbeef;
+        let mut rnd = move || {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223); s
+        };
+        let mut dec = SilkPcmDecoder::new();
+        let mut ok = true;
+        for _ in 0..500 {
+            let mut pkt = good_packet();
+            pkt.stereo = rnd() % 2 == 0;
+            pkt.intervals = (rnd() % 6) as usize;
+            pkt.subframes = (rnd() % 8) as usize;
+            for fr in pkt.frames.iter_mut().flatten() {
+                fr.frame_samples = match rnd() % 4 {
+                    0 => 0, 1 => (rnd() % 400) as usize,
+                    2 => usize::MAX, _ => 320,
+                };
+                fr.subframes = (rnd() % 9) as usize;
+                fr.signal = if rnd() % 2 == 0 {
+                    SignalType::Voiced
+                } else {
+                    SignalType::Unvoiced
+                };
+                fr.gains_q16 = [rnd() as i32, 0, i32::MAX, i32::MIN];
+                fr.pitch_lags = [rnd() as i32, 0, 16, 288];
+                fr.nlsf_stage1 = (rnd() % 100) as usize;
+                for k in 0..16 { fr.nlsf_stage2[k] = rnd() as i32; }
+                for k in 0..320 {
+                    if rnd() % 7 == 0 { fr.pulses[k] = rnd() as i32; }
+                }
+                fr.ltp_scaling_q14 = rnd() as i32;
+                fr.stereo_weights_q13 =
+                    Some([rnd() as i32, rnd() as i32]);
+            }
+            let mut o = Vec::new();
+            let _ = dec.synth_packet(&pkt, &mut o);
+            ok &= o.iter().all(|x| x.is_finite());
+        }
+        ok
+    });
+    check!("seeded-random packets all TOCs: finite PCM", {
+        let mut s: u32 = 0x12345678;
+        let mut dec = SilkPcmDecoder::new();
+        let mut ok = true;
+        for _ in 0..500 {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            let toc = (s % 256) as u8;
+            let n = ((s >> 8) % 300) as usize;
+            let fill = (s >> 16) as u8;
+            let mut o = Vec::new();
+            let _ = dec.decode_packet(&packet(toc, fill, n), &mut o);
+            ok &= o.iter().all(|x| x.is_finite());
+        }
+        ok
     });
     check!("note_concealed/prime clamp channels, shrug off NaN/short", {
         let mut p = SilkPcmDecoder::new();

@@ -17,26 +17,25 @@
 // spin-loops, as on hardware with no key pressed.
 // Round 29: no default accounts -- the boot hook runs
 // the wizard when there are no accounts even with no
-// marker, and setup run/reset require admin/no-session
-// (a logged-in normal user is refused). Findings still
-// pinned: hostname/timezone/welcome on
-// an Absent image write state=done with no admin created
-// (crafted legacy accounts below stay live; with no
-// accounts the boot hook still runs the wizard)
-// (language on Absent, inconsistently, persists nothing);
-// save() newline injection (admin/hostname fields inject
-// key=value lines load() obeys, last state wins);
-// run_wizard replaces all accounts before writing
-// state=done (failed SETUP.TXT write = pending setup,
-// defaults already gone); load() trusts admin and
-// tz_offset_min unchecked, never recomputes the offset
-// from the timezone, duplicate keys last-wins, invalid
-// hostname/timezone/locale silently keep defaults;
-// wizard input is ASCII-printable only, 64-char fields
-// (a 70-char password is silently truncated to 64),
-// '/' usernames and escape-sequence brackets accepted,
-// locale applied live before an abort; small-screen
-// graphical card width underflows to a huge u32 rect.
+// marker, and setup run/reset require admin/no-session.
+// Round 32 fixes pinned here (mirrored LenaOS): all
+// mutating setup commands require admin/no-session;
+// hostname/timezone/welcome on Absent no longer write
+// state=done with no admin; save() refuses invalid /
+// newline-injecting fields and done-with-no-admin;
+// load() strips a BOM, duplicate state= and done with
+// no valid admin fail safe to pending, admin is
+// validated, tz_offset is range-checked and recomputed
+// for known zones; wizard usernames and timezone
+// segments are validated ('a/b', '..', 'Europe/'
+// refused); the wizard arms replace-all only just
+// before use (abort leaves it disarmed) and proves
+// SETUP.TXT writable before replacing accounts;
+// graphical geometry is clamped/saturating (tiny/huge
+// screens bounded). Still as-is: 64-char fields (silent
+// password truncation), ASCII-printable wizard input,
+// locale applied live before an abort, fixed offsets
+// no DST, language on Absent applies live only.
 // NOT run against Rattle.
 //   Strip recipe (round 29, verified): each module
 //   grep -v clauses/targets/unconfined/derive(Drop) and
@@ -131,12 +130,21 @@ fn main() {
     check!("tz-ok", valid_timezone("UTC")
         && valid_timezone("Europe/London")
         && valid_timezone("A/B")
-        && valid_timezone("Etc/GMT+1")
-        && valid_timezone("Europe/"));
+        && valid_timezone("Etc/GMT+1"));
+    check!("admin-name-ok", valid_admin_name("jeff")
+        && valid_admin_name("a.b_c-d") && valid_admin_name(&"a".repeat(32)));
+    check!("admin-name-bad", !valid_admin_name("")
+        && !valid_admin_name(&"a".repeat(33))
+        && !valid_admin_name("a/b") && !valid_admin_name("..")
+        && !valid_admin_name(".jeff") && !valid_admin_name("-jeff")
+        && !valid_admin_name("a=b") && !valid_admin_name("a b")
+        && !valid_admin_name("a\nstate=done"));
     check!("tz-bad", !valid_timezone("utc") && !valid_timezone("GMT")
         && !valid_timezone("") && !valid_timezone("Europe London")
         && !valid_timezone(&format!("A/{}", "b".repeat(47)))
-        && !valid_timezone("Europe/London!"));
+        && !valid_timezone("Europe/London!")
+        && !valid_timezone("Europe/") && !valid_timezone("/London")
+        && !valid_timezone("A//B"));
     check!("offsets", tz_offset_min("UTC") == Some(0)
         && tz_offset_min("Europe/London") == Some(0)
         && tz_offset_min("Europe/Lisbon") == Some(0)
@@ -207,13 +215,13 @@ fn main() {
     write_disk(SETUP_FILE, "state=done\nstate=pending\n");
     check!("dup-state-last-wins-pending",
         load().state == SetupState::Pending);
-    write_disk(SETUP_FILE, "state=pending\nstate=done\n");
-    check!("dup-state-last-wins-done", load().state == SetupState::Done);
+    write_disk(SETUP_FILE, "state=pending\nstate=done\nadmin=jeff\n");
+    check!("dup-state-failsafe-pending", load().state == SetupState::Pending);
     write_disk(SETUP_FILE,
         "junk line\nunknown=whatever\n  state  =  done  \nadmin=a=b\n");
     let cfg = load();
-    check!("junk-ignored-spaces-trimmed-eq-in-value",
-        cfg.state == SetupState::Done && cfg.admin == "a=b");
+    check!("junk-ignored-spaces-trimmed-eq-admin-cleared",
+        cfg.state == SetupState::Pending && cfg.admin.is_empty());
     write_disk(SETUP_FILE,
         "state=done\nhostname=BAD_HOST\ntimezone=GMT\nlocale=xx-YY\n");
     let cfg = load();
@@ -226,21 +234,25 @@ fn main() {
     write_disk(SETUP_FILE,
         "state=done\ntimezone=Asia/Tokyo\ntz_offset_min=0\n");
     let cfg = load();
-    check!("offset-not-recomputed", cfg.timezone == "Asia/Tokyo"
-        && cfg.tz_offset_min == 0);
-    write_disk(SETUP_FILE, "state=done\ntz_offset_min=999999\n");
-    check!("offset-unchecked", load().tz_offset_min == 999999);
-    write_disk(SETUP_FILE, "state=done\ntz_offset_min=+45\n");
+    check!("offset-recomputed-known-zone", cfg.timezone == "Asia/Tokyo"
+        && cfg.tz_offset_min == 540);
+    write_disk(SETUP_FILE, "state=done\nadmin=jeff\ntimezone=Foo/Bar\ntz_offset_min=999999\n");
+    check!("offset-out-of-range-ignored", load().tz_offset_min == 0);
+    write_disk(SETUP_FILE, "state=done\nadmin=jeff\ntimezone=Foo/Bar\ntz_offset_min=+45\n");
     check!("offset-plus-parses", load().tz_offset_min == 45);
     write_disk(SETUP_FILE, "state=done\ntz_offset_min=soon\n");
     check!("offset-parse-fail-keeps-default", load().tz_offset_min == 0);
     write_disk(SETUP_FILE, "state=done\nadmin=../evil\n");
-    check!("admin-unchecked", load().admin == "../evil");
-    write_disk(SETUP_FILE, "state=done\nwelcome=yes\n");
-    check!("welcome-other-ignored", !load().welcome_done);
-    write_disk(SETUP_FILE, "\u{feff}state=done\n");
-    check!("bom-state-missed-pending", load().state == SetupState::Pending);
-    write_disk(SETUP_FILE, "state=done\r\nhostname=crlf-box\r\n");
+    check!("admin-invalid-cleared-pending", load().admin.is_empty()
+        && load().state == SetupState::Pending);
+    write_disk(SETUP_FILE, "state=done\nadmin=jeff\nwelcome=yes\n");
+    check!("welcome-other-ignored", !load().welcome_done
+        && load().state == SetupState::Done);
+    write_disk(SETUP_FILE, "\u{feff}state=done\nadmin=jeff\n");
+    check!("bom-state-read", load().state == SetupState::Done);
+    write_disk(SETUP_FILE, "state=done\nadmin=\n");
+    check!("done-no-admin-pending", load().state == SetupState::Pending);
+    write_disk(SETUP_FILE, "state=done\r\nhostname=crlf-box\r\nadmin=jeff\r\n");
     let cfg = load();
     check!("crlf-ok", cfg.state == SetupState::Done
         && cfg.hostname == "crlf-box");
@@ -250,30 +262,26 @@ fn main() {
     cfg.state = SetupState::Done;
     cfg.hostname = String::from("lenaos");
     cfg.admin = String::from("x\nstate=pending\nhostname=evil");
-    check!("injection-save", save(&cfg));
-    let cfg2 = load();
-    check!("injection-obeyed", cfg2.state == SetupState::Pending
-        && cfg2.hostname == "evil" && cfg2.admin == "x");
+    let before_injection = disk_text(SETUP_FILE);
+    check!("injection-save-refused", !save(&cfg)
+        && disk_text(SETUP_FILE) == before_injection);
 
     // --- handle_command on Absent: done with defaults live.
     reset_all();
     handle_command("hostname newhost");
     let cfg = load();
-    check!("absent-hostname-writes-done", cfg.state == SetupState::Done
-        && cfg.hostname == "newhost" && cfg.admin.is_empty());
-    check!("absent-hostname-defaults-live",
-        names() == vec!["admin", "user"]
-        && users::login("admin", "admin").is_some());
+    check!("absent-hostname-not-persisted", cfg.state == SetupState::Absent
+        && disk_text(SETUP_FILE).is_none());
+    check!("absent-hostname-accounts-unchanged",
+        names() == vec!["admin", "user"]);
     reset_all();
     handle_command("timezone Asia/Tokyo");
-    let cfg = load();
-    check!("absent-timezone-writes-done", cfg.state == SetupState::Done
-        && cfg.tz_offset_min == 540);
+    check!("absent-timezone-not-persisted",
+        load().state == SetupState::Absent && disk_text(SETUP_FILE).is_none());
     reset_all();
     handle_command("welcome");
-    let cfg = load();
-    check!("absent-welcome-writes-done", cfg.state == SetupState::Done
-        && cfg.welcome_done && cfg.admin.is_empty());
+    check!("absent-welcome-not-persisted",
+        load().state == SetupState::Absent && disk_text(SETUP_FILE).is_none());
     reset_all();
     handle_command("language de");
     check!("absent-language-applies-not-persists",
@@ -316,7 +324,13 @@ fn main() {
     let cfg = load();
     check!("pending-welcome-stays-pending",
         cfg.state == SetupState::Pending && cfg.welcome_done);
+    check!("bundle2-defaults-off",
+        host::bundle2::wallpaper::describe() == "off"
+        && host::bundle2::drive::settings_value() == "off");
     host::bundle2::set_all("preset", true, "on", true, true, true);
+    check!("bundle2-set-describe",
+        host::bundle2::wallpaper::describe() == "preset"
+        && host::bundle2::drive::settings_value() == "on");
     handle_command("welcome");
     check!("welcome-bundle2-exercised", load().welcome_done);
     handle_command("reset");
@@ -424,10 +438,10 @@ fn main() {
     // --- Wizard validation loops and input quirks.
     reset_all();
     write_disk(SETUP_FILE, "state=pending\n");
-    feed(b"\nGMT\nUTC\nBAD_HOST\nok-box\na b\na/b\npassword123\npassword123\n");
+    feed(b"\nGMT\nEurope/\nUTC\nBAD_HOST\nok-box\na b\na/b\n..\njeff\npassword123\npassword123\n");
     check!("wizard-validation-loops", run_wizard());
-    check!("wizard-slash-username", names() == vec!["a/b"]
-        && users::list_users()[0].home_directory == "/home/a/b"
+    check!("wizard-slash-username-refused", names() == vec!["jeff"]
+        && users::list_users()[0].home_directory == "/home/jeff"
         && load().hostname == "ok-box"
         && load().timezone == "UTC");
     reset_all();
@@ -469,9 +483,9 @@ fn main() {
         && names() == vec!["caf"]);
     reset_all();
     write_disk(SETUP_FILE, "state=pending\n");
-    feed(b"\n\n\n\x1b[A\npassword123\npassword123\n");
-    check!("wizard-escape-brackets-typed", run_wizard()
-        && names() == vec!["[A"]);
+    feed(b"\n\n\n\x1b[A\njeff\npassword123\npassword123\n");
+    check!("wizard-escape-brackets-refused", run_wizard()
+        && names() == vec!["jeff"]);
     reset_all();
     write_disk(SETUP_FILE, "state=pending\n");
     feed(b"\t\t\tjeff\tpassword123\tpassword123\t");
@@ -527,9 +541,8 @@ fn main() {
     check!("wizard-save-fails", !run_wizard());
     check!("save-fail-still-pending",
         disk_text(SETUP_FILE).as_deref() == Some("state=pending\n"));
-    check!("save-fail-defaults-already-gone",
-        names() == vec!["jeff"]
-        && users::login("admin", "admin").is_none());
+    check!("save-fail-accounts-unchanged",
+        names() == vec!["admin", "user"]);
     host::fs::boot_disk::set_write_ok(true);
     feed(b"\n\n\nanna\npassword456\npassword456\n");
     check!("wizard-redo-after-save-fail", run_wizard()
@@ -570,6 +583,15 @@ fn main() {
     check!("normal-user-run-refused",
         names() == vec!["admin", "user"]
         && load().state == SetupState::Done);
+    handle_command("hostname evil");
+    handle_command("timezone Asia/Tokyo");
+    handle_command("welcome");
+    handle_command("language de");
+    let cfg = load();
+    check!("normal-user-mutations-refused", cfg.hostname == "lenaos"
+        && cfg.timezone == "UTC" && !cfg.welcome_done
+        && cfg.locale == "en-GB"
+        && host::platform::locale() == locale::Locale::EnGb);
     check!("normal-logout", users::logout(s_normal));
     // Admin/no-session reset still works.
     handle_command("reset");
@@ -600,16 +622,89 @@ fn main() {
     host::drivers::vesa::set_size(30, 30);
     feed(b"\x03");
     check!("graphical-small-screen-abort", !run_wizard());
-    let huge = {
+    let bounded = {
         let d = host::drivers::vesa::driver().lock();
-        d.fill_rects.iter().any(|&(_, _, w, _)| w > 4_000_000_000)
+        d.fill_rects.iter().all(|&(_, _, w, h)| w <= 780 && h <= 580)
     };
-    check!("graphical-small-screen-huge-rect", huge);
+    check!("graphical-small-screen-bounded-rect", bounded);
     reset_all();
     write_disk(SETUP_FILE, "state=pending\n");
     feed(b"\n\n\njeff\npassword123\npassword123\n");
     check!("serial-only-no-presents", run_wizard()
         && host::drivers::vesa::driver().lock().presents == 0);
+
+
+    // --- Round 32 Jeff boundary method: limit-1/limit/
+    // limit+1, seeded random in/above/below range, and
+    // storage-type extremes (i32 offset, u32 screen).
+    reset_all();
+    for (len, ok) in [(0usize, false), (1, true), (31, true),
+                      (32, true), (33, false)] {
+        check!(&format!("bound-host-{len}"),
+            valid_hostname(&"a".repeat(len)) == ok);
+        check!(&format!("bound-admin-{len}"),
+            valid_admin_name(&"a".repeat(len)) == ok);
+    }
+    for (len, ok) in [(47usize, true), (48, true), (49, false)] {
+        check!(&format!("bound-tz-{len}"),
+            valid_timezone(&format!("A/{}", "b".repeat(len - 2))) == ok);
+    }
+    for (off, ok) in [(-721, false), (-720, true), (-719, true),
+                      (839, true), (840, true), (841, false),
+                      (i32::MIN, false), (i32::MAX, false),
+                      (-1073741824, false), (1073741823, false)] {
+        let mut cfg = SetupConfig {
+            state: SetupState::Done,
+            hostname: String::from("lenaos"),
+            locale: String::from("en-GB"),
+            timezone: String::from("Foo/Bar"),
+            tz_offset_min: off,
+            admin: String::from("jeff"),
+            welcome_done: false,
+        };
+        check!(&format!("bound-offset-{off}"), save(&cfg) == ok);
+        cfg.tz_offset_min = 0;
+        let _ = cfg;
+    }
+    // Seeded xorshift random strings vs independent rules.
+    let mut seed = 0x1234_5678_9abc_def1u64;
+    let mut next = move || {
+        let mut x = seed;
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        seed = x; x
+    };
+    let charset: &[u8] = b"abcXYZ019-._/= \n";
+    for i in 0..60 {
+        let len = (next() % 40) as usize;
+        let text: String = (0..len).map(|_| {
+            charset[(next() as usize) % charset.len()] as char
+        }).collect();
+        let host_ok = !text.is_empty() && text.len() <= 32
+            && !text.starts_with('-') && !text.ends_with('-')
+            && text.bytes().all(|b| b.is_ascii_lowercase()
+                || b.is_ascii_digit() || b == b'-');
+        check!(&format!("rand-host-{i}"), valid_hostname(&text) == host_ok);
+        let admin_ok = !text.is_empty() && text.len() <= 32
+            && !text.starts_with('.') && !text.starts_with('-')
+            && text.bytes().all(|b| b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b'-'));
+        check!(&format!("rand-admin-{i}"),
+            valid_admin_name(&text) == admin_ok);
+    }
+    for (w, h) in [(0u32, 0u32), (39, 39), (40, 40), (41, 41),
+                   (u32::MAX, u32::MAX), (u32::MAX / 2, 800)] {
+        reset_all();
+        write_disk(SETUP_FILE, "state=pending\n");
+        host::drivers::vesa::set_initialized(true);
+        host::drivers::vesa::set_size(w, h);
+        feed(b"\x03");
+        let _ = run_wizard();
+        let bounded = {
+            let d = host::drivers::vesa::driver().lock();
+            d.fill_rects.iter().all(|&(_, _, rw, rh)| rw <= 780 && rh <= 580)
+        };
+        check!(&format!("bound-geometry-{w}x{h}"), bounded);
+    }
 
     unsafe {
         println!("setup differential: {}/{} passed",

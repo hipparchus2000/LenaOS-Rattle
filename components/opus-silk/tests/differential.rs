@@ -11,15 +11,22 @@
 // i32 extremes, log2lin saturates, and the pub packet/frame
 // fields are trusted (frame_count > 12 / crafted LBRR subframes == 0
 // panics -- fixed round 30, clamped both sides).
-//   { for m in opus:opus opus-range:opus_range; do \
-//       echo "pub mod ${m#*:} {"; \
-//       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//         ../${m%%:*}/src/lib.rt; echo '}'; done; \
-//     echo 'pub mod opus_silk {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
+// Strip (ensures/requires/total/unconfined/Drop/
+// targets out; sibling paths rewritten to crate::,
+// as in opus-silk-synth; updated round 32 -- the
+// old recipe no longer compiles the current dialect):
+//   for m in opus:opus opus-range:opus_range \
+//       opus-silk:opus_silk; do \
+//     echo "pub mod ${m#*:} {"; \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' \
+//       ../${m%%:*}/src/lib.rt | sed -e 's/, Drop)/)/g' \
+//       -e 's/#\[derive(Drop)\]//' \
+//       -e 's/^use \(opus\|opus_range\|opus_silk\)::/use crate::\1::/' \
+//       -e 's/\bopus::parse_packet/crate::opus::parse_packet/'; \
+//     echo '}'; done > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-opus-silk \
+//     -C overflow-checks=on tests/differential.rs \
+//     -o /tmp/diff-opus-silk \
 //     && timeout 60 /tmp/diff-opus-silk
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
