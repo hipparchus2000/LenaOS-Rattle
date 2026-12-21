@@ -648,8 +648,8 @@ impl ListenState {
         reader_voice_piper: bool,
     ) -> AutoloadPlan
         ensures { result.load_llm ≡ specs.andb llm_present llm_table_present }
-        ensures { result.load_whisper ≡ true → self.mode ≢ types.ListenMode.Off }
-        ensures { result.load_piper ≡ true → self.mode ≢ types.ListenMode.Off × reader_voice_piper ≡ true }
+        ensures { result.load_whisper ≡ true → self.now.mode ≢ types.ListenMode.Off }
+        ensures { result.load_piper ≡ true → self.now.mode ≢ types.ListenMode.Off × reader_voice_piper ≡ true }
     {
         let listening = self.mode != ListenMode::Off;
         AutoloadPlan {

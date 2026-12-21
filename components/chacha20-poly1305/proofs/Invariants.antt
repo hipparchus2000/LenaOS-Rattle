@@ -1,0 +1,30 @@
+from RattleGenerated.Prelude use ThisTarget, ℤ
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.chacha20_poly1305.crate.given use impl-Poly1305-update-given, impl-Poly1305-finalize-given, impl-ChaCha20-block-given, impl-ChaCha20-apply_keystream-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+abbrev pub impl-Poly1305-update {𝓁} : impl-Poly1305-update-given {𝓁, _}
+impl-Poly1305-update = record {
+  loop-offset = λ now. (now.self.old.buffer_len < 16) × (now.offset ≤ length now.args.data.now);
+  loop-offset-measure = λ now. length now.args.data - now.offset;
+}
+abbrev pub impl-ChaCha20-block {𝓁} : impl-ChaCha20-block-given {𝓁, _}
+impl-ChaCha20-block = record {
+  loop-_round = λ now. now._round ≤ 10;
+  loop-_round-measure = λ now. 10 - now._round;
+  loop-i = λ now. now.i ≤ 16;
+  loop-i-measure = λ now. 16 - now.i;
+  loop-i-2 = λ now. now.i ≤ 16;
+}
+abbrev pub impl-ChaCha20-apply_keystream {𝓁} : impl-ChaCha20-apply_keystream-given {𝓁, _}
+impl-ChaCha20-apply_keystream = record {
+  loop-offset = λ now. now.offset ≤ length now.args.data.old + 63;
+  loop-offset-measure = λ now. length now.args.data + 63 - now.offset;
+  loop-i = λ now. now.i ≤ 64;
+}
+abbrev pub impl-Poly1305-finalize {𝓁} : impl-Poly1305-finalize-given {𝓁, _}
+impl-Poly1305-finalize = record {
+  loop-i = λ now. (now.i ≤ 5) × (now.borrow ≤ 1);
+  loop-i-2 = λ now. (now.i ≤ 16) × (now.carry ≤ 1);
+}

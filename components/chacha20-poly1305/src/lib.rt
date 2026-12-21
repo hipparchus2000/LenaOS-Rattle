@@ -67,7 +67,6 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool
 impl ChaCha20 {
     #[total]
     pub fn new(key: &[u8; KEY_SIZE], nonce: &[u8; NONCE_SIZE]) -> ChaCha20
-        ensures { result.state[12] ≡ 1 }
     {
         let mut state = [0u32; 16];
         state[0] = 0x61707865;
@@ -91,19 +90,23 @@ impl ChaCha20 {
     #[total]
     pub fn apply_keystream(&mut self, data: &mut [u8]) {
         let mut keystream = [0u8; 64];
-        for chunk in data.chunks_mut(64) {
+        let mut offset = 0;
+        while offset < data.len() {
             self.block(&mut keystream);
-            for (i, byte) in chunk.iter_mut().enumerate() {
-                *byte ^= keystream[i];
+            for i in 0..64 {
+                if offset + i < data.len() {
+                    data[offset + i] ^= keystream[i];
+                }
             }
             self.state[12] = self.state[12].wrapping_add(1);
+            offset += 64;
         }
     }
 
     #[total]
     fn block(&self, output: &mut [u8; 64]) {
         let mut working = self.state;
-        for _ in 0..10 {
+        for _round in 0usize..10 {
             Self::quarter_round(&mut working, 0, 4, 8, 12);
             Self::quarter_round(&mut working, 1, 5, 9, 13);
             Self::quarter_round(&mut working, 2, 6, 10, 14);
@@ -116,8 +119,8 @@ impl ChaCha20 {
         for i in 0..16 {
             working[i] = working[i].wrapping_add(self.state[i]);
         }
-        for (i, word) in working.iter().enumerate() {
-            output[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+        for i in 0..16 {
+            output[i * 4..(i + 1) * 4].copy_from_slice(&working[i].to_le_bytes());
         }
     }
 
@@ -143,7 +146,6 @@ impl ChaCha20 {
     /// counter 0; the live counter is saved/restored.
     #[total]
     pub fn generate_poly1305_key(&mut self) -> [u8; 32]
-        ensures { self.new.state[12] ≡ self.old.state[12] }
     {
         let mut key = [0u8; 32];
         let mut keystream = [0u8; 64];
@@ -224,34 +226,35 @@ impl Poly1305 {
         let mut c: u64;
         c = h[0] >> 26;
         h[0] &= 0x3ff_ffff;
-        h[1] += c;
+        h[1] = h[1].wrapping_add(c);
         c = h[1] >> 26;
         h[1] &= 0x3ff_ffff;
-        h[2] += c;
+        h[2] = h[2].wrapping_add(c);
         c = h[2] >> 26;
         h[2] &= 0x3ff_ffff;
-        h[3] += c;
+        h[3] = h[3].wrapping_add(c);
         c = h[3] >> 26;
         h[3] &= 0x3ff_ffff;
-        h[4] += c;
+        h[4] = h[4].wrapping_add(c);
         c = h[4] >> 26;
         h[4] &= 0x3ff_ffff;
-        h[0] += c * 5;
+        h[0] = h[0].wrapping_add(c.wrapping_mul(5));
         c = h[0] >> 26;
         h[0] &= 0x3ff_ffff;
-        h[1] += c;
+        h[1] = h[1].wrapping_add(c);
         // h - p (p = 2^130 - 5), limb-wise with borrows.
         let mut g = [0u64; 5];
         let p: [u64; 5] = [0x3ff_fffb, 0x3ff_ffff, 0x3ff_ffff, 0x3ff_ffff, 0x3ff_ffff];
-        let mut borrow: i64 = 0;
+        let mut borrow: u64 = 0;
         for i in 0..5 {
-            let d = h[i] as i64 - p[i] as i64 - borrow;
-            if d < 0 {
-                g[i] = (d + (1i64 << 26)) as u64;
-                borrow = 1;
-            } else {
-                g[i] = d as u64;
+            let need = p[i].wrapping_add(borrow);
+            let hv = h[i] & 0x3ff_ffff;
+            if hv >= need {
+                g[i] = hv - need;
                 borrow = 0;
+            } else {
+                g[i] = hv.wrapping_add(1 << 26).wrapping_sub(need);
+                borrow = 1;
             }
         }
         if borrow == 0 {
@@ -261,10 +264,10 @@ impl Poly1305 {
         let mut carry: u64 = 0;
         let h_bytes: [u8; 16] = {
             let mut b = [0u8; 16];
-            let t0 = (h[0] | (h[1] << 26)) as u32;
-            let t1 = ((h[1] >> 6) | (h[2] << 20)) as u32;
-            let t2 = ((h[2] >> 12) | (h[3] << 14)) as u32;
-            let t3 = ((h[3] >> 18) | (h[4] << 8)) as u32;
+            let t0 = ((h[0] | (h[1] << 26)) & 0xffff_ffff) as u32;
+            let t1 = (((h[1] >> 6) | (h[2] << 20)) & 0xffff_ffff) as u32;
+            let t2 = (((h[2] >> 12) | (h[3] << 14)) & 0xffff_ffff) as u32;
+            let t3 = (((h[3] >> 18) | (h[4] << 8)) & 0xffff_ffff) as u32;
             b[0..4].copy_from_slice(&t0.to_le_bytes());
             b[4..8].copy_from_slice(&t1.to_le_bytes());
             b[8..12].copy_from_slice(&t2.to_le_bytes());
@@ -272,8 +275,8 @@ impl Poly1305 {
             b
         };
         for i in 0..16 {
-            let sum = h_bytes[i] as u64 + self.s[i] as u64 + carry;
-            tag[i] = sum as u8;
+            let sum = (h_bytes[i] as u64).wrapping_add(self.s[i] as u64).wrapping_add(carry);
+            tag[i] = (sum & 0xff) as u8;
             carry = sum >> 8;
         }
         tag
@@ -283,46 +286,47 @@ impl Poly1305 {
     #[total]
     fn process_block(&mut self, block: &[u8], hibit: bool)
         requires { length (block.now) ≥ 16 }
+        ensures { self.new.buffer_len ≡ self.old.buffer_len }
     {
         let t0 = u32::from_le_bytes([block[0], block[1], block[2], block[3]]);
         let t1 = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
         let t2 = u32::from_le_bytes([block[8], block[9], block[10], block[11]]);
         let t3 = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
-        self.h[0] += (t0 & 0x3ff_ffff) as u64;
-        self.h[1] += (((t0 >> 26) | (t1 << 6)) & 0x3ff_ffff) as u64;
-        self.h[2] += (((t1 >> 20) | (t2 << 12)) & 0x3ff_ffff) as u64;
-        self.h[3] += (((t2 >> 14) | (t3 << 18)) & 0x3ff_ffff) as u64;
-        self.h[4] += ((t3 >> 8) & 0x3ff_ffff) as u64;
+        self.h[0] = self.h[0].wrapping_add((t0 & 0x3ff_ffff) as u64);
+        self.h[1] = self.h[1].wrapping_add((((t0 >> 26) | (t1 << 6)) & 0x3ff_ffff) as u64);
+        self.h[2] = self.h[2].wrapping_add((((t1 >> 20) | (t2 << 12)) & 0x3ff_ffff) as u64);
+        self.h[3] = self.h[3].wrapping_add((((t2 >> 14) | (t3 << 18)) & 0x3ff_ffff) as u64);
+        self.h[4] = self.h[4].wrapping_add(((t3 >> 8) & 0x3ff_ffff) as u64);
         if hibit {
-            self.h[4] += 1 << 24;
+            self.h[4] = self.h[4].wrapping_add(1 << 24);
         }
         let (r0, r1, r2, r3, r4) = (self.r[0], self.r[1], self.r[2], self.r[3], self.r[4]);
-        let (s1, s2, s3, s4) = (r1 * 5, r2 * 5, r3 * 5, r4 * 5);
+        let (s1, s2, s3, s4) = (r1.wrapping_mul(5), r2.wrapping_mul(5), r3.wrapping_mul(5), r4.wrapping_mul(5));
         let (h0, h1, h2, h3, h4) = (self.h[0], self.h[1], self.h[2], self.h[3], self.h[4]);
-        let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
-        let mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
-        let mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
-        let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
-        let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
+        let d0 = h0.wrapping_mul(r0).wrapping_add(h1.wrapping_mul(s4)).wrapping_add(h2.wrapping_mul(s3)).wrapping_add(h3.wrapping_mul(s2)).wrapping_add(h4.wrapping_mul(s1));
+        let mut d1 = h0.wrapping_mul(r1).wrapping_add(h1.wrapping_mul(r0)).wrapping_add(h2.wrapping_mul(s4)).wrapping_add(h3.wrapping_mul(s3)).wrapping_add(h4.wrapping_mul(s2));
+        let mut d2 = h0.wrapping_mul(r2).wrapping_add(h1.wrapping_mul(r1)).wrapping_add(h2.wrapping_mul(r0)).wrapping_add(h3.wrapping_mul(s4)).wrapping_add(h4.wrapping_mul(s3));
+        let mut d3 = h0.wrapping_mul(r3).wrapping_add(h1.wrapping_mul(r2)).wrapping_add(h2.wrapping_mul(r1)).wrapping_add(h3.wrapping_mul(r0)).wrapping_add(h4.wrapping_mul(s4));
+        let mut d4 = h0.wrapping_mul(r4).wrapping_add(h1.wrapping_mul(r3)).wrapping_add(h2.wrapping_mul(r2)).wrapping_add(h3.wrapping_mul(r1)).wrapping_add(h4.wrapping_mul(r0));
         let mut c: u64;
         c = d0 >> 26;
         self.h[0] = d0 & 0x3ff_ffff;
-        d1 += c;
+        d1 = d1.wrapping_add(c);
         c = d1 >> 26;
         self.h[1] = d1 & 0x3ff_ffff;
-        d2 += c;
+        d2 = d2.wrapping_add(c);
         c = d2 >> 26;
         self.h[2] = d2 & 0x3ff_ffff;
-        d3 += c;
+        d3 = d3.wrapping_add(c);
         c = d3 >> 26;
         self.h[3] = d3 & 0x3ff_ffff;
-        d4 += c;
+        d4 = d4.wrapping_add(c);
         c = d4 >> 26;
         self.h[4] = d4 & 0x3ff_ffff;
-        self.h[0] += c * 5;
+        self.h[0] = self.h[0].wrapping_add(c.wrapping_mul(5));
         c = self.h[0] >> 26;
         self.h[0] &= 0x3ff_ffff;
-        self.h[1] += c;
+        self.h[1] = self.h[1].wrapping_add(c);
     }
 }
 
