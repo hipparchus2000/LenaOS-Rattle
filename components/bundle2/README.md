@@ -54,3 +54,12 @@ translation is verbatim.
 ## Files
 - `src/lib.rt` — translation.
 - `tests/differential.rs` — 64 checks, strip recipe in header.
+
+## Round 24 (21 Dec 2026, proved-log fix)
+b64_encode-loop-g-preserved: plain grind failed
+(round-23 log, `2 ^ are_powers.0` not looked
+into); answer is now `grind (with_powers)`
+(ai-math/pcm idiom; unfolding usize_bits was
+tried first, not unfoldable here). No src or
+clause change. Proved build exit 0 on the VM.
+Differential 342 PASS / 0 FAIL. Preflight clean.

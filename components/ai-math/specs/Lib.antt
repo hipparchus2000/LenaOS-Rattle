@@ -16,7 +16,7 @@ from std.Bool use Bool, false, true
 from std.Path use ◌≡◌
 from RattleIeee.Float use Float, binary32, fin, inf, nan
 from RattleIeee.Compare use eq, le, lt
-from RattleIeee.Arithmetic use add
+from RattleIeee.Arithmetic use add, sub
 from RattleIntegers.Integer use pos
 
 abbrev pub fin0 : Float
@@ -65,6 +65,14 @@ fin_eq x y = eq x y ≡ true
 -- binary32 addition, for clauses like x < result + 1.0f32.
 abbrev pub add32 : Float → Float → Float
 add32 x y = add binary32 x y
+
+-- binary32 subtraction, for clauses like
+-- x - 1.0f32 <= result (round 24 floor clause:
+-- the add form x <= result + 1.0f32 left grind
+-- an add-of-add goal past its lemma distance;
+-- the sub form is branch-fact/refl shaped).
+abbrev pub sub32 : Float → Float → Float
+sub32 x y = sub binary32 x y
 
 abbrev pub is_finite : Float → Bool
 is_finite (fin _ _ _) = true

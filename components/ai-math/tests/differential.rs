@@ -151,5 +151,33 @@ fn main() {
             && s.is_finite() && c.is_finite();
     }
     check("round23-boundary-samples", r23);
+    // Round 24: bit-mask floor vs libm floor on
+    // seeded patterns across exponent ranges
+    // (sub-1, fractional, >= 2^23 whole, near
+    // 2^31), the 2^24 clause counterexample
+    // point, -0, and exp scale boundaries.
+    let mut r24 = floor_f32(16777216.0) == 16777216.0
+        && floor_f32(-0.0) == 0.0
+        && !floor_f32(-0.0).is_sign_negative()
+        && floor_f32(8388607.5) == 8388607.0
+        && floor_f32(-8388607.5) == -8388608.0
+        && floor_f32(0.5) == 0.0
+        && floor_f32(-0.5) == -1.0;
+    let mut seed24 = 0x85EBCA6Bu32;
+    for _ in 0..256 {
+        seed24 = seed24.wrapping_mul(1664525)
+            .wrapping_add(1013904223);
+        // Exponents 100..=157 (|x| < 2^31), random
+        // sign/mantissa.
+        let bits = (seed24 & 0x807FFFFF)
+            | (((100 + (seed24 >> 24) % 58) as u32) << 23);
+        let x = f32::from_bits(bits);
+        r24 &= floor_f32(x) == x.floor();
+    }
+    for x in [-80.0f32, -79.5, -1.0, 1.0, 79.5, 80.0] {
+        r24 &= close(exp_f32(x), (x as f64).exp() as f32,
+            (x as f64).exp() as f32 * 1e-3 + 1e-30);
+    }
+    check("round24-bitmask-floor-samples", r24);
     println!("{pass} passed");
 }

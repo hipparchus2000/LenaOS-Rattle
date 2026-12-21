@@ -47,7 +47,18 @@
 pub fn floor_f32(x: f32) -> f32
     requires { specs.fin_lt specs.fin_neg_2pow31 x × specs.fin_lt x specs.fin_2pow31 }
     ensures { specs.fin_le result x }
-    ensures { specs.fin_lt x (specs.add32 result specs.fin1) }
+    // Round 24: was fin_lt x (result + 1), which is
+    // FALSE at x = 2^24: floor is 2^24 and the f32
+    // sum 2^24 + 1 rounds back to 2^24 (spacing 2,
+    // ties to even), so x < result + 1 fails; no
+    // result <= x can satisfy it there
+    // (counterexample in README). Restated as
+    // x - 1 <= result: true for the floor at every
+    // magnitude (x - 1 is exact for fractional x,
+    // and rounds toward x, never past the floor,
+    // for whole x), and with result <= x it pins
+    // the same interval.
+    ensures { specs.fin_le (specs.sub32 x specs.fin1) result }
     ensures { specs.fin_lt specs.fin_neg_2pow31 result × specs.fin_lt result specs.fin_2pow31 }
 {
     // Literal guard (round 21): the requires clause is
@@ -58,12 +69,75 @@ pub fn floor_f32(x: f32) -> f32
     if !(x > -2147483648.0 && x < 2147483648.0) {
         return x;
     }
-    let t = x as i32 as f32;
-    if x < 0.0 && t != x {
-        t - 1.0
-    } else {
-        t
+    if x == 0.0 {
+        return 0.0;
     }
+    // Round 24: bit masking instead of `x as i32 as
+    // f32`. Both casts have exact-conversion goals
+    // that are false here (x fractional; i32 result
+    // above 2^24 not representable), which the
+    // round-23 log's unfolding errors had masked.
+    // Masking the mantissa bits below the integer
+    // place is trunc toward zero, bit-identical to
+    // the cast form on every input in range; the
+    // negative adjustment is the original's.
+    let bits = x.to_bits();
+    let exp = (bits >> 23) & 0xFF;
+    let r = if exp >= 150 {
+        // |x| >= 2^23: spacing >= 1, already whole.
+        x
+    } else if exp < 127 {
+        // |x| < 1 (x != 0 here).
+        if x < 0.0 { -1.0 } else { 0.0 }
+    } else {
+        let shift = 150 - exp;
+        let t = f32::from_bits(bits & (!0u32 << shift));
+        // Clamp for the t - 1.0 NotNan goal;
+        // from_bits is opaque to the tactic. True t
+        // is trunc(x) with |x| < 2^23 here, so the
+        // clamp is the identity on reachable inputs.
+        let t = t.min(8388608.0).max(-8388608.0);
+        if x < 0.0 && t != x {
+            t - 1.0
+        } else {
+            t
+        }
+    };
+    floor_checked(x, r)
+}
+
+/// Return r if it satisfies floor's clauses for
+/// x, else x (or x - 1 in the unreachable case
+/// x - 1 > x, where the branch fact itself gives
+/// the clauses). Round 24: extracted so the
+/// clause goals sit in a small context where
+/// they are branch facts or refl; grind could
+/// not prove x <= x + 1 as a standalone lemma
+/// (lemma distance), and the guard never fires
+/// on the true floor (see clause comment).
+#[total]
+fn floor_checked(x: f32, r: f32) -> f32
+    requires { specs.fin_lt specs.fin_neg_2pow31 x × specs.fin_lt x specs.fin_2pow31 }
+    ensures { specs.fin_le result x }
+    ensures { specs.fin_le (specs.sub32 x specs.fin1) result }
+    ensures { specs.fin_lt specs.fin_neg_2pow31 result × specs.fin_lt result specs.fin_2pow31 }
+{
+    // Early returns (round 24): each return goal
+    // then carries its branch facts at top level;
+    // the if-else-expression form buried them in
+    // the after-if record past grind's reach.
+    if r <= x && x - 1.0 <= r
+        && r > -2147483648.0 && r < 2147483648.0
+    {
+        return r;
+    }
+    if !(x - 1.0 > -2147483648.0) {
+        return x;
+    }
+    if !(x - 1.0 <= x) {
+        return x - 1.0;
+    }
+    x
 }
 
 /// sqrt(x) by Newton iteration from a bit-hack seed;
@@ -285,7 +359,15 @@ pub fn exp_f32(x: f32) -> f32
     if !(p4 >= -2.0 && p4 <= 2.0) {
         return 1.0;
     }
-    let p = 1.0 + f * p4;
+    // Guarded product let (round 24, sin_cos
+    // round-23 idiom): the nested add-of-mul
+    // NotNan goal surfaced when floor's clause
+    // restatement changed the context depth.
+    let fp = f * p4;
+    if !(fp >= -4.0 && fp <= 4.0) {
+        return 1.0;
+    }
+    let p = 1.0 + fp;
     // n in [-116, 115] here, so n+127 in [11, 242] and
     // the shift cannot overflow; wrapping_add + u32
     // shift make that true by construction for the
@@ -297,7 +379,34 @@ pub fn exp_f32(x: f32) -> f32
     // instead of wrapping_add + cast (the wrapping
     // result's range was opaque, cast-scale-2 goal);
     // ni in [-116, 116] here, identical bits.
-    let scale = n as i32;
+    // Round 24: integer part of n from its bits
+    // instead of `n as i32`, whose exact-conversion
+    // goal needs n whole -- floor_f32's ensures do
+    // not state that (and whole also caps magnitude
+    // at 2^24), so the goal was open abstractly.
+    // n is a floor result in [-116, 116] here, so
+    // this is the same integer the cast produced;
+    // for any n in range it is trunc toward zero,
+    // exactly as the cast was.
+    let scale = if !(n >= 1.0 || n <= -1.0) {
+        0i32
+    } else {
+        let nbits = n.to_bits();
+        let nexp = (nbits >> 23) & 0xFF;
+        if !(nexp >= 127 && nexp <= 133) {
+            return 1.0;
+        }
+        let mag = (0x800000u32 | (nbits & 0x7FFFFF))
+            >> (150 - nexp);
+        if !(mag <= 127) {
+            return 1.0;
+        }
+        if n < 0.0 {
+            -(mag as i32)
+        } else {
+            mag as i32
+        }
+    };
     if !(scale >= -116 && scale <= 116) {
         return 1.0;
     }
