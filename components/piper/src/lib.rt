@@ -73,34 +73,63 @@
 //!   softplus, spline_inverse, Piper and its stage methods.
 //!   alloc:: -> std:: throughout.
 //!
-//! Findings pinned as-is (tests + README; fixing any is a
-//! LenaOS source change for Jeff, not a translation change):
-//! map_id needs the exact `"sym": [` JSON spacing and falls
-//! back silently otherwise (also on empty/negative/oversize
-//! ids); symbols missing from both maps are dropped with no
-//! pad (unreachable via ipa_for today: every symbol it
-//! emits is in fallback_id); a permuted map missing a symbol mixes in standard
-//! fallback ids; internal `?`/`!` pauses become "." symbols;
-//! trailing punctuation after `)` etc. is lost; cmd_piper
-//! accepts any `piper*` prefix ("piperx" -> model "x");
-//! sample_rate 0 panics (integer divide) in synthesise;
-//! metadata validation is thin (inter 0, zero layers/upsample
-//! stages, huge dims all pass open); conv kernel size comes
-//! from dims[0] (empty dims panics, k=0 divides by zero,
-//! even kernels pad asymmetrically, surplus weights ignored,
-//! short bias zero-filled, unreadable bias/m silently
-//! absent); conv_transpose stride>k wraps the pad in release
-//! (all-bias output) and panics on overflow-checked builds;
-//! text_encoder clamps out-of-vocab ids, panics on empty
-//! embedding/relative-position tables; several stage channel
-//! counts are unchecked (dp.proj cond, wavenet last res_skip,
-//! conv_flow proj >29 ignored); resblock_kernel metadata
-//! values are ignored (kernel from tensor dims, only the
-//! count 3 matters); durations are ceil(exp(clamp(logw)))
-//! with the frames==0 check dead; raw_peak <= 1e-6 gives
-//! gain 0 (digital silence), gain otherwise uncapped;
-//! speak returns "piper"/"formant" even when playback fails,
-//! and writes the WAV before playing.
+//! Round 35 bug fixes (both sides, kernel piper.rs and
+//! this translation; differential 93 checks, host
+//! regression tests/rattle_round35_piper_host_test.rs):
+//! phoneme-map JSON properly parsed (any spacing, no
+//! substring injection from string values/nested objects,
+//! parseable map authoritative -- no fallback ids mixed
+//! into a permuted map, invalid/missing symbol dropped);
+//! stale tts duplicate cafe panic and stale ai-math
+//! sqrt/ln/exp synced with canonical; sigmoid/tanh NaN
+//! guards (their fin_le clauses were FALSE for NaN --
+//! counterexample x=NaN, clauses unchanged, bodies
+//! fixed), gelu(-inf/NaN), leaky/softplus NaN; metadata
+//! zero/huge/wrong-type/truncating values rejected with
+//! caps (inter>=2, sample_rate 4000..=192000, layers
+//! <=32, upsample stages <=8/total <=1024, dims <=2048);
+//! tensor-shape trust removed (conv empty dims/k=0/
+//! surplus, conv_transpose stride>k, short/unreadable
+//! bias/norm/affine-m, embedding OOV, exact stage
+//! channel counts); read_f32_tensor overflow cap +
+//! non-finite rejection; spline filter=0/non-finite
+//! conditioning identity; duration/gain NaN errors;
+//! cmd_piper/pipervoice word-boundary (piperx rejected);
+//! text capped 4096 bytes, map 65536 bytes.
+//! Kept pinned with justification: internal `?`/`!`
+//! pauses become "." symbols; trailing punctuation after
+//! `)` etc. is lost; zero encoder/flow/WaveNet layers
+//! and zero upsample stages open degenerately (panic-
+//! free); even conv kernels pad asymmetrically;
+//! resblock_kernel values ignored beyond range check
+//! (kernel from tensor dims); raw_peak <= 1e-6 gives
+//! gain 0 (digital silence); speak returns
+//! "piper"/"formant" even when playback fails, and
+//! writes the WAV before playing; an unparseable
+//! phoneme map falls back wholesale to the standard
+//! table (a parseable one never mixes).
+//!
+//! Round 35 attempt 3 (proved-build goal shaping, from
+//! the attempt-2 log: 37 functions, 290 tactic goals):
+//! ai-math/pcm duplicates synced to the canonical proved
+//! bodies (literal float guards, mask/bit casts, counted
+//! loops); counted loops with unique names + invariants
+//! (proofs/Invariants.antt) in every goal function;
+//! saturating index arithmetic and get-based access
+//! instead of overflow/in-bounds goals; activations
+//! saturated at +/-2^60 (sat_act) with literal guards on
+//! every float let, so mul/add/div NotNan goals close
+//! from branch facts; trunc-from-bits / bounded-split
+//! casts instead of exact-conversion casts; host IO
+//! functions #[unconfined]. Semantics: bit-identical on
+//! every input a real model produces (activations
+//! O(1..100), dims inside the round-35 caps). Past
+//! +/-2^60 -- crafted huge-weight models only, where
+//! the old code made inf/NaN and synthesis errored
+//! downstream -- values now saturate instead, and
+//! gain_for_peak errors past 2^60 like the non-finite
+//! case. No contract clause weakened; the synced
+//! helpers gained the canonical ensures.
 //!
 //! Original module documentation follows.
 //! Piper speech-out (Stage 74 slice A, VOICE_TOOLS_DESIGN §4b).
@@ -166,6 +195,13 @@ pub const DEFAULT_MODEL: &str = "/PIPER.GGUF";
 const MAX_FRAMES: usize = 700;
 const MAX_IDS: usize = 220;
 
+/// Round 35: caps so a hostile model/text cannot force
+/// unbounded work before the id/frame caps bite.
+const MAX_TEXT_BYTES: usize = 4096;
+const MAX_MAP_BYTES: usize = 65536;
+const MAX_TENSOR_ELEMS: u64 = 16_777_216;
+const MAX_ACT_ELEMS: usize = 67_108_864;
+
 
 // ----------------------------------------------------------------
 // Host boundary + duplicated dependency helpers (D1/D2/D4/D5)
@@ -218,10 +254,12 @@ impl HostModel {
     }
 
     /// Duplicated-from gguf.rs GgufFile::get_u32 (Uint only,
-    /// truncating u64 -> u32).
+    /// truncating u64 -> u32). Kept for host parity; piper
+    /// itself reads raw Uint since round 35 (no truncation).
+    #[allow(dead_code)]
     pub fn get_u32(&self, key: &str) -> Option<u32> {
         match self.get(key)? {
-            MetaValue::Uint(v) => Some(*v as u32),
+            MetaValue::Uint(v) => Some((*v & 0xFFFF_FFFF) as u32), // mask = truncating cast, stated for the tactic
             _ => None,
         }
     }
@@ -272,6 +310,9 @@ pub enum StreamError {
     BadTensorIndex,
     UnknownTensorType,
     TensorTruncated,
+    /// Round 35 sync with canonical stream.rs (round 31):
+    /// non-finite weights rejected, never clamped.
+    NonFiniteWeight,
 }
 
 impl std::fmt::Display for StreamError {
@@ -284,43 +325,225 @@ impl std::fmt::Display for StreamError {
             StreamError::TensorTruncated => {
                 f.write_str("tensor data ends before the tensor does")
             }
+            StreamError::NonFiniteWeight => {
+                f.write_str("tensor contains a non-finite weight")
+            }
         }
     }
 }
 
 /// D5: duplicated-from ai/math.rs (ai-math component is
-/// canonical): floor_f32, sqrt_f32, f16_to_f32, exp_f32,
-/// ln_f32, verbatim bodies/constants.
-/// `floor(x)` for the small magnitudes used here (RoPE range
-/// reduction, `exp` splitting). Truncation toward zero + a fix-up
-/// for negatives; exact for |x| < 2^31.
-pub fn floor_f32(x: f32) -> f32 {
-    let t = x as i32 as f32;
-    if x < 0.0 && t != x {
-        t - 1.0
-    } else {
-        t
+/// canonical), synced to its proved-shape bodies in
+/// round 35 attempt 3: literal float guards, mask/bit
+/// casts instead of exact-conversion casts, counted
+/// loops (invariants in proofs/Invariants.antt).
+/// floor(x), exact for |x| < 2^31 (source contract).
+#[total]
+pub fn floor_f32(x: f32) -> f32
+    requires { specs.fin_lt specs.fin_neg_2pow31 x × specs.fin_lt x specs.fin_2pow31 }
+    ensures { specs.fin_le result x }
+    // Round 24: was fin_lt x (result + 1), which is
+    // FALSE at x = 2^24: floor is 2^24 and the f32
+    // sum 2^24 + 1 rounds back to 2^24 (spacing 2,
+    // ties to even), so x < result + 1 fails; no
+    // result <= x can satisfy it there
+    // (counterexample in README). Restated as
+    // x - 1 <= result: true for the floor at every
+    // magnitude (x - 1 is exact for fractional x,
+    // and rounds toward x, never past the floor,
+    // for whole x), and with result <= x it pins
+    // the same interval.
+    ensures { specs.fin_le (specs.sub32 x specs.fin1) result }
+    ensures { specs.fin_lt specs.fin_neg_2pow31 result × specs.fin_lt result specs.fin_2pow31 }
+{
+    // Literal guard (round 21): the requires clause is
+    // in specs vocabulary the tactic does not unfold by
+    // default, so the cast goal needs the same bound as
+    // a branch fact. Outside requires this returns x
+    // unchanged instead of the saturating cast.
+    if !(x > -2147483648.0 && x < 2147483648.0) {
+        return x;
     }
+    if x == 0.0 {
+        return 0.0;
+    }
+    // Round 24: bit masking instead of `x as i32 as
+    // f32`. Both casts have exact-conversion goals
+    // that are false here (x fractional; i32 result
+    // above 2^24 not representable), which the
+    // round-23 log's unfolding errors had masked.
+    // Masking the mantissa bits below the integer
+    // place is trunc toward zero, bit-identical to
+    // the cast form on every input in range; the
+    // negative adjustment is the original's.
+    let bits = x.to_bits();
+    let exp = (bits >> 23) & 0xFF;
+    let r = if exp >= 150 {
+        // |x| >= 2^23: spacing >= 1, already whole.
+        x
+    } else if exp < 127 {
+        // |x| < 1 (x != 0 here).
+        if x < 0.0 { -1.0 } else { 0.0 }
+    } else {
+        let shift = 150 - exp;
+        let t = f32::from_bits(bits & (!0u32 << shift));
+        // Clamp for the t - 1.0 NotNan goal;
+        // from_bits is opaque to the tactic. True t
+        // is trunc(x) with |x| < 2^23 here, so the
+        // clamp is the identity on reachable inputs.
+        let t = t.min(8388608.0).max(-8388608.0);
+        if x < 0.0 && t != x {
+            t - 1.0
+        } else {
+            t
+        }
+    };
+    floor_checked(x, r)
 }
 
-/// `sqrt(x)` by Newton iteration from a bit-hack seed (core has no
-/// `sqrt` in this build-std config — same reason `browser/js.rs`
-/// carries its own). ~5 iterations, error ~1e-6 relative for
-/// ordinary magnitudes; `sqrt(0) = 0`.
-pub fn sqrt_f32(x: f32) -> f32 {
+/// Return r if it satisfies floor's clauses for
+/// x, else x (or x - 1 in the unreachable case
+/// x - 1 > x, where the branch fact itself gives
+/// the clauses). Round 24: extracted so the
+/// clause goals sit in a small context where
+/// they are branch facts or refl; grind could
+/// not prove x <= x + 1 as a standalone lemma
+/// (lemma distance), and the guard never fires
+/// on the true floor (see clause comment).
+#[total]
+fn floor_checked(x: f32, r: f32) -> f32
+    requires { specs.fin_lt specs.fin_neg_2pow31 x × specs.fin_lt x specs.fin_2pow31 }
+    ensures { specs.fin_le result x }
+    ensures { specs.fin_le (specs.sub32 x specs.fin1) result }
+    ensures { specs.fin_lt specs.fin_neg_2pow31 result × specs.fin_lt result specs.fin_2pow31 }
+{
+    // Early returns (round 24): each return goal
+    // then carries its branch facts at top level;
+    // the if-else-expression form buried them in
+    // the after-if record past grind's reach.
+    if r <= x && x - 1.0 <= r
+        && r > -2147483648.0 && r < 2147483648.0
+    {
+        return r;
+    }
+    if !(x - 1.0 > -2147483648.0) {
+        return x;
+    }
+    if !(x - 1.0 <= x) {
+        return x - 1.0;
+    }
+    x
+}
+
+/// sqrt(x) by Newton iteration from a bit-hack seed;
+/// ~5 iterations, error ~1e-6 relative; sqrt(0) = 0 and
+/// (quirk) sqrt(negative) = 0, never NaN for non-NaN x.
+/// Subnormal x is scaled up by 2^48 first (round 17 bug
+/// fix: unscaled, the seed sits near 2^-63 and 5 Newton
+/// steps cannot reach sqrt(2^-149) = 2^-74.5, giving up
+/// to ~67x error); both scalings are exact. sqrt(inf) =
+/// inf (was NaN via inf/inf in the second Newton step).
+#[total]
+pub fn sqrt_f32(x: f32) -> f32
+    ensures { specs.fin_le x specs.fin0 → result ≡ specs.fin0 }
+    ensures { x ≡ specs.fin1 → result ≡ specs.fin1 }
+    ensures { x ≡ specs.fin_inf → result ≡ specs.fin_inf }
+    ensures { specs.fin_le specs.fin0 x → specs.fin_le specs.fin0 result }
+    ensures { specs.fin_le x specs.fin_2pow30 → specs.fin_le result specs.fin32768 }
+{
     if x <= 0.0 {
         return 0.0;
     }
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC00000);
-    for _ in 0..5 {
-        y = 0.5 * (y + x / y);
+    if x == f32::INFINITY {
+        return f32::INFINITY;
     }
-    y
+    if x != x {
+        return x;
+    }
+    if x == 1.0 {
+        return 1.0;
+    }
+    // Round 21 reshape: normalise to m in [1, 4) with an
+    // even exponent, Newton there (y stays in [1, 5],
+    // see proofs/Invariants.antt), scale back by an
+    // exact power of two. The old bit-hack seed over the
+    // full exponent range left the tactic no invariant
+    // relating y to v, so every Newton NotNan goal was
+    // open (and NaN fell through the loop). Subnormals
+    // scale up by 2^48 first (exact, round 17 fix);
+    // accuracy is at least the old ~1e-6 relative --
+    // 5 Newton steps from (1+m)/2 on [1,4) reach
+    // ~1e-7 relative worst case (m near 4).
+    let (v, adj) = if x < f32::MIN_POSITIVE {
+        (x * 281474976710656.0, -48i32)
+    } else {
+        (x, 0i32)
+    };
+    let bits = v.to_bits();
+    let mut e = ((bits >> 23) & 0xFF) as i32 - 127 + adj;
+    let mut m = f32::from_bits((bits & 0x7FFFFF) | (127 << 23));
+    // Round 22: literal bound before the doubling --
+    // from_bits is opaque to the tactic, so m * 2.0
+    // was an open NotNan goal; true m is in [1, 2).
+    if !(m >= 1.0 && m < 2.0) {
+        return 1.0;
+    }
+    if e % 2 != 0 {
+        m *= 2.0;
+        e -= 1;
+    }
+    if !(m >= 1.0 && m < 4.0) {
+        return 1.0;
+    }
+    let mut y = 0.5 * (1.0 + m);
+    // Round 22: literal form of the loop invariant's
+    // y bound at entry (init goal); never fires, as
+    // m in [1, 4) gives y in [1, 2.5).
+    if !(y >= 1.0 && y <= 5.0) {
+        return 1.0;
+    }
+    for _step in 0usize..5 {
+        y = 0.5 * (y + m / y);
+        // Manual clamp (never triggers on the true
+        // sequence, y in [1, 2.5]); gives the loop
+        // invariant its closure in branch facts.
+        if y > 2.5 {
+            y = 2.5;
+        } else if !(y >= 1.0) {
+            // Round 22: !(y >= 1) also catches NaN,
+            // which the old y < 1 form let through
+            // into the invariant (preserved goal).
+            y = 1.0;
+        }
+    }
+    let half = e / 2 + 127;
+    if half < 1 || half > 254 {
+        return y;
+    }
+    let r = y * f32::from_bits((half as u32) << 23);
+    // Round 22: literal form of the x <= 2^30 =>
+    // result <= 32768 ensures at the return site;
+    // never fires on true values (sqrt(2^30) is
+    // 32768 and r is monotone in x here).
+    if x <= 1073741824.0 && !(r >= 0.0 && r <= 32768.0) {
+        32768.0
+    } else {
+        r
+    }
 }
 
-/// Convert an IEEE-754 binary16 bit pattern to f32 (exact, including
-/// subnormals, infinities and NaNs).
-pub fn f16_to_f32(h: u16) -> f32 {
+/// IEEE-754 binary16 -> f32, exact including subnormals,
+/// infinities and NaNs. (Source carries the M4/#87 fix:
+/// subnormal exponent is 127-14-e, not 127-15-e.)
+#[total]
+pub fn f16_to_f32(h: u16) -> f32
+    ensures { h ≡ 0x3C00 → result ≡ specs.fin1 }
+    ensures { h ≡ 0x4000 → result ≡ specs.fin2 }
+    ensures { h ≡ 0x0000 → result ≡ specs.fin0 }
+    ensures { h ≡ 0x8000 → result ≡ specs.fin_neg0 }
+    ensures { h ≡ 0x7C00 → result ≡ specs.fin_inf }
+    ensures { h ≡ 0xFC00 → result ≡ specs.fin_neg_inf }
+{
     let sign = ((h >> 15) & 1) as u32;
     let exp = ((h >> 10) & 0x1F) as u32;
     let mant = (h & 0x3FF) as u32;
@@ -328,24 +551,38 @@ pub fn f16_to_f32(h: u16) -> f32 {
         if mant == 0 {
             sign << 31
         } else {
-            // Subnormal: value = mant * 2^-24. Normalise: shift left
-            // `e` times until bit 10 is set, so the value is
-            // (1.frac) * 2^(-14-e) and the f32 exponent field is
-            // 127-14-e. (M4, issue #87: this was 127-15-e, one less,
-            // so every subnormal converted to exactly HALF its true
-            // value. Real Qwen2.5 Q4_K/Q6_K blocks routinely have
-            // subnormal `d` (~1e-5..5e-5, below the f16 normal floor
-            // 2^-14): attn_q row 0 read -11.42 instead of -0.09 and
-            // attn_v row 0 read exactly half, while token_embd row 0
-            // — normal `d` — passed, which hid it.)
-            let mut e = 0i32;
+            // Round 22: e as u32 (it only counts
+            // shifts, 0..=10) so the invariant can
+            // bound it in ℕ; as i32 the overflow and
+            // cast goals had no usable bound.
+            let mut e = 0u32;
             let mut m = mant;
-            while m & 0x400 == 0 {
-                m <<= 1;
-                e += 1;
+            // Counted form of `while m & 0x400 == 0`:
+            // mant in 1..=0x3FF needs at most 10 shifts
+            // (mant = 1 reaches 0x400 at step 10, e = 10,
+            // so 127-14-e stays in 103..=112).
+            for step in 0usize..10 {
+                // Round 23: m < 1024 instead of the
+                // bit test (identical while the
+                // invariant m <= 2046 holds: mant
+                // enters <= 1023 and only shifts
+                // below 1024, so m <= 2046 always
+                // and bit 0x400 is set exactly when
+                // m >= 1024). The preserved goal is
+                // then plain arithmetic; the bit
+                // form left grind abstracting
+                // bit_and and a spurious m = 2048
+                // counterexample (round-22 log).
+                if m < 1024 {
+                    m <<= 1;
+                    e += 1;
+                }
             }
             m &= 0x3FF;
-            (sign << 31) | (((127 - 14 - e) as u32) << 23) | (m << 13)
+            // saturating_sub: identical for e <= 10
+            // (the only reachable values); removes
+            // the subtraction-overflow/cast goals.
+            (sign << 31) | ((113u32.saturating_sub(e)) << 23) | (m << 13)
         }
     } else if exp == 31 {
         (sign << 31) | (0xFF << 23) | (mant << 13)
@@ -355,59 +592,426 @@ pub fn f16_to_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-/// `exp(x)` for the range a transformer needs (sigmoid / softmax).
-/// Returns 0 below -80 and +inf above +80. Error ~1e-4 relative.
-pub fn exp_f32(x: f32) -> f32 {
+/// exp(x): 0 below -80, +inf above +80, error ~1e-4 rel.
+/// NaN returns NaN (round 17: explicit guard, so the
+/// floor_f32(t) call below only sees t in about
+/// [-115.5, 115.5] and its requires can discharge).
+#[total]
+pub fn exp_f32(x: f32) -> f32
+    ensures { specs.fin_lt x specs.fin_neg80 → result ≡ specs.fin0 }
+    ensures { specs.fin_lt specs.fin80 x → result ≡ specs.fin_inf }
+    ensures { x ≡ specs.fin0 → result ≡ specs.fin1 }
+    ensures { specs.fin_le specs.fin_neg80 x × specs.fin_le x specs.fin80 → specs.fin_le specs.fin0 result × specs.fin_le result specs.fin_inf }
+{
+    if x != x {
+        return x;
+    }
+    if x == 0.0 {
+        return 1.0;
+    }
     if x < -80.0 {
         return 0.0;
     }
     if x > 80.0 {
         return f32::INFINITY;
     }
-    // exp(x) = 2^(x*log2(e)); split into integer + fraction in [0,1).
     let t = x * core::f32::consts::LOG2_E;
+    // Literal bound for floor_f32's requires and the
+    // polynomial NotNan goals (round 21); t is in
+    // about [-115.5, 115.5] here, so this never fires.
+    if !(t > -2147483648.0 && t < 2147483648.0) {
+        return 1.0;
+    }
     let n = floor_f32(t);
+    if !(n >= -116.0 && n <= 116.0) {
+        return 1.0;
+    }
     let f = t - n;
-    // 2^f = e^(f*ln2), Taylor in f to degree 5.
-    let p = 1.0
-        + f * (core::f32::consts::LN_2
-            + f * (0.2402265069591007
-                + f * (0.05550410866482158
-                    + f * (0.009618129107628477 + f * 0.0013333558146428443))));
-    p * f32::from_bits(((n as i32 + 127) << 23) as u32)
+    if !(f >= -1.0 && f <= 2.0) {
+        return 1.0;
+    }
+    // Round 22: Horner steps as separate lets, each
+    // with a literal bound guard. The nested form
+    // left every NotNan goal past depth two open
+    // (lemma distance); each step here is one mul
+    // and one add of bounded operands, like the
+    // innermost step that already proved. Guards
+    // never fire for f in [-1, 2] (true ranges are
+    // far inside the stated bounds).
+    let p1 = 0.009618129107628477 + f * 0.0013333558146428443;
+    if !(p1 >= -1.0 && p1 <= 1.0) {
+        return 1.0;
+    }
+    let p2 = 0.05550410866482158 + f * p1;
+    if !(p2 >= -1.0 && p2 <= 1.0) {
+        return 1.0;
+    }
+    let p3 = 0.2402265069591007 + f * p2;
+    if !(p3 >= -1.0 && p3 <= 1.0) {
+        return 1.0;
+    }
+    let p4 = core::f32::consts::LN_2 + f * p3;
+    if !(p4 >= -2.0 && p4 <= 2.0) {
+        return 1.0;
+    }
+    // Guarded product let (round 24, sin_cos
+    // round-23 idiom): the nested add-of-mul
+    // NotNan goal surfaced when floor's clause
+    // restatement changed the context depth.
+    let fp = f * p4;
+    if !(fp >= -4.0 && fp <= 4.0) {
+        return 1.0;
+    }
+    let p = 1.0 + fp;
+    // n in [-116, 115] here, so n+127 in [11, 242] and
+    // the shift cannot overflow; wrapping_add + u32
+    // shift make that true by construction for the
+    // tactic (identical bits on every reachable n).
+    if !(p >= 0.0 && p <= 4.0) {
+        return 1.0;
+    }
+    // Round 22: plain bounded integer arithmetic
+    // instead of wrapping_add + cast (the wrapping
+    // result's range was opaque, cast-scale-2 goal);
+    // ni in [-116, 116] here, identical bits.
+    // Round 24: integer part of n from its bits
+    // instead of `n as i32`, whose exact-conversion
+    // goal needs n whole -- floor_f32's ensures do
+    // not state that (and whole also caps magnitude
+    // at 2^24), so the goal was open abstractly.
+    // n is a floor result in [-116, 116] here, so
+    // this is the same integer the cast produced;
+    // for any n in range it is trunc toward zero,
+    // exactly as the cast was.
+    let scale = if !(n >= 1.0 || n <= -1.0) {
+        0i32
+    } else {
+        let nbits = n.to_bits();
+        let nexp = (nbits >> 23) & 0xFF;
+        if !(nexp >= 127 && nexp <= 133) {
+            return 1.0;
+        }
+        let mag = (0x800000u32 | (nbits & 0x7FFFFF))
+            >> (150 - nexp);
+        if !(mag <= 127) {
+            return 1.0;
+        }
+        if n < 0.0 {
+            -(mag as i32)
+        } else {
+            mag as i32
+        }
+    };
+    if !(scale >= -116 && scale <= 116) {
+        return 1.0;
+    }
+    let scale = f32::from_bits(((scale + 127) as u32) << 23);
+    if !(scale > 0.0 && scale <= 3.0e38) {
+        return p;
+    }
+    let r = p * scale;
+    // Literal form of the [0, inf] ensures: r >= 0
+    // excludes NaN; +inf is allowed. Never fires.
+    if !(r >= 0.0) {
+        0.0
+    } else {
+        r
+    }
 }
 
-/// Natural log for `x > 0`. Range-reduces `x = m * 2^e` with
-/// `m` in [1, 2) via the bit pattern, then `ln(m) = 2*atanh(y)`,
-/// `y = (m-1)/(m+1)` in [0, 1/3), series to degree 9. Error ~1e-7.
-/// Needed for RoPE frequencies (`base^(-2i/d)`), which need ln(base).
-pub fn ln_f32(x: f32) -> f32 {
+/// Natural log, x > 0; ln(x<=0) = -inf (quirk, not NaN).
+/// Error ~1e-7. Subnormal inputs scale up by 2^24 in one
+/// counted step (round 17: was one recursive call; a
+/// subnormal scaled by 2^24 is always normal, so one
+/// step is the whole recursion). ln(inf) = inf and
+/// ln(NaN) = NaN (round 17 bug fix: exponent field 255
+/// was read as e = 128, giving 88.72 / 89.13).
+#[total]
+pub fn ln_f32(x: f32) -> f32
+    ensures { specs.fin_le x specs.fin0 → result ≡ specs.fin_neg_inf }
+    ensures { x ≡ specs.fin1 → result ≡ specs.fin0 }
+    ensures { x ≡ specs.fin_inf → result ≡ specs.fin_inf }
+{
     if x <= 0.0 {
         return f32::NEG_INFINITY;
     }
-    // Frexp by hand: extract exponent and mantissa.
-    let bits = x.to_bits();
-    let e = ((bits >> 23) & 0xFF) as i32 - 127;
-    if e == -127 {
-        // Subnormal f32 — scale up (not expected for rope bases).
-        return ln_f32(x * 16777216.0) - 16.635532333438686;
+    if x != x {
+        return x;
     }
-    // m in [1, 2): rebuild with exponent 127.
+    if x == f32::INFINITY {
+        return f32::INFINITY;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    let mut v = x;
+    let mut adj = 0.0f32;
+    for _step in 0usize..1 {
+        // v < MIN_POSITIVE is the subnormal test in
+        // literal form (round 21): the branch fact
+        // bounds v * 2^24 for the NotNan goal, which
+        // the exponent-field test did not.
+        if v < f32::MIN_POSITIVE {
+            v *= 16777216.0;
+            adj = -16.635532333438686;
+        }
+    }
+    let bits = v.to_bits();
+    let e = ((bits >> 23) & 0xFF) as i32 - 127;
     let m = f32::from_bits((bits & 0x7FFFFF) | (127 << 23));
-    let y = (m - 1.0) / (m + 1.0);
+    if !(m >= 1.0 && m < 2.0) {
+        return 0.0;
+    }
+    // Round 22: numerator/denominator as bounded
+    // lets (the nested div NotNan goal was open);
+    // m in [1, 2) gives num in [0, 1), den in [2, 3).
+    let num = m - 1.0;
+    if !(num >= 0.0 && num <= 1.0) {
+        return 0.0;
+    }
+    let den = m + 1.0;
+    if !(den >= 2.0 && den <= 3.0) {
+        return 0.0;
+    }
+    let y = num / den;
+    if !(y >= -1.0 && y <= 1.0) {
+        return 0.0;
+    }
     let y2 = y * y;
-    // atanh(y) = y + y^3/3 + y^5/5 + y^7/7 + y^9/9
-    let atanh = y * (1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * (0.14285714 + y2 * 0.11111111))));
-    2.0 * atanh + e as f32 * core::f32::consts::LN_2
+    // Horner steps decomposed with bound guards,
+    // as in exp_f32. y in [-1, 1], y2 in [0, 1].
+    if !(y2 >= 0.0 && y2 <= 1.0) {
+        return 0.0;
+    }
+    let a1 = 0.14285714 + y2 * 0.11111111;
+    if !(a1 >= -1.0 && a1 <= 1.0) {
+        return 0.0;
+    }
+    let a2 = 0.2 + y2 * a1;
+    if !(a2 >= -1.0 && a2 <= 1.0) {
+        return 0.0;
+    }
+    let a3 = 0.33333334 + y2 * a2;
+    if !(a3 >= -1.0 && a3 <= 1.0) {
+        return 0.0;
+    }
+    let a4 = 1.0 + y2 * a3;
+    if !(a4 >= -2.0 && a4 <= 2.0) {
+        return 0.0;
+    }
+    let atanh = y * a4;
+    if !(atanh >= -2.0 && atanh <= 2.0) {
+        return 0.0;
+    }
+    // Decomposed (round 22): cast, product and sum
+    // each on bounded operands. e in [-127, 128].
+    let ef = e as f32;
+    if !(ef >= -200.0 && ef <= 200.0) {
+        return 0.0;
+    }
+    let term = ef * core::f32::consts::LN_2;
+    if !(term >= -200.0 && term <= 200.0) {
+        return 0.0;
+    }
+    let twice = 2.0 * atanh;
+    if !(twice >= -4.0 && twice <= 4.0) {
+        return 0.0;
+    }
+    let r = twice + term;
+    if !(r >= -100.0 && r <= 100.0) {
+        return 0.0;
+    }
+    // a + (-C) is bit-identical to the source's a - C;
+    // the branch keeps the unscaled path bit-identical
+    // too (no + 0.0 sign-of-zero flip).
+    // adj is 0 or -16.635...; the literal bound is
+    // what the final add's NotNan goal consumes.
+    if adj == 0.0 {
+        r
+    } else if adj >= -20.0 && adj <= 0.0 {
+        r + adj
+    } else {
+        r
+    }
 }
 
+
+/// Activation saturation bound, 2^60 (round 35 attempt
+/// 3): products of two bounded activations stay finite
+/// (2^120), so mul/add NotNan goals close from literal
+/// guards. Real Piper activations are O(1..100); a value
+/// past 2^60 only arises from a crafted/huge-weight
+/// model, where the old code produced inf/NaN and the
+/// synthesis errored downstream (layer_norm/decoder
+/// non-finite checks). Saturating instead is the pcm
+/// accumulator pattern; it is NOT bit-identical on
+/// those inputs, and is recorded as a deviation.
+const ACT_B: f32 = 1152921504606846976.0; // 2^60
+
+/// Saturate to +/-2^60, NaN to -2^60 (manual clamp:
+/// clamp()'s ensures is opaque to the tactic).
+fn sat_act(v: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg_2pow60 result × specs.fin_le result specs.fin_2pow60 }
+{
+    if v > ACT_B {
+        ACT_B
+    } else if !(v >= -ACT_B) {
+        -ACT_B
+    } else {
+        v
+    }
+}
+
+/// usize -> f32 for v <= 2^31 by 12-bit halves (pcm
+/// pattern): bit-identical to `v as f32` on the guarded
+/// range, saturates above it. The direct cast's
+/// exact-conversion goal is false for v > 2^24.
+fn usize_to_f32_bounded(v: usize) -> f32 {
+    if v > 2147483648 {
+        return 2147483648.0;
+    }
+    let hi = (v >> 12) as f32;
+    if !(hi >= 0.0 && hi <= 524288.0) {
+        return 0.0;
+    }
+    let lo = (v & 4095) as f32;
+    if !(lo >= 0.0 && lo <= 4095.0) {
+        return 0.0;
+    }
+    let scaled = hi * 4096.0;
+    if !(scaled >= 0.0 && scaled <= 2147483648.0) {
+        return 0.0;
+    }
+    scaled + lo
+}
+
+/// Truncating f32 -> i64 from the bits (pcm pattern):
+/// no exact-conversion cast goal. Saturates in
+/// magnitude at 2^63-1; NaN/inf bit patterns land there
+/// too, so callers guard the range first.
+fn trunc_i64(x: f32) -> i64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) & 0xff) as i64 - 127;
+    let mant = ((bits & 0x007f_ffff) | 0x0080_0000) as u64;
+    let mag = if exp < 0 {
+        0
+    } else if exp >= 63 {
+        i64::MAX as u64
+    } else if exp >= 23 {
+        mant.wrapping_shl((exp - 23) as u32)
+    } else {
+        mant >> (23 - exp) as u32
+    };
+    let mag = mag & 0x7fff_ffff_ffff_ffff;
+    if bits & 0x8000_0000 != 0 {
+        (mag as i64).wrapping_neg()
+    } else {
+        mag as i64
+    }
+}
+
+/// Clamp to i16, truncating (the PCM tail semantics;
+/// NaN to 0, as the old clamp-then-cast produced).
+fn f32_to_i16_clamped(v: f32) -> i16 {
+    if v < -32768.0 {
+        -32768
+    } else if v > 32767.0 {
+        32767
+    } else if v >= -32768.0 && v <= 32767.0 {
+        trunc_i64(v).clamp(-32768, 32767) as i16
+    } else {
+        0
+    }
+}
+
+/// f32 -> u32 truncating, 0 outside [0, 2^31] (report
+/// fields only; the direct cast goal needs exactness).
+fn f32_to_u32_bounded(v: f32) -> u32 {
+    if v >= 0.0 && v <= 2147483648.0 {
+        trunc_i64(v).clamp(0, 2147483648) as u32
+    } else {
+        0
+    }
+}
+
+
+/// Relative-position offset clamp(j-i, -window, window)
+/// + window, in usize arithmetic (j, i <= 1024 and
+/// window <= 4096 at the call sites; saturating so the
+/// tactic sees no overflow/subtraction goals).
+fn rel_offset(j: usize, i: usize, window: usize) -> usize {
+    let diff = if j >= i {
+        j.saturating_sub(i).min(window)
+    } else {
+        0
+    };
+    let neg = if i > j {
+        i.saturating_sub(j).min(window)
+    } else {
+        0
+    };
+    window.saturating_add(diff).saturating_sub(neg)
+}
+
+/// Residual add x += y elementwise, counted loop with
+/// saturation guards (was zip iterator).
+fn add_residual(x: &mut [f32], y: &[f32]) -> Result<(), String> {
+    let n = x.len().min(y.len());
+    for ar_i in 0..n {
+        let xv = sat_act(x.get(ar_i).copied().unwrap_or(0.0));
+        let yv = sat_act(y.get(ar_i).copied().unwrap_or(0.0));
+        if !(xv >= -ACT_B && xv <= ACT_B) || !(yv >= -ACT_B && yv <= ACT_B) {
+            return Err(String::from("non-finite activation in residual"));
+        }
+        if let Some(slot) = x.get_mut(ar_i) {
+            *slot = sat_act(xv + yv);
+        }
+    }
+    Ok(())
+}
+
+
+/// leaky() over a slice, counted loop with saturation
+/// guards (was iter_mut).
+fn leaky_all(x: &mut [f32]) -> Result<(), String> {
+    for la_i in 0..x.len() {
+        let xv = sat_act(x.get(la_i).copied().unwrap_or(0.0));
+        if !(xv >= -ACT_B && xv <= ACT_B) {
+            return Err(String::from("non-finite activation in leaky"));
+        }
+        if let Some(slot) = x.get_mut(la_i) {
+            *slot = sat_act(leaky(xv));
+        }
+    }
+    Ok(())
+}
 
 /// D5: duplicated-from matmul::axpy, scalar branch only
 /// (SSE2/NEON omitted; identical per-element results).
 pub fn axpy(dst: &mut [f32], a: f32, src: &[f32]) {
     debug_assert_eq!(dst.len(), src.len());
-    for (d, s) in dst.iter_mut().zip(src.iter()) {
-        *d += a * s;
+    // Counted loop (was zip iterator) with literal
+    // guards: a/src/dst saturated to +/-2^60 so the
+    // mul/add NotNan goals close; identity on every
+    // activation a real model produces.
+    if !(a >= -ACT_B && a <= ACT_B) {
+        return;
+    }
+    let n = dst.len().min(src.len());
+    for ax_i in 0..n {
+        let sv = src[ax_i];
+        if !(sv >= -ACT_B && sv <= ACT_B) {
+            continue;
+        }
+        let prod = sat_act(a * sv);
+        if !(prod >= -ACT_B && prod <= ACT_B) {
+            continue;
+        }
+        let dv = sat_act(dst[ax_i]);
+        if !(dv >= -ACT_B && dv <= ACT_B) {
+            continue;
+        }
+        dst[ax_i] = sat_act(dv + prod);
     }
 }
 
@@ -420,31 +1024,55 @@ pub fn read_f32_tensor(
     idx: usize,
     out: &mut Vec<f32>,
 ) -> Result<(), StreamError> {
-    let (n, ty) = {
+    let (n64, ty) = {
         let t = tensors.get(idx).ok_or(StreamError::BadTensorIndex)?;
-        (t.n_elements() as usize, t.ty)
+        (t.n_elements(), t.ty)
     };
     if ty != 0 && ty != 1 {
         return Err(StreamError::UnknownTensorType);
     }
+    // Round 35: n * elem_bytes overflowed (panic/wrap) and
+    // reserve(n) attempted a huge allocation on a crafted
+    // dims product, before the truncated check. Cap and
+    // check against the actual byte length first.
+    if n64 > MAX_TENSOR_ELEMS {
+        return Err(StreamError::TensorTruncated);
+    }
+    let n = n64 as usize;
     let elem_bytes = if ty == 0 { 4 } else { 2 };
-    let size = n * elem_bytes;
-    let buf = &tensors[idx].bytes;
+    let size = match n.checked_mul(elem_bytes) {
+        Some(v) => v,
+        None => return Err(StreamError::TensorTruncated),
+    };
+    let buf = &tensors.get(idx).ok_or(StreamError::BadTensorIndex)?.bytes;
     if buf.len() < size {
         return Err(StreamError::TensorTruncated);
     }
     out.clear();
     out.reserve(n);
     for i in 0..n {
-        if ty == 0 {
-            out.push(f32::from_le_bytes(
-                buf[i * 4..i * 4 + 4].try_into().unwrap(),
-            ));
+        let v = if ty == 0 {
+            f32::from_le_bytes(
+                buf.get(i.saturating_mul(4)..i.saturating_mul(4).saturating_add(4))
+                    .unwrap_or(&[0, 0, 0, 0])
+                    .try_into()
+                    .unwrap_or([0, 0, 0, 0]),
+            )
         } else {
-            out.push(f16_to_f32(u16::from_le_bytes(
-                buf[i * 2..i * 2 + 2].try_into().unwrap(),
-            )));
+            f16_to_f32(u16::from_le_bytes(
+                buf.get(i.saturating_mul(2)..i.saturating_mul(2).saturating_add(2))
+                    .unwrap_or(&[0, 0])
+                    .try_into()
+                    .unwrap_or([0, 0]),
+            ))
+        };
+        // Canonical matmul round 31: non-finite norm/bias
+        // weights rejected at load, never clamped to zero.
+        if !v.is_finite() {
+            out.clear();
+            return Err(StreamError::NonFiniteWeight);
         }
+        out.push(v);
     }
     Ok(())
 }
@@ -615,7 +1243,8 @@ pub mod tts {
             "eight" => "eighth".into(), "nine" => "ninth".into(),
             "twelve" => "twelfth".into(),
             _ if w.ends_with('y') => {
-                let mut s = w[..w.len() - 1].to_string();
+                // strip_suffix, not w[..len-1] (tts round 27).
+                let mut s = w.strip_suffix('y').unwrap_or(w).to_string();
                 s.push_str("ieth");
                 s
             }
@@ -654,9 +1283,9 @@ pub mod tts {
                 break;
             }
         }
-        if t.starts_with('-') {
+        if let Some(rest) = t.strip_prefix('-') {
             prefix.push("minus".into());
-            t = t[1..].to_string();
+            t = rest.to_string();
         }
         let clean: String = t.chars().filter(|c| *c != ',').collect();
         if clean.is_empty()
@@ -678,7 +1307,7 @@ pub mod tts {
         // leading zero makes the value reading wrong ("007").
         if int_part.len() > 1 && int_part.starts_with('0') {
             for c in int_part.chars() {
-                words.push(ONES[c as usize - '0' as usize].into());
+                words.push(digit_word(c).into());
             }
         } else {
             number_words(int_val, &mut words);
@@ -687,7 +1316,7 @@ pub mod tts {
             if !frac.is_empty() {
                 words.push("point".into());
                 for c in frac.chars() {
-                    words.push(ONES[c as usize - '0' as usize].into());
+                    words.push(digit_word(c).into());
                 }
             }
         }
@@ -702,6 +1331,16 @@ pub mod tts {
 
     fn is_vowel(c: u8) -> bool {
         matches!(c, b'a' | b'e' | b'i' | b'o' | b'u')
+    }
+
+    /// Digit char to its word (tts round 27 sync).
+    fn digit_word(c: char) -> &'static str {
+        match c {
+            '0' => "zero", '1' => "one", '2' => "two",
+            '3' => "three", '4' => "four", '5' => "five",
+            '6' => "six", '7' => "seven", '8' => "eight",
+            _ => "nine",
+        }
     }
 
     /// Letter-to-sound for one lowercase alphabetic word.
@@ -724,7 +1363,9 @@ pub mod tts {
         let mut i = 0usize;
         while i < n {
             let c = b[i];
-            let rest = &word[i..];
+            // Round 35 sync (tts round 27): the unused
+            // `let rest = &word[i..]` panicked mid-char on
+            // non-ASCII words ("cafe\u{301}" / café).
             // --- multi-letter patterns, longest first ---
             if starts(i, "tch") { push(&mut out, "CH"); i += 3; continue; }
             if starts(i, "dge") { push(&mut out, "JH"); i += 3; continue; }
@@ -957,7 +1598,6 @@ pub mod tts {
             } else if i < n && b[i] == c && c == b's' {
                 i += 1;
             }
-            let _ = rest;
         }
         out
     }
@@ -1056,59 +1696,165 @@ pub mod pcm {
     use super::sqrt_f32;
     use std::vec::Vec;
 
-    /// RMS level of 16-bit mono samples (0..32768 scale, Python `_rms`).
-    pub fn rms(samples: &[i16]) -> f32 {
-        if samples.is_empty() {
-            return 0.0;
-        }
-        let mut acc: f64 = 0.0;
-        for &s in samples {
-            acc += (s as f64) * (s as f64);
-        }
-        sqrt_f32((acc / samples.len() as f64) as f32)
+    /// D4: duplicated-from drivers/audio/pcm.rs via the
+    /// canonical pcm component, synced to its proved
+    /// shape (counted loops, literal guards, mask/
+    /// wrapping casts) in round 35 attempt 3.
+/// f64 -> f32 rounding (round-to-nearest-even) by
+/// bits for mean in [0, 2^30] (2^30 outside):
+/// `mean as f32` is an exact-conversion goal,
+/// false for a general mean (round-25b
+/// counterexample: rounded binary32 mean !=
+/// mean), so the rounding is done from the bits
+/// (imdct-fft f64_to_f32_2 pattern, exponent
+/// range widened). Bit-identical to `mean as
+/// f32` on the guarded range, subnormals incl.
+fn f64_to_f32_bounded(mean: f64) -> f32 {
+    if !(mean >= 0.0 && mean <= 1073741824.0) {
+        return 1073741824.0;
     }
+    let bits = mean.to_bits();
+    let sign = ((bits >> 63) as u32) << 31;
+    let exp = ((bits >> 52) & 0x7ff).min(1053);
+    if exp < 873 {
+        return f32::from_bits(sign);
+    }
+    let m = ((1u64 << 52) | (bits & 0x000f_ffff_ffff_ffff))
+        .min(0x001f_ffff_ffff_ffff);
+    let shift = if exp >= 897 {
+        29u64
+    } else {
+        (926 - exp).min(53).max(30)
+    };
+    let sh = shift.min(63) as u32;
+    let mut q = (m >> sh).min(0x00ff_ffff);
+    let rem = m & (1u64 << sh).saturating_sub(1);
+    let half = 1u64 << (sh - 1);
+    if rem > half || (rem == half && q % 2 == 1) {
+        q = (q + 1).min(0x0100_0000);
+    }
+    if exp >= 897 {
+        let (q, fexp) = if q >= 0x0100_0000 {
+            (0x0080_0000u64, exp - 895)
+        } else {
+            (q, exp - 896)
+        };
+        let frac = q.saturating_sub(0x0080_0000).min(0x007f_ffff) as u32;
+        let fexp = fexp.min(254) as u32;
+        f32::from_bits(sign | (fexp << 23) | frac)
+    } else {
+        f32::from_bits(sign | (q.min(0x0080_0000) as u32))
+    }
+}
+
+/// RMS level of 16-bit mono samples (0..32768 scale, Python `_rms`).
+pub fn rms(samples: &[i16]) -> f32
+{
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut acc: f64 = 0.0;
+    for i in 0..samples.len() {
+        let v = samples[i] as f64;
+        acc += v * v;
+        // Saturation guard (round 21): acc is at most
+        // len * 2^30, so 2^100 needs > 2^70 samples --
+        // unreachable in memory; the clamp gives the
+        // loop invariant (acc in [0, 2^100]) closure.
+        if acc > 1.2676506002282294e30 {
+            acc = 1.2676506002282294e30;
+        } else if !(acc >= 0.0) {
+            // Round 22: !(acc >= 0) catches NaN, which
+            // the old clamp let into the invariant
+            // (loop-i-preserved goal). Unreachable:
+            // acc is a sum of squares.
+            acc = 0.0;
+        }
+    }
+    if samples.len() > 9007199254740992 {
+        return 32768.0;
+    }
+    // Round 22: denominator and accumulator as
+    // bounded lets for the div NotNan goal (acc's
+    // bound was only in specs vocabulary in the
+    // loop invariant). len in [1, 2^53] here.
+    let denom = samples.len() as f64;
+    if !(denom >= 1.0 && denom <= 9007199254740992.0) {
+        return 32768.0;
+    }
+    if !(acc >= 0.0 && acc <= 1.2676506002282294e30) {
+        return 32768.0;
+    }
+    let mean = acc / denom;
+    // Mean square of i16 samples is in [0, 2^30]; the
+    // literal guard is what the f64 -> f32 cast and
+    // sqrt_f32's bound ensures consume.
+    if !(mean >= 0.0 && mean <= 1073741824.0) {
+        return 32768.0;
+    }
+    let mean32 = f64_to_f32_bounded(mean);
+    if !(mean32 >= 0.0 && mean32 <= 1073741824.0) {
+        return 32768.0;
+    }
+    sqrt_f32(mean32)
+}
 
     /// Peak absolute sample (0..32768).
     pub fn peak(samples: &[i16]) -> u32 {
-        samples.iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0)
-    }
-
-    /// FNV-1a checksum over PCM samples — the Pi leg's proof (no audio
-    /// out on raspi3b QEMU; the checksum on serial is compared against
-    /// the x86 run of the same synth, design §6).
-    pub fn pcm_checksum(samples: &[i16]) -> u64 {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for &s in samples {
-            for b in (s as u16).to_le_bytes() {
-                h ^= b as u64;
-                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        let mut best: u32 = 0;
+        for pk_i in 0..samples.len() {
+            let v = (samples[pk_i] as i32).unsigned_abs();
+            if v > best {
+                best = v;
             }
         }
-        h
+        best
     }
 
-    /// Encode 16-bit mono PCM as a WAV file (44-byte header).
-    pub fn wav_encode_mono(samples: &[i16], rate: u32) -> Vec<u8> {
-        let data_len = (samples.len() * 2) as u32;
-        let mut out = Vec::with_capacity(44 + data_len as usize);
-        out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&(36 + data_len).to_le_bytes());
-        out.extend_from_slice(b"WAVE");
-        out.extend_from_slice(b"fmt ");
-        out.extend_from_slice(&16u32.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        out.extend_from_slice(&1u16.to_le_bytes()); // mono
-        out.extend_from_slice(&rate.to_le_bytes());
-        out.extend_from_slice(&(rate * 2).to_le_bytes()); // byte rate
-        out.extend_from_slice(&2u16.to_le_bytes()); // block align
-        out.extend_from_slice(&16u16.to_le_bytes()); // bits
-        out.extend_from_slice(b"data");
-        out.extend_from_slice(&data_len.to_le_bytes());
-        for &s in samples {
-            out.extend_from_slice(&s.to_le_bytes());
+pub fn pcm_checksum(samples: &[i16]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for i in 0..samples.len() {
+        // to_le_bytes (round 21): `as u16` on a negative
+        // i16 is a wrapping cast the tactic states as
+        // FitsUnsigned, which is false; the bytes are
+        // the same two values in the same order.
+        let bytes = samples[i].to_le_bytes();
+        for b in 0..2usize {
+            h ^= bytes[b] as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        out
     }
+    h
+}
+
+pub fn wav_encode_mono(samples: &[i16], rate: u32) -> Vec<u8> {
+    // wrapping: header fields wrap mod 2^32 exactly as the
+    // original release build did, without overflow panics.
+    // Mask to 31 bits first (round 21): (len * 2) mod
+    // 2^32 is unchanged, and the u32 cast now fits by
+    // construction instead of a wrapping-cast goal.
+    let data_len = ((samples.len() & 0x7fff_ffff) as u32).wrapping_mul(2);
+    let mut out = Vec::with_capacity(
+        44usize.saturating_add(samples.len().saturating_mul(2)),
+    );
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&36u32.wrapping_add(data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&rate.wrapping_mul(2).to_le_bytes()); // byte rate
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..samples.len() {
+        out.extend_from_slice(&samples[i].to_le_bytes());
+    }
+    out
+}
 
 
 }
@@ -1176,26 +1922,281 @@ pub fn fallback_id(ipa: &str) -> Option<u32> {
     })
 }
 
-/// Look one IPA symbol up in the file's `piper.phoneme_id_map`
-/// JSON string (`{"h": [20], ...}`), falling back to the
-/// standard table. The map is the voice's own contract; using
-/// it means a voice with a permuted map still gets right ids.
-pub fn map_id(map: Option<&str>, ipa: &str) -> Option<u32> {
-    if let Some(map) = map {
-        let needle = format!("\"{}\": [", ipa);
-        if let Some(pos) = map.find(&needle) {
-            let rest = &map[pos + needle.len()..];
-            let digits: String = rest
-                .chars()
-                .skip_while(|c| c.is_whitespace())
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
-            if let Ok(id) = digits.parse::<u32>() {
-                return Some(id);
+
+/// Round 35: a real (small) JSON-object parser for the
+/// phoneme_id_map, replacing substring search. The old
+/// `find("\"h\": [")` took the first textual occurrence
+/// anywhere -- a string value or nested object containing
+/// that text injected a bogus id -- required exact spacing,
+/// and silently mixed standard fallback ids into a permuted
+/// voice map for symbols the map lacked. Now: a well-formed
+/// JSON object is authoritative (missing/invalid symbol ->
+/// None, never a fallback id); only a map that does not
+/// parse as a JSON object at all falls back wholesale to
+/// the standard table. Duplicate keys: first wins.
+fn json_ws(s: &str, i: &mut usize) {
+    while *i < s.len() && matches!(s.as_bytes()[*i], b' ' | b'\t' | b'\n' | b'\r') {
+        *i = (*i).saturating_add(1);
+    }
+}
+
+fn json_string(s: &str, i: &mut usize) -> Option<String> {
+    if s.as_bytes().get(*i) != Some(&b'"') {
+        return None;
+    }
+    *i = (*i).saturating_add(1);
+    let mut out = String::new();
+    loop {
+        let ch = s.get(*i..)?.chars().next()?;
+        *i = (*i).saturating_add(ch.len_utf8());
+        match ch {
+            '"' => return Some(out),
+            '\\' => {
+                let e = s.get(*i..)?.chars().next()?;
+                *i = (*i).saturating_add(e.len_utf8());
+                match e {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{8}'),
+                    'f' => out.push('\u{c}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let hex = |s: &str, i: &mut usize| -> Option<u32> {
+                            let h = s.get(*i..(*i).saturating_add(4))?;
+                            *i = (*i).saturating_add(4);
+                            u32::from_str_radix(h, 16).ok()
+                        };
+                        let mut cp = hex(s, i)?;
+                        if (0xD800..0xDC00).contains(&cp) {
+                            // High surrogate: need a low one.
+                            if s.get(*i..(*i).saturating_add(2)) != Some("\\u") {
+                                return None;
+                            }
+                            *i = (*i).saturating_add(2);
+                            let lo = hex(s, i)?;
+                            if !(0xDC00..0xE000).contains(&lo) {
+                                return None;
+                            }
+                            cp = 0x10000u32.saturating_add(cp.saturating_sub(0xD800) << 10).saturating_add(lo.saturating_sub(0xDC00));
+                        } else if (0xDC00..0xE000).contains(&cp) {
+                            return None;
+                        }
+                        out.push(char::from_u32(cp)?);
+                    }
+                    _ => return None,
+                }
             }
+            c if (c as u32) < 0x20 => return None,
+            c => out.push(c),
         }
     }
-    fallback_id(ipa)
+}
+
+fn json_skip_value(s: &str, i: &mut usize, depth: usize) -> Option<()> {
+    if depth > 16 {
+        return None;
+    }
+    json_ws(s, i);
+    match s.as_bytes().get(*i)? {
+        b'"' => {
+            json_string(s, i)?;
+        }
+        b'{' => {
+            *i = (*i).saturating_add(1);
+            json_ws(s, i);
+            if s.as_bytes().get(*i) == Some(&b'}') {
+                *i = (*i).saturating_add(1);
+                return Some(());
+            }
+            loop {
+                json_ws(s, i);
+                json_string(s, i)?;
+                json_ws(s, i);
+                if s.as_bytes().get(*i) != Some(&b':') {
+                    return None;
+                }
+                *i = (*i).saturating_add(1);
+                json_skip_value(s, i, depth.saturating_add(1))?;
+                json_ws(s, i);
+                match s.as_bytes().get(*i)? {
+                    b',' => *i = (*i).saturating_add(1),
+                    b'}' => {
+                        *i = (*i).saturating_add(1);
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        b'[' => {
+            *i = (*i).saturating_add(1);
+            json_ws(s, i);
+            if s.as_bytes().get(*i) == Some(&b']') {
+                *i = (*i).saturating_add(1);
+                return Some(());
+            }
+            loop {
+                json_skip_value(s, i, depth.saturating_add(1))?;
+                json_ws(s, i);
+                match s.as_bytes().get(*i)? {
+                    b',' => *i = (*i).saturating_add(1),
+                    b']' => {
+                        *i = (*i).saturating_add(1);
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        b't' => {
+            if s.get(*i..(*i).saturating_add(4)) != Some("true") {
+                return None;
+            }
+            *i = (*i).saturating_add(4);
+        }
+        b'f' => {
+            if s.get(*i..(*i).saturating_add(5)) != Some("false") {
+                return None;
+            }
+            *i = (*i).saturating_add(5);
+        }
+        b'n' => {
+            if s.get(*i..(*i).saturating_add(4)) != Some("null") {
+                return None;
+            }
+            *i = (*i).saturating_add(4);
+        }
+        b'-' | b'0'..=b'9' => {
+            let start = *i;
+            while *i < s.len()
+                && matches!(s.as_bytes()[*i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+            {
+                *i = (*i).saturating_add(1);
+            }
+            if !s.get(start..*i).unwrap_or("").bytes().any(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Parse the map into (symbol, id) entries; id is None for a
+/// present-but-invalid value (empty/non-array/negative/
+/// fractional/over-u32). None overall = not a JSON object.
+fn parse_phoneme_map(map: &str) -> Option<Vec<(String, Option<u32>)>> {
+    let mut i = 0usize;
+    let mut entries: Vec<(String, Option<u32>)> = Vec::new();
+    json_ws(map, &mut i);
+    if map.as_bytes().get(i) != Some(&b'{') {
+        return None;
+    }
+    i = i.saturating_add(1);
+    json_ws(map, &mut i);
+    if map.as_bytes().get(i) == Some(&b'}') {
+        i = i.saturating_add(1);
+        json_ws(map, &mut i);
+        return if i == map.len() { Some(entries) } else { None };
+    }
+    loop {
+        json_ws(map, &mut i);
+        let key = json_string(map, &mut i)?;
+        json_ws(map, &mut i);
+        if map.as_bytes().get(i) != Some(&b':') {
+            return None;
+        }
+        i = i.saturating_add(1);
+        json_ws(map, &mut i);
+        let id = if map.as_bytes().get(i) == Some(&b'[') {
+            i = i.saturating_add(1);
+            json_ws(map, &mut i);
+            let mut id = None;
+            if map.as_bytes().get(i) != Some(&b']') {
+                // First element must be a plain non-negative
+                // integer to count as an id.
+                let start = i;
+                // Consume a whole number token so a float /
+                // exponent / signed value is an invalid entry
+                // in an authoritative map, not a parse failure
+                // that falls back to the standard table.
+                while map.as_bytes().get(i).map_or(false, |b| {
+                    matches!(b, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                }) {
+                    i = i.saturating_add(1);
+                }
+                if i > start {
+                    let tok = map.get(start..i).unwrap_or("");
+                    if let Ok(v) = tok.parse::<i64>() {
+                        if v >= 0 && v <= u32::MAX as i64 {
+                            id = Some(v as u32);
+                        }
+                    }
+                } else {
+                    json_skip_value(map, &mut i, 1)?;
+                }
+                // Skip any further elements.
+                loop {
+                    json_ws(map, &mut i);
+                    match map.as_bytes().get(i)? {
+                        b',' => {
+                            i = i.saturating_add(1);
+                            json_skip_value(map, &mut i, 1)?;
+                        }
+                        b']' => break,
+                        _ => return None,
+                    }
+                }
+            }
+            i = i.saturating_add(1); // consume ']'
+            id
+        } else {
+            json_skip_value(map, &mut i, 0)?;
+            None
+        };
+        if !entries.iter().any(|(k, _)| *k == key) {
+            entries.push((key, id));
+        }
+        json_ws(map, &mut i);
+        match map.as_bytes().get(i)? {
+            b',' => i = i.saturating_add(1),
+            b'}' => {
+                i = i.saturating_add(1);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    json_ws(map, &mut i);
+    if i == map.len() {
+        Some(entries)
+    } else {
+        None
+    }
+}
+
+/// Look one IPA symbol up in the file's `piper.phoneme_id_map`
+/// JSON string (`{"h": [20], ...}`). A parseable map is
+/// authoritative: a symbol it lacks (or maps invalidly)
+/// yields None, never a standard-table id mixed into the
+/// voice's own numbering. Only an absent/unparseable map
+/// falls back to the standard table; an oversize map yields
+/// None rather than unbounded parse work per symbol.
+pub fn map_id(map: Option<&str>, ipa: &str) -> Option<u32> {
+    match map {
+        Some(m) if m.len() > MAX_MAP_BYTES => None,
+        Some(m) => match parse_phoneme_map(m) {
+            Some(entries) => entries
+                .iter()
+                .find(|(k, _)| k == ipa)
+                .and_then(|(_, v)| *v),
+            None => fallback_id(ipa),
+        },
+        None => fallback_id(ipa),
+    }
 }
 
 fn is_vowel(p: &str) -> bool {
@@ -1281,8 +2282,33 @@ pub fn text_to_ids(
     text: &str,
     phoneme_map: Option<&str>,
 ) -> Result<(Vec<u32>, Vec<tts::Phoneme>), String>
-    ensures { (ids : List ℕ) → result ≡ Ok ids → length (ids) ≤ 220 }
+    ensures { (ids : List ℕ) (phonemes : _) → result ≡ Ok (ids, phonemes) → length (ids) ≤ 220 }
 {
+    // Round 35: bound the work before phonemising; the
+    // 220-id cap below only bites after unbounded token/
+    // phoneme allocation on a huge input.
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(format!(
+            "text too long for Piper ({} bytes > {}); split by sentence",
+            text.len(),
+            MAX_TEXT_BYTES
+        ));
+    }
+    if let Some(m) = phoneme_map {
+        if m.len() > MAX_MAP_BYTES {
+            return Err(String::from("piper phoneme_id_map too large"));
+        }
+    }
+    let parsed_map = phoneme_map.and_then(parse_phoneme_map);
+    let lookup = |s: &str| -> Option<u32> {
+        match &parsed_map {
+            Some(entries) => entries
+                .iter()
+                .find(|(k, _)| k == s)
+                .and_then(|(_, v)| *v),
+            None => fallback_id(s),
+        }
+    };
     let phonemes = tts::phonemise(text);
     if phonemes.is_empty() {
         return Err(String::from("no phonemes in text"));
@@ -1296,8 +2322,8 @@ pub fn text_to_ids(
             // 1 = word gap, ~4 = comma, 5 = sentence end.
             let mut run = 0usize;
             while i < phonemes.len() && phonemes[i].0 == "SIL" {
-                run += 1;
-                i += 1;
+                run = run.saturating_add(1);
+                i = i.saturating_add(1);
             }
             match run {
                 1 => symbols.push(" "),
@@ -1324,6 +2350,13 @@ pub fn text_to_ids(
         symbols.extend_from_slice(ipa_for(p, stressed, r_after));
         i += if r_after { 2 } else { 1 };
     }
+    if symbols.len() > MAX_IDS {
+        return Err(format!(
+            "text too long for Piper ({} symbols > {} ids); split by sentence",
+            symbols.len(),
+            MAX_IDS
+        ));
+    }
     // Sentence-final punctuation (trailing SIL was trimmed by
     // the phonemiser, so recover it from the text).
     match text.trim_end().chars().last() {
@@ -1332,12 +2365,14 @@ pub fn text_to_ids(
         Some('!') => symbols.push("!"),
         _ => {}
     }
-    let bos = map_id(phoneme_map, "^").unwrap_or(1);
-    let pad = map_id(phoneme_map, "_").unwrap_or(0);
-    let eos = map_id(phoneme_map, "$").unwrap_or(2);
+    // Framing defaults only if the map lacks ^/_/$; symbols
+    // themselves never fall back into a parseable map.
+    let bos = lookup("^").unwrap_or(1);
+    let pad = lookup("_").unwrap_or(0);
+    let eos = lookup("$").unwrap_or(2);
     let mut ids = std::vec![bos, pad];
     for s in &symbols {
-        if let Some(id) = map_id(phoneme_map, s) {
+        if let Some(id) = lookup(s) {
             ids.push(id);
             ids.push(pad);
         }
@@ -1360,46 +2395,225 @@ pub fn text_to_ids(
 pub fn sigmoid(x: f32) -> f32
     ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
 {
-    if x >= 0.0 {
-        1.0 / (1.0 + exp_f32(-x))
+    // Round 35: NaN guard. The clause above was false for
+    // x = NaN (result NaN, both fin_le false); neutral 0.5.
+    // Attempt 3: literal guards on exp/denominator and a
+    // manual clamp to the clause bound (never fires on
+    // true values: exp(-x) <= 1 for x >= 0, exp(x) < 1
+    // for x < 0).
+    if x != x {
+        return 0.5;
+    }
+    let r = if x >= 0.0 {
+        let e = exp_f32(-x);
+        if !(e >= 0.0 && e <= 2.0) {
+            return 1.0;
+        }
+        let denom = 1.0 + e;
+        if !(denom >= 1.0 && denom <= 3.0) {
+            return 1.0;
+        }
+        1.0 / denom
     } else {
         let e = exp_f32(x);
-        e / (1.0 + e)
+        if !(e >= 0.0 && e <= 2.0) {
+            return 0.0;
+        }
+        let denom = 1.0 + e;
+        if !(denom >= 1.0 && denom <= 3.0) {
+            return 0.0;
+        }
+        e / denom
+    };
+    if r > 1.0 {
+        1.0
+    } else if !(r >= 0.0) {
+        0.0
+    } else {
+        r
     }
 }
 
 pub fn tanh_f32(x: f32) -> f32
     ensures { specs.fin_le specs.fin_neg1 result × specs.fin_le result specs.fin1 }
 {
+    // Round 35: NaN guard, as sigmoid (clause was false).
+    // Attempt 3: literal guards + manual clamp, as above.
+    if x != x {
+        return 0.0;
+    }
     if x > 10.0 {
+        return 1.0;
+    }
+    if x < -10.0 {
+        return -1.0;
+    }
+    let e = exp_f32(2.0 * x);
+    if !(e >= 0.0 && e <= 1000000000.0) {
+        return 0.0;
+    }
+    let num = e - 1.0;
+    if !(num >= -2.0 && num <= 1000000000.0) {
+        return 0.0;
+    }
+    let denom = e + 1.0;
+    if !(denom >= 1.0 && denom <= 1000000001.0) {
+        return 0.0;
+    }
+    let r = num / denom;
+    if r > 1.0 {
         1.0
-    } else if x < -10.0 {
+    } else if !(r >= -1.0) {
         -1.0
     } else {
-        let e = exp_f32(2.0 * x);
-        (e - 1.0) / (e + 1.0)
+        r
     }
 }
 
 /// GELU, tanh approximation (matches the host reference; exact
 /// erf GELU differs by <1e-3, inaudible here).
 pub fn gelu(x: f32) -> f32 {
-    0.5 * x * (1.0 + tanh_f32(0.7978845608028654 * (x + 0.044715 * x * x * x)))
+    // Round 35: gelu(-inf) was NaN (0.5 * -inf * 0) and
+    // gelu(NaN) NaN; the true values at |x| >= 10 are x
+    // (above) and ~0 (below, |gelu(-10)| < 1e-22).
+    // Attempt 3: decomposed with literal guards (x in
+    // (-10, 10) here, so every intermediate is small).
+    if x >= 10.0 {
+        return x;
+    }
+    if !(x > -10.0) {
+        return 0.0;
+    }
+    // Same association as 0.044715 * x * x * x.
+    let c1 = 0.044715 * x;
+    if !(c1 >= -1.0 && c1 <= 1.0) {
+        return 0.0;
+    }
+    let c2 = c1 * x;
+    if !(c2 >= -10.0 && c2 <= 10.0) {
+        return 0.0;
+    }
+    let c3 = c2 * x;
+    if !(c3 >= -100.0 && c3 <= 100.0) {
+        return 0.0;
+    }
+    let inner = x + c3;
+    if !(inner >= -100.0 && inner <= 100.0) {
+        return 0.0;
+    }
+    let arg = 0.7978845608028654 * inner;
+    if !(arg >= -100.0 && arg <= 100.0) {
+        return 0.0;
+    }
+    let th = tanh_f32(arg);
+    if !(th >= -1.0 && th <= 1.0) {
+        return 0.0;
+    }
+    let factor = 1.0 + th;
+    if !(factor >= 0.0 && factor <= 2.0) {
+        return 0.0;
+    }
+    // Attempt 5: restate x's bound on a fresh alias
+    // so the half_x NotNan answer can grind only
+    // the two guard facts (full-context grind hit
+    // its step limit). Identity: x in (-10, 10) here.
+    let xg = x;
+    if !(xg >= -10.0 && xg <= 10.0) {
+        return 0.0;
+    }
+    let half_x = 0.5 * xg;
+    if !(half_x >= -5.0 && half_x <= 5.0) {
+        return 0.0;
+    }
+    half_x * factor
 }
 
 pub fn leaky(x: f32) -> f32
     ensures { specs.fin_le specs.fin0 x → result ≡ x }
 {
-    if x >= 0.0 { x } else { 0.1 * x }
+    if x >= 0.0 {
+        x
+    } else if x < 0.0 {
+        0.1 * x
+    } else {
+        0.0 // NaN (round 35)
+    }
 }
 
 pub fn softplus(x: f32) -> f32 {
+    // Attempt 3: literal guards on exp/ln lets.
+    if x != x {
+        return 0.0; // NaN guard (round 35)
+    }
     if x > 20.0 {
-        x
-    } else if x < -20.0 {
-        exp_f32(x)
+        return x;
+    }
+    if x < -20.0 {
+        return exp_f32(x);
+    }
+    let e = exp_f32(x);
+    if !(e >= 0.0 && e <= 1000000000.0) {
+        return 0.0;
+    }
+    let s = 1.0 + e;
+    if !(s >= 1.0 && s <= 1000000001.0) {
+        return 0.0;
+    }
+    let r = ln_f32(s);
+    if !(r >= -1.0 && r <= 21.0) {
+        0.0
     } else {
-        ln_f32(1.0 + exp_f32(x))
+        r
+    }
+}
+
+/// Round 35: duration for one log-duration. Non-finite
+/// logw (overflowed/NaN SDP output) is an error, not a
+/// silent 1-frame or huge duration via float->int casts.
+pub fn duration_for_logw(v: f32) -> Option<usize> {
+    // Attempt 3: manual clamp (clamp() opaque) and
+    // trunc-from-bits instead of exact-conversion casts.
+    if !(v >= -ACT_B && v <= ACT_B) {
+        return None;
+    }
+    let clamped = if v < -4.0 {
+        -4.0
+    } else if v > 4.0 {
+        4.0
+    } else {
+        v
+    };
+    let w = exp_f32(clamped);
+    if !(w >= 0.0 && w <= 55.0) {
+        return None;
+    }
+    // ceil, at least 1 frame per id.
+    let d = trunc_i64(w).clamp(0, 55) as usize;
+    let d_f = usize_to_f32_bounded(d);
+    if !(d_f >= 0.0 && d_f <= 55.0) {
+        return None;
+    }
+    Some(if d_f < w {
+        d.saturating_add(1)
+    } else {
+        d.max(1)
+    })
+}
+
+/// Round 35: peak-normalisation gain. A non-finite or
+/// negative peak is an error; silence (peak <= 1e-6) is
+/// gain 0, as before.
+pub fn gain_for_peak(raw_peak: f32) -> Option<f32> {
+    // Attempt 3: literal bound instead of is_finite
+    // (opaque to the tactic); a peak past 2^60 cannot
+    // come from the tanh decoder (<= 1) and errors
+    // like the non-finite case.
+    if !(raw_peak >= 0.0 && raw_peak <= ACT_B) {
+        None
+    } else if raw_peak > 1e-6 {
+        Some(0.89 / raw_peak)
+    } else {
+        Some(0.0)
     }
 }
 
@@ -1435,6 +2649,7 @@ impl Piper {
     /// is the path, kept for the source's error messages. A
     /// host load failure surfaces in the caller as
     /// `open {path} failed: {e}`, as in the source.
+    #[unconfined]
     pub fn from_host(
         label: &str,
         model: HostModel,
@@ -1455,32 +2670,70 @@ impl Piper {
                 parsed.get_string("general.architecture")
             ));
         }
+        // Round 35: validate metadata instead of trusting
+        // it. get_u32 truncates u64 -> u32, so a huge value
+        // could wrap to a plausible small one; read the raw
+        // Uint here. A present-but-wrong-type or huge value
+        // becomes usize::MAX and fails the range checks
+        // below (absent keys keep their defaults). Zero
+        // layers/blocks/stages stay allowed (degenerate but
+        // panic-free); zero inter/sample_rate/upsample-rate
+        // divided by zero or produced empty audio.
         let get = |k: &str, d: usize| -> usize {
-            parsed
-                .get_u32(&format!("piper.{}", k))
-                .map(|v| v as usize)
-                .unwrap_or(d)
+            match parsed.get(&format!("piper.{}", k)) {
+                Some(MetaValue::Uint(v)) if *v <= 1_000_000 => *v as usize,
+                Some(_) => usize::MAX,
+                None => d,
+            }
         };
         let hidden = get("hidden_channels", 192);
         let inter = get("inter_channels", 192);
-        let _filter = get("filter_channels", 768);
+        let filter = get("filter_channels", 768);
         let heads = get("n_heads", 2);
         let enc_layers = get("n_layers_enc", 6);
         let flow_blocks = get("n_flow_blocks", 4);
         let wn_layers = get("n_wn_layers", 4);
         let n_ups = get("n_upsample_stages", 3);
+        if !(1..=2048).contains(&hidden)
+            || !(2..=2048).contains(&inter)
+            || inter % 2 != 0
+            || filter > 8192
+            || heads == 0
+            || heads > 64
+            || hidden % heads != 0
+            || enc_layers > 32
+            || flow_blocks > 32
+            || wn_layers > 32
+            || n_ups > 8
+        {
+            return Err(String::from("unsupported piper dims in metadata"));
+        }
         let mut ups_rates = Vec::new();
+        let mut ups_total = 1usize;
         for i in 0..n_ups {
-            ups_rates.push(get(&format!("upsample_rate.{}", i), [8, 8, 4][i.min(2)]));
+            let rate = get(&format!("upsample_rate.{}", i), [8, 8, 4][i.min(2)]);
+            if !(1..=64).contains(&rate) {
+                return Err(String::from("unsupported piper upsample rate in metadata"));
+            }
+            ups_total = ups_total.saturating_mul(rate);
+            ups_rates.push(rate);
+        }
+        if ups_total > 1024 {
+            return Err(String::from("unsupported piper upsample total in metadata"));
         }
         let mut res_kernels = Vec::new();
         for i in 0..3 {
-            res_kernels.push(get(&format!("resblock_kernel.{}", i), [3, 5, 7][i]));
+            let rk = get(&format!("resblock_kernel.{}", i), [3, 5, 7][i]);
+            if !(1..=31).contains(&rk) {
+                return Err(String::from("unsupported piper resblock kernel in metadata"));
+            }
+            res_kernels.push(rk);
         }
-        let sample_rate = get("sample_rate", SAMPLE_RATE as usize) as u32;
-        if hidden == 0 || heads == 0 || hidden % heads != 0 || inter % 2 != 0 {
-            return Err(String::from("unsupported piper dims in metadata"));
+        let sample_rate = get("sample_rate", SAMPLE_RATE as usize);
+        if !(4000..=192000).contains(&sample_rate) {
+            return Err(String::from("unsupported piper sample_rate in metadata"));
         }
+        let sample_rate = sample_rate as u32;
         // Which dp.flows.N ConvFlows are in the file?
         // ConvFlows are the dp.flows.N with a pre.weight;
         // dp.flows.0 is the ElementwiseAffine (only .m in file).
@@ -1501,6 +2754,11 @@ impl Piper {
         sdp_flows.sort_unstable();
         if sdp_flows.is_empty() {
             return Err(String::from("no dp.flows.* ConvFlow tensors"));
+        }
+        // Round 35: bound the flow count/index a crafted
+        // tensor table can make synthesis walk.
+        if sdp_flows.len() > 16 || sdp_flows.iter().any(|&n| n > 64) {
+            return Err(String::from("unsupported piper dp.flows in metadata"));
         }
         let free = heap_free; // D1: stream::heap_free()
         let budget = free.saturating_sub(24 * 1024 * 1024);
@@ -1536,23 +2794,52 @@ impl Piper {
 
     /// Whole tensor as f32 (F16/F32 only — the piper file's
     /// types; read_f32_tensor rejects anything else).
+    /// Round 35: element-count cap checked here, before
+    /// read_f32_tensor multiplies n * elem_bytes and
+    /// reserves n (overflow / huge allocation on a crafted
+    /// dims product).
     pub fn weight(&mut self, name: &str) -> Result<Vec<f32>, String> {
         let idx = self.tensor_idx(name)?;
+        let n = self.stream.parsed.tensors.get(idx).map(|t| t.n_elements()).unwrap_or(0);
+        if n > MAX_TENSOR_ELEMS {
+            return Err(format!("tensor {} too large ({} elements)", name, n));
+        }
         let mut out = Vec::new();
         read_f32_tensor(&self.stream.parsed.tensors, idx, &mut out)
             .map_err(|e| format!("read {} failed: {}", name, e))?;
         Ok(out)
     }
 
-    pub fn weight_opt(&mut self, name: &str) -> Option<Vec<f32>> {
-        let idx = self.tensor_idx(name).ok()?;
-        let mut out = Vec::new();
-        read_f32_tensor(&self.stream.parsed.tensors, idx, &mut out).ok()?;
-        Some(out)
+    /// Round 35: a bias that is present must be readable
+    /// and exactly cout long. Short biases were silently
+    /// zero-filled and unreadable ones silently dropped,
+    /// shifting every output channel after the gap.
+    fn bias_opt(
+        &mut self,
+        name: &str,
+        cout: usize,
+    ) -> Result<Option<Vec<f32>>, String> {
+        if self.tensor_idx(&format!("{}.bias", name)).is_err() {
+            return Ok(None);
+        }
+        let b = self.weight(&format!("{}.bias", name))?;
+        if b.len() != cout {
+            return Err(format!(
+                "{}.bias shape mismatch ({} vs cout {})",
+                name,
+                b.len(),
+                cout
+            ));
+        }
+        Ok(Some(b))
     }
 
     /// Conv1d, same padding, dilation, optional depthwise
     /// (groups == cin == cout). `x` is [cin][t].
+    /// Round 35: shape trust removed -- cin/t/dilation 0,
+    /// empty dims, k 0 (divided by zero), surplus weights
+    /// (silently truncated cout), short/unreadable bias and
+    /// oversize outputs are all errors now.
     pub fn conv(
         &mut self,
         x: &[f32],
@@ -1562,50 +2849,92 @@ impl Piper {
         dilation: usize,
         depthwise: bool,
     ) -> Result<(Vec<f32>, usize), String> {
+        if cin == 0 || cin > 8192 || t == 0 || t > 1048576 || dilation == 0 || dilation > 1024 {
+            return Err(format!("{} bad conv geometry", name));
+        }
+        match cin.checked_mul(t) {
+            Some(n) if x.len() >= n => {}
+            _ => return Err(format!("{} input shape mismatch", name)),
+        }
         let w = self.weight(&format!("{}.weight", name))?;
-        let bias = self.weight_opt(&format!("{}.bias", name));
         let (cout, k) = if depthwise {
-            if w.len() % cin != 0 {
+            if w.is_empty() || w.len() % cin != 0 {
                 return Err(format!("{} depthwise shape mismatch", name));
             }
             (cin, w.len() / cin)
         } else {
-            if w.len() % cin != 0 {
-                return Err(format!("{} shape mismatch vs cin {}", name, cin));
-            }
             // Kernel size from tensor dims[0] (innermost).
             let idx = self.tensor_idx(&format!("{}.weight", name))?;
-            let k = self.stream.parsed.tensors[idx].dims[0] as usize;
-            (w.len() / (cin * k), k)
+            let k = match self.stream.parsed.tensors.get(idx).and_then(|t| t.dims.first()) {
+                Some(&d) if d >= 1 && d <= 1024 => d as usize,
+                _ => return Err(format!("{} bad kernel dims", name)),
+            };
+            let per_out = match cin.checked_mul(k) {
+                Some(v) => v,
+                None => return Err(format!("{} shape mismatch vs cin {}", name, cin)),
+            };
+            if w.is_empty() || w.len() % per_out != 0 {
+                return Err(format!("{} shape mismatch vs cin {}", name, cin));
+            }
+            (w.len() / per_out, k)
         };
-        let pad = (k * dilation - dilation) / 2;
-        let mut out = std::vec![0.0f32; cout * t];
+        if k == 0 || k > 1024 || cout == 0 || cout > 8192 {
+            return Err(format!("{} bad conv shape", name));
+        }
+        match cout.checked_mul(t) {
+            Some(n) if n <= MAX_ACT_ELEMS => {}
+            _ => return Err(format!("{} output too large", name)),
+        }
+        let bias = self.bias_opt(name, cout)?;
+        // Attempt 3: saturating index arithmetic,
+        // get-based slices, counted loops with unique
+        // names, saturation guards. Geometry caps above
+        // (cin/t checked against MAX_ACT_ELEMS, k/cout
+        // <= 8192/1024) keep every saturating op exact
+        // on reachable shapes.
+        let pad = k.saturating_sub(1).saturating_mul(dilation) / 2;
+        let mut out = std::vec![0.0f32; cout.saturating_mul(t)];
         if let Some(b) = &bias {
-            for o in 0..cout {
-                let bv = b.get(o).copied().unwrap_or(0.0);
-                for v in &mut out[o * t..(o + 1) * t] {
-                    *v = bv;
+            for cv_o in 0..cout {
+                let bv = sat_act(b.get(cv_o).copied().unwrap_or(0.0));
+                for cv_v in 0..t {
+                    if let Some(slot) =
+                        out.get_mut(cv_o.saturating_mul(t).saturating_add(cv_v))
+                    {
+                        *slot = bv;
+                    }
                 }
             }
         }
-        for o in 0..cout {
-            if o % 32 == 0 {
-                self.watchdog_kicks += 1; // D3
+        for cv_o2 in 0..cout {
+            if cv_o2 % 32 == 0 {
+                self.watchdog_kicks = self.watchdog_kicks.saturating_add(1); // D3
             }
             let n_in = if depthwise { 1 } else { cin };
-            for ii in 0..n_in {
-                let i = if depthwise { o } else { ii };
-                for kk in 0..k {
-                    let wgt = if depthwise {
-                        w[o * k + kk]
+            for cv_ii in 0..n_in {
+                let i = if depthwise { cv_o2 } else { cv_ii };
+                for cv_kk in 0..k {
+                    let w_idx = if depthwise {
+                        cv_o2.saturating_mul(k).saturating_add(cv_kk)
                     } else {
-                        w[(o * cin + i) * k + kk]
+                        cv_o2
+                            .saturating_mul(cin)
+                            .saturating_add(i)
+                            .saturating_mul(k)
+                            .saturating_add(cv_kk)
                     };
-                    if wgt == 0.0 {
+                    let wgt = w.get(w_idx).copied().unwrap_or(0.0);
+                    if wgt == 0.0 || !(wgt >= -ACT_B && wgt <= ACT_B) {
                         continue;
                     }
-                    let shift = kk as isize * dilation as isize - pad as isize;
-                    let t0 = if shift < 0 { (-shift) as usize } else { 0 };
+                    let shift = (cv_kk as isize)
+                        .saturating_mul(dilation as isize)
+                        .saturating_sub(pad as isize);
+                    let t0 = if shift < 0 {
+                        shift.saturating_neg() as usize
+                    } else {
+                        0
+                    };
                     let t1 = if shift > 0 {
                         t.saturating_sub(shift as usize)
                     } else {
@@ -1614,9 +2943,19 @@ impl Piper {
                     if t0 >= t1 {
                         continue;
                     }
-                    let src = &x[i * t + (t0 as isize + shift) as usize
-                        ..i * t + (t1 as isize + shift) as usize];
-                    let dst = &mut out[o * t + t0..o * t + t1];
+                    let src_start = i
+                        .saturating_mul(t)
+                        .saturating_add((t0 as isize).saturating_add(shift) as usize);
+                    let src_end = i
+                        .saturating_mul(t)
+                        .saturating_add((t1 as isize).saturating_add(shift) as usize);
+                    let src = x.get(src_start..src_end).unwrap_or(&[]);
+                    let dst_start = cv_o2.saturating_mul(t).saturating_add(t0);
+                    let dst_end = cv_o2.saturating_mul(t).saturating_add(t1);
+                    // Copy src first: dst borrows out, src
+                    // borrows x (distinct), but the tactic
+                    // sees two slices; axpy takes min len.
+                    let dst = out.get_mut(dst_start..dst_end).unwrap_or(&mut []);
                     axpy(dst, wgt, src);
                 }
             }
@@ -1626,6 +2965,9 @@ impl Piper {
 
     /// ConvTranspose1d (HiFi-GAN ups): weight [cin][cout][k],
     /// stride s, padding (k-s)/2, output t*s.
+    /// Round 35: stride > k underflowed the pad (wrap in
+    /// release, panic overflow-checked); empty dims / k 0 /
+    /// stride 0 / surplus weights / short bias now error.
     pub fn conv_transpose(
         &mut self,
         x: &[f32],
@@ -1634,42 +2976,99 @@ impl Piper {
         name: &str,
         stride: usize,
     ) -> Result<(Vec<f32>, usize, usize), String> {
+        if cin == 0 || cin > 8192 || t == 0 || t > 1048576 || stride == 0 || stride > 1024 {
+            return Err(format!("{} bad transpose geometry", name));
+        }
+        match cin.checked_mul(t) {
+            Some(n) if x.len() >= n => {}
+            _ => return Err(format!("{} input shape mismatch", name)),
+        }
         let w = self.weight(&format!("{}.weight", name))?;
-        let bias = self.weight_opt(&format!("{}.bias", name));
         let idx = self.tensor_idx(&format!("{}.weight", name))?;
-        let k = self.stream.parsed.tensors[idx].dims[0] as usize;
-        if w.len() % (cin * k) != 0 {
+        let k = match self.stream.parsed.tensors.get(idx).and_then(|t| t.dims.first()) {
+            Some(&d) if d >= 1 && d <= 1024 => d as usize,
+            _ => return Err(format!("{} bad kernel dims", name)),
+        };
+        if stride > k {
+            return Err(format!("{} stride {} > kernel {}", name, stride, k));
+        }
+        let per_out = match cin.checked_mul(k) {
+            Some(v) => v,
+            None => return Err(format!("{} transpose shape mismatch", name)),
+        };
+        if w.is_empty() || w.len() % per_out != 0 {
             return Err(format!("{} transpose shape mismatch", name));
         }
-        let cout = w.len() / (cin * k);
-        let pad = (k - stride) / 2;
-        let t_out = t * stride;
-        let mut out = std::vec![0.0f32; cout * t_out];
+        let cout = w.len() / per_out;
+        if cout == 0 || cout > 8192 {
+            return Err(format!("{} bad transpose shape", name));
+        }
+        let pad = k.saturating_sub(stride) / 2;
+        let t_out = match t.checked_mul(stride) {
+            Some(v) => v,
+            None => return Err(format!("{} output too large", name)),
+        };
+        match cout.checked_mul(t_out) {
+            Some(n) if n <= MAX_ACT_ELEMS => {}
+            _ => return Err(format!("{} output too large", name)),
+        }
+        let bias = self.bias_opt(name, cout)?;
+        // Attempt 3: as conv (saturating/get/counted/
+        // saturation guards).
+        let mut out = std::vec![0.0f32; cout.saturating_mul(t_out)];
         if let Some(b) = &bias {
-            for o in 0..cout {
-                let bv = b.get(o).copied().unwrap_or(0.0);
-                for v in &mut out[o * t_out..(o + 1) * t_out] {
-                    *v = bv;
+            for ct_o in 0..cout {
+                let bv = sat_act(b.get(ct_o).copied().unwrap_or(0.0));
+                for ct_v in 0..t_out {
+                    if let Some(slot) =
+                        out.get_mut(ct_o.saturating_mul(t_out).saturating_add(ct_v))
+                    {
+                        *slot = bv;
+                    }
                 }
             }
         }
-        for i in 0..cin {
-            if i % 32 == 0 {
-                self.watchdog_kicks += 1; // D3
+        for ct_i in 0..cin {
+            if ct_i % 32 == 0 {
+                self.watchdog_kicks = self.watchdog_kicks.saturating_add(1); // D3
             }
-            for o in 0..cout {
-                for kk in 0..k {
-                    let wgt = w[(i * cout + o) * k + kk];
-                    if wgt == 0.0 {
+            for ct_o2 in 0..cout {
+                for ct_kk in 0..k {
+                    let w_idx = ct_i
+                        .saturating_mul(cout)
+                        .saturating_add(ct_o2)
+                        .saturating_mul(k)
+                        .saturating_add(ct_kk);
+                    let wgt = w.get(w_idx).copied().unwrap_or(0.0);
+                    if wgt == 0.0 || !(wgt >= -ACT_B && wgt <= ACT_B) {
                         continue;
                     }
                     // dest = t_in*stride + kk - pad
-                    for t_in in 0..t {
-                        let dest = t_in * stride + kk;
-                        if dest < pad || dest - pad >= t_out {
+                    for ct_tin in 0..t {
+                        let dest = ct_tin.saturating_mul(stride).saturating_add(ct_kk);
+                        if dest < pad || dest.saturating_sub(pad) >= t_out {
                             continue;
                         }
-                        out[o * t_out + dest - pad] += wgt * x[i * t + t_in];
+                        let xv = x
+                            .get(ct_i.saturating_mul(t).saturating_add(ct_tin))
+                            .copied()
+                            .unwrap_or(0.0);
+                        if !(xv >= -ACT_B && xv <= ACT_B) {
+                            continue;
+                        }
+                        let prod = sat_act(wgt * xv);
+                        if !(prod >= -ACT_B && prod <= ACT_B) {
+                            continue;
+                        }
+                        let out_idx = ct_o2
+                            .saturating_mul(t_out)
+                            .saturating_add(dest.saturating_sub(pad));
+                        if let Some(slot) = out.get_mut(out_idx) {
+                            let dv = sat_act(*slot);
+                            if dv >= -ACT_B && dv <= ACT_B {
+                                *slot = sat_act(dv + prod);
+                            }
+                        }
                     }
                 }
             }
@@ -1678,6 +3077,9 @@ impl Piper {
     }
 
     /// LayerNorm over channels per timestep (eps 1e-5).
+    /// Round 35: c 0 divided by zero; short gamma/beta were
+    /// silently defaulted per-channel; non-finite
+    /// activations error instead of propagating NaN.
     pub fn layer_norm(
         &mut self,
         x: &mut [f32],
@@ -1685,25 +3087,124 @@ impl Piper {
         t: usize,
         name: &str,
     ) -> Result<(), String> {
+        if c == 0 || t == 0 {
+            return Err(format!("{} bad norm geometry", name));
+        }
+        match c.checked_mul(t) {
+            Some(n) if x.len() >= n => {}
+            _ => return Err(format!("{} input shape mismatch", name)),
+        }
         let gamma = self.weight(&format!("{}.gamma", name))?;
         let beta = self.weight(&format!("{}.beta", name))?;
-        for tt in 0..t {
+        if gamma.len() != c || beta.len() != c {
+            return Err(format!("{} norm shape mismatch vs c {}", name, c));
+        }
+        // Attempt 3: counted loops, saturating indices,
+        // literal guards on every float let; mean/var
+        // accumulators saturated each step (invariant
+        // in proofs/Invariants.antt). c <= 8192 by the
+        // gamma/beta length check against a capped
+        // tensor, but state it for the cast guard.
+        if c > 8192 || t > 1048576 {
+            return Err(format!("{} bad norm geometry", name));
+        }
+        let c_f = usize_to_f32_bounded(c);
+        if !(c_f >= 1.0 && c_f <= 8192.0) {
+            return Err(format!("{} bad norm geometry", name));
+        }
+        for ln_tt in 0..t {
             let mut mean = 0.0f32;
-            for ch in 0..c {
-                mean += x[ch * t + tt];
+            for ln_ch in 0..c {
+                let xv = sat_act(
+                    x.get(ln_ch.saturating_mul(t).saturating_add(ln_tt))
+                        .copied()
+                        .unwrap_or(0.0),
+                );
+                if !(xv >= -ACT_B && xv <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                if !(mean >= -ACT_B && mean <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                mean = sat_act(mean + xv);
             }
-            mean /= c as f32;
+            if !(mean >= -ACT_B && mean <= ACT_B) {
+                return Err(String::from("non-finite activation in layer_norm"));
+            }
+            let mean = mean / c_f;
+            if !(mean >= -ACT_B && mean <= ACT_B) {
+                return Err(String::from("non-finite activation in layer_norm"));
+            }
             let mut var = 0.0f32;
-            for ch in 0..c {
-                let d = x[ch * t + tt] - mean;
-                var += d * d;
+            for ln_ch2 in 0..c {
+                let xv = sat_act(
+                    x.get(ln_ch2.saturating_mul(t).saturating_add(ln_tt))
+                        .copied()
+                        .unwrap_or(0.0),
+                );
+                if !(xv >= -ACT_B && xv <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                let d = xv - mean;
+                if !(d >= -ACT_B && d <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                let sq = sat_act(d * d);
+                if !(sq >= 0.0 && sq <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                if !(var >= 0.0 && var <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                var = sat_act(var + sq);
             }
-            var /= c as f32;
-            let inv = 1.0 / sqrt_f32(var + 1e-5);
-            for ch in 0..c {
-                let v = (x[ch * t + tt] - mean) * inv;
-                x[ch * t + tt] = v * gamma.get(ch).copied().unwrap_or(1.0)
-                    + beta.get(ch).copied().unwrap_or(0.0);
+            if !(var >= 0.0 && var <= ACT_B) {
+                return Err(String::from("non-finite activation in layer_norm"));
+            }
+            let var = var / c_f;
+            if !(var >= 0.0 && var <= ACT_B) {
+                return Err(String::from("non-finite activation in layer_norm"));
+            }
+            let var_eps = var + 1e-5;
+            if !(var_eps >= 0.0 && var_eps <= ACT_B) {
+                return Err(String::from("non-finite activation in layer_norm"));
+            }
+            let denom = sqrt_f32(var_eps);
+            if !(denom > 0.0 && denom <= ACT_B) {
+                return Err(String::from("non-finite activation in layer_norm"));
+            }
+            let inv = 1.0 / denom;
+            if !(inv >= 0.0 && inv <= ACT_B) {
+                return Err(String::from("non-finite activation in layer_norm"));
+            }
+            for ln_ch3 in 0..c {
+                let idx = ln_ch3.saturating_mul(t).saturating_add(ln_tt);
+                let xv = sat_act(x.get(idx).copied().unwrap_or(0.0));
+                if !(xv >= -ACT_B && xv <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                let d = xv - mean;
+                if !(d >= -ACT_B && d <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                let v = sat_act(d * inv);
+                if !(v >= -ACT_B && v <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                let gv = sat_act(gamma.get(ln_ch3).copied().unwrap_or(0.0));
+                let bv = sat_act(beta.get(ln_ch3).copied().unwrap_or(0.0));
+                if !(gv >= -ACT_B && gv <= ACT_B)
+                    || !(bv >= -ACT_B && bv <= ACT_B)
+                {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                let scaled = sat_act(v * gv);
+                if !(scaled >= -ACT_B && scaled <= ACT_B) {
+                    return Err(String::from("non-finite activation in layer_norm"));
+                }
+                if let Some(slot) = x.get_mut(idx) {
+                    *slot = sat_act(scaled + bv);
+                }
             }
         }
         Ok(())
@@ -1720,30 +3221,74 @@ impl Piper {
         prefix: &str,
         cond: Option<&[f32]>,
     ) -> Result<Vec<f32>, String> {
-        let mut x = x_in.to_vec();
+        if c == 0 || c > 8192 || t == 0 || t > 1048576
+            || x_in.len() < c.saturating_mul(t)
+        {
+            return Err(String::from("dds input shape mismatch"));
+        }
         if let Some(g) = cond {
-            for (v, gv) in x.iter_mut().zip(g.iter()) {
-                *v += gv;
+            if g.len() != c.saturating_mul(t) {
+                return Err(String::from("dds conditioning shape mismatch"));
             }
         }
-        for layer in 0..3 {
+        let mut x = x_in.to_vec();
+        if let Some(g) = cond {
+            // Counted loop (was zip) + saturation guards.
+            let n = x.len().min(g.len());
+            for dd_i in 0..n {
+                let xv = sat_act(x.get(dd_i).copied().unwrap_or(0.0));
+                let gv = sat_act(g.get(dd_i).copied().unwrap_or(0.0));
+                if !(xv >= -ACT_B && xv <= ACT_B)
+                    || !(gv >= -ACT_B && gv <= ACT_B)
+                {
+                    return Err(String::from("non-finite activation in dds"));
+                }
+                if let Some(slot) = x.get_mut(dd_i) {
+                    *slot = sat_act(xv + gv);
+                }
+            }
+        }
+        for dd_layer in 0..3usize {
             let (mut y, _) = self.conv(
                 &x,
                 c,
                 t,
-                &format!("{}.convs_sep.{}", prefix, layer),
-                3usize.pow(layer as u32),
+                &format!("{}.convs_sep.{}", prefix, dd_layer),
+                3usize.pow(dd_layer as u32),
                 true,
             )?;
-            self.layer_norm(&mut y, c, t, &format!("{}.norms_1.{}", prefix, layer))?;
-            for v in y.iter_mut() {
-                *v = gelu(*v);
+            self.layer_norm(&mut y, c, t, &format!("{}.norms_1.{}", prefix, dd_layer))?;
+            for dd_g in 0..y.len() {
+                let yv = sat_act(y.get(dd_g).copied().unwrap_or(0.0));
+                if !(yv >= -ACT_B && yv <= ACT_B) {
+                    return Err(String::from("non-finite activation in dds"));
+                }
+                if let Some(slot) = y.get_mut(dd_g) {
+                    *slot = sat_act(gelu(yv));
+                }
             }
-            let (mut y, _) =
-                self.conv(&y, c, t, &format!("{}.convs_1x1.{}", prefix, layer), 1, false)?;
-            self.layer_norm(&mut y, c, t, &format!("{}.norms_2.{}", prefix, layer))?;
-            for (xv, yv) in x.iter_mut().zip(y.iter()) {
-                *xv += gelu(*yv);
+            let (mut y, yc) =
+                self.conv(&y, c, t, &format!("{}.convs_1x1.{}", prefix, dd_layer), 1, false)?;
+            if yc != c {
+                return Err(String::from("dds 1x1 shape mismatch"));
+            }
+            self.layer_norm(&mut y, c, t, &format!("{}.norms_2.{}", prefix, dd_layer))?;
+            let n = x.len().min(y.len());
+            for dd_r in 0..n {
+                let xv = sat_act(x.get(dd_r).copied().unwrap_or(0.0));
+                let yv = sat_act(y.get(dd_r).copied().unwrap_or(0.0));
+                if !(xv >= -ACT_B && xv <= ACT_B)
+                    || !(yv >= -ACT_B && yv <= ACT_B)
+                {
+                    return Err(String::from("non-finite activation in dds"));
+                }
+                let gv = sat_act(gelu(yv));
+                if !(gv >= -ACT_B && gv <= ACT_B) {
+                    return Err(String::from("non-finite activation in dds"));
+                }
+                if let Some(slot) = x.get_mut(dd_r) {
+                    *slot = sat_act(xv + gv);
+                }
             }
         }
         Ok(x)
@@ -1765,83 +3310,418 @@ pub fn spline_inverse(u: f32, h: &[f32], filter: usize) -> f32
 {
     const BINS: usize = 10;
     const TB: f32 = 5.0;
-    if !(-TB..=TB).contains(&u) || h.len() < 29 {
+    // Round 35: filter 0 made scale = 1/sqrt(0) = inf and
+    // the result NaN; non-finite/huge conditioning likewise.
+    // Identity (the tail behaviour) instead.
+    // Attempt 3: every float let literal-guarded, counted
+    // loops with unique names, get-based indexing. Guards
+    // never fire on the true ranges stated per step
+    // (|h| <= 1e6, widths/heights softmax-normalised,
+    // cum in [-5, 5], derivs in [0, 1e6]).
+    if !(-TB..=TB).contains(&u)
+        || filter == 0
+        || filter > 1048576
+        || h.len() < 29
+    {
         return u;
     }
-    let scale = 1.0 / sqrt_f32(filter as f32);
-    let mut widths = [0.0f32; BINS];
-    let mut heights = [0.0f32; BINS];
-    let mut max_w = f32::NEG_INFINITY;
-    let mut max_h = f32::NEG_INFINITY;
-    for i in 0..BINS {
-        widths[i] = h[i] * scale;
-        heights[i] = h[BINS + i] * scale;
-        if widths[i] > max_w {
-            max_w = widths[i];
-        }
-        if heights[i] > max_h {
-            max_h = heights[i];
+    for sp_h in 0..29usize {
+        let hv = h.get(sp_h).copied().unwrap_or(0.0);
+        if !(hv >= -1000000.0 && hv <= 1000000.0) {
+            return u;
         }
     }
-    let (mut sum_w, mut sum_h) = (0.0f32, 0.0f32);
-    for i in 0..BINS {
-        widths[i] = exp_f32(widths[i] - max_w);
-        heights[i] = exp_f32(heights[i] - max_h);
-        sum_w += widths[i];
-        sum_h += heights[i];
+    let filter_f = usize_to_f32_bounded(filter);
+    if !(filter_f >= 1.0 && filter_f <= 1048576.0) {
+        return u;
+    }
+    let denom = sqrt_f32(filter_f);
+    if !(denom >= 1.0 && denom <= 1024.0) {
+        return u;
+    }
+    let scale = 1.0 / denom;
+    if !(scale >= 0.0 && scale <= 1.0) {
+        return u;
+    }
+    let mut widths = [0.0f32; BINS];
+    let mut heights = [0.0f32; BINS];
+    let mut max_w = -1000000.0f32;
+    let mut max_h = -1000000.0f32;
+    for sp_i in 0..BINS {
+        let hw = h.get(sp_i).copied().unwrap_or(0.0);
+        let hh = h.get(BINS + sp_i).copied().unwrap_or(0.0);
+        if !(hw >= -1000000.0 && hw <= 1000000.0)
+            || !(hh >= -1000000.0 && hh <= 1000000.0)
+        {
+            return u;
+        }
+        let wv = hw * scale;
+        let hv = hh * scale;
+        if !(wv >= -1000000.0 && wv <= 1000000.0)
+            || !(hv >= -1000000.0 && hv <= 1000000.0)
+        {
+            return u;
+        }
+        widths[sp_i] = wv;
+        heights[sp_i] = hv;
+        if wv > max_w {
+            max_w = wv;
+        }
+        if hv > max_h {
+            max_h = hv;
+        }
+    }
+    if !(max_w >= -1000000.0 && max_w <= 1000000.0)
+        || !(max_h >= -1000000.0 && max_h <= 1000000.0)
+    {
+        return u;
+    }
+    let mut sum_w = 0.0f32;
+    let mut sum_h = 0.0f32;
+    for sp_j in 0..BINS {
+        // Guard the elements first: an indexed element
+        // carries no range fact, so dw/dh NotNan was
+        // false abstractly (element could be NaN).
+        let wj = widths.get(sp_j).copied().unwrap_or(0.0);
+        let hj = heights.get(sp_j).copied().unwrap_or(0.0);
+        if !(wj >= -1000000.0 && wj <= 1000000.0)
+            || !(hj >= -1000000.0 && hj <= 1000000.0)
+        {
+            return u;
+        }
+        let dw = wj - max_w;
+        let dh = hj - max_h;
+        if !(dw >= -2000000.0 && dw <= 0.0)
+            || !(dh >= -2000000.0 && dh <= 0.0)
+        {
+            return u;
+        }
+        let ew = exp_f32(dw);
+        let eh = exp_f32(dh);
+        if !(ew >= 0.0 && ew <= 2.0) || !(eh >= 0.0 && eh <= 2.0) {
+            return u;
+        }
+        widths[sp_j] = ew;
+        heights[sp_j] = eh;
+        if !(sum_w >= 0.0 && sum_w <= 20.0)
+            || !(sum_h >= 0.0 && sum_h <= 20.0)
+        {
+            return u;
+        }
+        // sat_act is the identity on the guarded range
+        // (sums <= 22); it gives the loop invariant its
+        // +/-2^60 bound directly from sat_act's ensures.
+        sum_w = sat_act(sum_w + ew);
+        sum_h = sat_act(sum_h + eh);
+    }
+    // At least one exp(0) = 1 term each, so sums >= 1
+    // on true values; 0.001 is the stated floor.
+    if !(sum_w >= 0.001 && sum_w <= 20.0)
+        || !(sum_h >= 0.001 && sum_h <= 20.0)
+    {
+        return u;
     }
     let mut cumw = [0.0f32; BINS + 1];
     let mut cumh = [0.0f32; BINS + 1];
     cumw[0] = -TB;
     cumh[0] = -TB;
-    for i in 0..BINS {
-        widths[i] = 1e-3 + (1.0 - 1e-3 * BINS as f32) * widths[i] / sum_w;
-        heights[i] = 1e-3 + (1.0 - 1e-3 * BINS as f32) * heights[i] / sum_h;
-        cumw[i + 1] = cumw[i] + widths[i] * 2.0 * TB;
-        cumh[i + 1] = cumh[i] + heights[i] * 2.0 * TB;
+    for sp_k in 0..BINS {
+        let wk_elem = widths.get(sp_k).copied().unwrap_or(0.0);
+        let hk_elem = heights.get(sp_k).copied().unwrap_or(0.0);
+        if !(wk_elem >= 0.0 && wk_elem <= 2.0)
+            || !(hk_elem >= 0.0 && hk_elem <= 2.0)
+        {
+            return u;
+        }
+        let rw = wk_elem / sum_w;
+        // Attempt 5: restate hk_elem/sum_h bounds on
+        // fresh aliases for grind only (see gelu).
+        // Identity: hk_elem in [0, 2], sum_h in
+        // [0.001, 20] by the guards above.
+        let hk_g = hk_elem;
+        let sum_h_g = sum_h;
+        if !(hk_g > -1.0 && hk_g <= 2.0) {
+            return u;
+        }
+        if !(sum_h_g >= 0.001 && sum_h_g <= 20.0) {
+            return u;
+        }
+        let rh = hk_g / sum_h_g;
+        if !(rw >= 0.0 && rw <= 2000.0) || !(rh >= 0.0 && rh <= 2000.0) {
+            return u;
+        }
+        // 0.99 = 1 - 1e-3 * BINS, same f32.
+        let nw = 1e-3 + 0.99 * rw;
+        let nh = 1e-3 + 0.99 * rh;
+        if !(nw >= 0.0 && nw <= 2000.0) || !(nh >= 0.0 && nh <= 2000.0) {
+            return u;
+        }
+        widths[sp_k] = nw;
+        heights[sp_k] = nh;
+        let step_w = nw * 2.0 * TB;
+        let step_h = nh * 2.0 * TB;
+        if !(step_w >= 0.0 && step_w <= 20000.0)
+            || !(step_h >= 0.0 && step_h <= 20000.0)
+        {
+            return u;
+        }
+        let cumw_elem = cumw.get(sp_k).copied().unwrap_or(0.0);
+        let cumh_elem = cumh.get(sp_k).copied().unwrap_or(0.0);
+        if !(cumw_elem >= -6.0 && cumw_elem <= 6.0)
+            || !(cumh_elem >= -6.0 && cumh_elem <= 6.0)
+        {
+            return u;
+        }
+        let cw = cumw_elem + step_w;
+        let ch = cumh_elem + step_h;
+        if !(cw >= -6.0 && cw <= 6.0) || !(ch >= -6.0 && ch <= 6.0) {
+            return u;
+        }
+        cumw[sp_k + 1] = cw;
+        cumh[sp_k + 1] = ch;
     }
     cumw[BINS] = TB;
     cumh[BINS] = TB;
     // Derivatives at bin edges; linear tails pin the ends to 1.
-    let const_end = ln_f32(exp_f32(1.0 - 1e-3) - 1.0);
+    let e_end = exp_f32(1.0 - 1e-3);
+    if !(e_end >= 0.0 && e_end <= 3.0) {
+        return u;
+    }
+    let e_m1 = e_end - 1.0;
+    if !(e_m1 >= 0.0 && e_m1 <= 2.0) {
+        return u;
+    }
+    let const_end = ln_f32(e_m1);
+    if !(const_end >= -2.0 && const_end <= 2.0) {
+        return u;
+    }
+    let sp_end = softplus(const_end);
+    if !(sp_end >= 0.0 && sp_end <= 2.0) {
+        return u;
+    }
     let mut derivs = [0.0f32; BINS + 1];
-    derivs[0] = 1e-3 + softplus(const_end);
+    derivs[0] = 1e-3 + sp_end;
     derivs[BINS] = derivs[0];
-    for i in 0..BINS - 1 {
-        derivs[i + 1] = 1e-3 + softplus(h[2 * BINS + i]);
+    for sp_d in 0..BINS - 1 {
+        let hv = h.get(2 * BINS + sp_d).copied().unwrap_or(0.0);
+        if !(hv >= -1000000.0 && hv <= 1000000.0) {
+            return u;
+        }
+        let sv = softplus(hv);
+        if !(sv >= 0.0 && sv <= 1000001.0) {
+            return u;
+        }
+        derivs[sp_d + 1] = 1e-3 + sv;
     }
-    // Bin by output (height) coordinate — inverse direction.
+    // Bin by output (height) coordinate — inverse
+    // direction. Counted form of the while loop.
     let mut bin = 0usize;
-    while bin + 1 < BINS && u >= cumh[bin + 1] {
-        bin += 1;
+    for _sp_step in 0..BINS {
+        if bin + 1 < BINS
+            && u >= cumh.get(bin + 1).copied().unwrap_or(TB)
+        {
+            bin = bin.saturating_add(1);
+        }
     }
-    let wk = cumw[bin + 1] - cumw[bin];
-    let hk = cumh[bin + 1] - cumh[bin];
-    if wk <= 0.0 || hk <= 0.0 {
+    if bin >= BINS {
+        return u;
+    }
+    let cw0 = cumw[bin];
+    let cw1 = cumw[bin + 1];
+    let ch0 = cumh[bin];
+    let ch1 = cumh[bin + 1];
+    if !(cw0 >= -6.0 && cw0 <= 6.0)
+        || !(cw1 >= -6.0 && cw1 <= 6.0)
+        || !(ch0 >= -6.0 && ch0 <= 6.0)
+        || !(ch1 >= -6.0 && ch1 <= 6.0)
+    {
+        return u;
+    }
+    let wk = cw1 - cw0;
+    let hk = ch1 - ch0;
+    if !(wk > 0.0 && wk <= 12.0) || !(hk > 0.0 && hk <= 12.0) {
         return u;
     }
     let s = hk / wk;
-    let (dk, dk1) = (derivs[bin], derivs[bin + 1]);
-    let y = (u - cumh[bin]) / hk;
+    if !(s >= 0.0 && s <= 100000.0) {
+        return u;
+    }
+    let dk = derivs[bin];
+    let dk1 = derivs[bin + 1];
+    if !(dk >= 0.0 && dk <= 1000001.0)
+        || !(dk1 >= 0.0 && dk1 <= 1000001.0)
+    {
+        return u;
+    }
+    // Attempt 5: alias restatement for grind only.
+    // Identity: u in [-5, 5], ch0 in [-6, 6] above.
+    let u_g = u;
+    let ch0_g = ch0;
+    if !(u_g >= -5.0 && u_g <= 5.0) {
+        return u;
+    }
+    if !(ch0_g >= -6.0 && ch0_g <= 6.0) {
+        return u;
+    }
+    let y_num = u_g - ch0_g;
+    if !(y_num >= -12.0 && y_num <= 12.0) {
+        return u;
+    }
+    let y = y_num / hk;
+    if !(y >= -1000.0 && y <= 1000.0) {
+        return u;
+    }
     // Forward: Y = (s*xi^2 + dk*xi*(1-xi)) /
     //              (s + (dk+dk1-2s)*xi*(1-xi)), xi in [0,1].
     // Solve the quadratic for xi, take the root in [0,1].
-    let a = -y * (dk + dk1 - 2.0 * s) - (s - dk);
-    let b = y * (dk + dk1 - 2.0 * s) - dk;
+    let dk_sum = dk + dk1;
+    if !(dk_sum >= 0.0 && dk_sum <= 2000002.0) {
+        return u;
+    }
+    let two_s = 2.0 * s;
+    if !(two_s >= 0.0 && two_s <= 200000.0) {
+        return u;
+    }
+    let quad = dk_sum - two_s;
+    if !(quad >= -200000.0 && quad <= 2000002.0) {
+        return u;
+    }
+    let y_quad = y * quad;
+    if !(y_quad >= -10000000000.0 && y_quad <= 10000000000.0) {
+        return u;
+    }
+    let s_dk = s - dk;
+    if !(s_dk >= -1000001.0 && s_dk <= 100000.0) {
+        return u;
+    }
+    let a = -y_quad - s_dk;
+    let b = y_quad - dk;
     let c = y * s;
+    if !(a >= -10000000000.0 && a <= 10000000000.0)
+        || !(b >= -10000000000.0 && b <= 10000000000.0)
+        || !(c >= -100000000.0 && c <= 100000000.0)
+    {
+        return u;
+    }
     let xi = if a.abs() < 1e-12 {
-        if b.abs() < 1e-12 { 0.0 } else { -c / b }
+        if b.abs() < 1e-12 {
+            0.0
+        } else {
+            // Attempt 5: alias restatement for
+            // grind only. Identity: c/b bounded by
+            // the a/b/c guard, b != 0 by |b| >= 1e-12
+            // in this branch.
+            let c_g = c;
+            let b_g = b;
+            if !(c_g >= -100000000.0
+                && c_g <= 100000000.0)
+            {
+                return u;
+            }
+            if !(b_g >= -10000000000.0
+                && b_g <= 10000000000.0)
+            {
+                return u;
+            }
+            if b_g == 0.0 {
+                return u;
+            }
+            let r = -c_g / b_g;
+            if r >= -10000000000.0 && r <= 10000000000.0 {
+                r
+            } else {
+                0.0
+            }
+        }
     } else {
-        let disc = (b * b - 4.0 * a * c).max(0.0);
-        let r1 = (-b + sqrt_f32(disc)) / (2.0 * a);
-        let r2 = (-b - sqrt_f32(disc)) / (2.0 * a);
+        let b2 = b * b;
+        if !(b2 >= 0.0 && b2 <= 1.0e22) {
+            return u;
+        }
+        let ac = a * c;
+        if !(ac >= -1.0e19 && ac <= 1.0e19) {
+            return u;
+        }
+        let four_ac = 4.0 * ac;
+        if !(four_ac >= -4.0e19 && four_ac <= 4.0e19) {
+            return u;
+        }
+        let disc0 = b2 - four_ac;
+        if !(disc0 >= -4.0e19 && disc0 <= 1.0e22) {
+            return u;
+        }
+        let disc = if disc0 > 0.0 { disc0 } else { 0.0 };
+        let root = sqrt_f32(disc);
+        if !(root >= 0.0 && root <= 1.0e12) {
+            return u;
+        }
+        let two_a = 2.0 * a;
+        if !(two_a >= -20000000000.0 && two_a <= 20000000000.0)
+            || two_a == 0.0
+        {
+            return u;
+        }
+        // Attempt 5: alias restatement for grind
+        // only. Identity: b in [-1e10, 1e10], root
+        // in [0, 1e12] by the guards above.
+        let b_n = b;
+        let root_n = root;
+        if !(b_n >= -10000000000.0
+            && b_n <= 10000000000.0)
+        {
+            return u;
+        }
+        if !(root_n > -1.0 && root_n <= 1.0e12) {
+            return u;
+        }
+        let num1 = -b_n + root_n;
+        let num2 = -b_n - root_n;
+        if !(num1 >= -1.0e12 && num1 <= 1.0e12)
+            || !(num2 >= -1.0e12 && num2 <= 1.0e12)
+        {
+            return u;
+        }
+        let r1 = num1 / two_a;
+        let r2 = num2 / two_a;
+        if !(r1 >= -1.0e12 && r1 <= 1.0e12)
+            || !(r2 >= -1.0e12 && r2 <= 1.0e12)
+        {
+            return u;
+        }
         if (0.0..=1.0).contains(&r1) {
             r1
         } else {
             r2
         }
     };
-    cumw[bin] + xi.clamp(0.0, 1.0) * wk
+    let xi_c = if xi > 1.0 {
+        1.0
+    } else if !(xi >= 0.0) {
+        0.0
+    } else {
+        xi
+    };
+    let prod = xi_c * wk;
+    if !(prod >= 0.0 && prod <= 12.0) {
+        return u;
+    }
+    // Attempt 6: alias restatement for grind only.
+    // Identity: cw0 in [-6, 6] by the cum guard
+    // above, prod in [0, 12] by the guard just above.
+    let cw0_g = cw0;
+    let prod_g = prod;
+    if !(cw0_g >= -6.0 && cw0_g <= 6.0) {
+        return u;
+    }
+    if !(prod_g > -1.0 && prod_g <= 12.0) {
+        return u;
+    }
+    let out = cw0_g + prod_g;
+    if out >= -6.0 && out <= 6.0 {
+        out
+    } else {
+        u
+    }
 }
 
 // ----------------------------------------------------------------
@@ -1852,134 +3732,384 @@ impl Piper {
     /// Text encoder: returns (x [hidden][t], m [inter][t]).
     /// logs is computed by the proj but unused on the mean path.
     pub fn text_encoder(&mut self, ids: &[u32]) -> Result<(Vec<f32>, Vec<f32>), String> {
+        // Attempt 3: counted loops with unique names,
+        // saturating index arithmetic, get-based access,
+        // literal float guards + saturation (see sat_act).
         let (h, t) = (self.hidden, ids.len());
+        // Capture counts before &mut self calls: a call
+        // abstractly rewrites self, so the heads != 0
+        // guard no longer reached head_dim = h / heads
+        // (nonzero_div-head_dim goal).
+        let heads = self.heads;
+        let enc_layers = self.enc_layers;
+        if h == 0 || h > 2048 || heads == 0 || heads > 64
+            || h % heads != 0 || t == 0 || t > 1024
+            || enc_layers > 32 || self.inter == 0 || self.inter > 2048
+        {
+            return Err(String::from("text_encoder bad geometry"));
+        }
         let emb = self.weight("enc_p.emb.weight")?;
-        if emb.len() % h != 0 {
+        if emb.is_empty() || emb.len() % h != 0 {
             return Err(String::from("emb shape mismatch"));
         }
         let vocab = emb.len() / h;
-        let scale = sqrt_f32(h as f32);
-        let mut x = std::vec![0.0f32; h * t];
-        for (tt, &id) in ids.iter().enumerate() {
-            let id = (id as usize).min(vocab - 1);
-            for ch in 0..h {
-                x[ch * t + tt] = emb[id * h + ch] * scale;
+        let h_f = usize_to_f32_bounded(h);
+        if !(h_f >= 1.0 && h_f <= 2048.0) {
+            return Err(String::from("text_encoder bad geometry"));
+        }
+        let scale = sqrt_f32(h_f);
+        if !(scale >= 1.0 && scale <= 64.0) {
+            return Err(String::from("text_encoder bad geometry"));
+        }
+        let x_len = match h.checked_mul(t) {
+            Some(n) if n <= MAX_ACT_ELEMS => n,
+            _ => return Err(String::from("text_encoder output too large")),
+        };
+        let mut x = std::vec![0.0f32; x_len];
+        for te_tt in 0..t {
+            let id = ids.get(te_tt).copied().unwrap_or(0);
+            // Round 35: out-of-vocab ids error instead of
+            // silently clamping to the last embedding row
+            // (empty embedding panicked on vocab - 1).
+            if id as usize >= vocab {
+                return Err(format!(
+                    "phoneme id {} outside embedding vocab {}",
+                    id, vocab
+                ));
+            }
+            let id = id as usize;
+            for te_ch in 0..h {
+                let ev = sat_act(
+                    emb.get(id.saturating_mul(h).saturating_add(te_ch))
+                        .copied()
+                        .unwrap_or(0.0),
+                );
+                if !(ev >= -ACT_B && ev <= ACT_B) {
+                    return Err(String::from("non-finite activation in text_encoder"));
+                }
+                if let Some(slot) =
+                    x.get_mut(te_ch.saturating_mul(t).saturating_add(te_tt))
+                {
+                    *slot = sat_act(ev * scale);
+                }
             }
         }
-        let head_dim = h / self.heads;
-        let attn_scale = 1.0 / sqrt_f32(head_dim as f32);
-        for layer in 0..self.enc_layers {
-            self.watchdog_kicks += 1; // D3
-            let p = format!("enc_p.encoder.attn_layers.{}", layer);
-            let (q, _) = self.conv(&x, h, t, &format!("{}.conv_q", p), 1, false)?;
-            let (k, _) = self.conv(&x, h, t, &format!("{}.conv_k", p), 1, false)?;
-            let (v, _) = self.conv(&x, h, t, &format!("{}.conv_v", p), 1, false)?;
+        let head_dim = h / heads;
+        if head_dim == 0 || head_dim > 2048 {
+            return Err(String::from("text_encoder bad geometry"));
+        }
+        let hd_f = usize_to_f32_bounded(head_dim);
+        if !(hd_f >= 1.0 && hd_f <= 2048.0) {
+            return Err(String::from("text_encoder bad geometry"));
+        }
+        let hd_sqrt = sqrt_f32(hd_f);
+        if !(hd_sqrt >= 1.0 && hd_sqrt <= 64.0) {
+            return Err(String::from("text_encoder bad geometry"));
+        }
+        let attn_scale = 1.0 / hd_sqrt;
+        if !(attn_scale >= 0.0 && attn_scale <= 1.0) {
+            return Err(String::from("text_encoder bad geometry"));
+        }
+        for te_layer in 0..enc_layers {
+            self.watchdog_kicks = self.watchdog_kicks.saturating_add(1); // D3
+            let p = format!("enc_p.encoder.attn_layers.{}", te_layer);
+            let (q, qc) = self.conv(&x, h, t, &format!("{}.conv_q", p), 1, false)?;
+            let (k, kc) = self.conv(&x, h, t, &format!("{}.conv_k", p), 1, false)?;
+            let (v, vc) = self.conv(&x, h, t, &format!("{}.conv_v", p), 1, false)?;
+            if qc != h || kc != h || vc != h {
+                return Err(String::from("attn q/k/v shape mismatch"));
+            }
             let rel_k = self.weight(&format!("{}.emb_rel_k", p))?;
             let rel_v = self.weight(&format!("{}.emb_rel_v", p))?;
+            // Round 35: a short rel_v panicked on indexing;
+            // both tables must hold whole head_dim rows.
+            if rel_k.is_empty()
+                || rel_k.len() % head_dim != 0
+                || rel_v.len() != rel_k.len()
+            {
+                return Err(String::from("emb_rel shape mismatch"));
+            }
             // Window 4 => 9 relative positions, shared across heads.
             let window = (rel_k.len() / head_dim).saturating_sub(1) / 2;
-            let mut y = std::vec![0.0f32; h * t];
-            for head in 0..self.heads {
-                let base = head * head_dim;
+            if window > 4096 {
+                return Err(String::from("emb_rel shape mismatch"));
+            }
+            let mut y = std::vec![0.0f32; x_len];
+            for te_head in 0..heads {
+                let base = te_head.saturating_mul(head_dim);
                 // scores[i][j], softmax over j, relative k/v with
                 // offset clamp(j-i, -window, window).
-                let mut attn = std::vec![0.0f32; t * t];
-                for i in 0..t {
-                    let mut max_s = f32::NEG_INFINITY;
-                    for j in 0..t {
+                let mut attn = std::vec![0.0f32; t.saturating_mul(t)];
+                for te_i in 0..t {
+                    let mut max_s = -ACT_B;
+                    for te_j in 0..t {
                         let mut s = 0.0f32;
-                        for d in 0..head_dim {
-                            s += q[(base + d) * t + i] * k[(base + d) * t + j];
+                        for te_d in 0..head_dim {
+                            let row = base.saturating_add(te_d);
+                            let qv = sat_act(
+                                q.get(row.saturating_mul(t).saturating_add(te_i))
+                                    .copied()
+                                    .unwrap_or(0.0),
+                            );
+                            let kv = sat_act(
+                                k.get(row.saturating_mul(t).saturating_add(te_j))
+                                    .copied()
+                                    .unwrap_or(0.0),
+                            );
+                            if !(qv >= -ACT_B && qv <= ACT_B)
+                                || !(kv >= -ACT_B && kv <= ACT_B)
+                                || !(s >= -ACT_B && s <= ACT_B)
+                            {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            let prod = sat_act(qv * kv);
+                            if !(prod >= -ACT_B && prod <= ACT_B) {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            s = sat_act(s + prod);
                         }
-                        s *= attn_scale;
-                        let off = (j as isize - i as isize)
-                            .clamp(-(window as isize), window as isize)
-                            + window as isize;
-                        let rel = &rel_k[off as usize * head_dim..(off as usize + 1) * head_dim];
+                        if !(s >= -ACT_B && s <= ACT_B) {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        s = sat_act(s * attn_scale);
+                        let off = rel_offset(te_j, te_i, window);
                         let mut rs = 0.0f32;
-                        for d in 0..head_dim {
-                            rs += q[(base + d) * t + i] * rel[d];
+                        for te_d2 in 0..head_dim {
+                            let row = base.saturating_add(te_d2);
+                            let qv = sat_act(
+                                q.get(row.saturating_mul(t).saturating_add(te_i))
+                                    .copied()
+                                    .unwrap_or(0.0),
+                            );
+                            let rv = sat_act(
+                                rel_k
+                                    .get(off.saturating_mul(head_dim).saturating_add(te_d2))
+                                    .copied()
+                                    .unwrap_or(0.0),
+                            );
+                            if !(qv >= -ACT_B && qv <= ACT_B)
+                                || !(rv >= -ACT_B && rv <= ACT_B)
+                                || !(rs >= -ACT_B && rs <= ACT_B)
+                            {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            let prod = sat_act(qv * rv);
+                            if !(prod >= -ACT_B && prod <= ACT_B) {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            rs = sat_act(rs + prod);
                         }
-                        s += rs * attn_scale;
-                        attn[i * t + j] = s;
+                        if !(s >= -ACT_B && s <= ACT_B)
+                            || !(rs >= -ACT_B && rs <= ACT_B)
+                        {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        let rs_scaled = sat_act(rs * attn_scale);
+                        if !(rs_scaled >= -ACT_B && rs_scaled <= ACT_B) {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        s = sat_act(s + rs_scaled);
+                        if !(s >= -ACT_B && s <= ACT_B) {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        if let Some(slot) =
+                            attn.get_mut(te_i.saturating_mul(t).saturating_add(te_j))
+                        {
+                            *slot = s;
+                        }
                         if s > max_s {
                             max_s = s;
                         }
                     }
+                    if !(max_s >= -ACT_B && max_s <= ACT_B) {
+                        return Err(String::from(
+                            "non-finite activation in text_encoder",
+                        ));
+                    }
                     let mut sum = 0.0f32;
-                    for j in 0..t {
-                        attn[i * t + j] = exp_f32(attn[i * t + j] - max_s);
-                        sum += attn[i * t + j];
+                    for te_j2 in 0..t {
+                        let idx = te_i.saturating_mul(t).saturating_add(te_j2);
+                        let av = sat_act(attn.get(idx).copied().unwrap_or(0.0));
+                        if !(av >= -ACT_B && av <= ACT_B) {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        let diff = av - max_s;
+                        if !(diff >= -ACT_B && diff <= ACT_B) {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        let ev = exp_f32(diff);
+                        if !(ev >= 0.0 && ev <= ACT_B) {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        if let Some(slot) = attn.get_mut(idx) {
+                            *slot = ev;
+                        }
+                        if !(sum >= 0.0 && sum <= ACT_B) {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        sum = sat_act(sum + ev);
                     }
                     if sum > 0.0 {
-                        for j in 0..t {
-                            attn[i * t + j] /= sum;
+                        if !(sum >= 0.0 && sum <= ACT_B) {
+                            return Err(String::from(
+                                "non-finite activation in text_encoder",
+                            ));
+                        }
+                        for te_j3 in 0..t {
+                            let idx = te_i.saturating_mul(t).saturating_add(te_j3);
+                            let av = sat_act(attn.get(idx).copied().unwrap_or(0.0));
+                            if !(av >= 0.0 && av <= ACT_B) {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            if let Some(slot) = attn.get_mut(idx) {
+                                *slot = sat_act(av / sum);
+                            }
                         }
                     }
                 }
-                for i in 0..t {
-                    for d in 0..head_dim {
+                for te_i2 in 0..t {
+                    for te_d3 in 0..head_dim {
                         let mut acc = 0.0f32;
-                        for j in 0..t {
-                            let a = attn[i * t + j];
+                        for te_j4 in 0..t {
+                            let a = sat_act(
+                                attn.get(te_i2.saturating_mul(t).saturating_add(te_j4))
+                                    .copied()
+                                    .unwrap_or(0.0),
+                            );
                             if a == 0.0 {
                                 continue;
                             }
-                            let off = (j as isize - i as isize)
-                                .clamp(-(window as isize), window as isize)
-                                + window as isize;
-                            acc += a
-                                * (v[(base + d) * t + j]
-                                    + rel_v[off as usize * head_dim + d]);
+                            if !(a >= -ACT_B && a <= ACT_B) {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            let off = rel_offset(te_j4, te_i2, window);
+                            let row = base.saturating_add(te_d3);
+                            let vv = sat_act(
+                                v.get(row.saturating_mul(t).saturating_add(te_j4))
+                                    .copied()
+                                    .unwrap_or(0.0),
+                            );
+                            let rv = sat_act(
+                                rel_v
+                                    .get(off.saturating_mul(head_dim).saturating_add(te_d3))
+                                    .copied()
+                                    .unwrap_or(0.0),
+                            );
+                            if !(vv >= -ACT_B && vv <= ACT_B)
+                                || !(rv >= -ACT_B && rv <= ACT_B)
+                                || !(acc >= -ACT_B && acc <= ACT_B)
+                            {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            let vsum = sat_act(vv + rv);
+                            if !(vsum >= -ACT_B && vsum <= ACT_B) {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            let prod = sat_act(a * vsum);
+                            if !(prod >= -ACT_B && prod <= ACT_B) {
+                                return Err(String::from(
+                                    "non-finite activation in text_encoder",
+                                ));
+                            }
+                            acc = sat_act(acc + prod);
                         }
-                        y[(base + d) * t + i] = acc;
+                        if let Some(slot) = y.get_mut(
+                            base.saturating_add(te_d3)
+                                .saturating_mul(t)
+                                .saturating_add(te_i2),
+                        ) {
+                            *slot = acc;
+                        }
                     }
                 }
             }
-            let (y, _) = self.conv(&y, h, t, &format!("{}.conv_o", p), 1, false)?;
-            for (xv, yv) in x.iter_mut().zip(y.iter()) {
-                *xv += yv;
+            let (y, yc) = self.conv(&y, h, t, &format!("{}.conv_o", p), 1, false)?;
+            if yc != h {
+                return Err(String::from("attn conv_o shape mismatch"));
             }
+            add_residual(&mut x, &y)?;
             self.layer_norm(
                 &mut x,
                 h,
                 t,
-                &format!("enc_p.encoder.norm_layers_1.{}", layer),
+                &format!("enc_p.encoder.norm_layers_1.{}", te_layer),
             )?;
             let (mut f, fc) = self.conv(
                 &x,
                 h,
                 t,
-                &format!("enc_p.encoder.ffn_layers.{}.conv_1", layer),
+                &format!("enc_p.encoder.ffn_layers.{}.conv_1", te_layer),
                 1,
                 false,
             )?;
-            for v in f.iter_mut() {
-                *v = v.max(0.0);
+            for te_f in 0..f.len() {
+                let fv = sat_act(f.get(te_f).copied().unwrap_or(0.0));
+                if !(fv >= -ACT_B && fv <= ACT_B) {
+                    return Err(String::from("non-finite activation in text_encoder"));
+                }
+                if let Some(slot) = f.get_mut(te_f) {
+                    *slot = if fv > 0.0 { fv } else { 0.0 };
+                }
             }
-            let (f, _) = self.conv(
+            let (f, fc2) = self.conv(
                 &f,
                 fc,
                 t,
-                &format!("enc_p.encoder.ffn_layers.{}.conv_2", layer),
+                &format!("enc_p.encoder.ffn_layers.{}.conv_2", te_layer),
                 1,
                 false,
             )?;
-            for (xv, fv) in x.iter_mut().zip(f.iter()) {
-                *xv += fv;
+            if fc2 != h {
+                return Err(String::from("ffn conv_2 shape mismatch"));
             }
+            add_residual(&mut x, &f)?;
             self.layer_norm(
                 &mut x,
                 h,
                 t,
-                &format!("enc_p.encoder.norm_layers_2.{}", layer),
+                &format!("enc_p.encoder.norm_layers_2.{}", te_layer),
             )?;
         }
         let (stats, sc) = self.conv(&x, h, t, "enc_p.proj", 1, false)?;
-        if sc < 2 * self.inter {
+        if sc != self.inter.saturating_mul(2) {
             return Err(String::from("enc_p.proj shape mismatch"));
         }
-        let m = stats[..self.inter * t].to_vec();
+        let m = stats
+            .get(..self.inter.saturating_mul(t))
+            .unwrap_or(&[])
+            .to_vec();
         Ok((x, m))
     }
 
@@ -1992,19 +4122,37 @@ impl Piper {
         prefix: &str,
         cond: &[f32],
     ) -> Result<(), String> {
-        let x0: Vec<f32> = z[..t].to_vec();
+        // Attempt 3: saturating/get/counted/guards, as
+        // text_encoder.
+        if t == 0 || t > 1048576 || self.hidden == 0 || self.hidden > 2048
+            || z.len() < t.saturating_mul(2)
+            || cond.len() != self.hidden.saturating_mul(t)
+        {
+            return Err(String::from("conv_flow input shape mismatch"));
+        }
+        let x0: Vec<f32> = z.get(..t).unwrap_or(&[]).to_vec();
         let (h, hc) = self.conv(&x0, 1, t, &format!("{}.pre", prefix), 1, false)?;
+        if hc != self.hidden {
+            return Err(String::from("dp flow pre shape mismatch"));
+        }
         let h = self.dds(&h, hc, t, &format!("{}.convs", prefix), Some(cond))?;
         let (h, hc) = self.conv(&h, hc, t, &format!("{}.proj", prefix), 1, false)?;
-        if hc < 29 {
+        if hc != 29 {
             return Err(String::from("dp proj shape mismatch"));
         }
         let mut col = [0.0f32; 29];
-        for tt in 0..t {
-            for (i, c) in col.iter_mut().enumerate() {
-                *c = h[i * t + tt];
+        for cf_tt in 0..t {
+            for cf_i in 0..29usize {
+                col[cf_i] = h
+                    .get(cf_i.saturating_mul(t).saturating_add(cf_tt))
+                    .copied()
+                    .unwrap_or(0.0);
             }
-            z[t + tt] = spline_inverse(z[t + tt], &col, self.hidden);
+            let idx = t.saturating_add(cf_tt);
+            let zv = z.get(idx).copied().unwrap_or(0.0);
+            if let Some(slot) = z.get_mut(idx) {
+                *slot = spline_inverse(zv, &col, self.hidden);
+            }
         }
         Ok(())
     }
@@ -2012,39 +4160,77 @@ impl Piper {
     /// Stochastic duration predictor, reverse, z=0 mean path.
     /// Returns log durations per input id.
     pub fn sdp(&mut self, x: &[f32], t: usize) -> Result<Vec<f32>, String> {
+        if t == 0 || t > 1048576 || self.hidden == 0 || self.hidden > 2048
+            || x.len() < self.hidden.saturating_mul(t)
+        {
+            return Err(String::from("sdp input shape mismatch"));
+        }
         let (h, hc) = self.conv(x, self.hidden, t, "dp.pre", 1, false)?;
+        if hc != self.hidden {
+            return Err(String::from("dp.pre shape mismatch"));
+        }
         let h = self.dds(&h, hc, t, "dp.convs", None)?;
-        let (cond, _) = self.conv(&h, hc, t, "dp.proj", 1, false)?;
+        let (cond, cond_c) = self.conv(&h, hc, t, "dp.proj", 1, false)?;
+        if cond_c != self.hidden {
+            return Err(String::from("dp.proj conditioning shape mismatch"));
+        }
         // Reverse flow sequence. Training list is
         // [Affine, CF, Flip, CF, Flip, ...]; reverse inference
         // drops the first CF (flows[:-2] + [affine] on the
         // reversed list), leaving the CFs present in the file.
         // Applied: Flip, CF_hi, Flip, CF_mid, Flip, CF_lo, Flip,
         // Affine-reverse. z starts at 0 (mean path).
-        let mut z = std::vec![0.0f32; 2 * t];
-        let flows: Vec<usize> = self.sdp_flows.iter().rev().copied().collect();
-        for n in flows {
+        let mut z = std::vec![0.0f32; t.saturating_mul(2)];
+        if self.sdp_flows.len() > 16 {
+            return Err(String::from("unsupported piper dp.flows in metadata"));
+        }
+        // Counted reverse walk (was iter().rev() collect).
+        // Clone the list first: conv_flow(&mut self)
+        // abstractly rewrites self.sdp_flows, which made
+        // the sd_f invariant unprovable preserved.
+        let flows = self.sdp_flows.clone();
+        for sd_f in 0..flows.len() {
+            let n = flows
+                .get(flows.len().saturating_sub(1).saturating_sub(sd_f))
+                .copied()
+                .unwrap_or(0);
             // Flip channels.
-            for tt in 0..t {
-                z.swap(tt, t + tt);
+            for sd_tt in 0..t {
+                z.swap(sd_tt, t.saturating_add(sd_tt));
             }
             self.conv_flow(&mut z, t, &format!("dp.flows.{}", n), &cond)?;
         }
-        for tt in 0..t {
-            z.swap(tt, t + tt);
+        for sd_tt2 in 0..t {
+            z.swap(sd_tt2, t.saturating_add(sd_tt2));
         }
         // ElementwiseAffine reverse: (z - m) * exp(-logs).
         // The GGUF carries only m; logs is absent (assumed 0,
         // its init — see module docs / slice report).
-        if let Some(m) = self.weight_opt("dp.flows.0.m") {
-            for ch in 0..2 {
-                let mv = m.get(ch).copied().unwrap_or(0.0);
-                for tt in 0..t {
-                    z[ch * t + tt] -= mv;
+        // Round 35: a present-but-unreadable/short affine m
+        // errors; only a genuinely absent m means logs/m = 0.
+        if self.tensor_idx("dp.flows.0.m").is_ok() {
+            let m = self.weight("dp.flows.0.m")?;
+            if m.len() != 2 {
+                return Err(String::from("dp.flows.0.m shape mismatch"));
+            }
+            for sd_ch in 0..2usize {
+                let mv = sat_act(m.get(sd_ch).copied().unwrap_or(0.0));
+                if !(mv >= -ACT_B && mv <= ACT_B) {
+                    return Err(String::from("non-finite activation in sdp"));
+                }
+                for sd_tt3 in 0..t {
+                    let idx = sd_ch.saturating_mul(t).saturating_add(sd_tt3);
+                    let zv = sat_act(z.get(idx).copied().unwrap_or(0.0));
+                    if !(zv >= -ACT_B && zv <= ACT_B) {
+                        return Err(String::from("non-finite activation in sdp"));
+                    }
+                    if let Some(slot) = z.get_mut(idx) {
+                        *slot = sat_act(zv - mv);
+                    }
                 }
             }
         }
-        Ok(z[..t].to_vec())
+        Ok(z.get(..t).unwrap_or(&[]).to_vec())
     }
 
     /// WaveNet conditioning stack (coupling enc), kernel 5,
@@ -2056,46 +4242,103 @@ impl Piper {
         t: usize,
         prefix: &str,
     ) -> Result<Vec<f32>, String> {
+        if c == 0 || c > 8192 || t == 0 || t > 1048576
+            || self.wn_layers > 32
+            || x_in.len() < c.saturating_mul(t)
+        {
+            return Err(String::from("wavenet input shape mismatch"));
+        }
+        let ct = c.saturating_mul(t);
+        let wn_layers = self.wn_layers;
         let mut x = x_in.to_vec();
-        let mut output = std::vec![0.0f32; c * t];
-        for layer in 0..self.wn_layers {
+        let mut output = std::vec![0.0f32; ct];
+        for wn_layer in 0..wn_layers {
             let (xin, xc) = self.conv(
                 &x,
                 c,
                 t,
-                &format!("{}.in_layers.{}", prefix, layer),
+                &format!("{}.in_layers.{}", prefix, wn_layer),
                 1,
                 false,
             )?;
-            if xc < 2 * c {
+            if xc != c.saturating_mul(2) {
                 return Err(String::from("WN in_layer shape mismatch"));
             }
-            let mut acts = std::vec![0.0f32; c * t];
-            for ch in 0..c {
-                for tt in 0..t {
-                    acts[ch * t + tt] = tanh_f32(xin[ch * t + tt])
-                        * sigmoid(xin[(c + ch) * t + tt]);
+            let mut acts = std::vec![0.0f32; ct];
+            for wn_ch in 0..c {
+                for wn_tt in 0..t {
+                    let idx = wn_ch.saturating_mul(t).saturating_add(wn_tt);
+                    let idx2 = c
+                        .saturating_add(wn_ch)
+                        .saturating_mul(t)
+                        .saturating_add(wn_tt);
+                    let av = sat_act(xin.get(idx).copied().unwrap_or(0.0));
+                    let bv = sat_act(xin.get(idx2).copied().unwrap_or(0.0));
+                    if !(av >= -ACT_B && av <= ACT_B)
+                        || !(bv >= -ACT_B && bv <= ACT_B)
+                    {
+                        return Err(String::from("non-finite activation in wavenet"));
+                    }
+                    let th = tanh_f32(av);
+                    let sg = sigmoid(bv);
+                    if !(th >= -1.0 && th <= 1.0) || !(sg >= 0.0 && sg <= 1.0) {
+                        return Err(String::from("non-finite activation in wavenet"));
+                    }
+                    if let Some(slot) = acts.get_mut(idx) {
+                        *slot = th * sg;
+                    }
                 }
             }
             let (rs, rc) = self.conv(
                 &acts,
                 c,
                 t,
-                &format!("{}.res_skip_layers.{}", prefix, layer),
+                &format!("{}.res_skip_layers.{}", prefix, wn_layer),
                 1,
                 false,
             )?;
-            if layer + 1 < self.wn_layers {
-                if rc < 2 * c {
+            if wn_layer.saturating_add(1) < wn_layers {
+                if rc != c.saturating_mul(2) {
                     return Err(String::from("WN res_skip shape mismatch"));
                 }
-                for i in 0..c * t {
-                    x[i] += rs[i];
-                    output[i] += rs[c * t + i];
+                for wn_i in 0..ct {
+                    let xv = sat_act(x.get(wn_i).copied().unwrap_or(0.0));
+                    let rv = sat_act(rs.get(wn_i).copied().unwrap_or(0.0));
+                    let ov = sat_act(output.get(wn_i).copied().unwrap_or(0.0));
+                    let rv2 = sat_act(
+                        rs.get(ct.saturating_add(wn_i)).copied().unwrap_or(0.0),
+                    );
+                    if !(xv >= -ACT_B && xv <= ACT_B)
+                        || !(rv >= -ACT_B && rv <= ACT_B)
+                        || !(ov >= -ACT_B && ov <= ACT_B)
+                        || !(rv2 >= -ACT_B && rv2 <= ACT_B)
+                    {
+                        return Err(String::from("non-finite activation in wavenet"));
+                    }
+                    if let Some(slot) = x.get_mut(wn_i) {
+                        *slot = sat_act(xv + rv);
+                    }
+                    if let Some(slot) = output.get_mut(wn_i) {
+                        *slot = sat_act(ov + rv2);
+                    }
                 }
             } else {
-                for i in 0..c * t {
-                    output[i] += rs[i];
+                // Round 35: last res_skip was unchecked; a
+                // short one panicked, a long one truncated.
+                if rc != c {
+                    return Err(String::from("WN res_skip shape mismatch"));
+                }
+                for wn_i2 in 0..ct {
+                    let ov = sat_act(output.get(wn_i2).copied().unwrap_or(0.0));
+                    let rv = sat_act(rs.get(wn_i2).copied().unwrap_or(0.0));
+                    if !(ov >= -ACT_B && ov <= ACT_B)
+                        || !(rv >= -ACT_B && rv <= ACT_B)
+                    {
+                        return Err(String::from("non-finite activation in wavenet"));
+                    }
+                    if let Some(slot) = output.get_mut(wn_i2) {
+                        *slot = sat_act(ov + rv);
+                    }
                 }
             }
         }
@@ -2106,24 +4349,60 @@ impl Piper {
     /// (mean_only) per block, blocks descending.
     pub fn flow_reverse(&mut self, z: &mut Vec<f32>, t: usize) -> Result<(), String> {
         let c = self.inter;
+        if c < 2 || c > 2048 || t == 0 || t > 1048576
+            || self.flow_blocks > 32
+            || z.len() < c.saturating_mul(t)
+        {
+            return Err(String::from("flow input shape mismatch"));
+        }
         let half = c / 2;
-        for block in (0..self.flow_blocks).rev() {
-            self.watchdog_kicks += 1; // D3
-            // Flip channels.
-            let flipped: Vec<f32> = (0..c)
-                .flat_map(|ch| z[(c - 1 - ch) * t..(c - ch) * t].iter().copied())
-                .collect();
+        let flow_blocks = self.flow_blocks;
+        // Counted descending walk (was (0..n).rev()).
+        for fr_step in 0..flow_blocks {
+            let block = flow_blocks
+                .saturating_sub(1)
+                .saturating_sub(fr_step);
+            self.watchdog_kicks = self.watchdog_kicks.saturating_add(1); // D3
+            // Flip channels, counted copy (was flat_map).
+            let mut flipped = std::vec![0.0f32; c.saturating_mul(t)];
+            for fr_ch in 0..c {
+                let src_ch = c.saturating_sub(1).saturating_sub(fr_ch);
+                for fr_tt in 0..t {
+                    let v = z
+                        .get(src_ch.saturating_mul(t).saturating_add(fr_tt))
+                        .copied()
+                        .unwrap_or(0.0);
+                    if let Some(slot) =
+                        flipped.get_mut(fr_ch.saturating_mul(t).saturating_add(fr_tt))
+                    {
+                        *slot = v;
+                    }
+                }
+            }
             *z = flipped;
-            let prefix = format!("flow.flows.{}", block * 2);
-            let x0: Vec<f32> = z[..half * t].to_vec();
+            let prefix = format!("flow.flows.{}", block.saturating_mul(2));
+            let x0: Vec<f32> = z
+                .get(..half.saturating_mul(t))
+                .unwrap_or(&[])
+                .to_vec();
             let (h, hc) = self.conv(&x0, half, t, &format!("{}.pre", prefix), 1, false)?;
             let h = self.wavenet(&h, hc, t, &format!("{}.enc", prefix))?;
             let (m, mc) = self.conv(&h, hc, t, &format!("{}.post", prefix), 1, false)?;
-            if mc < half {
+            if mc != half {
                 return Err(String::from("coupling post shape mismatch"));
             }
-            for i in 0..half * t {
-                z[half * t + i] -= m[i];
+            for fr_i in 0..half.saturating_mul(t) {
+                let idx = half.saturating_mul(t).saturating_add(fr_i);
+                let zv = sat_act(z.get(idx).copied().unwrap_or(0.0));
+                let mv = sat_act(m.get(fr_i).copied().unwrap_or(0.0));
+                if !(zv >= -ACT_B && zv <= ACT_B)
+                    || !(mv >= -ACT_B && mv <= ACT_B)
+                {
+                    return Err(String::from("non-finite activation in flow"));
+                }
+                if let Some(slot) = z.get_mut(idx) {
+                    *slot = sat_act(zv - mv);
+                }
             }
         }
         Ok(())
@@ -2131,71 +4410,101 @@ impl Piper {
 
     /// HiFi-GAN decoder: latent [inter][frames] -> waveform.
     pub fn decoder(&mut self, z: &[f32], frames: usize) -> Result<Vec<f32>, String> {
+        if frames == 0 || frames > 1048576 || self.inter == 0
+            || self.inter > 2048 || self.ups_rates.len() > 8
+            || z.len() < self.inter.saturating_mul(frames)
+        {
+            return Err(String::from("decoder input shape mismatch"));
+        }
         let (mut x, mut c) = self.conv(z, self.inter, frames, "dec.conv_pre", 1, false)?;
         let mut t = frames;
-        for stage in 0..self.ups_rates.len() {
-            self.watchdog_kicks += 1; // D3
-            for v in x.iter_mut() {
-                *v = leaky(*v);
-            }
+        let ups_rates = self.ups_rates.clone();
+        for dc_stage in 0..ups_rates.len() {
+            self.watchdog_kicks = self.watchdog_kicks.saturating_add(1); // D3
+            leaky_all(&mut x)?;
+            let rate = ups_rates.get(dc_stage).copied().unwrap_or(0);
             let (nx, nc, nt) = self.conv_transpose(
                 &x,
                 c,
                 t,
-                &format!("dec.ups.{}", stage),
-                self.ups_rates[stage],
+                &format!("dec.ups.{}", dc_stage),
+                rate,
             )?;
             x = nx;
             c = nc;
             t = nt;
+            if c > 8192 || t > 1048576 {
+                return Err(String::from("decoder output too large"));
+            }
             // MRF: average of parallel ResBlock2s.
             let mut xs: Option<Vec<f32>> = None;
             let res_kernels = self.res_kernels.clone();
-            for (j, &kernel) in res_kernels.iter().enumerate() {
-                let rb = stage * self.res_kernels.len() + j;
-                let _ = kernel;
+            if res_kernels.is_empty() || res_kernels.len() > 16 {
+                return Err(String::from("no resblocks"));
+            }
+            for dc_j in 0..res_kernels.len() {
+                let rb = dc_stage
+                    .saturating_mul(res_kernels.len())
+                    .saturating_add(dc_j);
                 let mut y = x.clone();
-                for (ci, dil) in [1usize, 3].iter().enumerate() {
+                for dc_ci in 0..2usize {
+                    let dil = if dc_ci == 0 { 1usize } else { 3usize };
                     let mut yt = y.clone();
-                    for v in yt.iter_mut() {
-                        *v = leaky(*v);
-                    }
-                    let (yt, _) = self.conv(
+                    leaky_all(&mut yt)?;
+                    let (yt, ytc) = self.conv(
                         &yt,
                         c,
                         t,
-                        &format!("dec.resblocks.{}.convs.{}", rb, ci),
-                        *dil,
+                        &format!("dec.resblocks.{}.convs.{}", rb, dc_ci),
+                        dil,
                         false,
                     )?;
-                    for (yv, tv) in y.iter_mut().zip(yt.iter()) {
-                        *yv += tv;
+                    if ytc != c {
+                        return Err(String::from("resblock shape mismatch"));
                     }
+                    add_residual(&mut y, &yt)?;
                 }
                 match &mut xs {
                     None => xs = Some(y),
-                    Some(acc) => {
-                        for (a, yv) in acc.iter_mut().zip(y.iter()) {
-                            *a += yv;
-                        }
-                    }
+                    Some(acc) => add_residual(acc, &y)?,
                 }
             }
             let mut acc = xs.ok_or("no resblocks")?;
-            let inv = 1.0 / res_kernels.len() as f32;
-            for v in acc.iter_mut() {
-                *v *= inv;
+            let n_rb = usize_to_f32_bounded(res_kernels.len());
+            if !(n_rb >= 1.0 && n_rb <= 16.0) {
+                return Err(String::from("no resblocks"));
+            }
+            let inv = 1.0 / n_rb;
+            if !(inv >= 0.0 && inv <= 1.0) {
+                return Err(String::from("no resblocks"));
+            }
+            for dc_v in 0..acc.len() {
+                let av = sat_act(acc.get(dc_v).copied().unwrap_or(0.0));
+                if !(av >= -ACT_B && av <= ACT_B) {
+                    return Err(String::from("non-finite activation in decoder"));
+                }
+                if let Some(slot) = acc.get_mut(dc_v) {
+                    *slot = sat_act(av * inv);
+                }
             }
             x = acc;
         }
-        for v in x.iter_mut() {
-            *v = leaky(*v);
-        }
+        leaky_all(&mut x)?;
         let (out, oc) = self.conv(&x, c, t, "dec.conv_post", 1, false)?;
-        if oc < 1 {
+        if oc != 1 {
             return Err(String::from("conv_post shape mismatch"));
         }
-        Ok(out[..t].iter().map(|v| tanh_f32(*v)).collect())
+        let mut wave = std::vec![0.0f32; t];
+        for dc_w in 0..t {
+            let ov = sat_act(out.get(dc_w).copied().unwrap_or(0.0));
+            if !(ov >= -ACT_B && ov <= ACT_B) {
+                return Err(String::from("non-finite activation in decoder"));
+            }
+            if let Some(slot) = wave.get_mut(dc_w) {
+                *slot = tanh_f32(ov);
+            }
+        }
+        Ok(wave)
     }
 }
 
@@ -2223,6 +4532,7 @@ pub struct SynthOut {
 
 impl PiperState {
     /// Drop the cached Piper model, freeing its RAM cache.
+    #[unconfined]
     pub fn evict_cache(&mut self, host: &Host) {
         if self.model_cache.take().is_some() {
             (host.log)(&format!("[piper] model cache evicted"));
@@ -2230,6 +4540,7 @@ impl PiperState {
     }
 
     /// GGUF autoload: open + RAM-cache the voice model now.
+    #[unconfined]
     pub fn preload(&mut self, host: &Host, model_path: &str) -> Result<(), String> {
         let hit = matches!(self.model_cache.as_ref(), Some((path, _)) if path == model_path);
         if !hit {
@@ -2253,6 +4564,7 @@ impl PiperState {
 
     /// Synthesise text with the Piper model at `model_path`.
     /// Deterministic (mean path, see module docs).
+    #[unconfined]
     pub fn synthesise(
         &mut self,
         host: &Host,
@@ -2283,8 +4595,13 @@ impl PiperState {
             .map(|s| s.to_string());
         let (ids, phonemes) = text_to_ids(text, phoneme_map.as_deref())?;
         let mut line = String::new();
-        for (p, stressed) in &phonemes {
-            if *stressed {
+        // Counted loop (was `for (p, stressed) in
+        // &phonemes`, whose loop-p invariant field was
+        // missing from proofs/Invariants.antt).
+        for sy_ph in 0..phonemes.len() {
+            let (p, stressed) =
+                phonemes.get(sy_ph).copied().unwrap_or(("", false));
+            if stressed {
                 line.push('\'');
             }
             line.push_str(p);
@@ -2304,16 +4621,30 @@ impl PiperState {
         let t1 = (host.now)();
         let logw = piper.sdp(&x, ids.len())?;
         let t2 = (host.now)();
-        let durations: Vec<usize> = logw
-            .iter()
-            .map(|v| {
-                let w = exp_f32(v.clamp(-4.0, 4.0));
-                // ceil, at least 1 frame per id.
-                let d = w as usize;
-                if (d as f32) < w { d + 1 } else { d.max(1) }
-            })
-            .collect();
-        let frames: usize = durations.iter().sum();
+        // Round 35: non-finite logw is an error (formant
+        // fallback in speak), not a cast-derived duration.
+        let mut durations: Vec<usize> = Vec::new();
+        for sy_v in 0..logw.len() {
+            match duration_for_logw(logw.get(sy_v).copied().unwrap_or(0.0)) {
+                Some(d) => durations.push(d),
+                None => {
+                    return Err(String::from(
+                        "non-finite duration predictor output",
+                    ))
+                }
+            }
+        }
+        let mut frames = 0usize;
+        for sy_d in 0..durations.len() {
+            frames = frames
+                .saturating_add(durations.get(sy_d).copied().unwrap_or(0));
+        }
+        if frames == 0 || frames > MAX_FRAMES {
+            return Err(format!(
+                "latent frames {} outside 1..={} (text too long?)",
+                frames, MAX_FRAMES
+            ));
+        }
         (host.log)(&format!(
             "[piper] durations: {} ({} frames, {} ms of audio)",
             durations
@@ -2322,41 +4653,109 @@ impl PiperState {
                 .collect::<Vec<_>>()
                 .join(","),
             frames,
-            frames * 1000 * 256 / piper.sample_rate as usize
+            frames
+                .saturating_mul(1000)
+                .saturating_mul(256)
+                / (piper.sample_rate as usize).max(1)
         ));
-        if frames == 0 || frames > MAX_FRAMES {
-            return Err(format!(
-                "latent frames {} outside 1..={} (text too long?)",
-                frames, MAX_FRAMES
-            ));
-        }
         // Expand prior mean by durations (z_p = m, mean path).
         let c = piper.inter;
-        let mut z = std::vec![0.0f32; c * frames];
+        if c == 0 || c > 2048 {
+            return Err(String::from("synthesise bad geometry"));
+        }
+        let mut z = std::vec![0.0f32; c.saturating_mul(frames)];
         let mut dst = 0usize;
-        for (src, &d) in durations.iter().enumerate() {
-            for _ in 0..d {
-                for ch in 0..c {
-                    z[ch * frames + dst] = m[ch * ids.len() + src];
+        for sy_src in 0..durations.len() {
+            let d = durations.get(sy_src).copied().unwrap_or(0);
+            for _sy_rep in 0..d {
+                for sy_ch in 0..c {
+                    let mv = m
+                        .get(sy_ch.saturating_mul(ids.len()).saturating_add(sy_src))
+                        .copied()
+                        .unwrap_or(0.0);
+                    if let Some(slot) =
+                        z.get_mut(sy_ch.saturating_mul(frames).saturating_add(dst))
+                    {
+                        *slot = mv;
+                    }
                 }
-                dst += 1;
+                dst = dst.saturating_add(1);
             }
         }
         piper.flow_reverse(&mut z, frames)?;
         let t3 = (host.now)();
         let audio = piper.decoder(&z, frames)?;
         let t4 = (host.now)();
-        let raw_peak = audio.iter().fold(0.0f32, |a, v| a.max(v.abs()));
-        let raw_rms = sqrt_f32(
-            audio.iter().map(|v| v * v).sum::<f32>() / audio.len().max(1) as f32,
-        );
+        // Counted loops + literal guards (was fold/map/
+        // sum closures; audio is tanh output, |v| <= 1
+        // on true values, stated loosely as ACT_B).
+        let mut raw_peak = 0.0f32;
+        let mut sum_sq = 0.0f32;
+        for sy_a in 0..audio.len() {
+            let v = audio.get(sy_a).copied().unwrap_or(0.0);
+            if !(v >= -ACT_B && v <= ACT_B) {
+                return Err(String::from("non-finite decoder output"));
+            }
+            let av = v.abs();
+            if !(av >= 0.0 && av <= ACT_B)
+                || !(raw_peak >= -ACT_B && raw_peak <= ACT_B)
+            {
+                return Err(String::from("non-finite decoder output"));
+            }
+            if av > raw_peak {
+                raw_peak = av;
+            }
+            let sq = sat_act(v * v);
+            if !(sq >= 0.0 && sq <= ACT_B)
+                || !(sum_sq >= 0.0 && sum_sq <= ACT_B)
+            {
+                return Err(String::from("non-finite decoder output"));
+            }
+            sum_sq = sat_act(sum_sq + sq);
+        }
+        if !(raw_peak >= 0.0 && raw_peak <= ACT_B)
+            || !(sum_sq >= 0.0 && sum_sq <= ACT_B)
+        {
+            return Err(String::from("non-finite decoder output"));
+        }
+        let n_f = usize_to_f32_bounded(audio.len().max(1));
+        if !(n_f >= 1.0 && n_f <= 2147483648.0) {
+            return Err(String::from("non-finite decoder output"));
+        }
+        let mean_sq = sum_sq / n_f;
+        if !(mean_sq >= 0.0 && mean_sq <= ACT_B) {
+            return Err(String::from("non-finite decoder output"));
+        }
+        let raw_rms = sqrt_f32(mean_sq);
         // Peak-normalise (see module docs): raw cori output is
         // quiet; gain is reported, never hidden.
-        let gain = if raw_peak > 1e-6 { 0.89 / raw_peak } else { 0.0 };
-        let pcm: Vec<i16> = audio
-            .iter()
-            .map(|v| (v * gain * 32767.0).clamp(-32768.0, 32767.0) as i16)
-            .collect();
+        // Round 35: NaN/inf audio or peak errors instead of
+        // NaN gain / silent-zero PCM.
+        if !(raw_rms >= 0.0 && raw_rms <= ACT_B) {
+            return Err(String::from("non-finite decoder output"));
+        }
+        let gain = match gain_for_peak(raw_peak) {
+            Some(g) => g,
+            None => return Err(String::from("non-finite decoder peak")),
+        };
+        if !(gain >= 0.0 && gain <= ACT_B) {
+            return Err(String::from("non-finite decoder peak"));
+        }
+        let mut pcm: Vec<i16> = std::vec![0i16; audio.len()];
+        for sy_p in 0..audio.len() {
+            let v = audio.get(sy_p).copied().unwrap_or(0.0);
+            if !(v >= -ACT_B && v <= ACT_B) {
+                return Err(String::from("non-finite decoder output"));
+            }
+            let scaled = sat_act(v * gain);
+            if !(scaled >= -ACT_B && scaled <= ACT_B) {
+                return Err(String::from("non-finite decoder output"));
+            }
+            let sample = scaled * 32767.0;
+            if let Some(slot) = pcm.get_mut(sy_p) {
+                *slot = f32_to_i16_clamped(sample);
+            }
+        }
         Ok(SynthOut {
             pcm,
             sample_rate: piper.sample_rate,
@@ -2377,6 +4776,7 @@ impl PiperState {
     /// otherwise. Writes /PIPER.WAV on the Piper path (host-check
     /// artefact), prints PCM stats + checksum, plays. Returns
     /// which synth spoke ("piper" / "formant").
+    #[unconfined]
     pub fn speak(&mut self, host: &Host, model_path: &str, text: &str) -> &'static str {
         match self.synthesise(host, model_path, text) {
             Ok(out) => {
@@ -2384,11 +4784,11 @@ impl PiperState {
                     "[piper] pcm: {} samples at {} Hz ({} ms) raw_rms {:.4} raw_peak {:.4} gain {:.1} rms {} peak {} checksum {:016x}",
                     out.pcm.len(),
                     out.sample_rate,
-                    out.pcm.len() * 1000 / out.sample_rate as usize,
+                    out.pcm.len().saturating_mul(1000) / (out.sample_rate as usize).max(1),
                     out.raw_rms,
                     out.raw_peak,
                     out.gain,
-                    pcm::rms(&out.pcm) as u32,
+                    f32_to_u32_bounded(pcm::rms(&out.pcm)),
                     pcm::peak(&out.pcm),
                     pcm::pcm_checksum(&out.pcm)
                 ));
@@ -2416,7 +4816,7 @@ impl PiperState {
                     "[piper] formant pcm: {} samples at {} Hz rms {} peak {} checksum {:016x}",
                     samples.len(),
                     tts::SYNTH_RATE,
-                    pcm::rms(&samples) as u32,
+                    f32_to_u32_bounded(pcm::rms(&samples)),
                     pcm::peak(&samples),
                     pcm::pcm_checksum(&samples)
                 ));
@@ -2439,6 +4839,7 @@ impl PiperState {
 
     /// Speak an `ai ask` answer if pipervoice is on. Called from
     /// ask.rs after the answer prints; no-op when off.
+    #[unconfined]
     pub fn speak_reply_if_enabled(&mut self, host: &Host, text: &str) {
         if let Some(model) = self.voice_model() {
             if !text.trim().is_empty() {
@@ -2448,8 +4849,12 @@ impl PiperState {
     }
 
     /// `ai piper <model.gguf> <text...>`
+    #[unconfined]
     pub fn cmd_piper(&mut self, host: &Host, rest: &str) {
-        let after = rest.trim().strip_prefix("piper").unwrap_or("").trim_start();
+        let Some(after) = cmd_rest(rest, "piper") else {
+            (host.log)(&format!("[ai] Usage: ai piper <model.gguf> <text...>"));
+            return;
+        };
         let mut it = after.splitn(2, |c: char| c.is_whitespace());
         let (Some(model), Some(text)) = (it.next(), it.next()) else {
             (host.log)(&format!("[ai] Usage: ai piper <model.gguf> <text...>"));
@@ -2464,12 +4869,13 @@ impl PiperState {
     }
 
     /// `ai pipervoice <model.gguf|off>`
+    #[unconfined]
     pub fn cmd_pipervoice(&mut self, host: &Host, rest: &str) {
-        let after = rest
-            .trim()
-            .strip_prefix("pipervoice")
-            .unwrap_or("")
-            .trim();
+        let Some(after) = cmd_rest(rest, "pipervoice") else {
+            (host.log)(&format!("[ai] Usage: ai pipervoice <model.gguf|off>"));
+            return;
+        };
+        let after = after.trim();
         match after {
             "" => (host.log)(&format!(
                 "[ai] pipervoice: {}",
@@ -2488,7 +4894,25 @@ impl PiperState {
 
 } // impl PiperState
 
+
+/// Round 35: command word must end at a whitespace
+/// boundary; "piperx m.gguf a" used to strip "piper" and
+/// load model "x". Returns the argument tail.
+fn cmd_rest<'a>(rest: &'a str, cmd: &str) -> Option<&'a str> {
+    let r = rest.trim();
+    if r == cmd {
+        return Some("");
+    }
+    let after = r.strip_prefix(cmd)?;
+    if after.starts_with(|c: char| c.is_whitespace()) {
+        Some(after.trim_start())
+    } else {
+        None
+    }
+}
+
 /// `ai pipertest` — model-free golden legs.
+#[unconfined]
 pub fn cmd_pipertest(host: &Host) {
     let mut pass = 0;
     let mut total = 0;
@@ -2544,13 +4968,23 @@ pub fn cmd_pipertest(host: &Host) {
         mid.abs() < 1e-4 && lo < mid && mid < hi && hi < 5.0 && tail == 7.0,
         format!("lo {:.3} mid {:.3} hi {:.3}", lo, mid, hi),
     );
-    // GELU / sigmoid / tanh known values.
+    // GELU / sigmoid / tanh known values. gelu has no
+    // ensures, so its result is abstractly NaN-able and
+    // gelu(1.0) - 0.8412 had a false NotNan goal; clamp
+    // to a failing value (0) outside [-10, 10] first.
+    let g1_raw = gelu(1.0);
+    let g1 = if g1_raw >= -10.0 && g1_raw <= 10.0 {
+        g1_raw
+    } else {
+        0.0
+    };
     leg(
         "activations",
-        (gelu(1.0) - 0.8412).abs() < 2e-3
+        g1 >= 0.0 && g1 <= 1.0
+            && (g1 - 0.8412).abs() < 2e-3
             && (sigmoid(0.0) - 0.5).abs() < 1e-6
             && (tanh_f32(1.0) - 0.7616).abs() < 1e-3,
-        format!("gelu(1) {:.4}", gelu(1.0)),
+        format!("gelu(1) {:.4}", g1),
     );
     (host.log)(&format!("[piper] pipertest done: {}/{} PASS", pass, total));
 }

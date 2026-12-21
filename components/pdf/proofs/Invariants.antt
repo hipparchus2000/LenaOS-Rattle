@@ -1,0 +1,352 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.pdf.crate.given use
+  find-given,
+  count_pages-given,
+  dict_length-given,
+  find_stream_keyword-given,
+  decode_literal-given,
+  push_str_capped-given,
+  extract_text-given,
+  parse_objects-given,
+  obj_by_id-given,
+  dict_key_pos-given,
+  skip_ws-given,
+  dict_get_name-given,
+  dict_get_array_text-given,
+  dict_get_number-given,
+  dict_get_subdict-given,
+  dict_name_refs-given,
+  font_name_contains-given,
+  cmap_has-given,
+  cmap_dst_units-given,
+  parse_cmap-given,
+  tokenize_content_budget-given,
+  read_literal_string-given,
+  inline_image_length-given,
+  read_inline_image-given,
+  decode_pdf_image-given,
+  unpng_predictor-given,
+  operand_nums-given,
+  last_str_operand-given,
+  inline_image_operand-given,
+  font_index-given,
+  to_unicode_lookup-given,
+  draw_pdf_string-given,
+  do_xobject-given,
+  render_page-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 35 attempt 4 (attempt 3 + the 8 errors of
+-- /tmp/r35logs/pdf-c.log: ◌*◌ import, the font-refs
+-- loop counted like the rest, bind-once digit bytes,
+-- explicit division floor, selftest_check unconfined):
+-- every while loop is a counted
+-- range loop with a unique counter name; the
+-- invariants are the counter bounds those ranges
+-- plainly maintain (counter at most the exclusive
+-- bound, stated at the exit head value). Functions
+-- whose loops are for-each or i32 ranges (interpret,
+-- fill_path, stroke_path, draw_text_run,
+-- draw_image_pixels, selftest, parse) carry no
+-- record: their goals are closed by saturating
+-- arithmetic, get() indexing, masked/truncating
+-- casts and the bound-guarded float helpers, with
+-- the loop invariant top.
+
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+  loop-step_find = λ now.
+    now.step_find ≤ length now.haystack.now + 1;
+}
+
+abbrev pub count_pages {𝓁} : count_pages-given {𝓁, _}
+count_pages = record {
+  loop-_step_count_pages = λ now.
+    now._step_count_pages ≤ length now.data.now + 1;
+  loop-_step_count_ws = λ now.
+    now._step_count_ws ≤ length now.data.now + 1;
+}
+
+abbrev pub dict_length {𝓁} : dict_length-given {𝓁, _}
+dict_length = record {
+  loop-_step_dict_length = λ now.
+    now._step_dict_length ≤ length now.dict.now + 1;
+}
+
+abbrev pub find_stream_keyword {𝓁} :
+  find_stream_keyword-given {𝓁, _}
+find_stream_keyword = record {
+  loop-_step_find_stream = λ now.
+    now._step_find_stream ≤ length now.data.now + 1;
+}
+
+abbrev pub decode_literal {𝓁} : decode_literal-given {𝓁, _}
+decode_literal = record {
+  loop-_step_decode_literal = λ now.
+    now._step_decode_literal ≤ length now.body.now + 1;
+  loop-_step_octal_literal = λ now.
+    now._step_octal_literal ≤ 2;
+}
+
+abbrev pub push_str_capped {𝓁} : push_str_capped-given {𝓁, _}
+push_str_capped = record {
+  loop-_step_push_str = λ now.
+    now._step_push_str ≤ now.room + 1;
+}
+
+abbrev pub extract_text {𝓁} : extract_text-given {𝓁, _}
+extract_text = record {
+  loop-_step_extract = λ now.
+    now._step_extract ≤ length now.content.now + 1;
+  loop-_step_extract_paren = λ now.
+    now._step_extract_paren ≤ length now.content.now + 1;
+  loop-_step_extract_hex = λ now.
+    now._step_extract_hex ≤ length now.content.now + 1;
+  loop-_step_extract_hexpair = λ now.
+    now._step_extract_hexpair ≤ length now.bytes.now + 1;
+  loop-_step_extract_array = λ now.
+    now._step_extract_array ≤ length now.content.now + 1;
+  loop-_step_extract_array_paren = λ now.
+    now._step_extract_array_paren ≤ length now.content.now + 1;
+  loop-_step_extract_kern = λ now.
+    now._step_extract_kern ≤ length now.content.now + 1;
+}
+
+abbrev pub parse_objects {𝓁} : parse_objects-given {𝓁, _}
+parse_objects = record {
+  loop-_step_parse_objects = λ now.
+    now._step_parse_objects ≤ 4097;
+  loop-_step_object_header = λ now.
+    now._step_object_header ≤ now.obj_kw + 1;
+}
+
+abbrev pub obj_by_id {𝓁} : obj_by_id-given {𝓁, _}
+obj_by_id = record {
+  loop-idx_obj_by_id = λ now.
+    now.idx_obj_by_id ≤ length now.objects.now;
+}
+
+abbrev pub dict_key_pos {𝓁} : dict_key_pos-given {𝓁, _}
+dict_key_pos = record {
+  loop-_step_dict_key = λ now.
+    now._step_dict_key ≤ length now.dict.now + 1;
+}
+
+abbrev pub skip_ws {𝓁} : skip_ws-given {𝓁, _}
+skip_ws = record {
+  loop-_step_skip_ws = λ now.
+    now._step_skip_ws ≤ length now.dict.now + 1;
+}
+
+abbrev pub dict_get_name {𝓁} : dict_get_name-given {𝓁, _}
+dict_get_name = record {
+  loop-_step_dict_name = λ now.
+    now._step_dict_name ≤ length now.dict.now + 1;
+}
+
+abbrev pub dict_get_array_text {𝓁} :
+  dict_get_array_text-given {𝓁, _}
+dict_get_array_text = record {
+  loop-_step_dict_array = λ now.
+    now._step_dict_array ≤ length now.dict.now + 1;
+}
+
+abbrev pub dict_get_number {𝓁} : dict_get_number-given {𝓁, _}
+dict_get_number = record {
+  loop-_step_dict_number = λ now.
+    now._step_dict_number ≤ length now.dict.now + 1;
+}
+
+abbrev pub dict_get_subdict {𝓁} : dict_get_subdict-given {𝓁, _}
+dict_get_subdict = record {
+  loop-_step_dict_subdict = λ now.
+    now._step_dict_subdict ≤ length now.dict.now + 1;
+}
+
+abbrev pub dict_name_refs {𝓁} : dict_name_refs-given {𝓁, _}
+dict_name_refs = record {
+  loop-_step_dict_name_refs = λ now.
+    now._step_dict_name_refs ≤ length now.dict.now + 1;
+  loop-_step_dict_name_ref_end = λ now.
+    now._step_dict_name_ref_end ≤ length now.dict.now + 1;
+}
+
+abbrev pub font_name_contains {𝓁} :
+  font_name_contains-given {𝓁, _}
+font_name_contains = record {
+  loop-idx_font_name = λ now.
+    now.idx_font_name ≤ length now.fonts.now;
+}
+
+abbrev pub cmap_has {𝓁} : cmap_has-given {𝓁, _}
+cmap_has = record {
+  loop-idx_cmap_has = λ now.
+    now.idx_cmap_has ≤ length now.cmap.now;
+}
+
+abbrev pub cmap_dst_units {𝓁} : cmap_dst_units-given {𝓁, _}
+cmap_dst_units = record {
+  loop-k_hex_pair = λ now.
+    now.k_hex_pair * 2 ≤ length now.h.now + 1;
+  loop-k_unit = λ now.
+    now.k_unit * 2 ≤ length now.bytes + 1;
+  loop-_step_cmap_surrogate = λ now.
+    now._step_cmap_surrogate ≤ length now.units + 1;
+}
+
+abbrev pub parse_cmap {𝓁} : parse_cmap-given {𝓁, _}
+parse_cmap = record {
+  loop-_step_cmap_tok = λ now.
+    now._step_cmap_tok ≤ length now.data.now + 1;
+  loop-_step_cmap_comment = λ now.
+    now._step_cmap_comment ≤ length now.data.now + 1;
+  loop-_step_cmap_hex = λ now.
+    now._step_cmap_hex ≤ length now.data.now + 1;
+  loop-_step_cmap_word = λ now.
+    now._step_cmap_word ≤ length now.data.now + 1;
+  loop-_step_cmap_main = λ now.
+    now._step_cmap_main ≤ length now.toks + 1;
+  loop-_step_cmap_range_array = λ now.
+    now._step_cmap_range_array ≤ length now.toks + 1;
+  loop-offset_cmap = λ now.
+    now.offset_cmap ≤ 4096;
+}
+
+abbrev pub tokenize_content_budget {𝓁} :
+  tokenize_content_budget-given {𝓁, _}
+tokenize_content_budget = record {
+  loop-_step_tokenize = λ now.
+    now._step_tokenize ≤ length now.content.now + 1;
+  loop-_step_tokenize_comment = λ now.
+    now._step_tokenize_comment ≤ length now.content.now + 1;
+  loop-_step_tokenize_dict = λ now.
+    now._step_tokenize_dict ≤ length now.content.now + 1;
+  loop-_step_tokenize_hex = λ now.
+    now._step_tokenize_hex ≤ length now.content.now + 1;
+  loop-k_hex = λ now.
+    now.k_hex * 2 ≤ length now.hex + 1;
+  loop-_step_tokenize_array = λ now.
+    now._step_tokenize_array ≤ length now.content.now + 1;
+  loop-_step_tokenize_name = λ now.
+    now._step_tokenize_name ≤ length now.content.now + 1;
+  loop-_step_tokenize_word = λ now.
+    now._step_tokenize_word ≤ length now.content.now + 1;
+}
+
+abbrev pub read_literal_string {𝓁} :
+  read_literal_string-given {𝓁, _}
+read_literal_string = record {
+  loop-_step_read_literal = λ now.
+    now._step_read_literal ≤ length now.content.now + 1;
+  loop-_step_octal_read = λ now.
+    now._step_octal_read ≤ 2;
+}
+
+abbrev pub inline_image_length {𝓁} :
+  inline_image_length-given {𝓁, _}
+inline_image_length = record {
+  loop-idx_inline_len = λ now.
+    now.idx_inline_len ≤ length now.pairs.now;
+}
+
+abbrev pub read_inline_image {𝓁} :
+  read_inline_image-given {𝓁, _}
+read_inline_image = record {
+  loop-_step_inline_pairs = λ now.
+    now._step_inline_pairs ≤ length now.content.now + 1;
+  loop-_step_inline_ws = λ now.
+    now._step_inline_ws ≤ length now.content.now + 1;
+  loop-_step_inline_key = λ now.
+    now._step_inline_key ≤ length now.content.now + 1;
+  loop-_step_inline_ws2 = λ now.
+    now._step_inline_ws2 ≤ length now.content.now + 1;
+  loop-_step_inline_name = λ now.
+    now._step_inline_name ≤ length now.content.now + 1;
+  loop-_step_inline_array = λ now.
+    now._step_inline_array ≤ length now.content.now + 1;
+  loop-_step_inline_value = λ now.
+    now._step_inline_value ≤ length now.content.now + 1;
+  loop-_step_inline_ei = λ now.
+    now._step_inline_ei ≤ length now.content.now + 1;
+  loop-_step_inline_scan = λ now.
+    now._step_inline_scan ≤ length now.content.now + 1;
+}
+
+abbrev pub decode_pdf_image {𝓁} : decode_pdf_image-given {𝓁, _}
+decode_pdf_image = record {
+  loop-idx_pix_img = λ now.
+    now.idx_pix_img ≤ now.npix;
+  loop-row_img = λ now.
+    now.row_img ≤ now.height;
+  loop-col_img = λ now.
+    now.col_img ≤ now.width;
+}
+
+abbrev pub unpng_predictor {𝓁} : unpng_predictor-given {𝓁, _}
+unpng_predictor = record {
+  loop-r_png = λ now.
+    now.r_png ≤ now.rows;
+  loop-i_png = λ now.
+    now.i_png ≤ now.row_bytes;
+}
+
+abbrev pub operand_nums {𝓁} : operand_nums-given {𝓁, _}
+operand_nums = record {
+  loop-idx_operand_nums = λ now.
+    now.idx_operand_nums ≤ length now.ops.now;
+}
+
+abbrev pub last_str_operand {𝓁} : last_str_operand-given {𝓁, _}
+last_str_operand = record {
+  loop-idx_last_str = λ now.
+    now.idx_last_str ≤ length now.ops.now;
+}
+
+abbrev pub inline_image_operand {𝓁} :
+  inline_image_operand-given {𝓁, _}
+inline_image_operand = record {
+  loop-idx_inline_op = λ now.
+    now.idx_inline_op ≤ length now.ops.now;
+}
+
+abbrev pub font_index {𝓁} : font_index-given {𝓁, _}
+font_index = record {
+  loop-idx_font_index = λ now.
+    now.idx_font_index ≤ length now.fonts.now;
+}
+
+abbrev pub to_unicode_lookup {𝓁} :
+  to_unicode_lookup-given {𝓁, _}
+to_unicode_lookup = record {
+  loop-_step_to_unicode = λ now.
+    now._step_to_unicode ≤ length now.font.now.to_unicode + 1;
+}
+
+abbrev pub draw_pdf_string {𝓁} : draw_pdf_string-given {𝓁, _}
+draw_pdf_string = record {
+  loop-idx_stats_font = λ now.
+    now.idx_stats_font ≤ length now.r.old.stats.fonts;
+  loop-_step_draw_string = λ now.
+    now._step_draw_string ≤ length now.bytes.now + 1;
+}
+
+abbrev pub do_xobject {𝓁} : do_xobject-given {𝓁, _}
+do_xobject = record {
+  loop-idx_xobject = λ now.
+    now.idx_xobject ≤ length now.r.old.xobjects;
+}
+
+abbrev pub render_page {𝓁} : render_page-given {𝓁, _}
+render_page = record {
+  loop-idx_page_obj = λ now.
+    now.idx_page_obj ≤ length now.objects;
+  loop-idx_font_ref = λ now.
+    now.idx_font_ref ≤ length now.font_refs;
+  loop-tok_contents = λ now.
+    0 ≤ length now.toks;
+  loop-_step_contents_refs = λ now.
+    now._step_contents_refs ≤ length now.toks + 1;
+}

@@ -1,8 +1,8 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
 // run against the contract-stripped Rust:
-//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
-//     src/lib.rt > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O \
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
+//     src/lib.rt | sed -E 's/, Drop\)/)/g' > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on \
 //     tests/differential.rs -o /tmp/diff-piper \
 //     && timeout 60 /tmp/diff-piper
 // (Delete tests/lib.rs afterwards; it is generated.)
@@ -15,16 +15,29 @@
 // inter 2, 1 head, 1 encoder layer, 1 SDP ConvFlow, 1
 // coupling block, 1 WaveNet layer, one x2 upsample stage, 3
 // resblocks) whose zero/bias-only variants have exact
-// hand-computed outputs. Findings are pinned as-is (see
-// README): exact-spacing phoneme-map JSON, fallback mixing,
-// internal ?/! -> ".", piperx command prefix, sample_rate 0
-// panic, thin metadata validation, dims[0] kernel quirks,
-// silent unreadable bias/m, id clamping, ignored
-// resblock_kernel metadata, gain-0 silence, speak returning
-// its synth name even when playback fails. The
-// conv_transpose stride>k pin assumes the -O recipe above
-// (overflow checks off: pad wraps, output is all bias; an
-// overflow-checked build panics there instead).
+// hand-computed outputs.
+//
+// Round 35 fixes pinned (were findings): phoneme-map JSON is
+// parsed properly (any spacing, no substring injection from
+// string values/nested objects, a parseable map is
+// authoritative -- no fallback ids mixed into a permuted
+// map); stale tts duplicate cafe panic and stale ai-math
+// sqrt/ln/exp synced with canonical; sigmoid/tanh NaN guards
+// (their fin_le clauses were false for NaN), gelu(-inf/NaN);
+// metadata zero/huge/wrong-type/truncating values rejected
+// with caps (inter, sample_rate, layers, upsample total);
+// tensor-shape trust removed (conv k0/empty dims/surplus,
+// conv_transpose stride>k, short/unreadable bias+norm+m,
+// embedding OOV, exact stage channel counts);
+// read_f32_tensor overflow/non-finite; spline filter 0 /
+// non-finite conditioning identity; duration/gain NaN
+// errors; cmd piperx prefix rejected; unbounded text/map
+// capped. Kept pinned with justification in README:
+// internal ?/! -> ".", trailing punctuation loss, zero
+// layers/blocks/upsample-stages degenerate-open, gain-0
+// silence, speak returning its synth name on play failure.
+// Boundary method (Jeff): limit-1/limit/limit+1, seeded
+// random in range, 2 above, 2 below, type extremes.
 #[path = "lib.rs"]
 mod lib;
 use lib::*;
@@ -57,7 +70,7 @@ fn shapes() -> Vec<(String, Vec<u64>)> {
     fn add(s: &mut Vec<(String, Vec<u64>)>, n: &str, d: &[u64]) {
         s.push((n.to_string(), d.to_vec()));
     }
-    add(&mut s, "enc_p.emb.weight", &[2, 64]);
+    add(&mut s, "enc_p.emb.weight", &[2, 128]); // vocab 128 > max id 122
     let a = "enc_p.encoder.attn_layers.0";
     for c in ["conv_q", "conv_k", "conv_v", "conv_o"] {
         add(&mut s, &format!("{a}.{c}.weight"), &[1, 2, 2]);
@@ -266,10 +279,6 @@ fn open(model: HostModel) -> Result<Piper, String> {
     let h = Harness::new(model.clone());
     Piper::from_host("m.gguf", model, h.heap_free, &h.host())
 }
-fn panics(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
-    std::panic::catch_unwind(f).is_err()
-}
-
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let mut pass = 0;
@@ -327,21 +336,35 @@ fn main() {
         e.contains("text too long") && e.contains("220")
     });
     // ---- phoneme map handling ----
-    check("map-permuted-used", {
+    check("map-permuted-used-no-fallback-mixing", {
         let m = "{\"^\": [7], \"_\": [8], \"$\": [9], \"h\": [99]}";
         let ids = text_to_ids("hello", Some(m)).unwrap().0;
-        ids[..4] == [7, 8, 99, 8] && *ids.last().unwrap() == 9
-        // Finding: symbols missing from the permuted map mix in
-        // standard fallback ids (stress 120 here).
-        && ids.contains(&120)
+        // Round 35: symbols the permuted map lacks are
+        // dropped, never mixed with standard ids (120).
+        ids == vec![7, 8, 99, 8, 9]
     });
-    // Finding: exact `"sym": [` spacing required, else fallback.
-    check("map-nospace-falls-back", map_id(Some("{\"h\":[99]}"), "h") == Some(20));
-    check("map-space-used", map_id(Some("{\"h\": [99]}"), "h") == Some(99));
-    check("map-empty-neg-big-fall-back",
-        map_id(Some("{\"h\": []}"), "h") == Some(20)
-        && map_id(Some("{\"h\": [-1]}"), "h") == Some(20)
-        && map_id(Some("{\"h\": [99999999999]}"), "h") == Some(20));
+    // Round 35: any JSON spacing parses.
+    check("map-nospace-used", map_id(Some("{\"h\":[99]}"), "h") == Some(99));
+    check("map-space-used", map_id(Some("{ \"h\" : [ 99 ] }"), "h") == Some(99));
+    check("map-empty-neg-big-invalid-none",
+        map_id(Some("{\"h\": []}"), "h").is_none()
+        && map_id(Some("{\"h\": [-1]}"), "h").is_none()
+        && map_id(Some("{\"h\": [99999999999]}"), "h").is_none()
+        && map_id(Some("{\"h\": [1.5]}"), "h").is_none()
+        && map_id(Some("{\"h\": \"99\"}"), "h").is_none()
+        && map_id(Some("{}"), "h").is_none()
+        && map_id(Some("{\"x\": [1]}"), "h").is_none());
+    check("map-substring-injection-rejected",
+        // String value / nested object containing the old
+        // needle must not inject an id.
+        map_id(Some("{\"note\": \"\\\"h\\\": [99]\", \"h\": [20]}"), "h") == Some(20)
+        && map_id(Some("{\"x\": {\"h\": [99]}, \"h\": [20]}"), "h") == Some(20)
+        && map_id(Some("{\"ah\": [99], \"h\": [20]}"), "h") == Some(20)
+        && map_id(Some("{\"h\": [20], \"h\": [99]}"), "h") == Some(20)
+        && map_id(Some("{\"\\u0068\": [42]}"), "h") == Some(42)
+        && map_id(Some("{\"h\": [20]} trailing"), "h") == Some(20)
+        && map_id(Some("not json"), "h") == Some(20)
+        && map_id(None, "h") == Some(20));
     check("map-unknown-symbol-from-map", map_id(Some("{\"o\": [7]}"), "o") == Some(7));
     check("fallback-missing-symbol", fallback_id("o").is_none() && fallback_id("ɐ").is_none());
     check("ipa-table", ipa_for("CH", false, false) == ["t", "ʃ"]
@@ -377,7 +400,7 @@ fn main() {
         && spline_inverse(-7.0, &[0.0; 29], 192) == -7.0
         && spline_inverse(1.0, &[0.0; 3], 192) == 1.0
         && spline_inverse(f32::NAN, &[0.0; 29], 192).is_nan()
-        && spline_inverse(1.0, &[0.0; 29], 0).is_nan());
+        && spline_inverse(1.0, &[0.0; 29], 0) == 1.0);
     check("spline-nonzero-monotonic-finite", {
         let mut h = [0.0f32; 29];
         h[0] = 30.0; h[10] = -30.0; h[20] = 5.0;
@@ -450,10 +473,10 @@ fn main() {
         };
         bad("piper.hidden_channels", 0) && bad("piper.n_heads", 0)
             && bad("piper.n_heads", 3) && bad("piper.inter_channels", 3)
-            // Finding: inter 0 / zero layers / zero upsample
-            // stages all pass open.
+            // Round 35: inter 0 rejected; zero layers /
+            // upsample stages stay degenerate-but-open.
+            && bad("piper.inter_channels", 0)
             && { let mut m = zero_model();
-                 set_meta(&mut m, "piper.inter_channels", MetaValue::Uint(0));
                  set_meta(&mut m, "piper.n_layers_enc", MetaValue::Uint(0));
                  set_meta(&mut m, "piper.n_upsample_stages", MetaValue::Uint(0));
                  open(m).is_ok() }
@@ -470,15 +493,18 @@ fn main() {
             && p.ups_rates == vec![8, 8, 4] && p.res_kernels == vec![3, 5, 7]
             && p.sample_rate == 22050 && p.sdp_flows == vec![3]
     });
-    check("open-meta-truncate-str-default-dup-first", {
+    check("open-meta-truncate-str-rejected-dup-first", {
+        // Round 35: truncating u64->u32 metadata and
+        // wrong-type values are rejected, not wrapped /
+        // silently defaulted. Duplicate keys: first wins.
         let mut m = zero_model();
         set_meta(&mut m, "piper.hidden_channels", MetaValue::Uint((1u64 << 32) + 2));
-        let trunc_ok = open(m.clone()).map(|p| p.hidden) == Ok(2);
+        let trunc_err = open(m.clone()).is_err();
         set_meta(&mut m, "piper.hidden_channels", MetaValue::Str("2".into()));
-        let str_default = open(m.clone()).map(|p| p.hidden) == Ok(192);
+        let str_err = open(m.clone()).is_err();
         m.metadata.insert(0, ("piper.hidden_channels".into(), MetaValue::Uint(4)));
         let dup_first = open(m).map(|p| p.hidden) == Ok(4);
-        trunc_ok && str_default && dup_first
+        trunc_err && str_err && dup_first
     });
     check("open-sdp-flow-discovery", {
         let mut m = zero_model();
@@ -497,9 +523,10 @@ fn main() {
     });
     check("open-ups-default-rates", {
         let mut m = zero_model();
-        set_meta(&mut m, "piper.n_upsample_stages", MetaValue::Uint(5));
+        set_meta(&mut m, "piper.n_upsample_stages", MetaValue::Uint(4));
         m.metadata.retain(|(k, _)| k != "piper.upsample_rate.0");
-        open(m).map(|p| p.ups_rates) == Ok(vec![8, 8, 4, 4, 4])
+        // 8*8*4*4 = 1024, exactly at the round-35 cap.
+        open(m).map(|p| p.ups_rates) == Ok(vec![8, 8, 4, 4])
     });
 
     // ---- conv primitives vs naive ----
@@ -540,39 +567,42 @@ fn main() {
                               "dec.resblocks.0.convs.0", 1, false).unwrap();
         out[..3] == [1.0, 2.0, 3.0]
     });
-    check("conv-short-and-unreadable-bias", {
+    check("conv-short-and-unreadable-bias-err", {
+        // Round 35: short bias zero-fill and silently
+        // dropped unreadable bias are errors now.
         let mut m = zero_model();
         set_tensor(&mut m, "dec.conv_pre.weight", &[1, 2, 2], &[1.0, 0.0, 0.0, 1.0]);
-        set_tensor(&mut m, "dec.conv_pre.bias", &[1], &[5.0]); // short: ch1 -> 0
+        set_tensor(&mut m, "dec.conv_pre.bias", &[1], &[5.0]);
         let mut p = open(m.clone()).unwrap();
-        let (out, _) = p.conv(&[1.0, 1.0], 2, 1, "dec.conv_pre", 1, false).unwrap();
-        let short_ok = out == vec![6.0, 1.0];
-        // Finding: unreadable bias (wrong type) silently absent.
+        let short_err = p.conv(&[1.0, 1.0], 2, 1, "dec.conv_pre", 1, false).is_err();
         m.tensors.iter_mut().find(|t| t.name == "dec.conv_pre.bias").unwrap().ty = 8;
         let mut p = open(m).unwrap();
-        let (out, _) = p.conv(&[1.0, 1.0], 2, 1, "dec.conv_pre", 1, false).unwrap();
-        short_ok && out == vec![1.0, 1.0]
+        short_err && p.conv(&[1.0, 1.0], 2, 1, "dec.conv_pre", 1, false).is_err()
     });
     check("conv-missing-and-shape-err", {
         let mut p = open(zero_model()).unwrap();
         p.conv(&[0.0; 4], 2, 2, "nope", 1, false).is_err()
             && p.conv(&[0.0; 6], 3, 2, "dec.conv_pre", 1, false).is_err()
     });
-    check("conv-empty-dims-and-k0-panic", {
+    check("conv-empty-dims-and-k0-err", {
+        // Round 35: were panics (dims[0] index, div by k=0).
         let mut m = zero_model();
         set_tensor(&mut m, "dec.conv_pre.weight", &[], &[1.0]);
         let mut p = open(m).unwrap();
-        // cin 1 so the shape check passes and dims[0] is reached.
-        let e1 = panics(std::panic::AssertUnwindSafe(|| {
-            let _ = p.conv(&[0.0; 1], 1, 1, "dec.conv_pre", 1, false);
-        }));
+        let e1 = p.conv(&[0.0; 1], 1, 1, "dec.conv_pre", 1, false).is_err();
         let mut m = zero_model();
         set_tensor(&mut m, "dec.conv_pre.weight", &[0, 2, 2], &[]);
         let mut p = open(m).unwrap();
-        let e2 = panics(std::panic::AssertUnwindSafe(|| {
-            let _ = p.conv(&[0.0; 2], 2, 1, "dec.conv_pre", 1, false);
-        }));
-        e1 && e2
+        let e2 = p.conv(&[0.0; 2], 2, 1, "dec.conv_pre", 1, false).is_err();
+        // Surplus weights, cin 0, dilation 0.
+        let mut m = zero_model();
+        set_tensor(&mut m, "dec.conv_pre.weight", &[3, 1, 1], &[1.0; 3]);
+        set_tensor(&mut m, "dec.conv_pre.bias", &[1], &[0.0]);
+        let mut p = open(m).unwrap();
+        let e3 = p.conv(&[0.0; 2], 2, 1, "dec.conv_pre", 1, false).is_err();
+        let e4 = p.conv(&[], 0, 1, "dec.conv_pre", 1, false).is_err();
+        let e5 = p.conv(&[0.0; 2], 2, 1, "dec.conv_pre", 0, false).is_err();
+        e1 && e2 && e3 && e4 && e5
     });
     check("conv-transpose-naive", {
         let mut m = zero_model();
@@ -583,18 +613,19 @@ fn main() {
         let (out, cout, t) = p.conv_transpose(&[1.0, 2.0], 1, 2, "dec.ups.0", 2).unwrap();
         cout == 1 && t == 4 && out == vec![13.0, 9.0, 16.0, 8.0]
     });
-    check("conv-transpose-stride-gt-k-wraps", {
-        // Finding (-O): pad (k-stride)/2 wraps huge, every dest
-        // is < pad, output is bias only. Overflow-checked
-        // builds panic instead.
+    check("conv-transpose-stride-gt-k-err", {
+        // Round 35: pad (k-stride)/2 underflowed (wrap in
+        // release, panic overflow-checked). Stride == k is
+        // the boundary and still works; stride 0 errors.
         let mut m = zero_model();
         set_tensor(&mut m, "dec.ups.0.weight", &[2, 1, 1], &[3.0, -1.0]);
         set_tensor(&mut m, "dec.ups.0.bias", &[1], &[10.0]);
         let mut p = open(m).unwrap();
-        let (out, _, t) = p.conv_transpose(&[1.0, 2.0], 1, 2, "dec.ups.0", 4).unwrap();
-        t == 8 && out.iter().all(|v| *v == 10.0)
+        p.conv_transpose(&[1.0, 2.0], 1, 2, "dec.ups.0", 4).is_err()
+            && p.conv_transpose(&[1.0, 2.0], 1, 2, "dec.ups.0", 0).is_err()
+            && p.conv_transpose(&[1.0, 2.0], 1, 2, "dec.ups.0", 2).is_ok()
     });
-    check("layer-norm-known-and-short-gamma", {
+    check("layer-norm-known-and-short-gamma-err", {
         let mut m = zero_model();
         set_tensor(&mut m, "enc_p.encoder.norm_layers_1.0.gamma", &[2], &[2.0, 1.0]);
         set_tensor(&mut m, "enc_p.encoder.norm_layers_1.0.beta", &[2], &[0.5, -0.5]);
@@ -607,22 +638,24 @@ fn main() {
         set_tensor(&mut m, "enc_p.encoder.norm_layers_1.0.beta", &[1], &[0.5]);
         let mut p = open(m).unwrap();
         let mut x = vec![1.0f32, 3.0];
-        p.layer_norm(&mut x, 2, 1, "enc_p.encoder.norm_layers_1.0").unwrap();
-        ok && close(x[1], inv, 1e-5) // gamma 1, beta 0 defaults
+        // Round 35: short gamma/beta error, no defaults.
+        ok && p.layer_norm(&mut x, 2, 1, "enc_p.encoder.norm_layers_1.0").is_err()
+            && p.layer_norm(&mut x, 0, 1, "enc_p.encoder.norm_layers_1.0").is_err()
     });
-    check("text-encoder-id-clamp", {
+    check("text-encoder-id-oov-err", {
+        // Round 35: ids clamp-to-last-row is now an error;
+        // the last valid id (127 of 128) still works.
         let mut p = open(pattern_model()).unwrap();
-        let (x1, m1) = p.text_encoder(&[63]).unwrap();
-        let (x2, m2) = p.text_encoder(&[9999]).unwrap();
-        x1 == x2 && m1 == m2
+        p.text_encoder(&[127]).is_ok()
+            && p.text_encoder(&[128]).is_err()
+            && p.text_encoder(&[9999]).is_err()
+            && p.text_encoder(&[u32::MAX]).is_err()
     });
-    check("text-encoder-empty-emb-panic", {
+    check("text-encoder-empty-emb-err", {
         let mut m = zero_model();
         set_tensor(&mut m, "enc_p.emb.weight", &[2, 0], &[]);
         let mut p = open(m).unwrap();
-        panics(std::panic::AssertUnwindSafe(|| {
-            let _ = p.text_encoder(&[1]);
-        }))
+        p.text_encoder(&[1]).is_err()
     });
 
     // ---- end-to-end synthetic synthesis ----
@@ -657,13 +690,20 @@ fn main() {
         let out = st.synthesise(&h.host(), "m.gguf", "a").unwrap();
         out.durations == vec![2; 5] && out.frames == 10 && out.pcm.len() == 20
     });
-    check("synth-unreadable-m-silently-absent", {
+    check("synth-unreadable-or-short-m-err", {
+        // Round 35: present-but-unreadable/short affine m
+        // errors instead of silently meaning m = 0.
         let mut m = zero_model();
         set_tensor(&mut m, "dp.flows.0.m", &[2], &[-0.5, 0.0]);
         m.tensors.iter_mut().find(|t| t.name == "dp.flows.0.m").unwrap().ty = 8;
         let h = Harness::new(m);
         let mut st = PiperState::new();
-        st.synthesise(&h.host(), "m.gguf", "a").unwrap().durations == vec![1; 5]
+        let unreadable = st.synthesise(&h.host(), "m.gguf", "a").is_err();
+        let mut m = zero_model();
+        set_tensor(&mut m, "dp.flows.0.m", &[1], &[-0.5]);
+        let h = Harness::new(m);
+        let mut st = PiperState::new();
+        unreadable && st.synthesise(&h.host(), "m.gguf", "a").is_err()
     });
     check("synth-pattern-deterministic-normalised", {
         let h = Harness::new(pattern_model());
@@ -683,14 +723,14 @@ fn main() {
         let e = st.synthesise(&h.host(), "m.gguf", "hello world").err().unwrap();
         e.contains("latent frames")
     });
-    check("synth-sample-rate-zero-panic", {
+    check("synth-sample-rate-zero-err", {
+        // Round 35: was an integer-divide panic in
+        // synthesise; rejected at open now.
         let mut m = zero_model();
         set_meta(&mut m, "piper.sample_rate", MetaValue::Uint(0));
         let h = Harness::new(m);
         let mut st = PiperState::new();
-        panics(std::panic::AssertUnwindSafe(|| {
-            let _ = st.synthesise(&h.host(), "m.gguf", "a");
-        }))
+        st.synthesise(&h.host(), "m.gguf", "a").is_err()
     });
     check("synth-no-upsample-stage", {
         let mut m = zero_model();
@@ -705,7 +745,7 @@ fn main() {
         let h1 = Harness::new(m.clone());
         let mut st = PiperState::new();
         let a = st.synthesise(&h1.host(), "m.gguf", "hello").unwrap();
-        set_meta(&mut m, "piper.resblock_kernel.0", MetaValue::Uint(99));
+        set_meta(&mut m, "piper.resblock_kernel.0", MetaValue::Uint(31));
         set_meta(&mut m, "piper.resblock_kernel.1", MetaValue::Uint(1));
         let h2 = Harness::new(m);
         let mut st = PiperState::new();
@@ -803,16 +843,21 @@ fn main() {
         on && st.voice_model().is_none()
             && h.state.borrow().logs.iter().any(|l| l.contains("pipervoice on: m.gguf"))
     });
-    check("cmd-piper-usage-and-prefix-quirk", {
+    check("cmd-piper-usage-and-prefix-boundary", {
         let h = Harness::new(zero_model());
         let mut st = PiperState::new();
         st.cmd_piper(&h.host(), "piper");
         st.cmd_piper(&h.host(), "piper onlymodel");
         let usage = h.state.borrow().logs.iter()
             .filter(|l| l.contains("Usage: ai piper")).count() == 2;
-        // Finding: any piper* prefix is stripped; "piperx" -> model "x".
+        // Round 35: "piperx" no longer loads model "x".
         st.cmd_piper(&h.host(), "piperx m.gguf a");
-        usage && h.state.borrow().loads == vec!["x".to_string()]
+        st.cmd_pipervoice(&h.host(), "pipervoicex m.gguf");
+        let rejected = h.state.borrow().loads.is_empty()
+            && h.state.borrow().plays.is_empty()
+            && st.voice_model().is_none();
+        st.cmd_piper(&h.host(), "piper m.gguf a");
+        usage && rejected && h.state.borrow().loads == vec!["m.gguf".to_string()]
             && h.state.borrow().plays.len() == 1
     });
     check("cmd-pipertest-golden-legs", {
@@ -820,6 +865,191 @@ fn main() {
         cmd_pipertest(&h.host());
         let logs = h.state.borrow().logs.clone();
         logs.iter().any(|l| l.contains("pipertest done: 4/4 PASS"))
+    });
+
+
+    // ---- round 35 expanded: boundary / seeded / extremes ----
+    check("r35-cafe-no-panic", {
+        // Stale tts duplicate panicked mid-char on café.
+        text_to_ids("café", None).is_ok()
+            && text_to_ids("naïve résumé", None).is_ok()
+            && text_to_ids("cafe\u{301}", None).is_ok()
+            && !tts::phonemise("café").is_empty()
+    });
+    check("r35-unbounded-text-and-map", {
+        let at_cap = "a ".repeat(2048); // 4096 bytes
+        let over_cap = format!("{}a", at_cap); // 4097
+        let e1 = text_to_ids(&over_cap, None).err().unwrap();
+        let e2 = text_to_ids("hello", Some(&"x".repeat(65537))).err().unwrap();
+        e1.contains("4096") && e2.contains("too large")
+            && text_to_ids(&at_cap, None).err().unwrap().contains("220")
+            && map_id(Some(&"x".repeat(65537)), "h").is_none()
+    });
+    check("r35-maths-extremes", {
+        sigmoid(f32::NAN) == 0.5 && sigmoid(f32::INFINITY) == 1.0
+            && sigmoid(f32::NEG_INFINITY) == 0.0
+            && tanh_f32(f32::NAN) == 0.0 && tanh_f32(f32::INFINITY) == 1.0
+            && gelu(f32::NEG_INFINITY) == 0.0 && gelu(f32::NAN) == 0.0
+            && gelu(f32::INFINITY) == f32::INFINITY
+            && gelu(-10.0) == 0.0 && gelu(10.0) == 10.0
+            && gelu(-9.0).abs() < 1e-15 && close(gelu(9.0), 9.0, 1e-6)
+            && leaky(f32::NAN) == 0.0 && leaky(f32::INFINITY) == f32::INFINITY
+            && softplus(f32::NAN) == 0.0 && softplus(f32::INFINITY) == f32::INFINITY
+            && softplus(f32::NEG_INFINITY) == 0.0
+    });
+    check("r35-stale-math-sync", {
+        // Canonical ai-math round 17 behaviour.
+        sqrt_f32(f32::INFINITY) == f32::INFINITY
+            && sqrt_f32(f32::NAN).is_nan() && sqrt_f32(0.0) == 0.0
+            && close(sqrt_f32(1e-42), 1e-21, 1e-24)
+            && close(sqrt_f32(2.0), std::f32::consts::SQRT_2, 1e-5)
+            && exp_f32(f32::NAN).is_nan() && exp_f32(f32::INFINITY) == f32::INFINITY
+            && exp_f32(f32::NEG_INFINITY) == 0.0
+            && ln_f32(f32::INFINITY) == f32::INFINITY && ln_f32(f32::NAN).is_nan()
+            && ln_f32(0.0) == f32::NEG_INFINITY && close(ln_f32(1.0), 0.0, 1e-6)
+    });
+    check("r35-spline-guards", {
+        let mut nan_h = [0.0f32; 29];
+        nan_h[3] = f32::NAN;
+        let mut inf_h = [0.0f32; 29];
+        inf_h[25] = f32::INFINITY;
+        let mut huge_h = [0.0f32; 29];
+        huge_h[0] = 1.0e7;
+        spline_inverse(1.5, &nan_h, 192) == 1.5
+            && spline_inverse(-1.5, &inf_h, 192) == -1.5
+            && spline_inverse(0.5, &huge_h, 192) == 0.5
+            && spline_inverse(0.5, &[0.0; 29], 0) == 0.5
+            && spline_inverse(f32::INFINITY, &[0.0; 29], 192) == f32::INFINITY
+    });
+    check("r35-duration-gain-boundaries", {
+        duration_for_logw(-4.0) == Some(1)
+            && duration_for_logw(0.0) == Some(1)
+            && duration_for_logw(0.5) == Some(2)
+            && duration_for_logw(4.0) == Some(55)
+            && duration_for_logw(100.0) == Some(55)
+            && duration_for_logw(-100.0) == Some(1)
+            && duration_for_logw(f32::NAN).is_none()
+            && duration_for_logw(f32::INFINITY).is_none()
+            && duration_for_logw(f32::NEG_INFINITY).is_none()
+            && gain_for_peak(0.0) == Some(0.0)
+            && gain_for_peak(1e-6) == Some(0.0)
+            && gain_for_peak(0.89) == Some(1.0)
+            && gain_for_peak(1.0).map(|g| close(g, 0.89, 1e-7)) == Some(true)
+            && gain_for_peak(f32::NAN).is_none()
+            && gain_for_peak(f32::INFINITY).is_none()
+            && gain_for_peak(-1.0).is_none()
+    });
+    check("r35-read-f32-overflow-nonfinite", {
+        let mut huge = tensor("huge", &[u64::MAX], &[1.0]);
+        let mut huge2 = tensor("huge2", &[1 << 62, 4], &[1.0]);
+        let over_cap = tensor("cap", &[16_777_217], &[1.0]);
+        let nan_t = tensor("nan", &[1], &[f32::NAN]);
+        let inf_t = tensor("inf", &[1], &[f32::INFINITY]);
+        let mut f16inf = tensor("f16inf", &[1], &[]);
+        f16inf.ty = 1;
+        f16inf.bytes = 0x7c00u16.to_le_bytes().to_vec();
+        huge.bytes = vec![0; 16];
+        huge2.bytes = vec![0; 16];
+        let ts = vec![huge, huge2, over_cap, nan_t, inf_t, f16inf];
+        let mut out = Vec::new();
+        read_f32_tensor(&ts, 0, &mut out).is_err()
+            && read_f32_tensor(&ts, 1, &mut out).is_err()
+            && read_f32_tensor(&ts, 2, &mut out).is_err()
+            && read_f32_tensor(&ts, 3, &mut out) == Err(StreamError::NonFiniteWeight)
+            && read_f32_tensor(&ts, 4, &mut out) == Err(StreamError::NonFiniteWeight)
+            && read_f32_tensor(&ts, 5, &mut out) == Err(StreamError::NonFiniteWeight)
+    });
+    check("r35-metadata-caps", {
+        let bad = |key: &str, v: u64| {
+            let mut m = zero_model();
+            set_meta(&mut m, key, MetaValue::Uint(v));
+            open(m).is_err()
+        };
+        let good = |key: &str, v: u64| {
+            let mut m = zero_model();
+            set_meta(&mut m, key, MetaValue::Uint(v));
+            open(m).is_ok()
+        };
+        // sample_rate limit-1/limit/limit+1 both ends + truncating huge
+        bad("piper.sample_rate", 3999) && good("piper.sample_rate", 4000)
+            && good("piper.sample_rate", 192000) && bad("piper.sample_rate", 192001)
+            && bad("piper.sample_rate", (1u64 << 32) + 22050)
+            && bad("piper.hidden_channels", 2049) && bad("piper.inter_channels", 2050)
+            && bad("piper.n_layers_enc", 33) && good("piper.n_layers_enc", 32)
+            && bad("piper.n_flow_blocks", 33) && bad("piper.n_wn_layers", 33)
+            && bad("piper.n_upsample_stages", 9)
+            && bad("piper.upsample_rate.0", 0) && bad("piper.upsample_rate.0", 65)
+            && good("piper.upsample_rate.0", 64)
+            && bad("piper.resblock_kernel.0", 0) && bad("piper.resblock_kernel.0", 32)
+            && bad("piper.filter_channels", 8193)
+            && { // upsample total over cap: 64*64
+                let mut m = zero_model();
+                set_meta(&mut m, "piper.n_upsample_stages", MetaValue::Uint(2));
+                set_meta(&mut m, "piper.upsample_rate.0", MetaValue::Uint(64));
+                set_meta(&mut m, "piper.upsample_rate.1", MetaValue::Uint(64));
+                open(m).is_err()
+            }
+            && { // dp.flows index over cap
+                let mut m = zero_model();
+                m.tensors.push(tensor("dp.flows.65.pre.weight", &[1], &[0.0]));
+                open(m).is_err()
+            }
+    });
+    check("r35-synth-malformed-models-err", {
+        // Non-finite bias, OOV map id, short stage bias:
+        // errors (formant fallback), never panics/NaN PCM.
+        let mut ov = HashMap::new();
+        ov.insert("dec.conv_post.bias".to_string(), vec![f32::NAN]);
+        let h = Harness::new(tiny_model(&|_, _| 0.0, &ov));
+        let mut st = PiperState::new();
+        let nan_err = st.synthesise(&h.host(), "m.gguf", "a").is_err();
+        let mut m = zero_model();
+        m.metadata.push((
+            "piper.phoneme_id_map".into(),
+            MetaValue::Str("{\"h\": [9999]}".into()),
+        ));
+        let h = Harness::new(m);
+        let mut st = PiperState::new();
+        let oov_err = st.synthesise(&h.host(), "m.gguf", "hello").is_err();
+        let mut m = zero_model();
+        set_tensor(&mut m, "dec.conv_pre.bias", &[1], &[0.0]);
+        let h = Harness::new(m);
+        let mut st = PiperState::new();
+        nan_err && oov_err && st.synthesise(&h.host(), "m.gguf", "a").is_err()
+    });
+    check("r35-seeded-random-no-panic-bounded", {
+        // Seeded LCG: activations bounded on random finite
+        // extremes; map parser and phonemiser never panic
+        // on mutated inputs.
+        let mut seed: u64 = 0x1234_5678_9abc_def0;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        let mut ok = true;
+        for _ in 0..2000 {
+            let x = (next() % 20001) as f32 / 100.0 - 100.0;
+            let s = sigmoid(x);
+            let th = tanh_f32(x);
+            ok &= (0.0..=1.0).contains(&s) && (-1.0..=1.0).contains(&th)
+                && gelu(x).is_finite() && softplus(x).is_finite();
+            let mut h = [0.0f32; 29];
+            for v in h.iter_mut() {
+                *v = (next() % 2001) as f32 / 10.0 - 100.0;
+            }
+            let u = (next() % 1001) as f32 / 100.0 - 5.0;
+            ok &= spline_inverse(u, &h, 192).is_finite();
+        }
+        let alphabet: Vec<char> = "{}[]\",:0123456789truefalsn\\u h^_$é☃".chars().collect();
+        for _ in 0..500 {
+            let len = (next() % 60) as usize;
+            let s: String = (0..len)
+                .map(|_| alphabet[(next() as usize) % alphabet.len()])
+                .collect();
+            let _ = map_id(Some(&s), "h");
+            let _ = text_to_ids(&s, Some(&s));
+        }
+        ok
     });
 
     println!("{pass} passed");
