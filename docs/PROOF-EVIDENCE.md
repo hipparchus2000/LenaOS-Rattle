@@ -593,3 +593,28 @@ Binary 1,251,576 bytes, sha256
 75f4154a34809f048eba7987ed2ac7a1a49cae8ae72dbc7733d9f924713fe277
 verified local=VM, runs r35 vnc_bpp=4 piper_sig=0.5
 bt_addr=06:05:04:03:02:01 perm_caps=1. Unproved demo.
+
+## Round 36 update — 21 December 2026
+
+Proved **113/124 (91.1%)**, up from 95/124. Dependency-aware
+smallest-first, image-merged keystone first (Jeff 17:26). Newly
+proved exit 0 VM: app-isolation, whisper, bundle1, image-merged,
+ext4-write, opus-celt-merged, pdf, ttf, wasm, opus-hybrid, video,
+plus 7 re-export shims image/vp8/opus-celt-alloc/energy/pvq/rate/
+synth (real-components basis 106/117). First-attempt pass 0/7
+initial targets; pdf/ttf proved first attempt after image unblock.
+Preflight 124, 1404 clauses, 0 errors, 43 warnings. No clause
+weakened; false clauses corrected with counterexamples.
+Bugs merged LenaOS + regression both sides incl. ext4 gd count
+wrap/caps, wasm wrapping casts/pages cap, opus-hybrid/video NaN
+propagation, video TimestampScale wrap/inf click/seek casts,
+image SVG NaN, celt allocation overflow shaping.
+cargo check -p kernel exit 0, 28 warnings.
+Binary expanded 1,780,256 bytes, sha256
+bab006e91f065f60093c21358a4a2ed0df893853825aff60f482d5801f00b203
+verified local=VM, runs r36 whisper_f16=1 bundle1_mic=false
+iso_intent=1 ext4w_err=true wasm_err=true celt_cap=72 img_err=true
+pdf_pages=0 ttf_cff=false hybrid_new=true video_seek=0.5.
+Unproved demo. Remaining 11: html/css/layout/browser-render/
+browser-session/desktop-ui/js (arena DOM next, Jeff 17:25),
+dequant/transformer/matmul float tail, tlsf-allocator last.
