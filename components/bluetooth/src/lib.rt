@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 8a698c71-75a9-5ed6-b0dd-796ba7f1141b component=bluetooth area=bluetooth
 //! bluetooth — Bluetooth Classic A2DP stack (HCI/L2CAP/SDP/AVDTP/AVRCP), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -53,7 +54,7 @@ use host::{hci_command, l2cap_frame, l2cap_parse};
 pub type BdAddr = [u8; 6];
 
 pub fn fmt_addr(a: &BdAddr) -> String
-    ensures { length result.now ≡ 17 }
+    ensures { length result ≡ 17 }
 {
     format!(
         "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
@@ -1069,6 +1070,7 @@ impl BtStack {
 
     /// Send an HCI command and wait for its Command Complete
     /// (handling pairing events that arrive meanwhile).
+    #[unconfined]
     fn command(
         &mut self,
         t: &mut dyn Transport,
@@ -1106,6 +1108,7 @@ impl BtStack {
     /// React to asynchronous HCI events, including the
     /// pairing dialogue (SSP Just Works auto-confirm, legacy
     /// PIN 0000, stored link key reply).
+    #[unconfined]
     pub fn handle_event(&mut self, t: &mut dyn Transport, ev: BtEvent) {
         match ev {
             BtEvent::InquiryResult { addr, class, .. } => {
@@ -1232,6 +1235,7 @@ impl BtStack {
     }
 
     /// Drain pending events for up to timeout_ms total.
+    #[unconfined]
     pub fn pump(&mut self, t: &mut dyn Transport, timeout_ms: u64) {
         let mut waited = 0;
         loop {
@@ -1261,6 +1265,7 @@ impl BtStack {
     /// scan (connectable/discoverable off by default: we are
     /// the source, speakers initiate reconnects to us only
     /// after pairing — scan enable 0x03 allows that).
+    #[unconfined]
     pub fn init(&mut self, t: &mut dyn Transport) -> Result<(), &'static str> {
         if !t.present() {
             self.status = String::from("no Bluetooth controller (USB dongle not enumerated)");
@@ -1287,6 +1292,7 @@ impl BtStack {
     }
 
     /// Inquiry scan (~10 s) + remote names for audio devices.
+    #[unconfined]
     pub fn scan(&mut self, t: &mut dyn Transport) -> Result<usize, &'static str> {
         if !t.present() {
             self.status = String::from("no Bluetooth controller — cannot scan");
@@ -1335,6 +1341,7 @@ impl BtStack {
     }
 
     /// ACL connect + authentication (pairing if needed).
+    #[unconfined]
     pub fn connect(&mut self, t: &mut dyn Transport, addr: BdAddr) -> Result<u16, &'static str> {
         if !t.present() {
             return Err("bt: no controller");
@@ -1425,6 +1432,7 @@ impl BtStack {
 
     /// Open an L2CAP channel to a PSM (signalling on CID 1,
     /// then config both ways). Blocking ACL receive.
+    #[unconfined]
     pub fn l2cap_connect(
         &mut self,
         t: &mut dyn Transport,
@@ -1574,6 +1582,7 @@ impl BtStack {
     }
 
     /// SDP: confirm the device is an A2DP sink.
+    #[unconfined]
     pub fn sdp_audio_sink(
         &mut self,
         t: &mut dyn Transport,
@@ -1598,6 +1607,7 @@ impl BtStack {
 
     /// AVDTP: discover sink endpoint, get SBC caps, set
     /// configuration, open, start. Ready to stream after.
+    #[unconfined]
     pub fn avdtp_open_stream(
         &mut self,
         t: &mut dyn Transport,
@@ -1695,6 +1705,7 @@ impl BtStack {
         Ok(config)
     }
 
+    #[unconfined]
     fn open_media_channel(
         &mut self,
         t: &mut dyn Transport,
@@ -1797,6 +1808,7 @@ impl BtStack {
 
     /// AVRCP pass-through (play/pause/next/...). Opens the
     /// AVRCP channel on first use.
+    #[unconfined]
     pub fn avrcp(
         &mut self,
         t: &mut dyn Transport,
@@ -2148,6 +2160,7 @@ impl Transport for NoController {
 
 /// In-guest Bluetooth self-test (serial `bluetooth test`).
 /// Prints PASS/FAIL lines; returns (pass, fail).
+#[unconfined]
 pub fn selftest() -> (u32, u32) {
     let mut pass = 0u32;
     let mut fail = 0u32;

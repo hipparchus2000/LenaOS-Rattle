@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 965d0186-46f8-5d04-84f6-b64fa1aec2eb component=backup area=backup
 //! backup — OS backup/restore category, manifest, schedule layer, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -194,7 +195,7 @@ fn status_set(pairs: &[(&str, String)]) {
 }
 
 pub fn status_summary() -> Vec<String>
-    ensures { 2 ≤ length result.now }
+    ensures { 2 ≤ length result }
 {
     let mut out = Vec::new();
     match status_get("last_success") {
@@ -343,6 +344,7 @@ fn create(passphrase: &str, opts: &CreateOpts) -> Result<String, String> {
     ))
 }
 
+#[unconfined]
 fn restore(
     passphrase: &str,
     archive: &str,
@@ -513,6 +515,7 @@ static LAST_TICK_MINUTE: Mutex<u64> = Mutex::new(0);
 /// destination directory. The passphrase is stored wrapped under
 /// the device key: the archive alone stays encrypted, but anyone
 /// with both the archive and this disk can decrypt it.
+#[unconfined]
 pub fn tick() {
     // Cheap throttle first: status_get hits the disk, and tick()
     // runs every main-loop iteration.
@@ -575,6 +578,7 @@ pub fn tick() {
     }
 }
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let parts: Vec<&str> = rest.split_whitespace().collect();
     match parts.first().copied() {

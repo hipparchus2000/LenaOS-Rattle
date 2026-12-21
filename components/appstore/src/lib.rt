@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: d95d6cd7-f697-5dd7-8c04-3096cb8619d1 component=appstore area=appstore
 //! appstore — app store catalog/install/remove, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -63,7 +64,7 @@ pub const DEFAULT_STORE_URL: &str = "file:///STORE/STORE.HTM";
 static STORE_URL: Mutex<String> = Mutex::new(String::new());
 
 pub fn store_url() -> String
-    ensures { length result.now > 0 }
+    ensures { length result > 0 }
 {
     let u = STORE_URL.lock();
     if u.is_empty() {
@@ -73,6 +74,7 @@ pub fn store_url() -> String
     }
 }
 
+#[unconfined]
 pub fn set_store_url(url: &str) {
     *STORE_URL.lock() = url.trim().to_string();
     println!("[store] url {}", store_url());
@@ -376,6 +378,7 @@ pub fn remove(id: &str) -> Result<String, String> {
 }
 
 /// Serial: store [list|verify|installed|install <id>|remove <id>|url [<url>]]
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let mut it = rest.splitn(2, char::is_whitespace);
     let verb = it.next().unwrap_or("");

@@ -19,10 +19,10 @@ from std.Bool use Bool, cond, false
 from std.Path use ◌≡◌
 from RattleGenerated.Prelude use Result, Ok, Err, Option, Some
 
-abbrev pub is_ok {A B : Type 0} : Result A B → Type 0
+abbrev pub is_ok {A : Type 0} {B : Type 0} : Result A B → Type 0
 is_ok r = (v : A) × r ≡ Ok v
 
-abbrev pub is_err {A B : Type 0} : Result A B → Type 0
+abbrev pub is_err {A : Type 0} {B : Type 0} : Result A B → Type 0
 is_err r = (e : B) × r ≡ Err e
 
 abbrev pub is_some {A : Type 0} : Option A → Type 0

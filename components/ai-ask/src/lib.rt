@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 1c2cbe4d-bec1-5750-a583-14eae65de31f component=ai-ask area=ai-ask
 //! ai-ask — ask pipeline: entropy gate, knowledge grounding,
 //! tool loop, sessions,
@@ -126,6 +127,7 @@ fn default_consent(name: &str, _args: &str) -> bool {
 /// mutations proceed; anything else prompts on the console and
 /// only an explicit y/yes within 60 s allows it. Timeout, EOF
 /// keys and every other answer deny.
+#[unconfined]
 fn console_consent(name: &str, args: &str) -> bool {
     if default_consent(name, args) {
         return true;
@@ -191,6 +193,7 @@ where
 /// Tool loop with an injectable lookup and consent policy.
 /// Interactive `ai ask` passes console_consent; scripted legs
 /// pass grant/deny closures to prove the gate.
+#[unconfined]
 pub fn run_tool_loop_with_consent<F, L, C>(
     prompt: &str,
     mut generate: F,
@@ -311,6 +314,7 @@ where
 /// forward measured faster (batched activation rereads thrash
 /// cache and the fused dot shares no unpack work), so cached
 /// models prefill one token at a time.
+#[unconfined]
 pub fn prefill_ids(
     stream: &mut GgufStream,
     model: &Model,
@@ -362,6 +366,7 @@ struct Session {
 static SESSION: host::spin::LazyMutex<Option<Session>> = host::spin::LazyMutex::new(|| None); // D2 lazy_static
 
 impl Session {
+    #[unconfined]
     fn build(model_path: &str, table_path: &str) -> Result<Session, String> {
         let data = host::fs::boot_disk::read_file(table_path)
             .ok_or_else(|| format!("cannot read token table {}", table_path))?;
@@ -546,6 +551,7 @@ impl Session {
     /// on the console before new mutations; programmatic callers
     /// (scheduled jobs via ask_once) pass false and those
     /// mutations are denied instead of hanging on a prompt.
+    #[unconfined]
     fn ask(&mut self, prompt: &str, interactive: bool) -> Result<LoopOutcome, String> {
         let snapshot = tools::todo_snapshot_for_prompt();
         let user_body = format!("{}\n{}", snapshot.trim_end(), prompt);
@@ -647,6 +653,7 @@ impl Session {
 /// One tool-loop turn for programmatic callers (scheduled jobs in
 /// `host::scheduler`). Same resident session, same allowlisted
 /// tools as `ai ask`; returns the answer text instead of printing.
+#[unconfined]
 pub fn ask_once(model_path: &str, table_path: &str, prompt: &str) -> Result<String, String> {
     let mut guard = SESSION.lock();
     let need_build = match guard.as_ref() {
@@ -668,6 +675,7 @@ pub fn ask_once(model_path: &str, table_path: &str, prompt: &str) -> Result<Stri
 }
 
 /// `ai ask <model> <table> <prompt...>`: one tool-loop turn.
+#[unconfined]
 pub fn cmd_ask(rest: &str) {
     let after = rest.trim().strip_prefix("ask").unwrap_or("").trim_start();
     let mut it = after.splitn(3, |c: char| c.is_whitespace());
@@ -719,6 +727,7 @@ pub fn cmd_ask(rest: &str) {
 }
 
 /// `ai askreset`: drop the resident session (frees model cache).
+#[unconfined]
 pub fn cmd_askreset() {
     let mut guard = SESSION.lock();
     let had = guard.take().is_some();
@@ -742,6 +751,7 @@ pub fn preload(model_path: &str, table_path: &str) -> Result<(), String> {
 }
 
 /// Drop the resident session (idle unload).
+#[unconfined]
 pub fn evict_session() {
     if SESSION.lock().take().is_some() {
         println!("[ai] ask session evicted (idle unload)");
@@ -762,6 +772,7 @@ pub fn resident_bytes() -> u64 {
 /// canned, so parser/dispatch/templating/recovery/cap are proven
 /// without paying real-model prefill. The add leg's item is
 /// removed again by the remove leg.
+#[unconfined]
 pub fn cmd_asktoy() {
     let mut pass = 0usize;
     let mut total = 0usize;

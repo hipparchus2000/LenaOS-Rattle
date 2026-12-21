@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 592705f0-dde3-557a-822e-adca05938ee3 component=aes area=aes
 //! "AES-GCM" as found in LenaOS, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -143,7 +144,7 @@ impl AesGcm {
         plaintext: &mut [u8],
     ) -> [u8; TAG_SIZE]
         ensures { length (plaintext.now.new) ≡ length (plaintext.now.old) }
-        ensures { length result.now ≡ types.TAG_SIZE }
+        ensures { length result ≡ types.TAG_SIZE }
     {
         // Simplified implementation - in production, use a proper AES implementation
         // This is a placeholder that demonstrates the API

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 7ce6bdcc-ac2a-5c26-b2e4-6580bc0be455 component=ai-eval area=ai-eval
 //! ai-eval — knowledge/entropy evaluation harness,
 //! translated Rust -> Rattle.
@@ -162,6 +163,7 @@ fn grounding(answer: &str, passage: &str) -> f32
     hit as f32 / terms.len() as f32
 }
 
+#[unconfined]
 pub fn cmd_eval() {
     let cases = load_cases();
     let threshold = knowledge::threshold();

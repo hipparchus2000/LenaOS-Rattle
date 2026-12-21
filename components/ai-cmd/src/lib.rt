@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 751c3a7e-c6bd-52a2-9800-666b1db4618e component=ai-cmd area=ai-cmd
 //! ai-cmd — AI serial commands (toy/run/bench/tooltest
 //! dispatch),
@@ -53,6 +54,7 @@ use host::transformer::{argmax, forward, sample, Model, RunState};
 
 /// `ai <rest>` entry point. Prints usage on unknown subcommands;
 /// never panics on bad input.
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let mut parts = rest.split_whitespace();
     match parts.next() {
@@ -87,6 +89,7 @@ pub fn handle_command(rest: &str) {
     }
 }
 
+#[unconfined]
 fn print_usage() {
     println!("[ai] Usage:");
     println!("[ai]   ai toy <path> [steps] [start_token]  - toy-model forward loop");
@@ -128,6 +131,7 @@ fn parse_u64(s: &str) -> Option<u64> {
     s.parse::<u64>().ok()
 }
 
+#[unconfined]
 fn cmd_toy(mut parts: core::str::SplitWhitespace) {
     let Some(path) = parts.next() else {
         println!("[ai] Usage: ai toy <path> [steps] [start_token]");
@@ -200,6 +204,7 @@ fn cmd_toy(mut parts: core::str::SplitWhitespace) {
 
 /// Print the logits, 8 per line, 4 decimals — the host test parses
 /// these back and compares them with its reference.
+#[unconfined]
 fn print_logits(logits: &[f32]) {
     let mut line = String::from("[ai] logits:");
     for (i, v) in logits.iter().enumerate() {
@@ -214,6 +219,7 @@ fn print_logits(logits: &[f32]) {
     }
 }
 
+#[unconfined]
 fn cmd_dequant(mut parts: core::str::SplitWhitespace) {    let Some(path) = parts.next() else {
         println!("[ai] Usage: ai dequant <path> <tensor> [row]");
         return;
@@ -280,6 +286,7 @@ fn cmd_dequant(mut parts: core::str::SplitWhitespace) {    let Some(path) = part
 
 /// Print a dequantised row the way `ai dequant` always has: first 8
 /// values + sum. Shared by the 2-D and 1-D paths above.
+#[unconfined]
 fn print_dequant(out: &[f32]) {
     let mut sum = 0.0f32;
     for v in out {
@@ -297,6 +304,7 @@ fn print_dequant(out: &[f32]) {
 /// the PIT, logits printed. Diagnostic for the M3 speed question:
 /// it separates "one forward is slow" from "the toy loop's repeat
 /// timing is slow".
+#[unconfined]
 fn cmd_fwd1(mut parts: core::str::SplitWhitespace) {
     let Some(path) = parts.next() else {
         println!("[ai] Usage: ai fwd1 <path> [token]");
@@ -339,6 +347,7 @@ fn cmd_fwd1(mut parts: core::str::SplitWhitespace) {
 /// (disk + PagedFile, no dequant). (b) 200 dequant+dot iterations on
 /// one cached row (pure compute). The M3 speed question hinges on
 /// which of these dominates.
+#[unconfined]
 fn cmd_bench(mut parts: core::str::SplitWhitespace) {
     let Some(path) = parts.next() else {
         println!("[ai] Usage: ai bench <path>");
@@ -421,6 +430,7 @@ fn cmd_bench(mut parts: core::str::SplitWhitespace) {
 /// `temp`/`top_p`/`seed` are exercised. `temp <= 0` is greedy.
 /// Deterministic for a fixed seed: the same seed twice gives the
 /// same tokens, which the host test checks.
+#[unconfined]
 fn cmd_gen(mut parts: core::str::SplitWhitespace) {
     let Some(path) = parts.next() else {
         println!("[ai] Usage: ai gen_ <path> [steps] [temp] [top_p] [seed] [start]");
@@ -476,6 +486,7 @@ fn cmd_gen(mut parts: core::str::SplitWhitespace) {
 /// The table is read whole with `read_file` — fine for the toy table
 /// (<10 KB) and for the real table (3.4 MB); this is NOT
 /// model-weight access.
+#[unconfined]
 fn cmd_tokenize(rest: &str) {
     let Some(after) = rest.strip_prefix("tokenize") else {
         println!("[ai] Usage: ai tokenize <table> <text...>");
@@ -538,6 +549,7 @@ fn cmd_tokenize(rest: &str) {
 /// Text segments are BPE-encoded exactly like `ai tokenize`.
 /// The `\n` after each `<|im_end|>` is encoded as its own piece:
 /// special tokens break BPE, so it cannot merge either way.
+#[unconfined]
 fn cmd_chat(rest: &str) {
     let Some(after) = rest.strip_prefix("chat") else {
         println!("[ai] Usage: ai chat <table> <text...>");
@@ -621,6 +633,7 @@ fn cmd_chat(rest: &str) {
 /// printing each token as it is produced, with prefill/decode
 /// tokens/sec from the PIT tick. The model file is cached in RAM
 /// when the heap can hold it (reported either way).
+#[unconfined]
 fn cmd_run(rest: &str) {
     let Some(after) = rest.strip_prefix("run") else {
         println!("[ai] Usage: ai run <model> <table> <max_new> <prompt...>");
@@ -774,6 +787,7 @@ fn cmd_run(rest: &str) {
 /// `ai tooltest <text...>`: parse a `<tool_call>` block from the
 /// given text and dispatch it (Stage 68). Proves the tools layer
 /// without an LLM in the loop.
+#[unconfined]
 fn cmd_tooltest(rest: &str) {
     let text = rest.trim().strip_prefix("tooltest").unwrap_or("").trim();
     match host::tools::parse_tool_call(text) {

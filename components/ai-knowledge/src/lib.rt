@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 31232cd5-55ee-5f67-aa03-735f137881a2 component=ai-knowledge area=ai-knowledge
 //! ai-knowledge — entropy threshold, seed/indexed knowledge
 //! lookup, online fallback,
@@ -719,6 +720,7 @@ fn search_indexed_in(dir: &str, terms: &[String]) -> Option<Passage> {
 
 /// Look up `query` in the local knowledge store: indexed dump on
 /// disk first, compiled-in seed corpus as fallback.
+#[unconfined]
 pub fn lookup(query: &str) -> Option<Passage> {
     let terms = query_terms(query);
     if terms.is_empty() {
@@ -844,6 +846,7 @@ fn json_field(text: &str, key: &str) -> Option<String> {
 /// extract of the top hit. Returns None fast when no network is
 /// configured (airgapped appliance), so the don't-know branch
 /// is immediate rather than a 30 s timeout.
+#[unconfined]
 pub fn lookup_online(query: &str) -> Option<Passage> {
     if !host::net::get_config().is_configured() {
         println!("[ai] knowledge: online lookup skipped (no network)");
@@ -889,6 +892,7 @@ pub fn lookup_online(query: &str) -> Option<Passage> {
 
 /// `ai entropy [nats|online on|online off]`: threshold / online fallback.
 /// `ai know <query...>`: search the local store directly.
+#[unconfined]
 pub fn cmd_entropy(rest: &str) {
     let arg = rest.trim().strip_prefix("entropy").unwrap_or("").trim();
     if arg == "online on" || arg == "online off" {
@@ -909,6 +913,7 @@ pub fn cmd_entropy(rest: &str) {
     }
 }
 
+#[unconfined]
 pub fn cmd_know(rest: &str) {
     let query = rest.trim().strip_prefix("know").unwrap_or("").trim();
     if query.is_empty() {
