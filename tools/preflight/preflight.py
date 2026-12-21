@@ -21,6 +21,18 @@ the compiler logs beside it):
     module, record or data type `Type` is in scope"; the form
     that worked was types.Type.Variant)
 
+It also runs cheap bug-class lint warnings over the .rt bodies
+(Jeff, 21 Dec 2026): overflow-prone arithmetic shapes, NaN/inf
+traps, parser-index/alloc shapes, missing validation gates,
+termination/progress shapes, credential exposure, and syntactic
+tautological/contradictory clauses. These are warnings, not
+errors: they never fail the gate unless --warnings-as-errors is
+given, and a site verified safe by hand can be annotated with a
+`// preflight: allow <check-id>` comment on its line or the line
+above. --contract-only skips the bug-class warnings entirely.
+See README.md for the check table and, honestly, what static
+lint cannot see (guard dominance, dataflow, real termination).
+
 This is NOT a proof checker. It does not type-check AnTT, does not
 discharge proof obligations, and cannot tell whether a contract is
 true, provable, or even meaningful. Passing preflight means only
@@ -260,6 +272,547 @@ def defined_types(sources: list[str]) -> set[str]:
     return names
 
 
+# ---------------------------------------------------------------- bug-class lint
+#
+# Cheap static warnings for bug classes that proving/differential
+# testing kept finding in rounds 9-29 (overflow at boundaries, NaN
+# passing a reject-if-bad gate, parser panics on lying lengths,
+# default credentials, exposed hashes, non-progress loops, vacuous
+# clauses). Every check is a shape match on masked source with
+# guard suppression: if the enclosing function segment already
+# contains the obvious guard (a length comparison, a %/.min()
+# definition, is_finite/is_nan, a MAX cap, an is_empty check), the
+# site is not flagged. That keeps the warning list short enough to
+# read; the price is false negatives, which is the right trade for
+# a lint that must not flood. A warning means "verify this site",
+# never "this is a bug". Sites verified by hand can carry
+# `// preflight: allow <check-id>` on the line or the line above.
+
+_FN_RE = re.compile(
+    r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?"
+    r"(?:async[ \t]+|unsafe[ \t]+|const[ \t]+)*"
+    r"fn[ \t]+([A-Za-z_][A-Za-z0-9_]*)"
+)
+
+
+@dataclass
+class FnSegment:
+    name: str
+    start: int          # start of the fn declaration line
+    name_end: int       # just past the fn name (self-calls search from here)
+    end: int            # start of the next fn, or EOF
+
+
+def fn_segments(masked: str) -> list[FnSegment]:
+    starts = [(m.start(), m.group(1), m.end(1))
+              for m in _FN_RE.finditer(masked)]
+    return [
+        FnSegment(name, start, name_end,
+                  starts[i + 1][0] if i + 1 < len(starts) else len(masked))
+        for i, (start, name, name_end) in enumerate(starts)
+    ]
+
+
+def _segment_at(segments: list[FnSegment], pos: int) -> FnSegment | None:
+    lo, hi = 0, len(segments) - 1
+    found = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if segments[mid].start <= pos:
+            found = segments[mid]
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return found
+
+
+def _balanced(masked: str, open_pos: int) -> int | None:
+    """Position just past the bracket matching masked[open_pos]."""
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    opener = masked[open_pos]
+    closer = pairs[opener]
+    depth = 0
+    for k in range(open_pos, len(masked)):
+        if masked[k] == opener:
+            depth += 1
+        elif masked[k] == closer:
+            depth -= 1
+            if depth == 0:
+                return k + 1
+    return None
+
+
+def _top_split(arg: str) -> list[str]:
+    parts, depth, cur = [], 0, []
+    for ch in arg:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return parts
+
+
+_WEAK_CREDENTIALS = {
+    "admin", "user", "password", "root", "guest", "test",
+    "letmein", "changeme", "123456", "12345678", "default",
+}
+
+_RECURSIVE_NAME_RE = re.compile(
+    r"parse|render|layout|eval|walk|visit|traverse|decode|encode|"
+    r"format|print|expand|resolve|collect|flatten|serialize|"
+    r"deserialize|measure|paint|draw"
+)
+
+
+def bug_warnings(masked: str, raw: str,
+                 strings: list[tuple[int, int]], add) -> None:
+    """add(pos, check_id, message) records one warning."""
+    segments = fn_segments(masked)
+    raw_lines = raw.split("\n")
+    starts = line_starts(masked)
+
+    def allowed(pos: int, check: str) -> bool:
+        line = line_of(starts, pos)
+        for ln in (line, line - 1):
+            if 1 <= ln <= len(raw_lines):
+                text = raw_lines[ln - 1]
+                if "preflight: allow" in text and (
+                        check in text
+                        or text.rstrip().endswith("preflight: allow")):
+                    return True
+        return False
+
+    def warn(pos: int, check: str, msg: str) -> None:
+        if not allowed(pos, check):
+            add(pos, check, msg)
+
+    def ctx(pos: int, limit: int = 4000) -> str:
+        seg = _segment_at(segments, pos)
+        lo = seg.start if seg else 0
+        return masked[max(lo, pos - limit):pos]
+
+    def seg_key(pos: int) -> int:
+        seg = _segment_at(segments, pos)
+        return seg.start if seg else -1
+
+    # --- NaN / inf -------------------------------------------------
+    for m in re.finditer(
+            r"partial_cmp\s*\([^;]{0,120}?\)\s*\.\s*unwrap\s*\(\s*\)",
+            masked):
+        warn(m.start(), "partial-cmp-unwrap",
+             "partial_cmp().unwrap() panics on NaN; use unwrap_or("
+             "Ordering::Equal) or total_cmp, or prove finiteness first")
+
+    for m in re.finditer(
+            r"(?:==|!=)\s*(?:f32|f64)::NAN\b|(?:f32|f64)::NAN\s*(?:==|!=)",
+            masked):
+        warn(m.start(), "float-nan-eq",
+             "comparison against NAN is always false (==) / true (!=); "
+             "use is_nan()")
+
+    # Reject-if-bad range gate: `if v < lo || v > hi { return Err }`
+    # passes NaN (both comparisons false) -- the facepin liveness
+    # bug shape. The safe form is `if !(v >= lo && v <= hi)`.
+    for m in re.finditer(r"\bif\s+([^\{;]{0,160}?)\{", masked):
+        cond = m.group(1)
+        if "is_nan" in cond or "is_finite" in cond:
+            continue
+        if cond.strip().startswith("!("):
+            continue
+        has_lt = re.search(r"<(?!=)", cond)
+        has_gt = re.search(r">(?!=)", cond)
+        floaty = re.search(r"\d+\.\d+", cond) or re.search(
+            r"\b\w*(?:score|confidence|similarity|ratio|prob\w*)\b",
+            cond)
+        if not floaty:
+            continue
+        body = masked[m.end():m.end() + 240]
+        rejects = re.search(
+            r"\breturn\s+(?:Err|None|false)\b|::Deny\b|\breturn\s*\(",
+            body)
+        if "||" in cond and has_lt and has_gt and rejects:
+            pass
+        elif (has_lt or has_gt) and re.search(
+                r"\b\w*(?:score|confidence|similarity)\w*\b", cond) \
+                and rejects:
+            pass
+        else:
+            continue
+        before = ctx(m.start(), 2000)
+        if "is_nan" in before or "is_finite" in before:
+            continue
+        warn(m.start(), "nan-unsafe-reject",
+             "reject-if-bad float comparison passes NaN (all "
+             "comparisons false); use !(v >= lo && v <= hi) or an "
+             "is_finite() gate before this check")
+
+    clamp_seen: set[int] = set()
+    for m in re.finditer(r"\.clamp\s*\(", masked):
+        end = _balanced(masked, m.end() - 1)
+        if end is None:
+            continue
+        args = _top_split(masked[m.end():end - 1])
+        if len(args) != 2:
+            continue
+        if all(re.fullmatch(r"[\s\-0-9_.]+(?:f32|f64|usize|u32|i32)?",
+                            a) for a in args):
+            continue  # literal bounds
+        if not any(re.search(r"[A-Za-z_]", a) for a in args):
+            continue
+        # Integer clamp sites are usually ordered by construction;
+        # flag only float-evidence bounds (decimal, min/max/floor/
+        # ceil names, or indexed CSS-style args), where NaN and
+        # inverted bounds arrive from parsed input.
+        joined = " ".join(args)
+        if not (re.search(r"\d+\.\d+", joined)
+                or "args[" in masked[max(0, m.start() - 40):m.start()]):
+            continue
+        if seg_key(m.start()) in clamp_seen:
+            continue
+        clamp_seen.add(seg_key(m.start()))
+        warn(m.start(), "clamp-unchecked-bounds",
+             "clamp() with variable bounds panics if min > max "
+             "(and on NaN float bounds); verify the bounds are "
+             "ordered and finite at this site")
+
+    # --- overflow shapes -------------------------------------------
+    for m in re.finditer(r"\.drain\s*\(\s*\.\.", masked):
+        end = _balanced(masked, masked.find("(", m.start()))
+        if end is None:
+            continue
+        arg = masked[m.end():end - 1]
+        if not re.search(r"[A-Za-z0-9_\)\]]\s*[+\-*]\s*[A-Za-z0-9_(]",
+                         arg):
+            continue
+        if "saturating" in arg or ".min(" in arg or "checked" in arg:
+            continue
+        norm = re.sub(r"\s+", "", arg)
+        before = re.sub(r"\s+", "", ctx(m.start(), 1500))
+        if ("<" + norm) in before or ("<=" + norm) in before \
+                or (norm + "<=") in before or (">=" + norm) in before:
+            continue  # `if buf.len() < 4 + len { break }` guard
+        if re.match(r"[\w.]+\.len\(\)-\d+$", norm) \
+                and ".len()>" in before:
+            continue  # `if buf.len() > 8192 { drain(..len-4096) }`
+        warn(m.start(), "drain-arith",
+             f"drain(..{arg.strip()}) panics if the arithmetic "
+             f"exceeds the buffer length (lying length field?); "
+             f"guard with a length check or .min(len) first")
+
+    seen: set[tuple[int, str]] = set()
+    for m in re.finditer(
+            r"([A-Za-z_][\w.]*)\.len\(\)\s*-\s*"
+            r"([A-Za-z_][\w.]*?\.len\(\)|[A-Za-z_][\w.]*)", masked):
+        expr = re.sub(r"\s+", "", m.group(0))
+        key = (seg_key(m.start()), expr)
+        if key in seen:
+            continue
+        seen.add(key)
+        sub = m.group(2)
+        sub = sub[:-6] if sub.endswith(".len()") else sub
+        sub = sub.split(".")[-1]
+        before = ctx(m.start())
+        if sub and re.search(
+                rf"\b{re.escape(sub)}\s*(?:<=|<|>=|>)", before[-1500:]):
+            continue
+        if sub and re.search(
+                rf"(?:<|<=)\s*(?:[\w.]*\.)?{re.escape(sub)}\b",
+                before[-400:]):
+            continue  # `if stack.len() < n { return Err }` guard
+        if sub and re.search(
+                rf"\blet\s+(?:mut\s+)?{re.escape(sub)}\b[^;]*"
+                rf"(?:%|\.min\()", before):
+            continue  # offset = x % bpc, or clamped with .min(len)
+        if ".min(" in before[-300:] and "len()" in before[-300:]:
+            continue
+        if sub and (f"{sub} +=" in before or f"{sub}=" in before
+                    and "while" in before[-1500:]):
+            continue  # loop counter bounded by the loop condition
+        if m.group(2).endswith(".len()") and any(
+                t in before for t in
+                ("strip_prefix", "strip_suffix", ".trim", "starts_with",
+                 "ends_with", ".split")):
+            continue  # subtrahend is a derived substring/suffix
+        warn(m.start(), "len-sub-underflow",
+             f"{m.group(0).strip()} underflows (panic/wrap) if the "
+             f"subtrahend exceeds the length; guard it, clamp with "
+             f".min(), or use saturating_sub")
+
+    for m in re.finditer(
+            r"\b(?:1|1024)(?:u8|u16|u32|u64|usize)?\s*<<\s*"
+            r"([A-Za-z_][\w.]*)", masked):
+        tail = m.group(1).split(".")[-1]
+        if not re.search(r"shift|log", tail):
+            continue
+        before = ctx(m.start(), 2000)
+        if re.search(rf"\b{re.escape(tail)}\s*(?:<=|<|>=|>)", before) \
+                or re.search(rf"\b{re.escape(tail)}\.min\(", before):
+            continue
+        warn(m.start(), "shift-from-parsed",
+             f"shift by {m.group(1)} with no range check in this "
+             f"function; a parsed shift >= the type width panics "
+             f"(or wraps) -- validate the field first")
+
+    alloc_seen: set[tuple[int, str]] = set()
+
+    def alloc_arg(pos: int, arg: str, kind: str) -> None:
+        arg = arg.strip()
+        if "*" not in arg:
+            return
+        if any(t in arg for t in
+               ("checked_", "saturating_", ".min(", "MAX")):
+            return
+        factors = [f.strip() for f in arg.split("*")]
+        ident_factors = [f for f in factors
+                         if re.search(r"[A-Za-z_]", f)
+                         and not re.fullmatch(
+                             r"[\d_]+(?:usize|u32|u64|f32|f64)?", f)]
+        if len(ident_factors) < 2:
+            return
+        # Dimension-shaped multiplications only (width*height and
+        # kin, or field-access factors like info.width): generic
+        # a*b allocations are mostly bounded by construction.
+        if not re.search(
+                r"width|height|\b(?:w|h|dw|dh|sw|sh|nw|nh|rows|cols|"
+                r"stride)\b|\w+\.(?:width|height|w|h)\b", arg):
+            return
+        before = ctx(pos, 2000)
+        if re.search(r"(?:width|height)\s*(?:>|>=)", before) \
+                or "MAX" in before:
+            return
+        key = (seg_key(pos), re.sub(r"\s+", "", arg))
+        if key in alloc_seen:
+            return
+        alloc_seen.add(key)
+        warn(pos, "alloc-mul-unchecked",
+             f"{kind} size `{arg}` multiplies two variables with "
+             f"no checked_mul/cap; dimension fields from a parser "
+             f"can overflow the allocation size or force a huge "
+             f"allocation -- cap the dimensions first")
+
+    for m in re.finditer(
+            r"\b(?:with_capacity|reserve|resize)\s*\(", masked):
+        end = _balanced(masked, m.end() - 1)
+        if end is not None:
+            alloc_arg(m.start(),
+                      _top_split(masked[m.end():end - 1])[0],
+                      "allocation")
+    for m in re.finditer(r"\bvec!\s*\[", masked):
+        end = _balanced(masked, m.end() - 1)
+        if end is None:
+            continue
+        inner = masked[m.end():end - 1]
+        if ";" in inner:
+            alloc_arg(m.start(), inner.rsplit(";", 1)[1], "vec!")
+
+    for m in re.finditer(
+            r"\bwith_capacity\s*\(\s*(len|count|size|total|entries|n)"
+            r"(?:\s+as\s+usize)?\s*\)", masked):
+        before = ctx(m.start(), 2000)
+        if "MAX" in before or ".min(" in before or "clamp" in before \
+                or re.search(rf"\b{m.group(1)}\s*(?:>|>=)", before):
+            continue
+        warn(m.start(), "uncapped-alloc",
+             f"with_capacity({m.group(1)}) with no cap in this "
+             f"function; a lying count/length field forces a huge "
+             f"allocation before any data is read -- cap it first")
+
+    cast_seen: set[tuple[int, str]] = set()
+    for m in re.finditer(
+            r"(\.len\(\)|\b(?:len|size|count|total)\b)\s+as\s+(u8)\b",
+            masked):
+        key = (seg_key(m.start()), m.group(1) + m.group(2))
+        if key in cast_seen:
+            continue
+        cast_seen.add(key)
+        before = ctx(m.start(), 2000)
+        if re.search(r">\s*(?:255|65535)\b", before) or "MAX" in before \
+                or ".min(" in before:
+            continue
+        warn(m.start(), "len-cast-narrow",
+             f"length cast to {m.group(2)} truncates silently past "
+             f"the type maximum (protocol length fields are the "
+             f"usual victim); check the bound before casting")
+
+    for m in re.finditer(
+            r"\b(next_[A-Za-z0-9_]*?(?:id|cid))\s*\+=\s*1\b", masked):
+        warn(m.start(), "counter-overflow",
+             f"{m.group(1)} += 1 panics/wraps at the type maximum "
+             f"(a loaded id near MAX reaches it); use "
+             f"saturating_add or skip taken ids")
+
+    # --- parser shapes ---------------------------------------------
+    parts_seen: set[tuple[int, str]] = set()
+    for m in re.finditer(
+            r"\b(parts|fields|segments|tokens)\[(\d+)\]", masked):
+        key = (seg_key(m.start()), m.group(1))
+        if key in parts_seen:
+            continue
+        parts_seen.add(key)
+        before = ctx(m.start())
+        var = m.group(1)
+        if re.search(rf"\b{var}\.len\(\)\s*(?:==|!=|>=|>|<|<=)",
+                     before) or f"{var}.is_empty()" in before \
+                or f"{var}.get(" in before:
+            continue
+        warn(m.start(), "parts-index-unguarded",
+             f"{var}[{m.group(2)}] indexed with no length check on "
+             f"{var} in this function; malformed input with fewer "
+             f"fields panics -- check len() or use .get()")
+
+    for m in re.finditer(r"\bfrom_utf8_unchecked\b", masked):
+        warn(m.start(), "unchecked-utf8",
+             "from_utf8_unchecked on possibly-untrusted bytes is "
+             "undefined behaviour if invalid; validate first")
+
+    for seg in segments:
+        if not re.match(r"(?:parse|decode|from_bytes|from_str|"
+                        r"deserialize)", seg.name):
+            continue
+        head = masked[seg.start:seg.start + 700]
+        if not head.lstrip().startswith("pub"):
+            continue  # internal helpers inherit caller validation
+        if "&[u8]" not in head and "&str" not in head:
+            continue
+        if re.search(r"\(\s*_\w+\s*:", head):
+            continue  # stub ignoring its input
+        if re.search(r"&\[u8;\s*\d+\]", head):
+            continue  # fixed-size record, length is in the type
+        body = masked[seg.start:min(seg.end, seg.start + 30000)]
+        if any(t in body for t in
+               (".len()", "is_empty", "MAX", "Err(", "is_finite",
+                "validate", "check_", ".get(", ".first(", ".split",
+                ".chars(", ".bytes(", "starts_with", "strip_prefix",
+                ".parse(", ".iter(", ".windows(", ".chunks(")):
+            continue
+        if not re.search(r"\[[A-Za-z_][\w.]*\]|\.unwrap\(\)", body):
+            continue  # no risky indexing/unwrap: delegation
+        warn(seg.start, "missing-validation-gate",
+             f"{seg.name} takes raw input but its body shows no "
+             f"length/emptiness/cap check and no error path; "
+             f"verify malformed input cannot panic or be trusted")
+
+    # --- termination / progress ------------------------------------
+    for m in re.finditer(r"\b(?:loop|while\s+true)\s*\{", masked):
+        end = _balanced(masked, m.end() - 1)
+        if end is None:
+            continue
+        body = masked[m.end():end]
+        if re.search(r"\b(?:break|return)\b", body):
+            continue
+        warn(m.start(), "loop-no-exit",
+             "loop body contains no break/return; if this is a "
+             "server/event loop say so with preflight: allow, "
+             "otherwise it cannot terminate")
+
+    for m in re.finditer(
+            r"\bwhile\s+([A-Za-z_][\w.]*)\s*(?:<|<=|>|>=|!=)\s*"
+            r"[^\{;]{1,80}?\{", masked):
+        end = _balanced(masked, m.end() - 1)
+        if end is None:
+            continue
+        body = masked[m.end():end]
+        var = m.group(1).split(".")[-1]
+        if re.search(rf"\b{re.escape(var)}\s*"
+                     rf"(?:\+=|-=|\*=|/=|<<=|>>=|%=|\|=|&=|=(?!=))",
+                     body):
+            continue
+        if re.search(r"\b(?:advance|next|consume|bump|skip|eat|pop|"
+                     r"drain|remove|read|break|return)\b", body):
+            continue
+        warn(m.start(), "while-no-progress",
+             f"while loop on {m.group(1)} never assigns {var} and "
+             f"shows no advance/consume/break; a parser state that "
+             f"fails to progress hangs here")
+
+    for seg in segments:
+        if not _RECURSIVE_NAME_RE.search(seg.name):
+            continue
+        if not re.search(r"(?:parse|decode|deserialize|expand)",
+                         seg.name):
+            continue  # tree walks are bounded by the parser's depth
+        body = masked[seg.name_end:min(seg.end, seg.start + 60000)]
+        if not re.search(
+                rf"(?<![\w.])(?:self\.|Self::)?{re.escape(seg.name)}"
+                rf"\s*\(", body):
+            continue
+        if re.search(r"\b(?:depth|fuel|budget|max_depth|level|"
+                     r"remaining|nesting)\b",
+                     masked[seg.start:min(seg.end,
+                                          seg.start + 60000)]):
+            continue
+        warn(seg.start, "recursion-no-depth",
+             f"{seg.name} calls itself with no depth/fuel/level "
+             f"parameter or check; deeply nested input recurses "
+             f"until the stack goes -- cap the depth")
+
+    # --- credentials ------------------------------------------------
+    contents: list[tuple[int, int, str]] = []
+    for s, e in strings:
+        lit = raw[s:e]
+        if len(lit) >= 2 and lit[0] == '"' and lit[-1] == '"':
+            contents.append((s, e, lit[1:-1]))
+    for (s1, e1, c1), (s2, e2, c2) in zip(contents, contents[1:]):
+        if c1 == c2 and c1 in _WEAK_CREDENTIALS \
+                and re.fullmatch(r"[\s,]*", raw[e1:s2]) \
+                and re.search(r"user|password|create|login|auth|"
+                              r"account|setup",
+                              masked[max(0, s1 - 300):s1]):
+            warn(s1, "default-credential",
+                 f"adjacent identical weak literals \"{c1}\", "
+                 f"\"{c2}\" look like a default username/password "
+                 f"pair; first boot must ask, not ship known "
+                 f"credentials")
+    for s, e, c in contents:
+        if len(c) < 3 or c.lower() in ("none", "null"):
+            continue
+        before = masked[max(0, s - 80):s]
+        if re.search(r"\b(?:password|passwd|pin)\w*\s*[:=]\s*$",
+                     before):
+            warn(s, "default-credential",
+                 "password/pin assigned a string literal in code; "
+                 "hard-coded credentials ship to every install")
+
+    for m in re.finditer(
+            r"\bstruct\s+([A-Z][A-Za-z0-9_]*)\s*\{([^}]*)\}", masked):
+        field = re.search(
+            r"\bpub\s+(password_hash|passwd_hash|pin_hash|"
+            r"credential_hash|secret_hash|password|credential)\b",
+            m.group(2))
+        if not field:
+            continue
+        accessors = re.findall(
+            r"\bpub\s+fn\s+([A-Za-z_][\w]*)\s*\([^)]*\)[^\{;]*->"
+            r"[^\{;]*\b" + re.escape(m.group(1)) + r"\b", masked)
+        where = (f" handed out by pub {', '.join(accessors[:4])}"
+                 if accessors else "")
+        warn(m.start(2) + field.start(), "hash-exposure",
+             f"pub {field.group(1)} on {m.group(1)}{where}; "
+             f"password hashes must never leave the auth check -- "
+             f"make the field private and return a hash-free view")
+
+    for seg in segments:
+        if not re.search(r"hash.*password|password.*hash", seg.name):
+            continue
+        if re.search(r"legacy|verify|pbkdf", seg.name):
+            continue
+        body = masked[seg.start:min(seg.end, seg.start + 20000)]
+        if re.search(r"\b(?:sha256|sha1|md5)\b", body) and not any(
+                t in body for t in
+                ("pbkdf", "argon", "scrypt", "bcrypt", "iterations",
+                 "salt")):
+            warn(seg.start, "weak-password-hash",
+                 f"{seg.name} is a single fast hash with no salt/"
+                 f"iterations visible; use a slow salted KDF "
+                 f"(PBKDF2/argon2) for stored passwords")
+
+
 # ---------------------------------------------------------------- checking
 
 _SPECS_REF_RE = re.compile(r"(?<![\w.])specs\.([A-Za-z_][A-Za-z0-9_]*)")
@@ -271,15 +824,18 @@ _TYPES_REF_RE = re.compile(
 )
 
 
-def check_component(root: Path, component_dir: Path) -> ComponentResult:
+def check_component(root: Path, component_dir: Path,
+                    bug_lint: bool = True) -> ComponentResult:
     name = component_dir.name
     result = ComponentResult(name=name)
     rt_files = sorted(component_dir.rglob("*.rt"))
     result.files = len(rt_files)
 
     masked_by_file: dict[Path, tuple[str, list[tuple[int, int]]]] = {}
+    raw_by_file: dict[Path, str] = {}
     for path in rt_files:
         text = path.read_text(encoding="utf-8", errors="replace")
+        raw_by_file[path] = text
         masked_by_file[path] = mask_source(text)
 
     spec_defs = spec_definitions(component_dir)
@@ -317,6 +873,58 @@ def check_component(root: Path, component_dir: Path) -> ComponentResult:
             body_start = clause.brace_pos + 1
             body_end = clause.end_pos - 1
             body = masked[body_start:body_end]
+
+            if bug_lint:
+                stripped = body.strip()
+                kw = clause.keyword
+                if stripped == "true":
+                    add(path, kw_line, "warning", "tautological-clause",
+                        f"{kw} {{ true }} constrains nothing; a "
+                        f"vacuous clause proves nothing about the "
+                        f"function -- state the real property")
+                elif stripped == "false" and kw == "ensures":
+                    add(path, kw_line, "warning",
+                        "contradictory-clause",
+                        "ensures { false } can never hold; the "
+                        "clause is false as stated")
+                elif re.search(r"(?:^|\u2227|\u00d7|\()\s*false\s*"
+                               r"(?:\u2192|->)", stripped) \
+                        and kw == "ensures":
+                    add(path, kw_line, "warning", "tautological-clause",
+                        "ensures with a false antecedent is vacuous; "
+                        "it constrains nothing")
+                else:
+                    taut = re.search(
+                        r"\b(result|[A-Za-z_][\w.]*)\s*\u2261\s*\1\b",
+                        body)
+                    if taut and len(stripped) <= len(taut.group(0)) + 4:
+                        add(path, kw_line, "warning",
+                            "tautological-clause",
+                            f"{kw} clause is just "
+                            f"{taut.group(0).strip()}; it constrains "
+                            f"nothing -- state the real property")
+                if kw == "requires" and "\u2228" not in body:
+                    eqs: dict[str, str] = {}
+                    for em in re.finditer(
+                            r"\b([A-Za-z_][\w.]*)\s*\u2261\s*"
+                            r"(-?\d+)\b", body):
+                        prev = eqs.setdefault(em.group(1),
+                                              em.group(2))
+                        if prev != em.group(2):
+                            add(path, kw_line, "warning",
+                                "contradictory-clause",
+                                f"requires pins {em.group(1)} to "
+                                f"both {prev} and {em.group(2)}; "
+                                f"no call can satisfy it, so every "
+                                f"ensures is vacuous")
+                            break
+                    if re.search(r"\blength\s+[^\s]+\s*<\s*0\b",
+                                 body):
+                        add(path, kw_line, "warning",
+                            "contradictory-clause",
+                            "requires length ... < 0 is impossible "
+                            "for a Nat length; no call can satisfy "
+                            "it, so every ensures is vacuous")
             open_line = line_of(starts, clause.brace_pos)
             close_line = line_of(starts, body_end)
 
@@ -379,6 +987,18 @@ def check_component(root: Path, component_dir: Path) -> ComponentResult:
                         f"{m.group(1)} is not defined or imported in "
                         f"this component's sources")
 
+    if bug_lint:
+        for path in rt_files:
+            masked, strings = masked_by_file[path]
+            starts = line_starts(masked)
+
+            def add_bug(pos: int, check: str, msg: str,
+                        _path: Path = path,
+                        _starts: list[int] = starts) -> None:
+                add(_path, line_of(_starts, pos), "warning", check, msg)
+
+            bug_warnings(masked, raw_by_file[path], strings, add_bug)
+
     result.findings.sort(key=lambda f: (f.path, f.line, f.check))
     return result
 
@@ -432,6 +1052,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="machine-readable JSON output")
     parser.add_argument("--warnings-as-errors", action="store_true",
                         help="exit 1 if warnings are found too")
+    parser.add_argument("--contract-only", action="store_true",
+                        help="skip bug-class lint warnings; check "
+                             "contract clauses only")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -464,12 +1087,18 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
 
-    results = [check_component(root, d) for d in selected]
+    results = [check_component(root, d,
+                               bug_lint=not args.contract_only)
+               for d in selected]
     errors = sum(1 for r in results for f in r.findings
                  if f.severity == "error")
     warnings = sum(1 for r in results for f in r.findings
                    if f.severity == "warning")
     clauses = sum(r.clauses for r in results)
+    by_check: dict[str, int] = {}
+    for r in results:
+        for f in r.findings:
+            by_check[f.check] = by_check.get(f.check, 0) + 1
 
     if args.json:
         print(json.dumps({
@@ -477,6 +1106,7 @@ def main(argv: list[str] | None = None) -> int:
             "clauses": clauses,
             "errors": errors,
             "warnings": warnings,
+            "findings_by_check": dict(sorted(by_check.items())),
             "findings": [asdict(f) for r in results for f in r.findings],
             "note": "preflight is a static linter, not a proof checker; "
                     "passing means ready to attempt a proved build",
@@ -493,6 +1123,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\npreflight: {len(results)} components scanned, "
               f"{clauses} contract clauses, {errors} errors, "
               f"{warnings} warnings, {clean} components clean.")
+        if by_check:
+            print("preflight: findings by check: " + ", ".join(
+                f"{k}={v}" for k, v in sorted(by_check.items())))
+            print("preflight: warnings are lint, not proof and "
+                  "not failures; PASS/FAIL is decided by errors "
+                  "only (unless --warnings-as-errors).")
         if errors:
             print("preflight: FAIL -- fix errors before any proved "
                   "build / server attempt.")

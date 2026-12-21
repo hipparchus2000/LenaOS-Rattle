@@ -1,33 +1,29 @@
 // Differential vectors for src/lib.rt. Proved round 27
-// (21 Dec 2026); 128 checks. Expected results are
-// hand-worked from the source policy
-// (defaults, session guards, /users.txt persistence) plus
-// as-is behaviour. The strip recipe builds the sha256
-// sibling as a module and re-exports it at the crate root
-// so `crate::sha256::Sha256` resolves to the real sibling;
-// the D3 host boundary (lazy global, in-memory disk) is
-// inside src/lib.rt itself. Tests are one sequential main:
-// the manager is a global, as in the source, and
-// replace_all_with_admin doubles as the reset between
-// phases (which is itself a finding).
-// Findings pinned: replace_all_with_admin has no session
-// check (a normal user replaces every account); default
-// admin/admin + user/user stand with no users.txt; one
-// fast SHA-256 + fixed salt, hashes handed out by
-// list_users; session mirrors/current_user stale after
-// multi-session logout, deleting the current user, and
-// (via authenticate-only is_active) deactivation does not
-// end a session; username '/' accepted (home path);
-// duplicate check precedes validation; save is best-effort
-// (write failure still Ok); load skips uppercase-hash,
-// colon-in-home and malformed lines, duplicate id last
-// wins, bad group ids silently dropped, is_admin only
-// "1", empty/non-UTF8 file leaves current users standing.
-// Round 27 additions: Jeff boundary method (username
-// 31/32/33, password 3/4/5, SHA padding totals
-// 55/56/64/65, seeded-random 3 good/2 above/2 below,
-// u32/u64 storage extremes) and the id-overflow bug
-// (load MAX / create at MAX saturate, pinned repeat).
+// (21 Dec 2026); round 29 security slice updates the
+// vectors to pin the FIXED behaviour (Jeff's policy):
+// no default accounts (first-boot setup asks for the
+// admin details), PBKDF2-HMAC-SHA256 with per-password
+// salt + stored iterations (legacy credentials upgrade
+// on login), credential fields private/Debug-redacted,
+// 5-failure 1-hour lockout persisted across reboot,
+// replace_all_with_admin only while setup is armed.
+// Still pinned as-is: session mirrors/current_user
+// stale after multi-session logout, deleting the
+// current user, and deactivation not ending a session;
+// username '/' accepted; duplicate check precedes
+// validation; save is best-effort; load skips
+// uppercase-hash, colon-in-home and malformed lines,
+// duplicate id last wins, bad group ids dropped,
+// is_admin only "1", empty/non-UTF8 file leaves
+// current users standing. Round 27 additions kept:
+// Jeff boundary method and the id-overflow bug pins.
+// The strip recipe builds the sha256 sibling as a
+// module and re-exports it at the crate root so
+// `crate::sha256` resolves to the real sibling; the
+// D3 host boundary (lazy global, in-memory disk, rng,
+// time) is inside src/lib.rt itself. Tests are one
+// sequential main: the manager is a global, as in the
+// source.
 //   { echo 'pub mod sha256 {'; \
 //     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
 //       ../sha256/src/lib.rt | sed -E 's/, Drop\)/)/g'; echo '}'; \
@@ -38,7 +34,7 @@
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     -C overflow-checks=on \
 //     tests/differential.rs -o /tmp/diff-users \
-//     && timeout 60 /tmp/diff-users
+//     && timeout 120 /tmp/diff-users
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
 mod lib;
@@ -68,26 +64,72 @@ fn disk_text() -> String {
 fn names() -> Vec<String> {
     list_users().iter().map(|u| u.username.clone()).collect()
 }
+fn cred_field(user: &str) -> String {
+    for line in disk_text().lines() {
+        let parts: Vec<&str> = line.split(':').collect();
+        if parts.len() >= 3 && parts[1] == user {
+            return parts[2].to_string();
+        }
+    }
+    String::new()
+}
+
+const T0: u64 = 1_767_000_000;
 
 fn main() {
     host::fs::boot_disk::reset();
+    host::rng::reset();
+    host::time::set(T0, 0);
 
-    // --- Defaults, no users.txt: well-known accounts stand.
+    // --- Round 29: NO defaults. Empty manager, setup
+    // required; well-known credentials are dead.
     init();
-    check!("defaults-two", names() == vec!["admin", "user"]);
-    let us = list_users();
-    check!("default-ids", us[0].id == 1000 && us[1].id == 1001);
-    check!("default-admin-flag", us[0].is_admin && !us[1].is_admin);
-    check!("hash-is-sha256-pw-plus-fixed-salt",
-        us[0].password_hash == sha256::hash(b"adminWebbOS"));
+    check!("no-default-accounts", names().is_empty() && !has_users());
+    check!("admin-admin-dead", login("admin", "admin").is_none());
+    check!("user-user-dead", login("user", "user").is_none());
     check!("no-session-can-administer", session_can_administer());
     check!("no-session-not-normal", !session_is_normal_user());
     check!("current-none", current_user().is_none());
-    check!("login-wrong-password", login("admin", "nope").is_none());
-    check!("login-unknown-user", login("ghost", "admin").is_none());
 
-    // --- Normal session: guards block administration.
-    let s_user = login("user", "user").unwrap();
+    // --- replace_all refused until setup is armed,
+    // and refused again once setup has completed.
+    check!("replace-unarmed-refused",
+        replace_all_with_admin("root", "rootpass")
+            == Err(UserError::PermissionDenied));
+    check!("begin-setup-no-session", begin_setup());
+    let root_id = replace_all_with_admin("root", "rootpass").unwrap();
+    check!("setup-admin-created", root_id == 1000
+        && names() == vec!["root"] && has_users());
+    check!("replace-after-setup-refused",
+        replace_all_with_admin("mallory", "mallorypass")
+            == Err(UserError::PermissionDenied));
+    check!("replace-persisted",
+        disk_text().starts_with("1000:root:v2$")
+        && disk_text().contains(":1:1:/home/root:/bin/shell::0:0\n"));
+    check!("save-as-system-caller",
+        host::fs::boot_disk::last_write_caller()
+            == Some(host::fs::boot_disk::WriteCaller::System));
+
+    // --- Credential format: v2 PBKDF2, salt 16 bytes,
+    // iterations stored; Debug redacts hash and salt.
+    let cred = cred_field("root");
+    let f: Vec<&str> = cred.split('$').collect();
+    check!("cred-v2-shape", f.len() == 4 && f[0] == "v2");
+    check!("cred-iterations", f[1] == PASSWORD_ITERATIONS.to_string());
+    check!("cred-salt-16", f[2].len() == 32);
+    check!("cred-hash-32", f[3].len() == 64);
+    check!("cred-not-legacy",
+        cred != hex(&sha256::hash(b"rootpassWebbOS")));
+    let dbg = format!("{:?}", list_users());
+    check!("debug-no-hash", !dbg.contains(f[3]));
+    check!("debug-no-salt", !dbg.contains(f[2]));
+
+    // --- Normal session: guards block administration,
+    // including arming setup / replacing all accounts.
+    let user_id = create_user("user", "userpass", false).unwrap();
+    check!("login-wrong-password", login("root", "nope").is_none());
+    check!("login-unknown-user", login("ghost", "rootpass").is_none());
+    let s_user = login("user", "userpass").unwrap();
     check!("normal-mirror", session_is_normal_user());
     check!("normal-cannot-administer", !session_can_administer());
     check!("current-is-user",
@@ -100,29 +142,63 @@ fn main() {
     check!("normal-change-other-blocked",
         change_password(1000, "newpass1")
             == Err(UserError::PermissionDenied));
+    check!("normal-begin-setup-refused", !begin_setup());
+    check!("normal-replace-refused",
+        replace_all_with_admin("mallory", "mallorypass")
+            == Err(UserError::PermissionDenied));
+    check!("accounts-unchanged", names() == vec!["root", "user"]);
     check!("own-change-no-old-password",
-        change_password(1001, "newpass1").is_ok());
+        change_password(user_id, "newpass1").is_ok());
     check!("logout-user", logout(s_user));
     check!("logout-twice-false", !logout(s_user));
     check!("mirrors-cleared", session_can_administer()
         && !session_is_normal_user() && current_user().is_none());
-    check!("old-password-dead", login("user", "user").is_none());
-    let s_user2 = login("user", "newpass1").unwrap();
+    check!("old-password-dead", login("user", "userpass").is_none());
 
-    // --- HEADLINE: replace_all_with_admin has no session
-    // check, so this normal user replaces every account.
-    let root_id = replace_all_with_admin("root", "rootpass").unwrap();
-    check!("normal-user-replaced-all-accounts", root_id == 1000
-        && names() == vec!["root"]);
-    check!("defaults-gone", login("admin", "admin").is_none());
-    check!("replace-dropped-sessions", !logout(s_user2));
-    check!("replace-cleared-mirrors", session_can_administer());
-    check!("replace-persisted",
-        disk_text().starts_with("1000:root:")
-        && disk_text().contains(":1:1:/home/root:/bin/shell:\n"));
-    check!("save-as-system-caller",
-        host::fs::boot_disk::last_write_caller()
-            == Some(host::fs::boot_disk::WriteCaller::System));
+    // --- Same password, different salts.
+    create_user("twin1", "samepass", false).unwrap();
+    create_user("twin2", "samepass", false).unwrap();
+    check!("salts-differ", cred_field("twin1") != cred_field("twin2"));
+
+    // --- Lockout: 4 failures ok, 5th locks 1 hour,
+    // correct password refused, persisted, survives
+    // reload, expires at exactly 3600s.
+    for _ in 0..4 {
+        check!("fail-under-limit", login("twin2", "wrongpass").is_none());
+    }
+    check!("not-locked-at-4", lockout_remaining_secs("twin2") == 0);
+    check!("correct-at-4",
+        login("twin2", "samepass").map(|s| logout(s)) == Some(true));
+    for _ in 0..5 {
+        check!("fail-to-limit", login("twin2", "wrongpass").is_none());
+    }
+    let r = lockout_remaining_secs("twin2");
+    check!("locked-at-5", r > 0 && r <= LOCKOUT_SECS);
+    check!("correct-refused-locked", login("twin2", "samepass").is_none());
+    check!("lock-persisted", disk_text().contains(
+        &format!(":5:{}\n", T0 + LOCKOUT_SECS)));
+    init();
+    check!("locked-after-reload", lockout_remaining_secs("twin2") > 0);
+    host::time::advance_secs(LOCKOUT_SECS - 1);
+    check!("locked-at-3599", login("twin2", "samepass").is_none());
+    host::time::advance_secs(1);
+    check!("unlocked-at-3600",
+        login("twin2", "samepass").map(|s| logout(s)) == Some(true));
+
+    // --- No wall clock: monotonic lock, reboot
+    // re-runs the hour instead of clearing it.
+    host::time::set(0, 0);
+    for _ in 0..5 {
+        let _ = login("twin2", "wrongpass");
+    }
+    check!("locked-no-clock", lockout_remaining_secs("twin2") > 0);
+    host::time::set(0, 0);
+    init();
+    check!("locked-reboot-no-clock", lockout_remaining_secs("twin2") > 0);
+    host::time::advance_secs(LOCKOUT_SECS);
+    check!("unlocked-no-clock",
+        login("twin2", "samepass").map(|s| logout(s)) == Some(true));
+    host::time::set(T0 + 100_000, 0);
 
     // --- Validation (no session = administer).
     check!("empty-username",
@@ -145,16 +221,16 @@ fn main() {
             == Err(UserError::UsernameExists));
     let alice = create_user("alice", "alicepass", true).unwrap();
     let bob = create_user("bob", "bobpass", false).unwrap();
-    check!("ids-sequential", alice == 1001 && bob == 1002);
+    check!("ids-sequential", bob == alice + 1);
     // '/' is accepted: home becomes a nested path.
     let slash = create_user("a/b", "slashpass", false).unwrap();
     check!("slash-username-accepted",
         list_users().iter().find(|u| u.id == slash)
             .map(|u| u.home_directory.as_str())
             == Some("/home/a/b"));
-    check!("file-line-format", disk_text().contains(&format!(
-        "{}:alice:{}:1:1:/home/alice:/bin/shell:\n",
-        alice, hex(&sha256::hash(b"alicepassWebbOS")))));
+    check!("file-line-format-v2",
+        cred_field("alice").starts_with("v2$")
+        && disk_text().contains(":1:1:/home/alice:/bin/shell::0:0\n"));
 
     // --- Best-effort save: write failure, change stands.
     host::fs::boot_disk::set_write_ok(false);
@@ -191,9 +267,6 @@ fn main() {
     let s_carol = login("carol", "carolpass").unwrap();
     check!("delete-self-admin", delete_user(carol).is_ok());
     check!("deleted-session-gone", !logout(s_carol));
-    // current_user id is stale internally, but the user
-    // lookup misses, so it reads None while mirrors below
-    // still claim a logged-in admin session.
     check!("stale-current-deleted-user", current_user().is_none());
     check!("stale-admin-mirror", session_can_administer()
         && !session_is_normal_user());
@@ -217,7 +290,8 @@ fn main() {
     print_users();
     print_sessions();
 
-    // --- Load from disk: crafted /users.txt via init().
+    // --- Load from disk: crafted legacy /users.txt.
+    // Legacy credentials log in and upgrade to v2.
     let dave_hash = hex(&sha256::hash(b"davepassWebbOS"));
     let erin_hash = hex(&sha256::hash(b"erinpassWebbOS"))
         .to_uppercase();
@@ -237,12 +311,27 @@ fn main() {
     check!("load-is-admin-only-1", !dave2.is_admin);
     check!("load-duplicate-overwrites-groups", dave2.groups.is_empty());
     let s_dave = login("dave2", "davepass").unwrap();
-    check!("loaded-user-logins", s_dave > 0);
+    check!("loaded-legacy-logins", s_dave > 0);
     check!("logout-dave-sessions", logout(s_dave)
         && session_can_administer());
-    // next_user_id follows the loaded maximum.
+    check!("legacy-upgraded-to-v2",
+        cred_field("dave2").starts_with("v2$"));
+    check!("legacy-login-after-upgrade",
+        login("dave2", "davepass").map(|s| logout(s)) == Some(true));
     let gwen = create_user("gwen", "gwenpass", false).unwrap();
     check!("next-id-after-load", gwen == 2001);
+
+    // --- Corrupt v2 iterations: line skipped.
+    for (name, iters) in [("zero", "0"), ("absurd", "10000001"),
+                          ("max", "4294967295")] {
+        let line = format!(
+            "2001:{}:v2${}${}${}:0:1:/home/{}:/bin/shell::0:0\n",
+            name, iters, "00".repeat(16), "00".repeat(32), name);
+        host::fs::boot_disk::write_file("/users.txt", line.as_bytes());
+        init();
+        check!(&format!("corrupt-iters-{}-skipped", name),
+            names().contains(&"dave2".into()));
+    }
 
     // --- Empty / non-UTF8 file: current users stand.
     host::fs::boot_disk::write_file("/users.txt", b"");
@@ -261,20 +350,25 @@ fn main() {
     check!("load-groups-drop-bad",
         list_users()[0].groups == vec![1000, 1001]);
 
-    // --- replace_all validation still applies.
+    // --- replace_all validation applies while armed;
+    // a validation failure leaves setup armed.
+    check!("begin-setup-again", begin_setup());
     check!("replace-bad-name",
         replace_all_with_admin("a:b", "pass1234")
             == Err(UserError::InvalidUsername));
     check!("replace-weak-password",
         replace_all_with_admin("root", "abc")
             == Err(UserError::WeakPassword));
+    check!("replace-still-armed-after-validation",
+        replace_all_with_admin("hank2", "hankpass").is_ok()
+        && names() == vec!["hank2"]);
+    check!("replace-disarmed-after-success",
+        replace_all_with_admin("mallory", "mallorypass")
+            == Err(UserError::PermissionDenied));
 
-
-    // --- Round 27: Jeff boundary method. Username
-    // length limit 32 (limit-1/limit/limit+1), password
-    // minimum 4 (3/4/5), seeded-random good values,
-    // random above/below, storage-type extremes.
-    // State here: hank (admin) loaded, no session.
+    // --- Round 27 boundary method (state: hank2 admin,
+    // no session). Username 31/32/33, password 3/4/5,
+    // long-password logins, seeded random, extremes.
     check!("r27-no-session", session_can_administer());
     let u31 = "a".repeat(31);
     let u32 = "b".repeat(32);
@@ -290,22 +384,15 @@ fn main() {
     check!("r27-password-5-ok", create_user("pw5", "abcde", false).is_ok());
     check!("r27-login-pw4", login("pw4", "abcd").map(|sid| logout(sid)) == Some(true));
     check!("r27-login-pw4-wrong", login("pw4", "abc").is_none());
-    // SHA-256 padding boundaries via password+6 salt:
-    // totals 55/56/64/65 (passwords 49/50/58/59).
     for (i, plen) in [49usize, 50, 58, 59].iter().enumerate() {
         let name = format!("pad{}", i);
         let pw = "p".repeat(*plen);
-        let id = create_user(&name, &pw, false).unwrap();
-        let stored = list_users().iter().find(|u| u.id == id).unwrap().password_hash;
-        let mut msg = pw.clone().into_bytes();
-        msg.extend_from_slice(b"WebbOS");
-        check!(&format!("r27-hash-pad-{}", plen), stored == sha256::hash(&msg));
+        create_user(&name, &pw, false).unwrap();
+        check!(&format!("r27-cred-v2-pad-{}", plen),
+            cred_field(&name).starts_with("v2$"));
         check!(&format!("r27-login-pad-{}", plen),
             login(&name, &pw).map(|sid| logout(sid)) == Some(true));
     }
-    // Seeded random (LCG, deterministic): 3 good
-    // username/password lengths, 2 above the username
-    // limit, 2 below the password minimum.
     let mut seed: u64 = 0x27_2026_1221;
     let mut rnd = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as u32 };
     for i in 0..3 {
@@ -313,8 +400,8 @@ fn main() {
         let plen = 4 + (rnd() % 40) as usize;
         let name = format!("r{}{}", i, "u".repeat(ulen.saturating_sub(2)));
         let pw = "q".repeat(plen);
-        let id = create_user(&name, &pw, false);
-        check!(&format!("r27-random-good-{}", i), id.is_ok());
+        check!(&format!("r27-random-good-{}", i),
+            create_user(&name, &pw, false).is_ok());
         check!(&format!("r27-random-login-{}", i),
             login(&name, &pw).map(|sid| logout(sid)) == Some(true));
         check!(&format!("r27-random-wrong-{}", i), login(&name, "wrongpass").is_none());
@@ -329,9 +416,6 @@ fn main() {
             create_user(&format!("below{}", i), &"q".repeat(plen), false)
                 == Err(UserError::WeakPassword));
     }
-    // Storage-type extremes on the public API (no
-    // session = administer): u32 id 0 / MAX/2 / MAX,
-    // u64 session 0 / MAX/2 / MAX.
     check!("r27-delete-id-0", delete_user(0) == Err(UserError::UserNotFound));
     check!("r27-delete-id-half", delete_user(u32::MAX / 2) == Err(UserError::UserNotFound));
     check!("r27-delete-id-max", delete_user(u32::MAX) == Err(UserError::UserNotFound));
@@ -343,13 +427,7 @@ fn main() {
     check!("r27-logout-half", !logout(u64::MAX / 2));
     check!("r27-logout-max", !logout(u64::MAX));
 
-    // --- Round 27 real bug: id overflow in load/create.
-    // Pre-fix, id == u32::MAX in /users.txt panicked
-    // init (id + 1) and a loaded MAX-1 made the next
-    // create panic (next_user_id += 1) -- both
-    // reproduced stripped-Rust, overflow-checks on.
-    // Saturating now; at MAX the next id repeats MAX
-    // and overwrites that account (pinned, no wrap).
+    // --- Round 27 id-overflow pins (saturating).
     let max_hash = hex(&sha256::hash(b"maxpassWebbOS"));
     let load_one = |id: u64, name: &str, groups: &str| {
         let line = format!("{}:{}:{}:1:1:/home/{}:/bin/shell:{}\n",
@@ -384,8 +462,6 @@ fn main() {
     load_one((u32::MAX / 2) as u64, "half", "");
     check!("r27-next-after-half",
         create_user("afterhalf", "halfpass", false) == Ok(u32::MAX / 2 + 1));
-    // id above u32::MAX and negative id: line skipped,
-    // loaded set empty, current users stand.
     let before = names();
     load_one(u32::MAX as u64 + 1, "toobig", "");
     check!("r27-load-id-above-max-skipped", names() == before);
@@ -393,7 +469,6 @@ fn main() {
     host::fs::boot_disk::write_file("/users.txt", neg.as_bytes());
     init();
     check!("r27-load-id-negative-skipped", names() == before);
-    // Flags: only exactly "1" is true (2 / empty pin).
     let flags = format!(
         "4000:flaggy:{}:2::/home/flaggy:/bin/shell:\n", max_hash);
     host::fs::boot_disk::write_file("/users.txt", flags.as_bytes());
@@ -401,8 +476,8 @@ fn main() {
     check!("r27-flags-not-1-false", !list_users()[0].is_admin
         && !list_users()[0].is_active);
     check!("r27-inactive-loaded-cannot-login", login("flaggy", "maxpass").is_none());
-    // replace_all boundaries: 32-char name + 4-char
-    // password ok, 33-char name refused (state kept).
+    // replace_all boundaries while armed.
+    check!("r29-begin-setup-final", begin_setup());
     check!("r27-replace-33-err",
         replace_all_with_admin(&u33, "pass1234") == Err(UserError::InvalidUsername)
         && names() == vec!["flaggy"]);
