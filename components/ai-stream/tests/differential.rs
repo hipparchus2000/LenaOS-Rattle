@@ -1,6 +1,6 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: host FS/gguf boundary shared.
-//   { echo 'pub mod ai_stream {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+//   { echo 'pub mod ai_stream {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' src/lib.rt | sed -e 's/, Drop)/)/g' -e 's/\.lock()/.lock().unwrap()/g'; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-ai-stream && timeout 60 /tmp/diff-ai-stream
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
@@ -120,6 +120,24 @@ fn main() {
     let mut b = [0u8; 4];
     check!("offset overflow truncated", s3.read_tensor(0, 0, &mut b) == Err(StreamError::TensorTruncated));
 
+    // Round 18: cached read with data_offset near u64::MAX
+    // overflowed start+want (panic); now TensorTruncated.
+    // Boundary: end exactly at cache len ok, one past errors.
+    host::gguf::set_parsed(Some(parsed(u64::MAX - 2)));
+    let mut s4 = GgufStream::open("/M.GGUF").unwrap();
+    check!("cache loads for overflow case", s4.load_cache(1000));
+    let mut b16 = [0u8; 16];
+    check!("cached offset overflow truncated, no panic",
+        s4.read_tensor(0, 0, &mut b16) == Err(StreamError::TensorTruncated));
+    host::gguf::set_parsed(Some(parsed(84)));
+    let mut s5 = GgufStream::open("/M.GGUF").unwrap();
+    check!("cache loads boundary", s5.load_cache(1000));
+    check!("cached end == len ok", s5.read_tensor(0, 0, &mut b16) == Ok(16));
+    host::gguf::set_parsed(Some(parsed(85)));
+    let mut s6 = GgufStream::open("/M.GGUF").unwrap();
+    let _ = s6.load_cache(1000);
+    check!("cached end == len+1 truncated",
+        s6.read_tensor(0, 0, &mut b16) == Err(StreamError::TensorTruncated));
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

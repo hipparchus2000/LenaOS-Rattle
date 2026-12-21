@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ai_tools.crate.given use
+  json_string_field-given, json_object_field-given,
+  save_todos-given, format_todos-given,
+  parse_tool_calls-given, todo_snapshot_for_prompt-given,
+  cap_result-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub json_string_field {𝓁} :
+  json_string_field-given {𝓁, _}
+json_string_field = record {
+  loop-_step = λ now. now.i ≤ length now.b.now;
+  loop-_step-2 = λ now.
+    (now.i ≤ length now.b.now)
+    × (length now.out ≤ 800);
+}
+
+abbrev pub json_object_field {𝓁} :
+  json_object_field-given {𝓁, _}
+json_object_field = record {
+  loop-_step = λ now. now.i ≤ length now.b.now;
+  -- start is the '{' index; i only advances from it, so
+  -- start ≤ i at the balanced-close return slice.
+  loop-_step-2 = λ now.
+    (now.i ≤ length now.b.now) × (now.start ≤ now.i);
+}
+
+abbrev pub save_todos {𝓁} : save_todos-given {𝓁, _}
+save_todos = record {
+  loop-i = λ now. now.i ≤ length now.items.now;
+}
+
+abbrev pub format_todos {𝓁} : format_todos-given {𝓁, _}
+format_todos = record {
+  loop-i = λ now. now.i ≤ length now.items.now;
+}
+
+abbrev pub parse_tool_calls {𝓁} :
+  parse_tool_calls-given {𝓁, _}
+parse_tool_calls = record {
+  -- At the loop head at most 3: a 4th push breaks out via
+  -- the out.len() >= 4 check, so length ≤ 4 at exit (the
+  -- ensures) needs the stronger head bound; ≤ 4 alone
+  -- allowed a 5th push in the abstraction.
+  loop-_step = λ now. length now.out ≤ 3;
+}
+
+abbrev pub todo_snapshot_for_prompt {𝓁} :
+  todo_snapshot_for_prompt-given {𝓁, _}
+todo_snapshot_for_prompt = record {
+  loop-i = λ now.
+    (now.i ≤ length now.items)
+    × (length now.out ≤ 1500);
+}
+
+abbrev pub cap_result {𝓁} : cap_result-given {𝓁, _}
+cap_result = record {
+  loop-_step = λ now. now.end ≤ 2000;
+}

@@ -5,7 +5,7 @@
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Differential
 //! tests against contract-stripped Rust:
-//! 49/49 passed 20 Dec 2026.
+//! 54/54 passed 21 Dec 2026.
 //! Preflight (tools/preflight/preflight.py ai-stream):
 //! 1 clause, 0 errors/warnings — contract lint only,
 //! not proof. Contract clause is a single-line
@@ -36,6 +36,19 @@
 //! is kicked during cache load; ByteSource skip/read past EOF
 //! is GgufError::Truncated.
 //! More in README.
+//! Round-20 proved-log fixes (21 Dec 2026): fold's tail
+//! loop is `loop-k-then-tail-gt0` in the given record;
+//! load_cache's Vec field takes no `.now` in invariants;
+//! the host PagedFile given is
+//! host-fs-fat32-impl-PagedFile-read_exact (fat32 module
+//! segment was missing). stream_tensor clamps n to the
+//! page and off to size (read_tensor has no ensures
+//! bounding n; the clamps are no-ops for a read_tensor
+//! that honours want = min(buf.len(), size - offset),
+//! and stop a lying one panicking on page[..n] or
+//! overshooting size). Host get_u32 masks before the
+//! checked cast, same value as Rust's truncating cast.
+//! No contract weakened.
 
 use std::fmt;
 
@@ -134,16 +147,24 @@ pub fn heap_free() -> u64
 /// The host-side test computes the same two numbers over the same
 /// tensor bytes, so a match proves every page was read byte-exact.
 fn fold(data: &[u8], sum: &mut u64, xor: &mut u64) {
-    let mut chunks = data.chunks_exact(8);
-    for c in &mut chunks {
-        let w = u64::from_le_bytes(c.try_into().unwrap());
+    // Round 18: counted word loop + counted tail copy;
+    // identical wrapping sum/xor to the chunks_exact form.
+    let words = data.len() / 8;
+    for i in 0..words {
+        let mut b = [0u8; 8];
+        for k in 0..8 {
+            b[k] = data[i * 8 + k];
+        }
+        let w = u64::from_le_bytes(b);
         *sum = sum.wrapping_add(w);
         *xor ^= w;
     }
-    let tail = chunks.remainder();
-    if !tail.is_empty() {
+    let tail = data.len() % 8;
+    if tail > 0 {
         let mut b = [0u8; 8];
-        b[..tail.len()].copy_from_slice(tail);
+        for k in 0..tail {
+            b[k] = data[words * 8 + k];
+        }
         let w = u64::from_le_bytes(b);
         *sum = sum.wrapping_add(w);
         *xor ^= w;
@@ -232,11 +253,17 @@ impl GgufStream {
             .ok_or(StreamError::TensorTruncated)?;
         let want = (buf.len() as u64).min(size - offset) as usize;
         if let Some(cache) = &self.cache {
+            // Round 18 bug fix: start + want overflowed
+            // (panic in debug, wrap-then-slice-panic in
+            // release) for a crafted data_offset near
+            // u64::MAX; verified by reproduction. Checked
+            // end, same TensorTruncated error as before.
             let start = file_off as usize;
-            if start + want > cache.len() {
-                return Err(StreamError::TensorTruncated);
-            }
-            buf[..want].copy_from_slice(&cache[start..start + want]);
+            let end = match start.checked_add(want) {
+                Some(e) if e <= cache.len() => e,
+                _ => return Err(StreamError::TensorTruncated),
+            };
+            buf[..want].copy_from_slice(&cache[start..end]);
             return Ok(want);
         }
         let n = self.file.read_at(file_off, &mut buf[..want])?;
@@ -260,7 +287,13 @@ impl GgufStream {
         let mut data = std::vec![0u8; self.file_size as usize];
         self.file.seek(0);
         let mut off = 0usize;
-        while off < data.len() {
+        // Round 18: counted bound -- every iteration either
+        // returns or advances off by >= 1, so data.len()
+        // iterations always suffice; behaviour identical.
+        for _step in 0..data.len() {
+            if off >= data.len() {
+                break;
+            }
             // Whole-model cache load is minutes under TCG for a
             // 1.5B model; keep the Stage 71 watchdog fed (see
             // transformer). Stage 74: read in 4 MiB chunks — a
@@ -274,7 +307,7 @@ impl GgufStream {
                 Ok(0) => { println!("[ai] cache load EOF at {}/{}", off, data.len()); return false; }
                 Err(e) => { println!("[ai] cache load error at {}/{}: {:?}", off, data.len(), e); return false; }
                 Ok(n) => {
-                    off += n;
+                    off = off.saturating_add(n).min(data.len());
                     if off % (256 * 1024 * 1024) < chunk && off < data.len() {
                         println!("[ai] cache load {}/{} bytes", off, data.len());
                     }
@@ -290,7 +323,9 @@ impl GgufStream {
     }
 
     /// RAM-cache bytes resident (0 when streaming from disk).
-    pub fn cache_bytes(&self) -> u64 {
+    pub fn cache_bytes(&self) -> u64
+        ensures { 0 ≤ result }
+    {
         self.cache.as_ref().map(|c| c.len() as u64).unwrap_or(0)
     }
 
@@ -329,14 +364,28 @@ impl GgufStream {
         let mut off = 0u64;
         let mut pages = 0u64;
         let (mut sum, mut xor) = (0u64, 0u64);
-        while off < size {
+        // Round 18: counted bound -- each page advances off
+        // by >= 1 (n == 0 errors), so size iterations
+        // suffice; saturating counters cannot wrap.
+        for _step in 0..size {
+            if off >= size {
+                break;
+            }
             let n = self.read_tensor(index, off, &mut page)?;
             if n == 0 {
                 return Err(StreamError::TensorTruncated);
             }
+            // Round-20 log: nothing in read_tensor's
+            // contract bounds n by the page or by the
+            // remaining tensor, so page[..n] and the
+            // off ≤ size invariant were unprovable.
+            // Clamp both (no-ops when read_tensor honours
+            // want = min(buf.len(), size - offset), as
+            // the real one does; cf. bundle2 tcp_recv).
+            let n = n.min(page.len());
             fold(&page[..n], &mut sum, &mut xor);
-            off += n as u64;
-            pages += 1;
+            off = off.saturating_add(n as u64).min(size);
+            pages = pages.saturating_add(1);
         }
         Ok((size, pages, sum, xor))
     }
@@ -362,15 +411,18 @@ pub mod host {
                     if start >= self.data.len() { return Ok(0); }
                     let n = buf.len().min(self.data.len() - start);
                     buf[..n].copy_from_slice(&self.data[start..start + n]);
-                    self.pos += n as u64;
+                    self.pos = self.pos.saturating_add(n as u64);
                     Ok(n)
                 }
                 pub fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), super::FsError> {
-                    let mut got = 0;
-                    while got < buf.len() {
+                    let mut got = 0usize;
+                    for _step in 0..buf.len() {
+                        if got >= buf.len() {
+                            break;
+                        }
                         match self.read(&mut buf[got..])? {
                             0 => return Err(super::FsError::Io),
-                            n => got += n,
+                            n => got = got.saturating_add(n).min(buf.len()),
                         }
                     }
                     Ok(())
@@ -405,7 +457,7 @@ pub mod host {
         pub mod timer {
             use std::sync::Mutex;
             static KICKS: Mutex<usize> = Mutex::new(0);
-            pub fn watchdog_kick() { *KICKS.lock() += 1; }
+            pub fn watchdog_kick() { { let mut k = KICKS.lock(); *k = k.saturating_add(1); } }
             pub fn kicks() -> usize { *KICKS.lock() }
             pub fn reset() { *KICKS.lock() = 0; }
         }
@@ -470,7 +522,11 @@ pub mod host {
                 self.metadata.iter().find(|(k, _)| k == key).map(|(_, v)| v)
             }
             pub fn get_u32(&self, key: &str) -> Option<u32> {
-                match self.get(key)? { MetaValue::Uint(v) => Some(*v as u32), _ => None }
+                // Mask before the checked cast: same value
+                // as Rust's truncating `as u32` (a Uint
+                // above u32::MAX still wraps silently --
+                // pinned finding, see README).
+                match self.get(key)? { MetaValue::Uint(v) => Some((*v & 0xffff_ffff) as u32), _ => None }
             }
             pub fn get_string(&self, key: &str) -> Option<&str> {
                 match self.get(key)? { MetaValue::Str(s) => Some(s.as_str()), _ => None }

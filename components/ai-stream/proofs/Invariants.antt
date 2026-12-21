@@ -1,0 +1,58 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ai_stream.crate.given use
+  fold-given, impl-GgufStream-load_cache-given,
+  impl-GgufStream-stream_tensor-given,
+  host-fs-fat32-impl-PagedFile-read_exact-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round-20 proved-log fixes: fold's second k loop is
+-- `loop-k-then-tail-gt0` (there is no `loop-k-2` field);
+-- a Vec field in an invariant takes no `.now`
+-- (`length now.data`); the host PagedFile lives in
+-- host::fs::fat32, so its given carries the fat32
+-- segment. A &mut [u8] field's current list is `.old`.
+
+abbrev pub fold {𝓁} : fold-given {𝓁, _}
+fold = record {
+  -- words = len / 8, so words * 8 ≤ len; that plus
+  -- i < words is what bounds data[i * 8 + k], k < 8.
+  loop-i = λ now.
+    (now.i ≤ now.words)
+    × (now.words * 8 ≤ length now.args.data.now);
+  loop-k = λ now.
+    (now.k ≤ 8)
+    × (now.i < now.words)
+    × (now.words * 8 ≤ length now.args.data.now);
+  -- tail = len % 8, so len = words * 8 + tail exactly;
+  -- that bounds data[words * 8 + k], k < tail.
+  loop-k-then-tail-gt0 = λ now.
+    (now.k ≤ now.tail)
+    × (length now.args.data.now
+       ≡ now.words * 8 + now.tail);
+}
+
+abbrev pub impl-GgufStream-load_cache {𝓁} :
+  impl-GgufStream-load_cache-given {𝓁, _}
+impl-GgufStream-load_cache = record {
+  -- off only advances by saturating_add(n).min(len).
+  loop-_step = λ now. now.off ≤ length now.data;
+}
+
+abbrev pub impl-GgufStream-stream_tensor {𝓁} :
+  impl-GgufStream-stream_tensor-given {𝓁, _}
+impl-GgufStream-stream_tensor = record {
+  -- off only advances by saturating_add(n).min(size)
+  -- (clamp added for the round-20 log; see src/lib.rt).
+  loop-_step = λ now. now.off ≤ now.size;
+}
+
+abbrev pub host-fs-fat32-impl-PagedFile-read_exact {𝓁} :
+  host-fs-fat32-impl-PagedFile-read_exact-given {𝓁, _}
+host-fs-fat32-impl-PagedFile-read_exact = record {
+  -- got only advances by saturating_add(n).min(len);
+  -- buf is &mut [u8], so its current list is .old.
+  loop-_step = λ now. now.got ≤ length now.buf.old;
+}

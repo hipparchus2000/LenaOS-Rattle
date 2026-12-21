@@ -30,3 +30,22 @@ translation is verbatim.
 ## Files
 - `src/lib.rt` — translation.
 - `tests/differential.rs` — 71 checks, strip recipe in header.
+
+## Round 20 proved-log fixes (21 Dec 2026, local only)
+
+First proved build: 5 errors. Fixes, behaviour identical
+(differential **82/82** rerun): todo_snapshot invariant
+`length now.items` (Vec field, no `.now`); parse_tool_call /
+json_object_field slices via `get()` (ranges always valid:
+find position / ascii braces, start ≤ i added to the
+json_object invariant) instead of direct indexing whose
+fits goals auto could not discharge; parse_tool_calls loop
+typed `0usize..4` and head invariant strengthened to
+`length out ≤ 3` (a 4th push breaks; ≤ 4 alone allowed a
+5th in the abstraction, so the ≤ 4 ensures failed);
+dispatch_with_consent consent bound `+ Unconditional`
+(callback must have no preconditions, as hid-report's
+`dyn FnMut + Unconditional` sink; generic-bound form is
+unverified -- if the VM rejects it, switch to
+`&mut (dyn FnMut(&str, &str) -> bool + Unconditional)`).
+No contract weakened.

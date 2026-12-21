@@ -2,7 +2,7 @@
 
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Offline conversion, no server. Differential tests against
-contract-stripped Rust: **49/49 passed 20 Dec 2026**.
+contract-stripped Rust: **54/54 passed 21 Dec 2026**.
 Preflight (`tools/preflight/preflight.py ai-stream`): 1 clause,
 0 errors/warnings — contract lint only, not proof.
 
@@ -17,6 +17,26 @@ crate/super/spin/lazy_static→host boundaries, D3 appended
 host block (in-memory FS/PagedFile, free-heap and watchdog boundaries, and a gguf boundary mirror (types, ggml_block table, scripted parse); the real GGUF parser is components/gguf),
 D4 ensures on heap_free (result >= 0).
 
+## Round-20 proved-log fixes (21 Dec 2026, local, unproved)
+
+First proved build reported 5 errors: fold's tail loop
+is `loop-k-then-tail-gt0`, not `loop-k-2`;
+`length now.data.now` → `length now.data` (Vec field);
+the host PagedFile given is
+`host-fs-fat32-impl-PagedFile-read_exact` (fat32
+segment was missing; its invariant now reads
+`got ≤ length buf.old`, &mut slice current list).
+`stream_tensor` had unprovable `page[..n]` and
+`off ≤ size` goals because `read_tensor` has no
+ensures bounding n: n is clamped to the page and off
+to size (no-ops for the real read_tensor, which
+honours want = min(buf.len(), size - offset)).
+Host `get_u32` masks before the checked cast, same
+value as Rust's truncating cast (as components/gguf
+already does). Fold invariants now state
+words * 8 ≤ len and len = words * 8 + tail. No
+contract weakened; differential unchanged.
+
 ## Findings pinned, not fixed
 
 - Short tensor read returns n < want with no error; fully past EOF is TensorTruncated; zero-size tensor read returns 0; zero-length cached_range at end returns Some(&[]); offset overflow is checked to TensorTruncated.
@@ -28,4 +48,4 @@ translation is verbatim.
 
 ## Files
 - `src/lib.rt` — translation.
-- `tests/differential.rs` — 49 checks, strip recipe in header.
+- `tests/differential.rs` — 54 checks, strip recipe in header.

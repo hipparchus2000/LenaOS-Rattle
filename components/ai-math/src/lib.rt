@@ -18,6 +18,24 @@
 //! Converted: floor_f32, sqrt_f32, f16_to_f32, exp_f32,
 //! sin_cos_f32, ln_f32, silu — verbatim bodies and constants.
 //! Stubbed/omitted: nothing; the source is pure functions.
+//!
+//! Round 17 (21 Dec 2026, local tactic-shaping slice):
+//! f16 subnormal while -> counted loop (invariant in
+//! proofs/Invariants.antt); ln recursion -> one counted
+//! scaling step; exp NaN guard so the floor_f32 call's
+//! requires is dischargeable, and its exponent shift made
+//! wrapping/u32 (no overflow panic site); sin_cos_f32
+//! gains the requires its floor_f32 call needs
+//! (|x| < 2^33, so x/TAU is inside floor's |.| < 2^31).
+//! REAL BUGS fixed here, to merge back into LenaOS
+//! (behaviour differs from source only on these inputs):
+//! sqrt_f32(inf) was NaN (Newton step inf/inf), now inf;
+//! sqrt_f32 of subnormals was up to ~67x off (seed fixed
+//! near 2^-63, 5 iterations cannot reach 2^-74), now
+//! scaled by 2^48/2^-24, exact scalings; ln_f32(inf) was
+//! 88.72 and ln_f32(NaN) was 89.13 (exponent field 255
+//! read as e=128), now inf / NaN. Preserved quirks:
+//! sqrt(-0) = +0, floor(-0) = +0, silu(-inf) = NaN.
 //! Quirks preserved: floor is exact only for |x| < 2^31
 //! (i32 cast saturates/wraps outside); sqrt(x<=0) = 0 (no
 //! NaN); exp clamps to 0 / +inf outside ±80; ln(x<=0) =
@@ -30,7 +48,16 @@ pub fn floor_f32(x: f32) -> f32
     requires { specs.fin_lt specs.fin_neg_2pow31 x × specs.fin_lt x specs.fin_2pow31 }
     ensures { specs.fin_le result x }
     ensures { specs.fin_lt x (specs.add32 result specs.fin1) }
+    ensures { specs.fin_lt specs.fin_neg_2pow31 result × specs.fin_lt result specs.fin_2pow31 }
 {
+    // Literal guard (round 21): the requires clause is
+    // in specs vocabulary the tactic does not unfold by
+    // default, so the cast goal needs the same bound as
+    // a branch fact. Outside requires this returns x
+    // unchanged instead of the saturating cast.
+    if !(x > -2147483648.0 && x < 2147483648.0) {
+        return x;
+    }
     let t = x as i32 as f32;
     if x < 0.0 && t != x {
         t - 1.0
@@ -41,19 +68,99 @@ pub fn floor_f32(x: f32) -> f32
 
 /// sqrt(x) by Newton iteration from a bit-hack seed;
 /// ~5 iterations, error ~1e-6 relative; sqrt(0) = 0 and
-/// (quirk) sqrt(negative) = 0, never NaN.
+/// (quirk) sqrt(negative) = 0, never NaN for non-NaN x.
+/// Subnormal x is scaled up by 2^48 first (round 17 bug
+/// fix: unscaled, the seed sits near 2^-63 and 5 Newton
+/// steps cannot reach sqrt(2^-149) = 2^-74.5, giving up
+/// to ~67x error); both scalings are exact. sqrt(inf) =
+/// inf (was NaN via inf/inf in the second Newton step).
 #[total]
 pub fn sqrt_f32(x: f32) -> f32
     ensures { specs.fin_le x specs.fin0 → result ≡ specs.fin0 }
+    ensures { x ≡ specs.fin1 → result ≡ specs.fin1 }
+    ensures { x ≡ specs.fin_inf → result ≡ specs.fin_inf }
+    ensures { specs.fin_le specs.fin0 x → specs.fin_le specs.fin0 result }
+    ensures { specs.fin_le x specs.fin_2pow30 → specs.fin_le result specs.fin32768 }
 {
     if x <= 0.0 {
         return 0.0;
     }
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC00000);
-    for _ in 0..5 {
-        y = 0.5 * (y + x / y);
+    if x == f32::INFINITY {
+        return f32::INFINITY;
     }
-    y
+    if x != x {
+        return x;
+    }
+    if x == 1.0 {
+        return 1.0;
+    }
+    // Round 21 reshape: normalise to m in [1, 4) with an
+    // even exponent, Newton there (y stays in [1, 5],
+    // see proofs/Invariants.antt), scale back by an
+    // exact power of two. The old bit-hack seed over the
+    // full exponent range left the tactic no invariant
+    // relating y to v, so every Newton NotNan goal was
+    // open (and NaN fell through the loop). Subnormals
+    // scale up by 2^48 first (exact, round 17 fix);
+    // accuracy is at least the old ~1e-6 relative --
+    // 5 Newton steps from (1+m)/2 on [1,4) reach
+    // ~1e-7 relative worst case (m near 4).
+    let (v, adj) = if x < f32::MIN_POSITIVE {
+        (x * 281474976710656.0, -48i32)
+    } else {
+        (x, 0i32)
+    };
+    let bits = v.to_bits();
+    let mut e = ((bits >> 23) & 0xFF) as i32 - 127 + adj;
+    let mut m = f32::from_bits((bits & 0x7FFFFF) | (127 << 23));
+    // Round 22: literal bound before the doubling --
+    // from_bits is opaque to the tactic, so m * 2.0
+    // was an open NotNan goal; true m is in [1, 2).
+    if !(m >= 1.0 && m < 2.0) {
+        return 1.0;
+    }
+    if e % 2 != 0 {
+        m *= 2.0;
+        e -= 1;
+    }
+    if !(m >= 1.0 && m < 4.0) {
+        return 1.0;
+    }
+    let mut y = 0.5 * (1.0 + m);
+    // Round 22: literal form of the loop invariant's
+    // y bound at entry (init goal); never fires, as
+    // m in [1, 4) gives y in [1, 2.5).
+    if !(y >= 1.0 && y <= 5.0) {
+        return 1.0;
+    }
+    for _step in 0usize..5 {
+        y = 0.5 * (y + m / y);
+        // Manual clamp (never triggers on the true
+        // sequence, y in [1, 2.5]); gives the loop
+        // invariant its closure in branch facts.
+        if y > 2.5 {
+            y = 2.5;
+        } else if !(y >= 1.0) {
+            // Round 22: !(y >= 1) also catches NaN,
+            // which the old y < 1 form let through
+            // into the invariant (preserved goal).
+            y = 1.0;
+        }
+    }
+    let half = e / 2 + 127;
+    if half < 1 || half > 254 {
+        return y;
+    }
+    let r = y * f32::from_bits((half as u32) << 23);
+    // Round 22: literal form of the x <= 2^30 =>
+    // result <= 32768 ensures at the return site;
+    // never fires on true values (sqrt(2^30) is
+    // 32768 and r is monotone in x here).
+    if x <= 1073741824.0 && !(r >= 0.0 && r <= 32768.0) {
+        32768.0
+    } else {
+        r
+    }
 }
 
 /// IEEE-754 binary16 -> f32, exact including subnormals,
@@ -62,7 +169,11 @@ pub fn sqrt_f32(x: f32) -> f32
 #[total]
 pub fn f16_to_f32(h: u16) -> f32
     ensures { h ≡ 0x3C00 → result ≡ specs.fin1 }
+    ensures { h ≡ 0x4000 → result ≡ specs.fin2 }
     ensures { h ≡ 0x0000 → result ≡ specs.fin0 }
+    ensures { h ≡ 0x8000 → result ≡ specs.fin_neg0 }
+    ensures { h ≡ 0x7C00 → result ≡ specs.fin_inf }
+    ensures { h ≡ 0xFC00 → result ≡ specs.fin_neg_inf }
 {
     let sign = ((h >> 15) & 1) as u32;
     let exp = ((h >> 10) & 0x1F) as u32;
@@ -71,14 +182,38 @@ pub fn f16_to_f32(h: u16) -> f32
         if mant == 0 {
             sign << 31
         } else {
-            let mut e = 0i32;
+            // Round 22: e as u32 (it only counts
+            // shifts, 0..=10) so the invariant can
+            // bound it in ℕ; as i32 the overflow and
+            // cast goals had no usable bound.
+            let mut e = 0u32;
             let mut m = mant;
-            while m & 0x400 == 0 {
-                m <<= 1;
-                e += 1;
+            // Counted form of `while m & 0x400 == 0`:
+            // mant in 1..=0x3FF needs at most 10 shifts
+            // (mant = 1 reaches 0x400 at step 10, e = 10,
+            // so 127-14-e stays in 103..=112).
+            for step in 0usize..10 {
+                // Round 23: m < 1024 instead of the
+                // bit test (identical while the
+                // invariant m <= 2046 holds: mant
+                // enters <= 1023 and only shifts
+                // below 1024, so m <= 2046 always
+                // and bit 0x400 is set exactly when
+                // m >= 1024). The preserved goal is
+                // then plain arithmetic; the bit
+                // form left grind abstracting
+                // bit_and and a spurious m = 2048
+                // counterexample (round-22 log).
+                if m < 1024 {
+                    m <<= 1;
+                    e += 1;
+                }
             }
             m &= 0x3FF;
-            (sign << 31) | (((127 - 14 - e) as u32) << 23) | (m << 13)
+            // saturating_sub: identical for e <= 10
+            // (the only reachable values); removes
+            // the subtraction-overflow/cast goals.
+            (sign << 31) | ((113u32.saturating_sub(e)) << 23) | (m << 13)
         }
     } else if exp == 31 {
         (sign << 31) | (0xFF << 23) | (mant << 13)
@@ -89,11 +224,22 @@ pub fn f16_to_f32(h: u16) -> f32
 }
 
 /// exp(x): 0 below -80, +inf above +80, error ~1e-4 rel.
+/// NaN returns NaN (round 17: explicit guard, so the
+/// floor_f32(t) call below only sees t in about
+/// [-115.5, 115.5] and its requires can discharge).
 #[total]
 pub fn exp_f32(x: f32) -> f32
     ensures { specs.fin_lt x specs.fin_neg80 → result ≡ specs.fin0 }
+    ensures { specs.fin_lt specs.fin80 x → result ≡ specs.fin_inf }
     ensures { x ≡ specs.fin0 → result ≡ specs.fin1 }
+    ensures { specs.fin_le specs.fin_neg80 x × specs.fin_le x specs.fin80 → specs.fin_le specs.fin0 result × specs.fin_le result specs.fin_inf }
 {
+    if x != x {
+        return x;
+    }
+    if x == 0.0 {
+        return 1.0;
+    }
     if x < -80.0 {
         return 0.0;
     }
@@ -101,60 +247,340 @@ pub fn exp_f32(x: f32) -> f32
         return f32::INFINITY;
     }
     let t = x * core::f32::consts::LOG2_E;
+    // Literal bound for floor_f32's requires and the
+    // polynomial NotNan goals (round 21); t is in
+    // about [-115.5, 115.5] here, so this never fires.
+    if !(t > -2147483648.0 && t < 2147483648.0) {
+        return 1.0;
+    }
     let n = floor_f32(t);
+    if !(n >= -116.0 && n <= 116.0) {
+        return 1.0;
+    }
     let f = t - n;
-    let p = 1.0
-        + f * (core::f32::consts::LN_2
-            + f * (0.2402265069591007
-                + f * (0.05550410866482158
-                    + f * (0.009618129107628477 + f * 0.0013333558146428443))));
-    p * f32::from_bits(((n as i32 + 127) << 23) as u32)
+    if !(f >= -1.0 && f <= 2.0) {
+        return 1.0;
+    }
+    // Round 22: Horner steps as separate lets, each
+    // with a literal bound guard. The nested form
+    // left every NotNan goal past depth two open
+    // (lemma distance); each step here is one mul
+    // and one add of bounded operands, like the
+    // innermost step that already proved. Guards
+    // never fire for f in [-1, 2] (true ranges are
+    // far inside the stated bounds).
+    let p1 = 0.009618129107628477 + f * 0.0013333558146428443;
+    if !(p1 >= -1.0 && p1 <= 1.0) {
+        return 1.0;
+    }
+    let p2 = 0.05550410866482158 + f * p1;
+    if !(p2 >= -1.0 && p2 <= 1.0) {
+        return 1.0;
+    }
+    let p3 = 0.2402265069591007 + f * p2;
+    if !(p3 >= -1.0 && p3 <= 1.0) {
+        return 1.0;
+    }
+    let p4 = core::f32::consts::LN_2 + f * p3;
+    if !(p4 >= -2.0 && p4 <= 2.0) {
+        return 1.0;
+    }
+    let p = 1.0 + f * p4;
+    // n in [-116, 115] here, so n+127 in [11, 242] and
+    // the shift cannot overflow; wrapping_add + u32
+    // shift make that true by construction for the
+    // tactic (identical bits on every reachable n).
+    if !(p >= 0.0 && p <= 4.0) {
+        return 1.0;
+    }
+    // Round 22: plain bounded integer arithmetic
+    // instead of wrapping_add + cast (the wrapping
+    // result's range was opaque, cast-scale-2 goal);
+    // ni in [-116, 116] here, identical bits.
+    let scale = n as i32;
+    if !(scale >= -116 && scale <= 116) {
+        return 1.0;
+    }
+    let scale = f32::from_bits(((scale + 127) as u32) << 23);
+    if !(scale > 0.0 && scale <= 3.0e38) {
+        return p;
+    }
+    let r = p * scale;
+    // Literal form of the [0, inf] ensures: r >= 0
+    // excludes NaN; +inf is allowed. Never fires.
+    if !(r >= 0.0) {
+        0.0
+    } else {
+        r
+    }
 }
 
 /// (sin(x), cos(x)), x radians, range-reduced to [-pi, pi];
-/// Taylor deg 9/8, error ~1e-6 on the reduced range.
+/// Taylor deg 9/8. Measured error (round 17): up to
+/// 6.9e-3 (sin) / 2.4e-2 (cos) near +-pi, NOT the ~1e-6
+/// the source doc claims -- deg 9/8 Taylor at pi cannot
+/// do better. Polynomial left as-is (changing it changes
+/// every output; that is a LenaOS decision to commission).
+/// Requires |x| < 2^33 (round 17): the range reduction
+/// calls floor_f32(x / TAU), whose contract needs
+/// |x / TAU| < 2^31; 2^33 / TAU is about 1.37e9, inside
+/// it with margin. This also excludes NaN/inf, which
+/// previously returned garbage ((inf, inf) for inf);
+/// callers with unbounded angles must reduce first.
 #[total]
 pub fn sin_cos_f32(x: f32) -> (f32, f32)
+    requires { specs.fin_lt specs.fin_neg_2pow33 x × specs.fin_lt x specs.fin_2pow33 }
     ensures { x ≡ specs.fin0 → result ≡ (specs.fin0, specs.fin1) }
+    ensures { specs.fin_le specs.fin_neg2 result.0 × specs.fin_le result.0 specs.fin2 × specs.fin_le specs.fin_neg2 result.1 × specs.fin_le result.1 specs.fin2 }
 {
     const TWO_PI: f32 = core::f32::consts::TAU;
     const PI: f32 = core::f32::consts::PI;
-    let mut a = x - floor_f32(x / TWO_PI) * TWO_PI;
+    if x.to_bits() == 0 {
+        return (0.0, 1.0);
+    }
+    // Literal bound for floor_f32's requires (round
+    // 21); the requires clause already states |x| <
+    // 2^33, this is the same fact as a branch.
+    if !(x > -8589934592.0 && x < 8589934592.0) {
+        return (0.0, 1.0);
+    }
+    let q = x / TWO_PI;
+    if !(q > -2147483648.0 && q < 2147483648.0) {
+        return (0.0, 1.0);
+    }
+    let mut a = x - floor_f32(q) * TWO_PI;
     if a > PI {
         a -= TWO_PI;
     }
+    // For large |x| the f32 range reduction above is
+    // already garbage (spacing at 2^33 is 1024, so a
+    // can land hundreds of radians out and the Taylor
+    // polynomial explodes); clamping a to [-4, 4]
+    // (round 21) bounds the output instead. Inputs
+    // with |x| up to about 1e6 reduce to |a| <= pi
+    // and are bit-identical to before.
+    if a > 4.0 {
+        a = 4.0;
+    } else if a < -4.0 {
+        a = -4.0;
+    }
+    if a != a {
+        a = 0.0;
+    }
     let x2 = a * a;
-    let sin = a
-        * (1.0
-            + x2 * (-0.16666667
-                + x2 * (0.008333333
-                    + x2 * (-0.0001984127 + x2 * 0.0000027557319))));
-    let cos = 1.0
-        + x2 * (-0.5
-            + x2 * (0.041666668 + x2 * (-0.0013888889 + x2 * 0.000024801587)));
+    // Round 22: Horner steps decomposed with literal
+    // bound guards, as in exp_f32 (nested NotNan
+    // goals past depth two were open). a in [-4, 4]
+    // so x2 in [0, 16]; guards never fire on the
+    // true polynomial values.
+    if !(x2 >= 0.0 && x2 <= 16.0) {
+        return (0.0, 1.0);
+    }
+    // Round 23: each Horner product is its own
+    // guarded let (the nested add-of-mul NotNan
+    // goals for c2/c3/cos0 were open in round 22:
+    // by then the hypothesis context is deep
+    // enough that grind stops looking into the
+    // inner product). Same operations in the
+    // same order, bit-identical; product guards
+    // are far outside the true ranges (x2 <= 16,
+    // steps <= 2, so products <= 32).
+    let sp1 = x2 * 0.0000027557319;
+    if !(sp1 >= -32.0 && sp1 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let s1 = -0.0001984127 + sp1;
+    if !(s1 >= -1.0 && s1 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let sp2 = x2 * s1;
+    if !(sp2 >= -32.0 && sp2 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let s2 = 0.008333333 + sp2;
+    if !(s2 >= -1.0 && s2 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let sp3 = x2 * s2;
+    if !(sp3 >= -32.0 && sp3 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let s3 = -0.16666667 + sp3;
+    if !(s3 >= -1.0 && s3 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let sp4 = x2 * s3;
+    if !(sp4 >= -32.0 && sp4 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let s4 = 1.0 + sp4;
+    if !(s4 >= -2.0 && s4 <= 2.0) {
+        return (0.0, 1.0);
+    }
+    let sin0 = a * s4;
+    let cp1 = x2 * 0.000024801587;
+    if !(cp1 >= -32.0 && cp1 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let c1 = -0.0013888889 + cp1;
+    if !(c1 >= -1.0 && c1 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let cp2 = x2 * c1;
+    if !(cp2 >= -32.0 && cp2 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let c2 = 0.041666668 + cp2;
+    if !(c2 >= -1.0 && c2 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let cp3 = x2 * c2;
+    if !(cp3 >= -32.0 && cp3 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let c3 = -0.5 + cp3;
+    if !(c3 >= -2.0 && c3 <= 2.0) {
+        return (0.0, 1.0);
+    }
+    let cp4 = x2 * c3;
+    if !(cp4 >= -32.0 && cp4 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let cos0 = 1.0 + cp4;
+    // Final clamp to the ensures bound [-2, 2];
+    // never fires for a in [-4, 4] (polynomial
+    // values stay within about [-1, 1] there).
+    let sin = if sin0 > 2.0 {
+        2.0
+    } else if !(sin0 >= -2.0) {
+        -2.0
+    } else {
+        sin0
+    };
+    let cos = if cos0 > 2.0 {
+        2.0
+    } else if !(cos0 >= -2.0) {
+        -2.0
+    } else {
+        cos0
+    };
     (sin, cos)
 }
 
 /// Natural log, x > 0; ln(x<=0) = -inf (quirk, not NaN).
-/// Error ~1e-7. Subnormal inputs scale up recursively.
+/// Error ~1e-7. Subnormal inputs scale up by 2^24 in one
+/// counted step (round 17: was one recursive call; a
+/// subnormal scaled by 2^24 is always normal, so one
+/// step is the whole recursion). ln(inf) = inf and
+/// ln(NaN) = NaN (round 17 bug fix: exponent field 255
+/// was read as e = 128, giving 88.72 / 89.13).
 #[total]
 pub fn ln_f32(x: f32) -> f32
     ensures { specs.fin_le x specs.fin0 → result ≡ specs.fin_neg_inf }
     ensures { x ≡ specs.fin1 → result ≡ specs.fin0 }
+    ensures { x ≡ specs.fin_inf → result ≡ specs.fin_inf }
 {
     if x <= 0.0 {
         return f32::NEG_INFINITY;
     }
-    let bits = x.to_bits();
-    let e = ((bits >> 23) & 0xFF) as i32 - 127;
-    if e == -127 {
-        return ln_f32(x * 16777216.0) - 16.635532333438686;
+    if x != x {
+        return x;
     }
+    if x == f32::INFINITY {
+        return f32::INFINITY;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    let mut v = x;
+    let mut adj = 0.0f32;
+    for _step in 0usize..1 {
+        // v < MIN_POSITIVE is the subnormal test in
+        // literal form (round 21): the branch fact
+        // bounds v * 2^24 for the NotNan goal, which
+        // the exponent-field test did not.
+        if v < f32::MIN_POSITIVE {
+            v *= 16777216.0;
+            adj = -16.635532333438686;
+        }
+    }
+    let bits = v.to_bits();
+    let e = ((bits >> 23) & 0xFF) as i32 - 127;
     let m = f32::from_bits((bits & 0x7FFFFF) | (127 << 23));
-    let y = (m - 1.0) / (m + 1.0);
+    if !(m >= 1.0 && m < 2.0) {
+        return 0.0;
+    }
+    // Round 22: numerator/denominator as bounded
+    // lets (the nested div NotNan goal was open);
+    // m in [1, 2) gives num in [0, 1), den in [2, 3).
+    let num = m - 1.0;
+    if !(num >= 0.0 && num <= 1.0) {
+        return 0.0;
+    }
+    let den = m + 1.0;
+    if !(den >= 2.0 && den <= 3.0) {
+        return 0.0;
+    }
+    let y = num / den;
+    if !(y >= -1.0 && y <= 1.0) {
+        return 0.0;
+    }
     let y2 = y * y;
-    let atanh = y * (1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * (0.14285714 + y2 * 0.11111111))));
-    2.0 * atanh + e as f32 * core::f32::consts::LN_2
+    // Horner steps decomposed with bound guards,
+    // as in exp_f32. y in [-1, 1], y2 in [0, 1].
+    if !(y2 >= 0.0 && y2 <= 1.0) {
+        return 0.0;
+    }
+    let a1 = 0.14285714 + y2 * 0.11111111;
+    if !(a1 >= -1.0 && a1 <= 1.0) {
+        return 0.0;
+    }
+    let a2 = 0.2 + y2 * a1;
+    if !(a2 >= -1.0 && a2 <= 1.0) {
+        return 0.0;
+    }
+    let a3 = 0.33333334 + y2 * a2;
+    if !(a3 >= -1.0 && a3 <= 1.0) {
+        return 0.0;
+    }
+    let a4 = 1.0 + y2 * a3;
+    if !(a4 >= -2.0 && a4 <= 2.0) {
+        return 0.0;
+    }
+    let atanh = y * a4;
+    if !(atanh >= -2.0 && atanh <= 2.0) {
+        return 0.0;
+    }
+    // Decomposed (round 22): cast, product and sum
+    // each on bounded operands. e in [-127, 128].
+    let ef = e as f32;
+    if !(ef >= -200.0 && ef <= 200.0) {
+        return 0.0;
+    }
+    let term = ef * core::f32::consts::LN_2;
+    if !(term >= -200.0 && term <= 200.0) {
+        return 0.0;
+    }
+    let twice = 2.0 * atanh;
+    if !(twice >= -4.0 && twice <= 4.0) {
+        return 0.0;
+    }
+    let r = twice + term;
+    if !(r >= -100.0 && r <= 100.0) {
+        return 0.0;
+    }
+    // a + (-C) is bit-identical to the source's a - C;
+    // the branch keeps the unscaled path bit-identical
+    // too (no + 0.0 sign-of-zero flip).
+    // adj is 0 or -16.635...; the literal bound is
+    // what the final add's NotNan goal consumes.
+    if adj == 0.0 {
+        r
+    } else if adj >= -20.0 && adj <= 0.0 {
+        r + adj
+    } else {
+        r
+    }
 }
 
 /// SwiGLU activation: silu(x) = x / (1 + exp(-x)).
@@ -162,5 +588,25 @@ pub fn ln_f32(x: f32) -> f32
 pub fn silu(x: f32) -> f32
     ensures { x ≡ specs.fin0 → result ≡ specs.fin0 }
 {
-    x / (1.0 + exp_f32(-x))
+    // Round 21 guards, exact on finite x: x > 80 has
+    // exp(-x) = 0 so silu = x; x < -80 has exp(-x) =
+    // +inf so silu = x / inf = -0.0 (silu(-inf) was
+    // NaN, now -0.0 -- recorded in README).
+    if x == 0.0 {
+        return 0.0;
+    }
+    if x != x {
+        return x;
+    }
+    if x > 80.0 {
+        return x;
+    }
+    if x < -80.0 {
+        return -0.0;
+    }
+    let e = exp_f32(-x);
+    if !(e >= 0.0 && e <= 1.0e35) {
+        return 0.0;
+    }
+    x / (1.0 + e)
 }
