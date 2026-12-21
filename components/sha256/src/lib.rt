@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: f8c1505e-33aa-52b9-9459-ac571b3ae7b7 component=sha256 area=sha256
 //! SHA-256 + HMAC-SHA-256, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -94,7 +95,7 @@ impl Sha256 {
 
     #[total]
     pub fn finalize(mut self) -> [u8; DIGEST_SIZE]
-        requires { self.old.buffer_len < types.BLOCK_SIZE }
+        requires { self.buffer_len < types.BLOCK_SIZE }
     {
         let bit_len = self.total_len * 8;
         self.buffer[self.buffer_len] = 0x80;

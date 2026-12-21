@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 29348cbc-4391-57e7-a1f2-b5cb9360d56c component=rsa area=rsa
 //! RSA signature verification (PKCS#1 v1.5 and RSASSA-PSS),
 //! translated Rust -> Rattle.
@@ -126,7 +127,7 @@ impl RsaHash {
     /// DigestInfo prefix (RFC 8017 §9.2) for PKCS#1 v1.5.
     #[total]
     fn digest_info_prefix(self) -> &'static [u8]
-        ensures { length result.now ≡ 19 }
+        ensures { length result ≡ 19 }
     {
         match self {
             // SHA-256
@@ -149,7 +150,7 @@ impl RsaHash {
 
     #[total]
     pub fn hash(self, data: &[u8]) -> Vec<u8>
-        ensures { length result.now ≡ 32 ⊎ length result.now ≡ 48 ⊎ length result.now ≡ 64 }
+        ensures { length result ≡ 32 ⊎ length result ≡ 48 ⊎ length result ≡ 64 }
     {
         match self {
             RsaHash::Sha256 => sha256::hash(data).to_vec(),
@@ -186,7 +187,7 @@ impl RsaPublicKey {
     /// Raw RSA operation: m = s^e mod n, as exactly key_len() bytes.
     #[total]
     pub fn raw_verify(&self, sig: &[u8]) -> Option<Vec<u8>>
-        ensures { (v : List ℕ) → result ≡ Some v → length (v.now) ≡ length (sig.now) }
+        ensures { (v : List ℕ) → result ≡ Some v → length (v) ≡ length (sig.now) }
     {
         let k = self.key_len();
         if sig.len() != k || k == 0 {
@@ -244,7 +245,7 @@ pub fn pkcs1_v15_verify(
 /// MGF1 mask generation (RFC 8017 §B.2.1) with the given hash.
 #[total]
 fn mgf1(hash: RsaHash, seed: &[u8], out_len: usize) -> Vec<u8>
-    ensures { length result.now ≡ out_len }
+    ensures { length result ≡ out_len }
 {
     let mut out = Vec::with_capacity(out_len);
     let mut counter: u32 = 0;

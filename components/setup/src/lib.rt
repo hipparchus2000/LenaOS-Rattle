@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 340d4d37-eb60-5566-a8a4-520d96b7e239 component=setup area=setup
 //! First-boot setup (marker-based /SETUP.TXT state,
 //! language/timezone/hostname/admin wizard, graphical
@@ -236,6 +237,7 @@ pub fn valid_timezone(s: &str) -> bool
 /// A present but unparseable file is treated as pending with a loud
 /// log line: a half-written setup file must not silently skip setup
 /// and leave default credentials live.
+#[unconfined]
 pub fn load() -> SetupConfig {
     let mut cfg = SetupConfig::default();
     let Some(data) = host::fs::boot_disk::read_file(SETUP_FILE) else {
@@ -343,6 +345,7 @@ fn field_label(i: usize) -> String {
 }
 
 impl WizardUi {
+    #[unconfined]
     fn new() -> Self {
         let graphical = host::drivers::vesa::driver().lock().is_initialized();
         if graphical {
@@ -357,6 +360,7 @@ impl WizardUi {
         }
     }
 
+    #[unconfined]
     fn set_error(&mut self, msg: &str) {
         self.error = String::from(msg);
         println!("[setup] {}", msg);
@@ -521,6 +525,7 @@ impl WizardUi {
         driver.present();
     }
 
+    #[unconfined]
     fn prompt_language(&mut self) -> Option<host::platform::Locale> {
         use host::platform::Locale;
         loop {
@@ -606,6 +611,7 @@ impl WizardUi {
     /// Prompt for field `idx`, mirroring the serial prompt exactly
     /// (the harness matches on it) and drawing the form when
     /// graphical. Returns None on Ctrl-C/Ctrl-D.
+    #[unconfined]
     fn prompt(&mut self, idx: usize, prompt: &str, masked: bool) -> Option<String> {
         self.values[idx].clear();
         self.selected_all = false;
@@ -718,6 +724,7 @@ impl WizardUi {
 /// default accounts live; only the post-login `setup run` shell
 /// command may leave an aborted attempt behind (the operator is
 /// already authenticated then, and setup stays pending).
+#[unconfined]
 pub fn run_wizard() -> bool {
     println!();
     println!("[setup] First-boot setup.");
@@ -859,6 +866,7 @@ pub fn run_wizard() -> bool {
 /// the net/bundle2 service pump) while the well-known default
 /// accounts are still active. Completing setup — which replaces
 /// every account — is the only way through.
+#[unconfined]
 pub fn maybe_run_first_boot() {
     let cfg = load();
     match cfg.state {
@@ -881,6 +889,7 @@ pub fn maybe_run_first_boot() {
 }
 
 /// `setup` shell command: status / run / reset / hostname / timezone.
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let mut parts = rest.split_whitespace();
     match parts.next() {

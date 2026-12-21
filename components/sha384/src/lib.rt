@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 209fcaa2-932a-56b7-8b42-a8dfbffc9944 component=sha384 area=sha384
 //! SHA-384 and SHA-512, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle, and no
@@ -208,7 +209,7 @@ impl Sha512 {
     /// needed to prove totality (compile-later checklist).
     #[total]
     pub fn finalize(mut self) -> [u8; DIGEST_SIZE_512]
-        requires { self.old.buffer_len < 128 }
+        requires { self.buffer_len < 128 }
     {
         let bit_len = self.total_len.wrapping_mul(8);
         self.update(&[0x80]);
@@ -266,7 +267,7 @@ impl Sha384 {
 
     #[total]
     pub fn finalize(self) -> [u8; DIGEST_SIZE]
-        requires { self.old.inner.buffer_len < 128 }
+        requires { self.inner.buffer_len < 128 }
     {
         let full = self.inner.finalize();
         let mut out = [0u8; DIGEST_SIZE];

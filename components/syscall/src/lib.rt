@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 919e40ba-baa7-5f90-8b6f-eab28b8fad87 component=syscall area=syscall
 //! System-call interface (numbering, x86_64 SYSCALL
 //! MSR setup + naked entry, handler dispatch to
@@ -254,6 +255,7 @@ pub struct SyscallArgs {
 pub type SyscallResult = i64;
 
 /// Initialize system call interface
+#[unconfined]
 pub fn init() {
         {
         println!("[syscall] Initializing system call interface...");
@@ -334,6 +336,7 @@ pub extern "C" fn syscall_handler(
 }
 
 /// Exit system call
+#[unconfined]
 fn sys_exit(code: i32) -> i64 {
     use host::process;
     use host::process::scheduler;
@@ -353,6 +356,7 @@ fn sys_exit(code: i32) -> i64 {
 }
 
 /// Write system call
+#[unconfined]
 fn sys_write(fd: i32, buf: *const u8, count: usize) -> i64 {
     // For now, just write to console
     if fd == 1 || fd == 2 { // stdout or stderr
@@ -413,6 +417,7 @@ fn sys_sleep(ticks: u64) -> i64 {
 }
 
 /// Print syscall statistics
+#[unconfined]
 pub fn print_stats() {
     println!("System Call Statistics:");
     println!("  Implemented: 7/34");

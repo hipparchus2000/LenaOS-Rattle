@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: bd54bd36-ba0d-5258-a24f-a87e24559557 component=sha1 area=sha1
 //! SHA-1, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle, and no
@@ -147,7 +148,7 @@ impl Sha1 {
     /// prove totality (compile-later checklist).
     #[total]
     pub fn finalize(mut self) -> [u8; DIGEST_SIZE]
-        requires { self.old.buf_len < 64 }
+        requires { self.buf_len < 64 }
     {
         let bit_len = self.len.wrapping_mul(8);
         self.update(&[0x80]);

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 69ee3d1a-eb8d-5216-ba35-65075a34e81a component=tokenizer area=tokenizer
 //! BPE tokenizer over a precomputed token table (TOKT v1),
 //! translated Rust -> Rattle.
@@ -115,8 +116,8 @@ impl Tokenizer {
     /// Parse a token table. Bounds-checked throughout; a truncated
     /// or wrong-magic file is an error, never a panic.
     pub fn load(data: &[u8]) -> Result<Tokenizer, &'static str>
-        ensures { (t : types.Tokenizer) → result ≡ Ok t → length (t.now.merges) ≡ 0 }
-        ensures { (t : types.Tokenizer) → result ≡ Ok t → length (t.now.tokens) ≤ 1000000 }
+        ensures { (t : types.Tokenizer) → result ≡ Ok t → length (t.merges) ≡ 0 }
+        ensures { (t : types.Tokenizer) → result ≡ Ok t → length (t.tokens) ≤ 1000000 }
     {
         let mut pos = 0usize;
         let magic = rd_u32(data, &mut pos).ok_or("table too short for magic")?;
@@ -218,8 +219,8 @@ impl Tokenizer {
     /// BPE-encode `text` into token ids. Every byte must have a
     /// single-byte token in the table, else an error.
     pub fn encode(&self, text: &[u8]) -> Result<Vec<u32>, &'static str>
-        ensures { (v : Vec u32) → result ≡ Ok v → length (v.now) ≤ length (text.now) }
-        ensures { (v : Vec u32) → result ≡ Ok v → length (text.now) ≡ 0 → length (v.now) ≡ 0 }
+        ensures { (v : List ℕ) → result ≡ Ok v → length (v) ≤ length (text.now) }
+        ensures { (v : List ℕ) → result ≡ Ok v → length (text.now) ≡ 0 → length (v) ≡ 0 }
     {
         let mut syms: Vec<u32> = Vec::with_capacity(text.len());
         for &b in text {
@@ -261,7 +262,7 @@ impl Tokenizer {
     /// Decode token ids back to text (lossy UTF-8: BPE pieces are
     /// byte strings, and a lone piece can split a character).
     pub fn decode(&self, ids: &[u32]) -> String
-        ensures { length (ids.now) ≡ 0 → length result.now ≡ 0 }
+        ensures { length (ids.now) ≡ 0 → length result ≡ 0 }
     {
         let mut bytes = Vec::new();
         for &id in ids {

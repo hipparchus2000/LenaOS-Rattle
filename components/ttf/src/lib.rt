@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 5e967284-b37a-51a5-842b-be69b3e3b871 component=ttf area=ttf
 //! TrueType/OpenType rasteriser, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -1363,6 +1364,7 @@ pub const FONT_PACK_PATHS: [&str; 6] = [
 
 /// Load the first font pack found on the boot disk.
 /// Returns (path, glyphs, cff) when one installed.
+#[unconfined]
 pub fn load_font_pack_from_disk() -> Option<(&'static str, u32, bool)> {
     for path in FONT_PACK_PATHS {
         if let Some(data) = boot_disk::read_file(path) {

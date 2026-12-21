@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: b6989a62-7acb-53af-9c55-bde6e08d1ddb component=transformer area=transformer
 //! Qwen2 transformer forward pass, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (offline
@@ -679,7 +680,7 @@ pub struct RunState {
 
 impl RunState {
     pub fn new(model: &Model) -> RunState
-        ensures { length result.now.logits ≡ model.vocab ∧ length result.now.scores ≡ model.max_pos ∧ length result.now.x ≡ model.n_embd }
+        ensures { length result.logits ≡ model.vocab ∧ length result.scores ≡ model.max_pos ∧ length result.x ≡ model.n_embd }
     {
         RunState {
             x: vec![0.0; model.n_embd],
@@ -705,7 +706,7 @@ impl RunState {
 
 /// RMSNorm: `out[i] = x[i] / sqrt(mean(x^2) + eps) * w[i]`, eps 1e-6.
 pub fn rmsnorm(x: &[f32], w: &[f32], out: &mut [f32])
-    requires { length (w.now) ≥ length (x.now) ∧ length (out.now) ≥ length (x.now) }
+    requires { length (w.now) ≥ length (x.now) ∧ length (out.old) ≥ length (x.now) }
 {
     let mut ss = 0.0f32;
     for v in x {

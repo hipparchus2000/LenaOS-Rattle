@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: a76f143c-aafe-5176-877a-8c97206b001d component=scheduler area=scheduler
 //! Scheduled inference jobs (Settings-pane backend:
 //! schedule specs, /JOBS.TXT persistence, tick from
@@ -433,6 +434,7 @@ fn unesc(s: &str) -> String {
     out
 }
 
+#[unconfined]
 fn load() -> Vec<Job> {
     let Some(data) = host::fs::boot_disk::read_file(JOBS_PATH) else {
         return Vec::new();
@@ -498,6 +500,7 @@ fn save(jobs: &[Job]) -> bool {
     })
 }
 
+#[unconfined]
 fn ensure_loaded(guard: &mut Option<Vec<Job>>) -> &mut Vec<Job> {
     if guard.is_none() {
         let jobs = load();
@@ -510,6 +513,7 @@ fn ensure_loaded(guard: &mut Option<Vec<Job>>) -> &mut Vec<Job> {
 /// After a backup restore: drop the cached jobs, reload from
 /// disk, re-anchor next_run so overdue jobs do not fire
 /// immediately, and disable past one-offs.
+#[unconfined]
 pub fn reload_after_restore() {
     let mut guard = JOBS.lock();
     *guard = None;
@@ -559,6 +563,7 @@ fn clean(s: &str, max: usize) -> String {
         .to_string()
 }
 
+#[unconfined]
 pub fn add_job(name: &str, spec: &str, prompt: &str) -> Result<Job, String> {
     let now = host::drivers::timer::wall_clock_unix()
         .ok_or("clock not set (no RTC/NTP); cannot schedule")?;
@@ -610,6 +615,7 @@ pub fn add_job(name: &str, spec: &str, prompt: &str) -> Result<Job, String> {
     Ok(job)
 }
 
+#[unconfined]
 pub fn update_job(id: u32, name: &str, spec: &str, prompt: &str) -> Result<Job, String> {
     let now = host::drivers::timer::wall_clock_unix()
         .ok_or("clock not set (no RTC/NTP); cannot schedule")?;
@@ -639,6 +645,7 @@ pub fn update_job(id: u32, name: &str, spec: &str, prompt: &str) -> Result<Job, 
     Ok(out)
 }
 
+#[unconfined]
 pub fn delete_job(id: u32) -> Result<(), String> {
     let mut guard = JOBS.lock();
     let jobs = ensure_loaded(&mut guard);
@@ -654,6 +661,7 @@ pub fn delete_job(id: u32) -> Result<(), String> {
     Ok(())
 }
 
+#[unconfined]
 pub fn set_enabled(id: u32, enabled: bool) -> Result<(), String> {
     let now = host::drivers::timer::wall_clock_unix().unwrap_or(0);
     let mut guard = JOBS.lock();
@@ -741,6 +749,7 @@ fn execute(job: &Job) -> (String, String) {
     }
 }
 
+#[unconfined]
 fn run_and_record(id: u32, why: &str) -> Result<String, String> {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err(String::from("another job is already running"));
@@ -842,6 +851,7 @@ pub fn tick() {
 }
 
 /// Serial command: `jobs ...` (same backend as the Settings pane).
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let rest = rest.trim();
     let (verb, arg) = match rest.split_once(char::is_whitespace) {

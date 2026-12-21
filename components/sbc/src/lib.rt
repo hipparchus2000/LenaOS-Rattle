@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 3df05a45-5075-56f2-b8e2-99637af68e90 component=sbc area=sbc
 //! SBC encoder for A2DP, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -474,6 +475,7 @@ pub fn parse_header(frame: &[u8]) -> Option<(u32, usize, u8, [[u8; 8]; 2])> {
 }
 
 /// In-guest SBC fixture (serial `bluetooth test`).
+#[unconfined]
 pub fn selftest() -> (u32, u32) {
     let mut pass = 0u32;
     let mut fail = 0u32;

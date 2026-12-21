@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: b9907fed-55d3-582c-8674-8eda56f29c04 component=testing area=testing
 //! Kernel test framework and suites, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -70,6 +71,7 @@ impl TestSuite {
     }
     
     /// Run all tests and print results
+    #[unconfined]
     pub fn run(&self) {
         println!("\n╔════════════════════════════════════════════════════════════╗");
         println!("║              {} Test Suite              ║", self.name);
@@ -132,6 +134,7 @@ macro_rules! assert_test {
 }
 
 /// Run all tests
+#[unconfined]
 pub fn run_tests() {
     println!("\n");
     println!("╔════════════════════════════════════════════════════════════╗");
@@ -525,6 +528,7 @@ impl TestRunner {
     }
     
     /// Run a single test
+    #[unconfined]
     pub fn run<F: FnOnce() -> bool + Drop>(&mut self, name: &str, test: F) {
         self.total += 1;
         if test() {
@@ -537,6 +541,7 @@ impl TestRunner {
     }
     
     /// Print summary
+    #[unconfined]
     pub fn summary(&self) {
         println!("\n  Total: {}  Passed: {}  Failed: {}", 
             self.total, self.passed, self.failed);
