@@ -1,4 +1,7 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
+// adapted strip (round 22): also drop #[unconfined],
+// ', Drop)'/' + Drop'/' + Unconditional', and unwrap
+// std Mutex lock() where the host stub uses it directly.
 // fixtures are hand-built below from the GGUF v3 layout
 // (ggml docs/gguf.md: 24-byte header magic "GGUF" + version
 // u32 + tensor_count u64 + metadata_kv_count u64, metadata
@@ -520,6 +523,117 @@ fn main() {
     check!("capture-17mb-one-tensor-fails-16mb-cap",
         parse_from_opts(&mut SliceSource::new(&v), true).err()
             == Some(GgufError::CountTooLarge));
+
+    // ---- round 20 boundaries (limit-1/limit/limit+1) ----
+    check!("r20 count 99999 truncated", err(&header(99_999, 0)) == Some(GgufError::Truncated)
+        && err(&header(0, 99_999)) == Some(GgufError::Truncated));
+    // string length cap: 999999/1000000 truncated (bytes absent),
+    // 1000001 rejected before reading
+    for (n, want) in [(999_999u64, GgufError::Truncated),
+                      (1_000_000, GgufError::Truncated),
+                      (1_000_001, GgufError::CountTooLarge)] {
+        let mut v = header(0, 1);
+        v.extend_from_slice(&n.to_le_bytes());
+        check!("r20 string len boundary", err(&v) == Some(want));
+    }
+    // array element cap 9999999/10000000/10000001 (u8 elems absent)
+    for (n, want) in [(9_999_999u64, GgufError::Truncated),
+                      (10_000_000, GgufError::Truncated),
+                      (10_000_001, GgufError::CountTooLarge)] {
+        let mut v = header(0, 1);
+        meta_array(&mut v, "a", 0, &[], n);
+        check!("r20 array len boundary", err(&v) == Some(want));
+    }
+    // n_dims 7/8 ok, 9 rejected
+    for (nd, ok) in [(7usize, true), (8, true), (9, false)] {
+        let mut v = header(1, 0);
+        tensor(&mut v, "w", &vec![1u64; nd], 0, 0);
+        check!("r20 n_dims boundary", parse(&v).is_ok() == ok);
+    }
+    // counted n_elements/get/total boundaries
+    let t0 = TensorInfo { name: "a".into(), dims: vec![], ty: 0, offset: 0 };
+    let t1 = TensorInfo { name: "b".into(), dims: vec![u64::MAX], ty: 24, offset: 0 };
+    let t2 = TensorInfo { name: "c".into(), dims: vec![u64::MAX, 2], ty: 24, offset: 0 };
+    check!("r20 n_elements 0/1/2 dims saturating",
+        t0.n_elements() == 1 && t1.n_elements() == u64::MAX
+        && t2.n_elements() == u64::MAX && t2.size_bytes() == Some(u64::MAX));
+    let mut v = header(2, 2);
+    meta_u32(&mut v, "first", 1);
+    meta_u32(&mut v, "last", 2);
+    tensor(&mut v, "a", &[3], 0, 0);
+    tensor(&mut v, "b", &[1], 24, 0);
+    let f = parse(&v).unwrap();
+    check!("r20 get first/last/missing + total 2 tensors",
+        f.get_u32("first") == Some(1) && f.get_u32("last") == Some(2)
+        && f.get_u32("missing").is_none() && f.total_tensor_bytes() == Some(13));
+    // alignment 1/2 boundary (0 -> 32 pinned earlier)
+    for (al, want_off) in [(1u32, 24 + 8 + 17 + 4 + 4), (2, 24 + 8 + 17 + 4 + 4)] {
+        let mut v = header(0, 1);
+        meta_u32(&mut v, "general.alignment", al);
+        let f = parse(&v).unwrap();
+        check!("r20 alignment 1/2", f.alignment == al as u64
+            && f.data_offset % f.alignment == 0 && f.data_offset >= want_off as u64 - 1);
+    }
+    check!("r20 ggml name lengths", ggml_type_name(0).len() == 3
+        && ggml_type_name(30) == "BF16" && ggml_type_name(31).len() > 3);
+
+    
+    // r22 seeded/boundary (Jeff pattern): ggml ty valid
+    // range 0..=30 in u32 -- 3 seeded in-range, 2 above,
+    // type boundaries 0/u32::MAX and midpoints.
+    {
+        let mut seed = 0x2545F491u32;
+        let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        let known = [0u32,1,2,3,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30];
+        for _ in 0..3 {
+            let ty = rnd() % 31;
+            check!("r22 seeded ty in range", ggml_block(ty).is_some() == known.contains(&ty));
+        }
+        for ty in [31u32, 32, 1000, u32::MAX, u32::MAX / 2, u32::MAX / 2 + 15] {
+            check!("r22 ty above range/type boundary", ggml_block(ty).is_none()
+                && ggml_type_name(ty).starts_with("UNKNOWN("));
+        }
+        check!("r22 ty type min", ggml_block(0) == Some((1, 4)));
+    }
+
+
+    // r23 seeded/boundary (Jeff pattern): dims
+    // product vs a saturating reference fold --
+    // seeded in-range, above-range saturating,
+    // type boundaries 0/u64::MAX and midpoints;
+    // short() length; f32 metadata at the cast
+    // guard boundaries (max/NaN/inf).
+    {
+        let mut seed = 0x9E3779B9u32;
+        let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        for _ in 0..3 {
+            let dims: Vec<u64> = (0..(rnd() % 5)).map(|_| (rnd() % 1000) as u64).collect();
+            let want = dims.iter().fold(1u64, |a, &d| a.saturating_mul(d));
+            let ti = TensorInfo { name: "s".into(), dims, ty: 0, offset: 0 };
+            check!("r23 seeded n_elements", ti.n_elements() == want);
+        }
+        for dims in [vec![0], vec![u64::MAX], vec![u64::MAX / 2, 3], vec![u64::MAX / 2, 2]] {
+            let want = dims.iter().fold(1u64, |a, &d| a.saturating_mul(d));
+            let ti = TensorInfo { name: "s".into(), dims, ty: 5, offset: 0 };
+            check!("r23 n_elements boundary", ti.n_elements() == want
+                && ti.size_bytes().is_none());
+        }
+        for _ in 0..3 {
+            check!("r23 seeded short nonempty",
+                MetaValue::Uint(rnd() as u64).short().len() >= 1
+                && MetaValue::Int(rnd() as i32 as i64).short().len() >= 1
+                && MetaValue::Str(String::new()).short().len() >= 1);
+        }
+        for (v, ok) in [(1.5f32, true), (f32::MAX, true), (f32::MIN, true),
+                        (f32::INFINITY, true), (f32::NEG_INFINITY, true), (f32::NAN, true)] {
+            let mut vfile = header(0, 1);
+            meta(&mut vfile, "x", 6, &v.to_le_bytes());
+            let f = parse(&vfile).unwrap();
+            let got = match f.get("x") { Some(MetaValue::Float(g)) => *g, _ => 0.0 };
+            check!("r23 f32 metadata cast boundary", ok
+                && (got == v as f64 || (got.is_nan() && v.is_nan())));
+        }
+    }
 
     println!("gguf: {}/{} passed", unsafe { std::ptr::addr_of!(PASS).read() }, unsafe { std::ptr::addr_of!(PASS).read() + std::ptr::addr_of!(FAIL).read() });
     if unsafe { std::ptr::addr_of!(FAIL).read() } > 0 { std::process::exit(1); }

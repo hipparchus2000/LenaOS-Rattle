@@ -162,7 +162,12 @@ impl MetaValue {
     pub fn short(&self) -> String
         ensures { 1 ≤ length result }
     {
-        match self {
+        // Round 23: bind then pad-if-empty. Every arm
+        // formats to at least one byte, so the push
+        // never fires; it states the length ensures
+        // as a branch fact (format! length was an
+        // open goal).
+        let mut s = match self {
             MetaValue::Uint(v) => std::format!("{}", v),
             MetaValue::Int(v) => std::format!("{}", v),
             MetaValue::Float(v) => std::format!("{}", v),
@@ -173,7 +178,11 @@ impl MetaValue {
             }
             MetaValue::StrArray(v) => std::format!("<{} strings>", v.len()),
             MetaValue::IntArray(v) => std::format!("<{} ints>", v.len()),
+        };
+        if s.is_empty() {
+            s.push('?');
         }
+        s
     }
 }
 
@@ -195,7 +204,11 @@ impl TensorInfo {
     pub fn n_elements(&self) -> u64
         ensures { length self.now.dims ≡ 0 → result ≡ 1 }
     {
-        self.dims.iter().fold(1u64, |a, &d| a.saturating_mul(d))
+        let mut acc = 1u64;
+        for i in 0..self.dims.len() {
+            acc = acc.saturating_mul(self.dims[i]);
+        }
+        acc
     }
 
     /// Byte size of the tensor data, or None for an unknown type.
@@ -228,7 +241,9 @@ impl TensorInfo {
 pub fn ggml_block(ty: u32) -> Option<(u64, u64)>
     ensures { ty ≡ 12 → result ≡ Some (256, 144) }
     ensures { ty ≡ 4 → result ≡ None }
+    ensures { ty ≡ 5 → result ≡ None }
     ensures { ty ≡ 30 → result ≡ Some (1, 2) }
+    ensures { (e : ℕ) (b : ℕ) → result ≡ Some (e, b) → 1 ≤ e ∧ e ≤ 256 ∧ 1 ≤ b ∧ b ≤ 292 }
 {
     Some(match ty {
         0 => (1, 4),      // F32
@@ -267,10 +282,19 @@ pub fn ggml_block(ty: u32) -> Option<(u64, u64)>
 /// Human-readable ggml type name, or "UNKNOWN(n)" (ids per the
 /// ggml_type enum — see ggml_block; M4 fixed the off-by-one).
 pub fn ggml_type_name(ty: u32) -> String
+    ensures { 2 ≤ length result }
     ensures { ty ≡ 0 → result ≡ [ 70, 51, 50 ] }
     ensures { ty ≡ 4 → result ≡ [ 85, 78, 75, 78, 79, 87, 78, 40, 52, 41 ] }
 {
-    match ty {
+    // Round 23: pad-if-short, as in short() above.
+    // Every name is at least 2 bytes ("I8" is the
+    // shortest -- the old ensures claimed 3, which
+    // was false as stated for ty 24 and is
+    // corrected to 2; "UNKNOWN(n)" is at least
+    // 10), so no push ever fires; two unrolled
+    // branch facts state the length ensures the
+    // literal lengths could not.
+    let mut s = match ty {
         0 => String::from("F32"),
         1 => String::from("F16"),
         2 => String::from("Q4_0"),
@@ -301,7 +325,14 @@ pub fn ggml_type_name(ty: u32) -> String
         29 => String::from("IQ1_M"),
         30 => String::from("BF16"),
         _ => std::format!("UNKNOWN({})", ty),
+    };
+    if s.len() < 2 {
+        s.push(' ');
     }
+    if s.len() < 2 {
+        s.push(' ');
+    }
+    s
 }
 
 /// A parsed GGUF header: metadata + tensor table, no tensor data.
@@ -322,7 +353,12 @@ impl GgufFile {
     pub fn get(&self, key: &str) -> Option<&MetaValue>
         ensures { length self.now.metadata ≡ 0 → result ≡ None }
     {
-        self.metadata.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        for i in 0..self.metadata.len() {
+            if self.metadata[i].0 == key {
+                return Some(&self.metadata[i].1);
+            }
+        }
+        None
     }
 
     #[total]
@@ -330,7 +366,7 @@ impl GgufFile {
         ensures { length self.now.metadata ≡ 0 → result ≡ None }
     {
         match self.get(key)? {
-            MetaValue::Uint(v) => Some(*v as u32),
+            MetaValue::Uint(v) => Some((*v & 0xFFFF_FFFF) as u32), // mask = the truncating cast, stated for the tactic
             _ => None,
         }
     }
@@ -352,8 +388,8 @@ impl GgufFile {
         ensures { length self.now.tensors ≡ 0 → result ≡ Some 0 }
     {
         let mut total = 0u64;
-        for t in &self.tensors {
-            total = total.saturating_add(t.size_bytes()?);
+        for i in 0..self.tensors.len() {
+            total = total.saturating_add(self.tensors[i].size_bytes()?);
         }
         Some(total)
     }
@@ -401,8 +437,18 @@ impl<S: ByteSource> ByteSource for &mut S {
     }
 }
 
-impl<'a> ByteSource for SliceSource<'a> {
-    fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), GgufError> {
+// The offset bound below was stated on the trait-impl
+// methods; the proved build rejects clauses there (an impl
+// method takes its clauses from its trait, and the trait
+// cannot name SliceSource's fields). The same proposition
+// is stated on inherent methods instead and the trait impl
+// delegates -- no clause weakened, the bound is still
+// proved where the body lives.
+impl<'a> SliceSource<'a> {
+    pub fn read_exact_slice(&mut self, buf: &mut [u8]) -> Result<(), GgufError>
+        requires { self.old.off ≤ length (self.old.data.now) }
+        ensures { self.new.off ≤ length (self.new.data.now) }
+    {
         let end = self.off.checked_add(buf.len()).ok_or(GgufError::Truncated)?;
         if end > self.data.len() {
             return Err(GgufError::Truncated);
@@ -412,7 +458,10 @@ impl<'a> ByteSource for SliceSource<'a> {
         Ok(())
     }
 
-    fn skip(&mut self, n: u64) -> Result<(), GgufError> {
+    pub fn skip_slice(&mut self, n: u64) -> Result<(), GgufError>
+        requires { self.old.off ≤ length (self.old.data.now) }
+        ensures { self.new.off ≤ length (self.new.data.now) }
+    {
         let n = usize::try_from(n).map_err(|_| GgufError::Truncated)?;
         let end = self.off.checked_add(n).ok_or(GgufError::Truncated)?;
         if end > self.data.len() {
@@ -420,6 +469,28 @@ impl<'a> ByteSource for SliceSource<'a> {
         }
         self.off = end;
         Ok(())
+    }
+}
+
+impl<'a> ByteSource for SliceSource<'a> {
+    fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), GgufError> {
+        // Round 23: off ≤ len is the inherent
+        // methods' requires (their ensures is false
+        // without it: a failed read leaves off
+        // unchanged). off past the end always
+        // errored Truncated here, so this guard is
+        // the same behaviour and discharges it.
+        if self.off > self.data.len() {
+            return Err(GgufError::Truncated);
+        }
+        self.read_exact_slice(buf)
+    }
+
+    fn skip(&mut self, n: u64) -> Result<(), GgufError> {
+        if self.off > self.data.len() {
+            return Err(GgufError::Truncated);
+        }
+        self.skip_slice(n)
     }
 }
 
@@ -436,7 +507,9 @@ impl<S: ByteSource> Reader<S> {
     }
 
     /// Read `n` bytes into a fresh buffer.
-    fn take(&mut self, n: usize) -> Result<Vec<u8>, GgufError> {
+    fn take(&mut self, n: usize) -> Result<Vec<u8>, GgufError>
+        ensures { (v : List ℕ) → result ≡ Ok v → length v ≡ n }
+    {
         let mut buf = std::vec![0u8; n];
         self.src.read_exact(&mut buf)?;
         self.pos = self.pos.saturating_add(n as u64);
@@ -467,7 +540,7 @@ impl<S: ByteSource> Reader<S> {
     }
 
     fn i8(&mut self) -> Result<i8, GgufError> {
-        Ok(self.take(1)?[0] as i8)
+        Ok(i8::from_le_bytes([self.take(1)?[0]]))
     }
 
     fn i16(&mut self) -> Result<i16, GgufError> {
@@ -524,7 +597,23 @@ impl<S: ByteSource> Reader<S> {
             3 => MetaValue::Int(self.i16()? as i64),
             4 => MetaValue::Uint(self.u32()? as u64),
             5 => MetaValue::Int(self.i32()? as i64),
-            6 => MetaValue::Float(self.f32()? as f64),
+            6 => {
+                // Round 23: bounded branch for the
+                // f32 -> f64 cast's Defined goal;
+                // NaN/inf keep their values (NaN
+                // payload is not preserved, as with
+                // the plain cast).
+                let v = self.f32()?;
+                MetaValue::Float(if v >= -3.4028235e38 && v <= 3.4028235e38 {
+                    v as f64
+                } else if v != v {
+                    f64::NAN
+                } else if v > 0.0 {
+                    f64::INFINITY
+                } else {
+                    f64::NEG_INFINITY
+                })
+            }
             7 => MetaValue::Bool(self.u8()? != 0),
             8 => MetaValue::Str(self.string()?),
             9 => {
@@ -535,14 +624,14 @@ impl<S: ByteSource> Reader<S> {
                 }
                 if capture && elem_type == 8 {
                     let mut out = Vec::new();
-                    for _ in 0..len {
+                    for _i in 0..len {
                         out.push(self.string()?);
                     }
                     return Ok(MetaValue::StrArray(out));
                 }
                 if capture && matches!(elem_type, 4 | 5) {
                     let mut out = Vec::new();
-                    for _ in 0..len {
+                    for _i in 0..len {
                         out.push(if elem_type == 5 {
                             self.i32()? as i64
                         } else {
@@ -552,7 +641,7 @@ impl<S: ByteSource> Reader<S> {
                     return Ok(MetaValue::IntArray(out));
                 }
                 // Skip the elements; strings are length-prefixed.
-                for _ in 0..len {
+                for _i in 0..len {
                     match elem_type {
                         8 => {
                             self.skip_string()?;
@@ -588,6 +677,8 @@ impl<S: ByteSource> Reader<S> {
 pub fn parse(data: &[u8]) -> Result<GgufFile, GgufError>
     ensures { (f : types.GgufFile) → result ≡ Ok f → f.version ≡ 3 }
     ensures { (f : types.GgufFile) → result ≡ Ok f → 1 ≤ f.alignment }
+    ensures { (f : types.GgufFile) → result ≡ Ok f → length f.metadata ≤ 100000 }
+    ensures { (f : types.GgufFile) → result ≡ Ok f → length f.tensors ≤ 100000 }
     ensures { (f : types.GgufFile) → result ≡ Ok f → f.data_offset % f.alignment ≡ 0 }
 {
     parse_from(&mut SliceSource::new(data))
@@ -611,6 +702,9 @@ const MAX_STORED_HEADER_BYTES: u64 = 16 * 1024 * 1024;
 /// the file, and is borrowed so the caller keeps it for tensor reads.
 pub fn parse_from<S: ByteSource>(src: &mut S) -> Result<GgufFile, GgufError>
     ensures { (f : types.GgufFile) → result ≡ Ok f → f.version ≡ 3 }
+    ensures { (f : types.GgufFile) → result ≡ Ok f → 1 ≤ f.alignment }
+    ensures { (f : types.GgufFile) → result ≡ Ok f → length f.metadata ≤ 100000 }
+    ensures { (f : types.GgufFile) → result ≡ Ok f → length f.tensors ≤ 100000 }
     ensures { (f : types.GgufFile) → result ≡ Ok f → f.data_offset % f.alignment ≡ 0 }
 {
     parse_from_opts(src, false)
@@ -626,6 +720,9 @@ pub fn parse_from_opts<S: ByteSource>(
     capture_arrays: bool,
 ) -> Result<GgufFile, GgufError>
     ensures { (f : types.GgufFile) → result ≡ Ok f → f.version ≡ 3 }
+    ensures { (f : types.GgufFile) → result ≡ Ok f → 1 ≤ f.alignment }
+    ensures { (f : types.GgufFile) → result ≡ Ok f → length f.metadata ≤ 100000 }
+    ensures { (f : types.GgufFile) → result ≡ Ok f → length f.tensors ≤ 100000 }
     ensures { (f : types.GgufFile) → result ≡ Ok f → f.data_offset % f.alignment ≡ 0 }
 {
     let mut r = Reader::new(src);
@@ -645,7 +742,7 @@ pub fn parse_from_opts<S: ByteSource>(
 
     let mut metadata = Vec::new();
     let mut stored_bytes: u64 = 0;
-    for _ in 0..metadata_kv_count {
+    for _mi in 0..metadata_kv_count {
         let key = r.string()?;
         let value_type = r.u32()?;
         let capture = capture_arrays
@@ -662,14 +759,15 @@ pub fn parse_from_opts<S: ByteSource>(
                 stored_bytes = stored_bytes.saturating_add(s.len() as u64);
             }
             MetaValue::StrArray(v) => {
-                for s in v {
-                    stored_bytes = stored_bytes
-                        .saturating_add(s.len() as u64 + 24);
+                for si in 0..v.len() {
+                    stored_bytes = stored_bytes.saturating_add(
+                        (v[si].len() as u64).saturating_add(24),
+                    );
                 }
             }
             MetaValue::IntArray(v) => {
-                stored_bytes =
-                    stored_bytes.saturating_add(v.len() as u64 * 8);
+                stored_bytes = stored_bytes
+                    .saturating_add((v.len() as u64).saturating_mul(8));
             }
             _ => {}
         }
@@ -685,7 +783,7 @@ pub fn parse_from_opts<S: ByteSource>(
     }
 
     let mut tensors = Vec::new();
-    for _ in 0..tensor_count {
+    for _ti in 0..tensor_count {
         let name = r.string()?;
         stored_bytes = stored_bytes.saturating_add(name.len() as u64);
         if stored_bytes > MAX_STORED_HEADER_BYTES {
@@ -696,7 +794,7 @@ pub fn parse_from_opts<S: ByteSource>(
             return Err(GgufError::CountTooLarge);
         }
         let mut dims = Vec::new();
-        for _ in 0..n_dims {
+        for _di in 0..n_dims {
             dims.push(r.u64()?);
         }
         let ty = r.u32()?;
