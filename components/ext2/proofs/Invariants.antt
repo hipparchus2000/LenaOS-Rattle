@@ -1,0 +1,73 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ext2.crate.given use
+  impl-Inode-decode-given,
+  impl-Ext2Fs-new-given,
+  impl-Ext2Fs-read_inode_data-given,
+  impl-Ext2Fs-walk_dir_block-given,
+  impl-Ext2Fs-find_dirent-given,
+  impl-Ext2Fs-lookup-given,
+  impl-Ext2Fs-fs_read_dir-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 26: every loop is a counted range loop; invariants
+-- are the counter bounds plus the length relations the
+-- ensures clauses need (descriptor count at mount, bytes
+-- copied in read_inode_data, entries per directory block).
+
+abbrev pub impl-Inode-decode {𝓁} :
+  impl-Inode-decode-given {𝓁, _}
+impl-Inode-decode = record {
+  loop-j = λ now. now.j ≤ 15;
+}
+
+abbrev pub impl-Ext2Fs-new {𝓁} :
+  impl-Ext2Fs-new-given {𝓁, _}
+impl-Ext2Fs-new = record {
+  loop-i = λ now.
+    (length now.group_descriptors ≡ now.i)
+    × (now.i ≤ now.groups_count);
+}
+
+abbrev pub impl-Ext2Fs-read_inode_data {𝓁} :
+  impl-Ext2Fs-read_inode_data-given {𝓁, _}
+impl-Ext2Fs-read_inode_data = record {
+  loop-_raw_i = λ now. now._raw_i ≤ 15;
+  loop-_step = λ now.
+    (now.done ≤ now.to_read)
+    × (now.offset + now.done ≤ now.file_size);
+}
+
+abbrev pub impl-Ext2Fs-walk_dir_block {𝓁} :
+  impl-Ext2Fs-walk_dir_block-given {𝓁, _}
+impl-Ext2Fs-walk_dir_block = record {
+  loop-_step = λ now.
+    (now.off ≤ length now.block.now)
+    × (length now.entries ≤ now.off);
+}
+
+abbrev pub impl-Ext2Fs-find_dirent {𝓁} :
+  impl-Ext2Fs-find_dirent-given {𝓁, _}
+impl-Ext2Fs-find_dirent = record {
+  loop-b = λ now. now.b ≤ now.nblocks;
+  loop-_ei = λ now. now._ei ≤ length now.entries;
+}
+
+abbrev pub impl-Ext2Fs-lookup {𝓁} :
+  impl-Ext2Fs-lookup-given {𝓁, _}
+impl-Ext2Fs-lookup = record {
+  loop-ci = λ now. now.ci ≤ length now.components;
+}
+
+abbrev pub impl-Ext2Fs-fs_read_dir {𝓁} :
+  impl-Ext2Fs-fs_read_dir-given {𝓁, _}
+impl-Ext2Fs-fs_read_dir = record {
+  loop-b = λ now.
+    (now.b ≤ now.nblocks)
+    × (length now.entries ≤ 1048576);
+  loop-_ei = λ now.
+    (now._ei ≤ length now.block_entries)
+    × (length now.entries ≤ 1048576);
+}
