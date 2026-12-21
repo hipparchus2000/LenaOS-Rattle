@@ -1,0 +1,57 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ai_math.crate.given use
+  f16_to_f32-given, sqrt_f32-given, ln_f32-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from Rattle.ai_math.specs use
+  fin_le, fin0, fin1, fin5
+abbrev pub f16_to_f32 {𝓁} : f16_to_f32-given {𝓁, _}
+f16_to_f32 = record {
+  -- Subnormal normalisation, counted form of the source
+  -- while loop: mant in 1..=0x3FF enters, each step
+  -- shifts left only while bit 0x400 is clear, so m
+  -- stays in 1..=0x7FE (0x3FF << 1) and 10 steps always
+  -- suffice (mant = 1 reaches 0x400 exactly at step 10).
+  -- e (i32, = shifts taken) is not stated here; it is
+  -- bounded by step ≤ 10, keeping 127-14-e in 103..=127.
+  -- Round 21: step is 0usize..10 in the body, so
+  -- now.step is ℕ and ≤ 10 types (the bare 0..10 form
+  -- typed it ℤ and this line failed ℕ vs ℤ).
+  -- Round 22: e is u32 now, so its bound is stated
+  -- in ℕ (e ≤ step: e rises at most once per step,
+  -- and e ≤ 10 caps the exponent arithmetic).
+  loop-step = λ now.
+    (1 ≤ now.m) × (now.m ≤ 2046) × (now.step ≤ 10)
+    × (now.e ≤ now.step) × (now.e ≤ 10);
+  loop-step-measure = λ now. 10 - now.step;
+}
+
+abbrev pub sqrt_f32 {𝓁} : sqrt_f32-given {𝓁, _}
+sqrt_f32 = record {
+  -- Round 21 normalised Newton: m in [1, 4) enters
+  -- (literal guard in the body), y starts at
+  -- (1+m)/2 in [1, 2.5) and each step clamps y back
+  -- into [1, 2.5] in branch facts, so y in [1, 5]
+  -- and m in [1, 5] close the invariant and make
+  -- m / y, y + m / y and 0.5 * (...) finite non-NaN.
+  loop-_step = λ now.
+    (fin_le fin1 now.y) × (fin_le now.y fin5)
+    × (fin_le fin1 now.m) × (fin_le now.m fin5)
+    × (now._step ≤ 5);
+}
+
+abbrev pub ln_f32 {𝓁} : ln_f32-given {𝓁, _}
+ln_f32 = record {
+  -- One scaling step: v enters positive finite (the
+  -- <= 0, NaN and inf guards return first) and is
+  -- either unchanged or a subnormal scaled by 2^24,
+  -- so v stays in (0, 2^128) -- stated loosely as
+  -- 0 <= v and v <= fin5 is false for large v, so
+  -- only the sign and adj's two values are claimed;
+  -- the NotNan mul goal is discharged by the body's
+  -- v < MIN_POSITIVE branch fact, not this invariant.
+  loop-_step = λ now.
+    (fin_le fin0 now.v) × (fin_le now.adj fin0)
+    × (now._step ≤ 1);
+}

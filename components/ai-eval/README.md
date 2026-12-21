@@ -2,7 +2,7 @@
 
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Offline conversion, no server. Differential tests against
-contract-stripped Rust: **12/12 passed 20 Dec 2026**.
+contract-stripped Rust: **16/16 passed 21 Dec 2026**.
 Preflight (`tools/preflight/preflight.py ai-eval`): 1 clause,
 0 errors/warnings — contract lint only, not proof.
 
@@ -17,6 +17,22 @@ crate/super/spin/lazy_static→host boundaries, D3 appended
 host block (scripted knowledge threshold/online/hits/calls, simplified query_terms without the stopword list (boundary simplification), incrementing timer; the 37-case eval_cases.tsv is embedded verbatim in place of include_str! (48 lines)),
 D4 ensures on grounding (result <= 1.0).
 
+## Round-20 proved-log fixes (21 Dec 2026, local, unproved)
+
+First proved build reported 5 errors, all in
+`proofs/Invariants.antt`: Vec fields take no `.now`
+(`length now.lines`, not `now.lines.now`; same fix
+applied to `calib`, hidden behind the first error in
+its record), and `split_list`'s `0..=b.len()` is a
+RangeInclusive iterator with no `i` field in the loop
+record. `split_list` and the calibration sweep
+(`0..=12`) are counted loops now (`0..b.len() + 1`,
+`0..13`, same sequences); `split_list` takes parts
+from the byte view via `from_utf8_lossy` (identity:
+cuts are at `|` or the ends, always char boundaries).
+Invariants strengthened (start ≤ i, calib length =
+ci). No contract weakened; differential unchanged.
+
 ## Findings pinned, not fixed
 
 - `cmd_eval()` returns (); caller cannot tell PASS/FAIL except by parsing printed output.
@@ -29,4 +45,4 @@ translation is verbatim.
 
 ## Files
 - `src/lib.rt` — translation.
-- `tests/differential.rs` — 12 checks, strip recipe in header.
+- `tests/differential.rs` — 16 checks, strip recipe in header.

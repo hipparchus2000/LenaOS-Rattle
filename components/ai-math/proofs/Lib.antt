@@ -1,3 +1,152 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleGenerated.Prelude use usize_bits
+from Prim.Native.Nat use ℕ, bit_and, ◌≤◌
+from native.Bits use bit_and-two-pow-sub-one
+
+-- Round 22: one `unfolding` line per definition
+-- listing every name (round 21 wrote one line per
+-- name, which is a syntax error: 11 of the 22
+-- round-21 errors). The floor goals also failed
+-- grind_qf itself (lemma distance: the cast
+-- Defined goal needs `fits` unfolded, per the
+-- round-21 log's own suggestion), so they now call
+-- full `grind` with fits named. exp/sin_cos
+-- requires goals passed grind_qf in round 21
+-- (only their unfolding lines errored), so they
+-- keep grind_qf. Explicit answers below are for
+-- goals whose labels are stable under the round-22
+-- code shaping (loop init/preserved, returns
+-- clauses, the exp cast); the decomposed Horner
+-- NotNan goals are left to the default tactic,
+-- whose depth-two reach now covers each step.
+-- No clause is weakened.
+from Rattle.ai_math.specs use
+  fin_lt, fin_le, add32, fin0, fin1, fin5,
+  fin_neg2, fin2, fin_neg80, fin80, fin_inf,
+  fin32768, fin_2pow30,
+  fin_neg_2pow31, fin_2pow31
+from RattleSep.Proofs.Ieee.Class use fits
+from Rattle.ai_math.crate.needs use
+  floor_f32-cast-t-goal,
+  floor_f32-cast-t-2-goal,
+  floor_f32-returns-goal,
+  floor_f32-returns-clause-unnamed-2-goal,
+  floor_f32-returns-clause-unnamed-3-goal,
+  exp_f32-floor_f32-n-requires-goal,
+  sin_cos_f32-floor_f32-requires-goal,
+  sqrt_f32-loop-_step-init-goal,
+  sqrt_f32-loop-_step-preserved-goal,
+  sqrt_f32-returns-clause-unnamed-5-goal,
+  f16_to_f32-loop-step-preserved-goal,
+  exp_f32-cast-scale-goal,
+  exp_f32-cast-scale-2-goal,
+  exp_f32-returns-clause-unnamed-4-goal,
+  sin_cos_f32-returns-clause-unnamed-2-goal
+
+-- Round 23 (from round-22 log, 8 errors): the
+-- cast/returns counterexamples abstracted
+-- `2 ^ are_powers.*` terms grind did not look
+-- into, so answers now carry the with_powers
+-- ruleset (tlsf idiom) instead of plain grind;
+-- depth-limited goals (floor clauses 2/3, exp
+-- cast-scale) use grind only with the named
+-- hypotheses they need, so grind reads no
+-- others; `fits`/`usize_bits` named on the
+-- unfolding lines the log suggested. f16 loop
+-- step is arithmetic now (m < 1024 in src);
+-- the bit_and lemma below is the mantissa
+-- bound (h & 0x3FF <= 1023) stated once.
+-- sin_cos Horner products are guarded lets in
+-- src (c2/c3/cos0 NotNan goals). No clause
+-- is weakened.
+pub bit_and_1023_le : (n : ℕ) → bit_and n 1023 ≤ 1023
+bit_and_1023_le n = omega only (bit_and-two-pow-sub-one 10 n)
+
+pub floor_f32-cast-t {𝓁} : floor_f32-cast-t-goal {𝓁}
+unfolding fin_lt fin_neg_2pow31 fin_2pow31 fits usize_bits
+floor_f32-cast-t known = grind (with_powers)
+
+pub floor_f32-cast-t-2 {𝓁} : floor_f32-cast-t-2-goal {𝓁}
+unfolding fin_lt fin_neg_2pow31 fin_2pow31 fits usize_bits
+floor_f32-cast-t-2 known = grind (with_powers)
+
+pub floor_f32-returns {𝓁} : floor_f32-returns-goal {𝓁}
+unfolding fin_le fits usize_bits
+floor_f32-returns known = grind (with_powers)
+
+pub floor_f32-returns-clause-unnamed-2 {𝓁}
+  : floor_f32-returns-clause-unnamed-2-goal {𝓁}
+unfolding fin_lt add32 fin1 fits usize_bits
+floor_f32-returns-clause-unnamed-2 known =
+  grind only (known.args, known.t,
+    known.if-x-gt, known.if-x-lt,
+    known.after-if-x-lt0, known.ranges,
+    with_powers)
+
+pub floor_f32-returns-clause-unnamed-3 {𝓁}
+  : floor_f32-returns-clause-unnamed-3-goal {𝓁}
+unfolding fin_lt fin_neg_2pow31 fin_2pow31 fits usize_bits
+floor_f32-returns-clause-unnamed-3 known =
+  grind only (known.args, known.t,
+    known.if-x-gt, known.if-x-lt,
+    known.after-if-x-lt0, known.ranges,
+    with_powers)
+
+pub exp_f32-floor_f32-n-requires {𝓁}
+  : exp_f32-floor_f32-n-requires-goal {𝓁}
+unfolding fin_lt fin_neg_2pow31 fin_2pow31
+exp_f32-floor_f32-n-requires known = grind_qf
+
+pub sin_cos_f32-floor_f32-requires {𝓁}
+  : sin_cos_f32-floor_f32-requires-goal {𝓁}
+unfolding fin_lt fin_neg_2pow31 fin_2pow31
+sin_cos_f32-floor_f32-requires known = grind_qf
+
+-- Loop invariant is stated in specs vocabulary
+-- (fin_le against fin1/fin5); the default tactic
+-- does not unfold it, hence init/preserved open.
+pub sqrt_f32-loop-_step-init {𝓁}
+  : sqrt_f32-loop-_step-init-goal {𝓁}
+unfolding fin_le fin1 fin5
+sqrt_f32-loop-_step-init known = grind
+
+pub sqrt_f32-loop-_step-preserved {𝓁}
+  : sqrt_f32-loop-_step-preserved-goal {𝓁}
+unfolding fin_le fin1 fin5
+sqrt_f32-loop-_step-preserved known = grind
+
+pub sqrt_f32-returns-clause-unnamed-5 {𝓁}
+  : sqrt_f32-returns-clause-unnamed-5-goal {𝓁}
+unfolding fin_le fin_2pow30 fin32768
+sqrt_f32-returns-clause-unnamed-5 known = grind
+
+pub f16_to_f32-loop-step-preserved {𝓁}
+  : f16_to_f32-loop-step-preserved-goal {𝓁}
+unfolding usize_bits
+f16_to_f32-loop-step-preserved known =
+  grind only (known.loop-step, known.mant,
+    known.args, bit_and_1023_le, with_powers)
+
+pub exp_f32-cast-scale {𝓁} : exp_f32-cast-scale-goal {𝓁}
+unfolding fits usize_bits
+exp_f32-cast-scale known =
+  grind only (known.if-n-ge, known.if-n-le,
+    with_powers)
+
+pub exp_f32-cast-scale-2 {𝓁}
+  : exp_f32-cast-scale-2-goal {𝓁}
+unfolding fits
+exp_f32-cast-scale-2 known = grind (with_powers)
+
+pub exp_f32-returns-clause-unnamed-4 {𝓁}
+  : exp_f32-returns-clause-unnamed-4-goal {𝓁}
+unfolding fin_le fin_neg80 fin80 fin0 fin_inf
+exp_f32-returns-clause-unnamed-4 known = grind
+
+pub sin_cos_f32-returns-clause-unnamed-2 {𝓁}
+  : sin_cos_f32-returns-clause-unnamed-2-goal {𝓁}
+unfolding fin_le fin_neg2 fin2
+sin_cos_f32-returns-clause-unnamed-2 known = grind

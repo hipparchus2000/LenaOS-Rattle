@@ -1,10 +1,76 @@
 # ai-math
 
+Round 23 (21 Dec 2026, local, from round 22 proved
+log: 8 errors): cast/returns answers carry the
+with_powers ruleset (counterexamples abstracted
+2 ^ are_powers.* terms plain grind did not look
+into); depth-limited floor clauses and exp
+cast-scale use grind only with named hypotheses;
+fits/usize_bits on unfolding lines as the log
+suggested; f16 subnormal step tests m < 1024
+instead of the bit test (identical under the
+m <= 2046 invariant; preserved goal is now
+arithmetic, plus a bit_and_1023_le lemma for the
+mantissa bound); sin_cos Horner products are
+guarded lets (c2/c3/cos0 NotNan goals). Seeded
+boundary samples added (2^24 floor edge, f16
+subnormal seam, seeded f16 patterns); 38 passed.
+No clause weakened.
+
+Round 22 (21 Dec 2026, local, from round 21 proved
+log: 22 errors): one `unfolding` line per proof
+definition listing all names (11 syntax errors);
+floor/returns/cast answers now full `grind` with
+`fits` unfolded (grind_qf lemma distance);
+exp/sin_cos/ln Horner polynomials decomposed into
+bounded lets (nested NotNan goals past depth two
+were open); sqrt m/y/result literal guards and
+NaN-catching clamp; f16 shift count e is u32 with
+e <= step invariant and saturating exponent;
+explicit grind answers for loop init/preserved and
+returns clauses. Seeded boundary differential
+samples added; 37/37. No clause weakened.
+
+
+Round 21 (21 Dec 2026, local, from round 20 proved log:
+7 errors): f16 loop step is 0usize..10 (ℕ, was ℤ vs
+the invariant's ℕ literal); literal branch guards
+mirroring every specs-vocabulary bound the tactic
+does not unfold (floor cast, exp/sin_cos floor calls,
+polynomial operands in exp/sin_cos/ln, silu's exp
+result); explicit grind_qf answers with `unfolding`
+for the specs-stated floor goals in proofs/Lib.antt;
+sqrt reshaped to normalised [1,4) Newton with a
+[1,5] loop invariant (NaN now returns NaN instead of
+falling through the loop; accuracy at least as good,
+differential 36/36); sin_cos clamps the reduced angle
+to [-4,4] (large-|x| reduction was already garbage
+and the polynomial exploded -- output now bounded,
+ensures |sin|,|cos| <= 2; |x| up to ~1e6 unchanged);
+silu(-inf) is -0.0, was NaN (exact guards for
+|x| > 80 on finite x); floor outside its requires
+returns x instead of the saturating cast; exact-value
+early returns (sqrt/ln/exp/silu/sin_cos at 0/1) for
+the equality ensures. No clause weakened; several
+ensures added (floor/sqrt/sin_cos/exp bounds). Real
+LenaOS bugs to merge back: sin_cos large-|x| explosion
+and silu(-inf) NaN (sqrt/ln bugs were round 17).
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the
-documented shape, differential vectors not yet run against it.
-Never present this slice as verified.
+documented shape. Never present this slice as verified.
+Round 17 (21 Dec 2026, local): tactic-shaping (counted loops,
+ln recursion removed, sin_cos requires, exp NaN guard) plus
+three real bug fixes to merge back into LenaOS — sqrt(inf) was
+NaN, subnormal sqrt up to ~67x off, ln(inf)/ln(NaN) were
+88.72/89.13. Differential vs the original: 1,686,494
+bit-identical/pass, 0 diff (exhaustive f16 and subnormal
+sqrt; script in /tmp, not kept). Component vectors now run
+against the stripped Rust: 36 passed (the strip recipe
+previously omitted the #![targets] line, so they had never
+run). Finding: sin_cos error near ±pi is up to 2.4e-2, not
+the source doc's ~1e-6; polynomial left as-is for Jeff.
 
 Next-tranche component (19 Dec 2026): the inference engine's
 small float helpers (no libm in the kernel) as a Rattle
@@ -30,12 +96,11 @@ userspace library.
 ## Files
 
 - `src/lib.rt` — the translation.
-- `tests/differential.rs` — 28 vectors against libm/Python
-  reference values at the source's stated tolerances (exp
-  ~1e-4 rel, sin/cos ~1e-6, ln ~1e-7, sqrt ~1e-6 rel), f16
-  conversions exact incl. subnormal boundaries, inf/NaN/−0,
-  and the clamp/quirk cases. Not yet run against this
-  translation.
+- `tests/differential.rs` — 36 vectors against libm/Python
+  reference values (exp ~1e-4 rel, ln ~1e-7, sqrt ~1e-6 rel,
+  sin/cos honest Taylor tolerances), f16 conversions exact
+  incl. subnormal boundaries, inf/NaN/−0, clamp/quirk and
+  round-17 bug-fix cases. Run 21 Dec 2026: 36 passed.
 
 ## Compile-later checklist (VM session)
 

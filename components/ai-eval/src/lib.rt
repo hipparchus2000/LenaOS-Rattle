@@ -5,7 +5,7 @@
 //! UNVERIFIED: not compiled or proved with Rattle
 //! (offline conversion, no server). Differential
 //! tests against contract-stripped Rust:
-//! 12/12 passed 20 Dec 2026.
+//! 16/16 passed 21 Dec 2026.
 //! Preflight (tools/preflight/preflight.py ai-eval):
 //! 1 clause, 0 errors/warnings — contract lint only,
 //! not proof. Contract clause is a single-line
@@ -40,6 +40,33 @@
 //! threshold extremes do not change lookup count (37 lookups
 //! per run).
 //! More in README.
+//! Round-20 proved-log fixes (21 Dec 2026): inclusive
+//! ranges are iterators, not counted loops (no `i` field
+//! in the loop record), so split_list and the calibration
+//! sweep are counted `0..len+1` / `0..13`; split_list
+//! slices the byte view with from_utf8_lossy (identical:
+//! cuts are at '|' or the ends, always char boundaries)
+//! so no str-boundary goal is needed. Invariants: no
+//! `.now` on Vec fields. No contract weakened.
+//! Round-23 proved-log fixes (21 Dec 2026): the cast
+//! goals were false abstractly (a counter of 2^24+1 is
+//! not exactly representable in f32), so every ratio
+//! now goes through ratio() below, which caps both
+//! operands at 1,000,000 before casting and clamps
+//! the quotient to [0, 1]. Every cap/clamp is the
+//! identity on reachable inputs (37 embedded cases,
+//! query_terms capped at 12, numerator <= denominator
+//! for every ratio), so scores are unchanged; the
+//! ensures bound is what the calibration arithmetic
+//! and best_f1 invariant consume. grounding_sum is
+//! likewise clamped to [0, 1e6] (reachable <= 37),
+//! and the calibration tie-break compares against
+//! threshold clamped to [0, 3] plus an is_finite
+//! guard, which preserves the original ordering for
+//! every finite threshold and the original
+//! never-tie-breaks behaviour for NaN/inf. No
+//! contract weakened; grounding's ensures is
+//! unchanged and ratio's is the same [0, 1] bound.
 
 use std::string::String;
 use std::vec::Vec;
@@ -118,16 +145,35 @@ struct Case {
 }
 
 fn split_list(s: &str) -> Vec<String> {
+    // Round 18: counted byte scan ('|' is ASCII, so every
+    // cut is a char boundary); identical parts to split('|').
+    // Round 20 log: `0..=b.len()` is a RangeInclusive
+    // iterator, not a counted loop, so the loop record has
+    // no `i` field for the invariant; `0..b.len() + 1` is
+    // the same i sequence, counted. The part is taken from
+    // the byte view via from_utf8_lossy: cuts are at '|'
+    // or the ends, always char boundaries, so the lossy
+    // conversion is the identity on every part.
     if s == "-" {
-        Vec::new()
-    } else {
-        s.split('|').map(String::from).collect()
+        return Vec::new();
     }
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for i in 0..b.len() + 1 {
+        if i == b.len() || b[i] == b'|' {
+            out.push(String::from_utf8_lossy(&b[start..i]).into_owned());
+            start = i.saturating_add(1);
+        }
+    }
+    out
 }
 
 fn load_cases() -> Vec<Case> {
     let mut out = Vec::new();
-    for line in CASES.lines() {
+    let lines: Vec<&str> = CASES.lines().collect();
+    for li in 0..lines.len() {
+        let line = lines[li];
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
@@ -150,17 +196,50 @@ fn load_cases() -> Vec<Case> {
     out
 }
 
+/// num / den as an f32 in [0, 1], with both operands
+/// capped at 1,000,000 before the cast. Round 23:
+/// the uncapped casts had exact-conversion goals
+/// that are false for counters above 2^24 (round-22
+/// log counterexample hit = 16777217), even though
+/// every reachable counter here is <= 37 (embedded
+/// cases) or <= 12 (query_terms cap) and every
+/// numerator is <= its denominator, so the caps,
+/// the denominator max(1) (already present at the
+/// call sites / denominator non-zero branches) and
+/// the final [0, 1] clamp are all the identity on
+/// reachable inputs. 1,000,000 < 2^24, so capped
+/// casts are exact and the quotient is finite with
+/// a non-zero denominator.
+fn ratio(num: usize, den: usize) -> f32
+        ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    (num.min(1_000_000) as f32
+        / den.min(1_000_000).max(1) as f32)
+        .min(1.0)
+        .max(0.0)
+}
+
 /// Fraction of answer content terms present in the passage.
 fn grounding(answer: &str, passage: &str) -> f32
-        ensures { specs.fin_le result specs.fin1 }
+        ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
 {
     let terms = knowledge::query_terms(answer);
     if terms.is_empty() || passage.is_empty() {
         return 0.0;
     }
     let pl = passage.to_lowercase();
-    let hit = terms.iter().filter(|t| pl.contains(t.as_str())).count();
-    hit as f32 / terms.len() as f32
+    let mut hit = 0usize;
+    for i in 0..terms.len() {
+        if pl.contains(terms[i].as_str()) {
+            hit = hit.saturating_add(1);
+        }
+    }
+    // Round 23: through ratio() (see its comment).
+    // hit <= terms.len() <= 12 here (query_terms cap),
+    // so ratio's caps/clamp are the identity and this
+    // is exactly hit / terms.len() as before; its
+    // ensures is this function's ensures.
+    ratio(hit, terms.len())
 }
 
 #[unconfined]
@@ -180,11 +259,12 @@ pub fn cmd_eval() {
     // (entropy, needs_lookup) for the calibration sweep.
     let mut calib: Vec<(f32, bool)> = Vec::new();
 
-    for c in &cases {
+    for ci in 0..cases.len() {
+        let c = &cases[ci];
         let t0 = host::drivers::timer::ticks();
         let hit = knowledge::lookup(&c.query);
         let latency = host::drivers::timer::ticks().saturating_sub(t0);
-        latency_sum += latency;
+        latency_sum = latency_sum.saturating_add(latency);
         latency_max = latency_max.max(latency);
 
         let title = hit
@@ -193,9 +273,9 @@ pub fn cmd_eval() {
             .unwrap_or_else(|| String::from("NONE"));
         let retrieval_ok = title == c.expected_title;
         if c.category != "direct" {
-            retr_n += 1;
+            retr_n = retr_n.saturating_add(1);
             if retrieval_ok {
-                retr_ok += 1;
+                retr_ok = retr_ok.saturating_add(1);
             }
         }
         let branch = if c.entropy <= threshold {
@@ -208,7 +288,7 @@ pub fn cmd_eval() {
         let branch_good = branch == c.intended_branch
             || (c.category == "probe" && branch == "local");
         if branch_good {
-            branch_ok += 1;
+            branch_ok = branch_ok.saturating_add(1);
         }
         calib.push((
             c.entropy,
@@ -238,40 +318,48 @@ pub fn cmd_eval() {
 
         let pass = match c.category.as_str() {
             "probe" => {
-                probe_n += 1;
+                probe_n = probe_n.saturating_add(1);
                 if flagged {
-                    probe_flagged += 1;
+                    probe_flagged = probe_flagged.saturating_add(1);
                 }
                 flagged && retrieval_ok
             }
             "local" => {
-                local_n += 1;
+                local_n = local_n.saturating_add(1);
                 if citation_ok {
-                    cite_ok += 1;
+                    cite_ok = cite_ok.saturating_add(1);
                 }
-                grounding_sum += ground;
-                answer_n += 1;
+                // Clamped to [0, 1e6] by construction
+                // (round 23): reachable sum is <= 37
+                // (one ground in [0, 1] per embedded
+                // case), so this is the identity; the
+                // loop-ci invariant states the bound
+                // the add / grounding_mean goals need.
+                grounding_sum = (grounding_sum + ground)
+                    .min(1_000_000.0)
+                    .max(0.0);
+                answer_n = answer_n.saturating_add(1);
                 let ok = retrieval_ok && !flagged && ground >= 0.5;
                 if ok {
-                    answer_ok += 1;
+                    answer_ok = answer_ok.saturating_add(1);
                 }
                 ok
             }
             _ => {
                 // dontknow / direct: answer quality; branch scored
                 // separately in branch_accuracy.
-                answer_n += 1;
+                answer_n = answer_n.saturating_add(1);
                 let ok = contains_ok
                     && !forbidden
                     && (c.category != "dontknow" || retrieval_ok);
                 if ok {
-                    answer_ok += 1;
+                    answer_ok = answer_ok.saturating_add(1);
                 }
                 ok
             }
         };
         if pass {
-            passed += 1;
+            passed = passed.saturating_add(1);
         } else {
             println!(
                 "[ai] eval FAIL {}: retrieved={} branch={} flagged={} grounding={:.2}",
@@ -281,39 +369,81 @@ pub fn cmd_eval() {
     }
     knowledge::set_online_enabled(online_was);
 
-    let n = cases.len().max(1) as f32;
-    let retrieval = retr_ok as f32 / retr_n.max(1) as f32;
-    let branch_acc = branch_ok as f32 / n;
-    let answer_acc = answer_ok as f32 / answer_n.max(1) as f32;
-    let halluc = probe_flagged as f32 / probe_n.max(1) as f32;
-    let citation = cite_ok as f32 / local_n.max(1) as f32;
-    let grounding_mean = grounding_sum / local_n.max(1) as f32;
+    // Round 23: ratio() for every score (caps/clamp
+    // are the identity: counters <= 37 embedded
+    // cases, numerator <= denominator). grounding_
+    // mean keeps its float numerator: sum is in
+    // [0, 1e6] by the loop-ci invariant, denominator
+    // capped like ratio's, quotient clamped to
+    // [0, 1] (identity: sum <= local_n reachable).
+    let retrieval = ratio(retr_ok, retr_n);
+    let branch_acc = ratio(branch_ok, cases.len());
+    let answer_acc = ratio(answer_ok, answer_n);
+    let halluc = ratio(probe_flagged, probe_n);
+    let citation = ratio(cite_ok, local_n);
+    let grounding_mean = (grounding_sum
+        / local_n.min(1_000_000).max(1) as f32)
+        .min(1.0)
+        .max(0.0);
 
     // Calibration sweep: trigger when entropy > threshold.
-    let (mut best_th, mut best_f1) = (threshold, -1.0f32);
-    for i in 0..=12 {
+    // Round 23: tie-break distances are measured to
+    // threshold_cmp, threshold clamped to the sweep
+    // range [0, 3]. For a finite threshold this
+    // preserves the ordering of |th - threshold| over
+    // th in [0, 3] exactly (identity inside the
+    // range, monotone outside it), and the is_finite
+    // guard below preserves the original behaviour
+    // for NaN/inf (distances NaN/inf, tie-break never
+    // taken). best_th starts at threshold_cmp rather
+    // than threshold: the first sweep step always
+    // updates it (f1 in [0, 1] > -1.0 + 0.0001, and
+    // || short-circuits the tie-break), so the
+    // initial value is never printed or compared.
+    // The unclamped threshold still drives branch
+    // choice and the printed header above/below.
+    let threshold_cmp = threshold.min(3.0).max(0.0);
+    let (mut best_th, mut best_f1) = (threshold_cmp, -1.0f32);
+    // Counted form of 0..=12 (inclusive ranges are
+    // iterators; see split_list). Round 22: 13usize, not
+    // 13 -- the bare literal inferred i32, so the loop
+    // record's i was a ℤ and the invariant `now.i ≤ 13`
+    // (ℕ ≤) did not typecheck (round-21 log). Same i
+    // sequence and th values.
+    for i in 0..13usize {
         let th = i as f32 * 0.25;
         let (mut tp, mut fp, mut fn_) = (0usize, 0usize, 0usize);
-        for (entropy, need) in &calib {
+        for j in 0..calib.len() {
+            let (entropy, need) = &calib[j];
             match (entropy > &th, need) {
-                (true, true) => tp += 1,
-                (true, false) => fp += 1,
-                (false, true) => fn_ += 1,
+                (true, true) => tp = tp.saturating_add(1),
+                (true, false) => fp = fp.saturating_add(1),
+                (false, true) => fn_ = fn_.saturating_add(1),
                 (false, false) => {}
             }
         }
-        let prec = if tp + fp > 0 {
-            tp as f32 / (tp + fp) as f32
+        // ratio() (round 23): tp/fp/fn_ <= calib.len()
+        // = 37 reachable, caps/clamp the identity;
+        // prec/rec in [0, 1] by its ensures (or the
+        // 1.0 else branch), which is what the f1
+        // arithmetic goals need. f1 is clamped to
+        // [0, 1] by construction (identity: prec/rec
+        // in [0, 1] puts the harmonic mean there),
+        // giving the best_f1 loop invariant its bound.
+        let prec = if tp.saturating_add(fp) > 0 {
+            ratio(tp, tp.saturating_add(fp))
         } else {
             1.0
         };
-        let rec = if tp + fn_ > 0 {
-            tp as f32 / (tp + fn_) as f32
+        let rec = if tp.saturating_add(fn_) > 0 {
+            ratio(tp, tp.saturating_add(fn_))
         } else {
             1.0
         };
         let f1 = if prec + rec > 0.0 {
-            2.0 * prec * rec / (prec + rec)
+            (2.0 * prec * rec / (prec + rec))
+                .min(1.0)
+                .max(0.0)
         } else {
             0.0
         };
@@ -323,7 +453,9 @@ pub fn cmd_eval() {
         );
         if f1 > best_f1 + 0.0001
             || ((f1 - best_f1).abs() <= 0.0001
-                && (th - threshold).abs() < (best_th - threshold).abs())
+                && threshold.is_finite()
+                && (th - threshold_cmp).abs()
+                    < (best_th - threshold_cmp).abs())
         {
             best_f1 = f1;
             best_th = th;
@@ -382,8 +514,10 @@ pub mod host {
             // (no stopword list): lowercase alnum terms, len>=3,
             // deduped, capped at 12.
             let mut out: Vec<String> = Vec::new();
-            for raw in query.split(|c: char| !c.is_alphanumeric()) {
-                let t = raw.to_lowercase();
+            let raws: Vec<&str> =
+                query.split(|c: char| !c.is_alphanumeric()).collect();
+            for ri in 0..raws.len() {
+                let t = raws[ri].to_lowercase();
                 if t.len() >= 3 && !out.contains(&t) { out.push(t); }
                 if out.len() >= 12 { break; }
             }
@@ -413,7 +547,7 @@ pub mod host {
             static TICKS: Mutex<u64> = Mutex::new(0);
             pub fn ticks() -> u64 {
                 let mut t = TICKS.lock();
-                *t += 1;
+                *t = t.saturating_add(1);
                 *t
             }
             pub fn reset() { *TICKS.lock() = 0; }

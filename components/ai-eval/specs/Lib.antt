@@ -25,6 +25,13 @@ fin0 = fin false 0 (pos 0)
 abbrev pub fin1 : Float
 fin1 = fin false 1 (pos 0)
 
+abbrev pub fin3 : Float
+fin3 = fin false 3 (pos 0)
+
+-- 1000000 = 15625 * 2^6 (round 23: grounding_sum cap)
+abbrev pub fin_1m : Float
+fin_1m = fin false 15625 (pos 6)
+
 abbrev pub fin_neg1 : Float
 fin_neg1 = fin true 1 (pos 0)
 

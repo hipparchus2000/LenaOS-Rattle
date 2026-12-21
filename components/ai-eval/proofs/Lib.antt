@@ -1,3 +1,139 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Round 23: the round-22 answers could not work --
+-- three grind_qf goals were false abstractly (cast
+-- counterexample hit = 16777217 = 2^24+1, not
+-- exactly representable in f32), the returns answer
+-- wrote one `unfolding` line per name (syntax
+-- error, twice), and cmd_eval had 33 unproved
+-- cast/not-NaN subgoals of the same kind (counters
+-- abstractly unbounded, threshold abstractly NaN).
+-- src/lib.rt now caps/clamps by construction
+-- (ratio(), grounding_sum, f1, threshold_cmp; all
+-- identity on reachable inputs, see src comments),
+-- and the invariants state the resulting bounds.
+-- Explicit answers below are full `grind` (not
+-- grind_qf, whose lemma distance does not reach
+-- the IEEE conversion facts -- the pcm/ai-math
+-- cast precedent) with every specs abbrev the
+-- goal mentions named on the single unfolding
+-- line, plus `fits` for cast Defined goals.
+-- No clause is weakened: grounding's ensures is
+-- unchanged, ratio carries the same [0, 1] bound.
+from Rattle.ai_eval.specs use
+  fin_le, fin_neg1, fin0, fin1, fin3, fin_1m
+from RattleSep.Proofs.Ieee.Class use fits
+from Rattle.ai_eval.crate.needs use
+  ratio-cast-result-goal,
+  ratio-cast-result-2-goal,
+  ratio-not_nan_div-result-goal,
+  ratio-returns-goal,
+  grounding-returns-goal,
+  cmd_eval-loop-ci-init-goal,
+  cmd_eval-loop-ci-preserved-goal,
+  cmd_eval-not_nan_add-grounding_sum-goal,
+  cmd_eval-cast-grounding_mean-goal,
+  cmd_eval-not_nan_div-grounding_mean-goal,
+  cmd_eval-not_nan_add-prec-goal,
+  cmd_eval-not_nan_mul-f1-then-prec-gt0-goal,
+  cmd_eval-not_nan_div-f1-goal,
+  cmd_eval-loop-i-init-goal,
+  cmd_eval-loop-i-preserved-goal,
+  cmd_eval-not_nan_add-best_f1-goal,
+  cmd_eval-not_nan_sub-f1-goal,
+  cmd_eval-not_nan_sub-th-goal,
+  cmd_eval-not_nan_sub-best_th-goal
+
+pub ratio-cast-result {𝓁} : ratio-cast-result-goal {𝓁}
+unfolding fits
+ratio-cast-result known = grind
+
+pub ratio-cast-result-2 {𝓁}
+  : ratio-cast-result-2-goal {𝓁}
+unfolding fits
+ratio-cast-result-2 known = grind
+
+pub ratio-not_nan_div-result {𝓁}
+  : ratio-not_nan_div-result-goal {𝓁}
+unfolding fin_le fin0 fin1 fits
+ratio-not_nan_div-result known = grind
+
+pub ratio-returns {𝓁} : ratio-returns-goal {𝓁}
+unfolding fin_le fin0 fin1
+ratio-returns known = grind
+
+pub grounding-returns {𝓁} : grounding-returns-goal {𝓁}
+unfolding fin_le fin0 fin1
+grounding-returns known = grind
+
+pub cmd_eval-loop-ci-init {𝓁}
+  : cmd_eval-loop-ci-init-goal {𝓁}
+unfolding fin_le fin0 fin_1m
+cmd_eval-loop-ci-init known = grind
+
+pub cmd_eval-loop-ci-preserved {𝓁}
+  : cmd_eval-loop-ci-preserved-goal {𝓁}
+unfolding fin_le fin0 fin1 fin_1m
+cmd_eval-loop-ci-preserved known = grind
+
+pub cmd_eval-not_nan_add-grounding_sum {𝓁}
+  : cmd_eval-not_nan_add-grounding_sum-goal {𝓁}
+unfolding fin_le fin0 fin1 fin_1m
+cmd_eval-not_nan_add-grounding_sum known = grind
+
+pub cmd_eval-cast-grounding_mean {𝓁}
+  : cmd_eval-cast-grounding_mean-goal {𝓁}
+unfolding fits
+cmd_eval-cast-grounding_mean known = grind
+
+pub cmd_eval-not_nan_div-grounding_mean {𝓁}
+  : cmd_eval-not_nan_div-grounding_mean-goal {𝓁}
+unfolding fin_le fin0 fin1 fin_1m fits
+cmd_eval-not_nan_div-grounding_mean known = grind
+
+pub cmd_eval-not_nan_add-prec {𝓁}
+  : cmd_eval-not_nan_add-prec-goal {𝓁}
+unfolding fin_le fin0 fin1
+cmd_eval-not_nan_add-prec known = grind
+
+pub cmd_eval-not_nan_mul-f1-then-prec-gt0 {𝓁}
+  : cmd_eval-not_nan_mul-f1-then-prec-gt0-goal {𝓁}
+unfolding fin_le fin0 fin1
+cmd_eval-not_nan_mul-f1-then-prec-gt0 known = grind
+
+pub cmd_eval-not_nan_div-f1 {𝓁}
+  : cmd_eval-not_nan_div-f1-goal {𝓁}
+unfolding fin_le fin0 fin1
+cmd_eval-not_nan_div-f1 known = grind
+
+pub cmd_eval-loop-i-init {𝓁}
+  : cmd_eval-loop-i-init-goal {𝓁}
+unfolding fin_le fin_neg1 fin0 fin1 fin3
+cmd_eval-loop-i-init known = grind
+
+pub cmd_eval-loop-i-preserved {𝓁}
+  : cmd_eval-loop-i-preserved-goal {𝓁}
+unfolding fin_le fin_neg1 fin0 fin1 fin3
+cmd_eval-loop-i-preserved known = grind
+
+pub cmd_eval-not_nan_add-best_f1 {𝓁}
+  : cmd_eval-not_nan_add-best_f1-goal {𝓁}
+unfolding fin_le fin_neg1 fin1
+cmd_eval-not_nan_add-best_f1 known = grind
+
+pub cmd_eval-not_nan_sub-f1 {𝓁}
+  : cmd_eval-not_nan_sub-f1-goal {𝓁}
+unfolding fin_le fin_neg1 fin0 fin1
+cmd_eval-not_nan_sub-f1 known = grind
+
+pub cmd_eval-not_nan_sub-th {𝓁}
+  : cmd_eval-not_nan_sub-th-goal {𝓁}
+unfolding fin_le fin0 fin3
+cmd_eval-not_nan_sub-th known = grind
+
+pub cmd_eval-not_nan_sub-best_th {𝓁}
+  : cmd_eval-not_nan_sub-best_th-goal {𝓁}
+unfolding fin_le fin0 fin3
+cmd_eval-not_nan_sub-best_th known = grind

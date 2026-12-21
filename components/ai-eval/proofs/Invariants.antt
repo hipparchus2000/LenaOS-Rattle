@@ -1,0 +1,83 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ai_eval.crate.given use
+  split_list-given, load_cases-given, grounding-given,
+  cmd_eval-given, host-knowledge-query_terms-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.ai_eval.specs use
+  fin_le, fin_neg1, fin0, fin1, fin3, fin_1m
+
+-- Round-20 proved-log fixes: in a loop invariant a Vec /
+-- String field already stands for its current list, so
+-- `length now.lines`, never `length now.lines.now`
+-- (`.now` is only for &str / &[u8] reference fields).
+-- split_list / the calibration sweep were inclusive
+-- ranges (iterators, no `i` field); both are counted
+-- loops in src/lib.rt now.
+
+abbrev pub split_list {𝓁} : split_list-given {𝓁, _}
+split_list = record {
+  -- start is 0 or one past a '|', so start ≤ i at the
+  -- top; at most one part pushed per step. s and b are
+  -- the same bytes (as_bytes).
+  loop-i = λ now.
+    (now.i ≤ length now.b.now + 1)
+    × (now.start ≤ now.i)
+    × (length now.s.now ≡ length now.b.now)
+    × (length now.out ≤ now.i);
+}
+
+abbrev pub load_cases {𝓁} : load_cases-given {𝓁, _}
+load_cases = record {
+  loop-li = λ now.
+    (now.li ≤ length now.lines)
+    × (length now.out ≤ now.li);
+}
+
+abbrev pub grounding {𝓁} : grounding-given {𝓁, _}
+grounding = record {
+  -- hit ≤ i ≤ terms is what the ensures bound
+  -- (result ≤ 1) needs at the exit; hit ≤ terms is
+  -- stated directly too (round 22) so the exit goal
+  -- does not have to chain through i.
+  loop-i = λ now.
+    (now.i ≤ length now.terms)
+    × (now.hit ≤ now.i)
+    × (now.hit ≤ length now.terms);
+}
+
+abbrev pub cmd_eval {𝓁} : cmd_eval-given {𝓁, _}
+cmd_eval = record {
+  -- One calib entry pushed per case. Round 23:
+  -- grounding_sum is clamped to [0, 1e6] at its
+  -- only assignment (identity reachable: <= 37),
+  -- so the bound is stated here for the add and
+  -- grounding_mean goals; best_f1 starts at -1 and
+  -- is only ever assigned the clamped f1 in [0, 1],
+  -- best_th starts at threshold clamped to [0, 3]
+  -- and is only ever assigned th in [0, 3], which
+  -- is what the sweep add/sub goals need. These
+  -- are proof-internal bounds, not contracts.
+  loop-ci = λ now.
+    (now.ci ≤ length now.cases)
+    × (length now.calib ≡ now.ci)
+    × (fin_le fin0 now.grounding_sum)
+    × (fin_le now.grounding_sum fin_1m);
+  loop-i = λ now.
+    (now.i ≤ 13)
+    × (fin_le fin_neg1 now.best_f1)
+    × (fin_le now.best_f1 fin1)
+    × (fin_le fin0 now.best_th)
+    × (fin_le now.best_th fin3);
+  loop-j = λ now. now.j ≤ length now.calib;
+}
+
+abbrev pub host-knowledge-query_terms {𝓁} :
+  host-knowledge-query_terms-given {𝓁, _}
+host-knowledge-query_terms = record {
+  loop-ri = λ now.
+    (now.ri ≤ length now.raws)
+    × (length now.out ≤ 12);
+}
