@@ -75,13 +75,14 @@ fn main() {
         && fs.read_file("/a").unwrap() == b"dirdata"
         && fs.fs_read_metadata(a).unwrap().size == 7
         && fs.fs_read_metadata(a).unwrap().file_type == FileType::Directory);
-    // fs_read bounds: at EOF Ok(0), past EOF panics.
+    // fs_read bounds: at/past EOF Ok(0) (past-EOF panic
+    // fixed round 16).
     let f = fs.lookup_path("/a/f.txt").unwrap();
     check("read-at-eof", fs.fs_read(f, 4, &mut buf).unwrap() == 0
         && fs.fs_read(f, 2, &mut buf).unwrap() == 2 && &buf[..2] == b"w!");
-    check("read-past-eof-panics",
-        catch_unwind(AssertUnwindSafe(|| fs.fs_read(f, 5, &mut [0u8; 8]))).is_err()
-        && catch_unwind(AssertUnwindSafe(|| fs.fs_read(f, 1_000_000, &mut [0u8; 8]))).is_err());
+    check("read-past-eof-ok0",
+        fs.fs_read(f, 5, &mut [0u8; 8]).unwrap() == 0
+        && fs.fs_read(f, 1_000_000, &mut [0u8; 8]).unwrap() == 0);
     // Sparse write zero-fills; metadata.blocks not maintained.
     let g = fs.fs_create(INode::new(0), "g", FileType::Regular).unwrap();
     check("sparse-write", fs.fs_write(g, 6, b"end").unwrap() == 3

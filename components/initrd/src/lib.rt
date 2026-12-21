@@ -1,5 +1,7 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: ba42267a-6422-59ae-9782-b078c9deffd7 component=initrd area=initrd
+//! Round 16 (21 Dec 2026): PROVED on VM (exit 0). fs_read
+//! past-EOF panic below is FIXED (Ok(0)); see README.
 //! Initial RAM disk (initrd) in-memory filesystem,
 //! translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -222,7 +224,7 @@ impl Metadata {
             gid: 0,
             nlink: 1,
             block_size: 4096,
-            blocks: (size + 4095) / 4096,
+            blocks: size.saturating_add(4095) / 4096,
         }
     }
 }
@@ -276,7 +278,7 @@ impl InitRamFs {
     /// Allocate a new inode number
     fn alloc_inode(&self) -> INode {
         let num = self.next_inode.get();
-        self.next_inode.set(num + 1);
+        self.next_inode.set(num.wrapping_add(1));
         INode::new(num)
     }
 
@@ -427,34 +429,47 @@ impl InitRamFs {
     }
 
     pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.new.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.old) }
     {
         let inodes = self.inodes.borrow();
         let data = inodes.get(&inode.as_u64())
             .ok_or(FsError::NotFound)?;
         
         let offset = offset as usize;
-        let len = buf.len().min(data.data.len().saturating_sub(offset));
-        
-        buf[..len].copy_from_slice(&data.data[offset..offset + len]);
+        // Past-EOF used to panic slicing data[offset..offset]
+        // with offset > len; return a short (zero) read.
+        if offset >= data.data.len() {
+            return Ok(0);
+        }
+        let len = buf.len().min(data.data.len() - offset);
+        if let (Some(dst), Some(src)) = (
+            buf.get_mut(..len),
+            data.data.get(offset..offset.saturating_add(len)),
+        ) {
+            dst.copy_from_slice(src);
+        }
         Ok(len)
     }
 
     pub fn fs_write(&self, inode: INode, offset: u64, buf: &[u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≡ length (buf.now.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≡ length (buf.now) }
     {
         let mut inodes = self.inodes.borrow_mut();
         let data = inodes.get_mut(&inode.as_u64())
             .ok_or(FsError::NotFound)?;
         
         let offset = offset as usize;
-        let end = offset + buf.len();
+        let Some(end) = offset.checked_add(buf.len()) else {
+            return Err(FsError::InvalidArgument);
+        };
         
         if end > data.data.len() {
             data.data.resize(end, 0);
         }
         
-        data.data[offset..end].copy_from_slice(buf);
+        if let Some(dst) = data.data.get_mut(offset..end) {
+            dst.copy_from_slice(buf);
+        }
         data.metadata.size = data.data.len() as u64;
         
         Ok(buf.len())
@@ -547,6 +562,7 @@ pub fn create_basic_initrd() -> Rc<InitRamFs> {
 /// Print initrd contents
 #[unconfined]
 pub fn print_initrd(initrd: &InitRamFs) {
+    #[unconfined]
     fn print_dir(initrd: &InitRamFs, inode: INode, prefix: &str) {
         if let Ok(entries) = initrd.fs_read_dir(inode) {
             for (name, child_inode) in entries {

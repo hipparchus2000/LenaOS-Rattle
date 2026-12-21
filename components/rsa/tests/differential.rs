@@ -190,24 +190,20 @@ fn main() {
     check("pss-521-valid-signature-rejected-finding",
         !pss_verify(&k521, RsaHash::Sha256, &d256, &unhex(PSS521_SIG), Some(16)));
 
-    // FINDING pins: pss_verify panics (not false) when
-    // salt_len == masked_db_len (223 for this key/hash;
-    // ps_len underflows) and when the key is too small for
-    // the hash (512-bit key, SHA-512; masked_db_len
-    // underflows). Certificate-supplied parameters reach
-    // both via the x509 caller.
-    let k2048c = k2048.clone(); let d256c = d256.clone();
-    check("pss-salt-len-eq-masked-db-panics-finding",
-        catch_unwind(AssertUnwindSafe(move || {
-            pss_verify(&k2048c, RsaHash::Sha256, &d256c, &unhex(PSS256), Some(223))
-        })).is_err());
+    // Round 16 fix: pss_verify used to panic (not false)
+    // when salt_len == masked_db_len (223 for this
+    // key/hash; ps_len underflowed) and when the key is
+    // too small for the hash (512-bit key, SHA-512;
+    // masked_db_len underflowed). Certificate-supplied
+    // parameters reach both via the x509 caller; both now
+    // fail closed.
+    check("pss-salt-len-eq-masked-db-false",
+        !pss_verify(&k2048, RsaHash::Sha256, &d256, &unhex(PSS256), Some(223)));
     let mut n512 = vec![0x80u8]; n512.extend_from_slice(&[0u8; 62]); n512.push(1);
     let k512 = RsaPublicKey::from_be_bytes(&n512, &[1]);
     let mut sig512 = vec![0u8; 63]; sig512.push(0xbc);
-    check("pss-512bit-sha512-panics-finding",
-        catch_unwind(AssertUnwindSafe(move || {
-            pss_verify(&k512, RsaHash::Sha512, &[0u8; 64], &sig512, None)
-        })).is_err());
+    check("pss-512bit-sha512-false",
+        !pss_verify(&k512, RsaHash::Sha512, &[0u8; 64], &sig512, None));
     // By contrast PKCS#1 with a too-small key fails closed.
     let k512b = RsaPublicKey::from_be_bytes(&n512, &[1]);
     check("pkcs1-too-small-key-fails-closed",

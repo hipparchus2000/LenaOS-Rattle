@@ -128,3 +128,21 @@ and owns all I/O. No `derive(Drop)`.
    clause that had to weaken (a weakening is a finding).
 4. Re-run `tests/differential.rs` (strip recipe in its
    header) against the Rattle build.
+
+## Round 16 (21 Dec 2026, VM proved)
+
+Proved exit 0 (`//rsa/proved:rsa`, deps bignum/sha256/
+sha384 proved variants). Real bugs fixed: PSS panics —
+key too small for hash (em_len < h_len+1) and
+salt_len == masked_db_len now return false instead of
+underflowing (RFC 8017 emLen ≥ hLen+saltLen+2); the
+521-bit emLen misalignment finding is NOT fixed (valid
+signature still rejected, fail-closed, pinned).
+Clause/bound work: digest_info_prefix `length (result.now)`;
+hash/from_be_bytes/raw_verify/pkcs1/pss requires propagate
+the bignum (<2^58-3 bytes, modulus <2^56 limbs) and sha
+(length+256 < 2^61) bounds; key_len saturating + zero-limb
+ensures; mgf1 counted loop with invariant in
+proofs/Invariants.antt (step ≤ length out ≤ out_len);
+pss slices via get() with guards. No ensures weakened.
+Differential 24/24; panic pins inverted to false pins.

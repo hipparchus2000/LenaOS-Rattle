@@ -117,3 +117,15 @@ paths, offsets and operation sequences.
    clause that had to weaken (a weakening is a finding).
 4. Re-run `tests/differential.rs` against the Rattle
    build.
+
+## Round 16 (21 Dec 2026, VM proved)
+
+Proved exit 0 (`//initrd/proved:initrd`). Real bug fixed:
+fs_read past EOF returns Ok(0) instead of panicking on
+data[offset..offset]. Also fs_write end checked_add
+(InvalidArgument on overflow), copy via get/get_mut,
+Metadata::file blocks saturating, alloc_inode wrapping,
+inner print_dir #[unconfined] (IO). Clause fixes:
+`length (buf.old)` / `length (buf.now)` (was buf.new.old /
+buf.now.old). No clause weakened. Differential 15/15;
+past-EOF pin inverted to Ok(0).

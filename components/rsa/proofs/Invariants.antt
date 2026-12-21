@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rsa.crate.given use mgf1-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌
+from native.List use length
+
+abbrev pub mgf1 {𝓁} : mgf1-given {𝓁, _}
+mgf1 = record {
+  -- Each step that does not break appends at least one
+  -- byte (hash output is 32/48/64 bytes, remaining > 0),
+  -- and never more than the remaining count, so after
+  -- `step` steps step ≤ length out ≤ out_len. At exit
+  -- either the break fired (out full) or step = out_len,
+  -- giving length out = out_len either way.
+  loop-step = λ now.
+    (now.step ≤ now.args.out_len)
+    × (length now.out ≤ now.args.out_len)
+    × (now.step ≤ length now.out);
+}
