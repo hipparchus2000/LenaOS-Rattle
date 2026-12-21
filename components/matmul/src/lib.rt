@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 0de41a08-feaf-5b47-a8ce-eaf8b179eae2 component=matmul area=matmul
 //! Streaming matrix-vector products over GGUF tensors,
 //! translated Rust -> Rattle.
@@ -361,8 +362,8 @@ fn sum_neon(a: &[f32]) -> f32 {
 /// elsewhere. Bit-exact vs the scalar loop (same per-element
 /// multiply-add order; no FMA contraction in either path).
 pub fn axpy(dst: &mut [f32], a: f32, src: &[f32])
-    requires { length (dst.now) ≡ length (src.now) }
-    ensures { length (dst.now.new) ≡ length (dst.now) }
+    requires { length (dst.old) ≡ length (src.now) }
+    ensures { length (dst.new.new) ≡ length (dst.new) }
 {
     debug_assert_eq!(dst.len(), src.len());
         {
@@ -923,7 +924,7 @@ fn scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
 
 /// Dequantise one 144-byte Q4_K block into 256 f32 values.
 pub fn dequant_q4k_block(block: &[u8], out: &mut [f32])
-    requires { length (block.now) ≡ 144 ∧ length (out.now) ≡ 256 }
+    requires { length (block.now) ≡ 144 ∧ length (out.old) ≡ 256 }
 {
     debug_assert_eq!(block.len(), 144);
     debug_assert_eq!(out.len(), 256);
@@ -957,7 +958,7 @@ pub fn dequant_q4k_block(block: &[u8], out: &mut [f32])
 /// Layout (llama.cpp `block_q6_K`): ql[128], qh[64], scales[16]
 /// (i8), d: f16 LAST — not first (M4 fix, issue #87).
 pub fn dequant_q6k_block(block: &[u8], out: &mut [f32])
-    requires { length (block.now) ≡ 210 ∧ length (out.now) ≡ 256 }
+    requires { length (block.now) ≡ 210 ∧ length (out.old) ≡ 256 }
 {
     debug_assert_eq!(block.len(), 210);
     debug_assert_eq!(out.len(), 256);
@@ -994,7 +995,7 @@ pub fn dequant_q6k_block(block: &[u8], out: &mut [f32])
 
 /// Dequantise one 18-byte Q4_0 block into 32 f32 values.
 pub fn dequant_q4_0_block(block: &[u8], out: &mut [f32])
-    requires { length (block.now) ≡ 18 ∧ length (out.now) ≡ 32 }
+    requires { length (block.now) ≡ 18 ∧ length (out.old) ≡ 32 }
 {
     debug_assert_eq!(block.len(), 18);
     debug_assert_eq!(out.len(), 32);
@@ -1007,7 +1008,7 @@ pub fn dequant_q4_0_block(block: &[u8], out: &mut [f32])
 
 /// Dequantise one 34-byte Q8_0 block into 32 f32 values.
 pub fn dequant_q8_0_block(block: &[u8], out: &mut [f32])
-    requires { length (block.now) ≡ 34 ∧ length (out.now) ≡ 32 }
+    requires { length (block.now) ≡ 34 ∧ length (out.old) ≡ 32 }
 {
     debug_assert_eq!(block.len(), 34);
     debug_assert_eq!(out.len(), 32);
@@ -1021,7 +1022,7 @@ pub fn dequant_q8_0_block(block: &[u8], out: &mut [f32])
 /// the element count) of any supported ggml type. Returns an error
 /// string for an unknown type or a length mismatch.
 pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static str>
-    ensures { specs.is_ok result → length (out.now.new) ≡ length (out.now) }
+    ensures { specs.is_ok result → length (out.new.new) ≡ length (out.new) }
 {
     let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
     let block_elems = block_elems as usize;

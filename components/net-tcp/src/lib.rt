@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 4a02f0c4-759a-5db0-90a2-80eb96800515 component=net-tcp area=net-tcp
 //! TCP state machine, segmentation, listen/accept, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -663,6 +664,7 @@ pub fn close(id: ConnectionId) -> Result<(), ()> {
 }
 
 /// Print TCP statistics
+#[unconfined]
 pub fn print_stats() {
     let connections = CONNECTIONS.lock();
     let listening = LISTENING_SOCKETS.lock();

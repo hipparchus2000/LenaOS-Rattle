@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: e4d91e0f-f339-5f5f-a73a-1ebb68db5e40 component=net-arp area=net-arp
 //! ARP cache, request/reply, resolve, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -76,7 +77,7 @@ impl ArpPacket {
     }
 
     fn to_bytes(&self) -> [u8; 28]
-        ensures { length result.now ≡ 28 }
+        ensures { length result ≡ 28 }
     {
         let mut buf = [0u8; 28];
         buf[0..2].copy_from_slice(&self.hw_type.to_be_bytes());
@@ -323,6 +324,7 @@ pub fn cleanup_cache() {
 }
 
 /// Print ARP cache
+#[unconfined]
 pub fn print_cache() {
     let cache = ARP_CACHE.lock();
     

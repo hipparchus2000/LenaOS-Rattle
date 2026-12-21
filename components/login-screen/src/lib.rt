@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 use host::drivers::vesa::colors;
 use host::drivers::vesa::VesaDriver;
 // LENAOS-LINK: e3e1de52-6ce5-5916-b194-e2c8faa6841d component=login-screen area=login-screen
@@ -229,6 +230,7 @@ impl LoginScreen {
     }
     
     /// Show the login screen
+    #[unconfined]
     pub fn show(&mut self) {
         println!("[login_screen] Showing login screen");
         self.visible = true;
@@ -252,6 +254,7 @@ impl LoginScreen {
     }
     
     /// Draw the entire login screen
+    #[unconfined]
     pub fn draw(&self) {
         if !self.visible {
             return;
@@ -538,6 +541,7 @@ impl LoginScreen {
     // (never called from draw()), but the credential strings are now
     // removed from the login code entirely, not just hidden.
     /// Handle keyboard input
+    #[unconfined]
     pub fn handle_key(&mut self, key: u8) -> LoginAction {
         if !self.visible {
             return LoginAction::None;
@@ -699,6 +703,7 @@ impl LoginScreen {
     }
     
     /// Attempt login with current credentials
+    #[unconfined]
     fn attempt_login(&mut self) -> LoginAction {
         let username = self.username.clone();
         let password = self.password.clone();
@@ -761,6 +766,7 @@ pub fn redraw() {
 }
 
 /// Initialize login screen module
+#[unconfined]
 pub fn init() {
     println!("[login_screen] Login screen module initialized");
 }

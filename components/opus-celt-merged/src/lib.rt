@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 //! opus-celt-merged: five mutually-recursive CELT components merged into one crate (round 3, 20 Dec 2026) to break Bazel dependency cycle. Bodies verbatim from opus-celt-{alloc,energy,pvq,rate,synth}; sibling paths rewritten to crate::<mod>. Original components are now re-export shims.
 
 pub mod alloc {

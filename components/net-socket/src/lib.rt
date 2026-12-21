@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 585b225e-b09d-5b8d-ad93-5e3fc36c6220 component=net-socket area=net-socket
 //! net-socket — BSD-style socket API over the TCP/UDP edges,
 //! translated Rust -> Rattle.
@@ -472,6 +473,7 @@ pub fn get_socket(fd: usize) -> Option<Box<Socket>> {
 }
 
 /// Print socket list
+#[unconfined]
 pub fn print_sockets() {
     let sockets = SOCKETS.lock();
 
@@ -536,7 +538,7 @@ pub fn print_sockets() {
 }
 
 fn format_socket_addr<'a>(addr: &str, port: u16, buf: &'a mut [u8]) -> &'a [u8]
-    ensures { length result.now ≤ length (buf.now) }
+    ensures { length result ≤ length (buf.now) }
 {
     let mut pos = 0;
     for c in addr.bytes() {

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 504e439a-7edf-5aab-81f1-53eb74a9ce6a component=net-dhcp area=net-dhcp
 //! DHCP client, lease renewal, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -147,6 +148,7 @@ fn send_dhcp_packet(payload: &[u8]) -> Result<(), NetError> {
 /// when the interface ends up Bound with an address. The old version
 /// sent DISCOVER and returned immediately, so nothing ever waited for
 /// the reply and the address was never configured.
+#[unconfined]
 pub fn start_dhcp() -> bool {
     println!("[dhcp] Starting DHCP discovery...");
 
@@ -201,6 +203,7 @@ pub fn start_dhcp() -> bool {
 }
 
 /// Send DHCP discover
+#[unconfined]
 fn send_discover() -> Result<(), NetError> {
     let mut packet = vec![0u8; 300];
 
@@ -280,6 +283,7 @@ fn send_discover() -> Result<(), NetError> {
 }
 
 /// Send DHCP request
+#[unconfined]
 fn send_request(offer: &DhcpOffer) {
     let mut packet = vec![0u8; 300];
 
@@ -350,6 +354,7 @@ struct DhcpOffer {
 }
 
 /// Process DHCP packet
+#[unconfined]
 pub fn process_dhcp_packet(data: &[u8]) {
     if data.len() < 240 {
         return;
@@ -489,6 +494,7 @@ fn parse_offer(data: &[u8]) -> Option<DhcpOffer> {
 }
 
 /// Parse DHCP ACK
+#[unconfined]
 fn parse_ack(data: &[u8]) -> bool {
     if !valid_reply(data) { return false; }
     // Check XID
@@ -620,6 +626,7 @@ pub fn is_bound() -> bool
 
 /// Periodic tick: renew at T1 (lease/2) by re-REQUESTing the
 /// current address; if the lease expires, restart discovery.
+#[unconfined]
 pub fn tick() {
     let now = host::drivers::timer::elapsed_ms();
     unsafe {

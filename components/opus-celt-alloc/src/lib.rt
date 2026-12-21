@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 39326562-b892-5ab2-b507-d3b36fafe1e0 component=opus-celt-alloc area=opus-celt-alloc
 //! opus-celt-alloc: re-export shim; body merged into opus-celt-merged::alloc (round 3, dependency cycle).
 pub use opus_celt_merged::alloc::*;
