@@ -31,12 +31,26 @@ from native.List use length
 -- The out bound is MAX_STATES = 512, matching the
 -- requires/ensures on node_states/seq_states; out is
 -- &mut Vec, so its current list is now.out.old.
--- Fifth fix: loop-_nc also states the codepoint
--- counter equals length name (the push guard is
--- on the counter, not byte length).
+-- Fifth fix: loop-_nc states the codepoint counter
+-- bound (the push guard is on the counter, not
+-- byte length). Round 30: the fifth fix also
+-- claimed name_len == length name and
+-- length name <= _nc -- both FALSE in the model,
+-- where length name is the UTF-8 byte length and
+-- name_len counts codepoints (10 emoji: 40 bytes,
+-- name_len 10; differential pins that name). That
+-- false invariant was the last tactic goal
+-- (loop-_nc-preserved, 1 error). The true bound is
+-- name_len <= _nc: at most one push per iteration,
+-- with _nc bounded by the bound chars_len local
+-- (next()'s contract does not state that
+-- self.chars is preserved across &mut self, so
+-- length now.self.old.chars was not preservable).
+-- No contract clause weakened; String push needs
+-- no length bound (parse_escape's unguarded
+-- \p name push proves without one).
 -- Fourth fix: loop-bi bounds by the bound
--- branches_len local (&Vec, as states_len);
--- parse_atom carries length name <= _nc.
+-- branches_len local (&Vec, as states_len).
 -- Recursion (node_states on sub-nodes, parser on
 -- nested groups) is bounded by MAX_DEPTH / structural
 -- descent, not by these.
@@ -148,7 +162,6 @@ impl-Parser-parse_atom = record {
   -- length, each step consuming at least one char
   -- or breaking on '>'/end.
   loop-_nc = λ now.
-    (now._nc ≤ length now.self.old.chars + 1)
-    × (length now.name ≤ now._nc)
-    × (now.name_len ≡ length now.name);
+    (now._nc ≤ now.chars_len + 1)
+    × (now.name_len ≤ now._nc);
 }

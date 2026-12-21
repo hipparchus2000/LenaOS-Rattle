@@ -1,5 +1,26 @@
 # scheduler — scheduled inference jobs (/JOBS.TXT)
 
+**PROVED round 30 (21 Dec 2026): `//scheduler/proved:scheduler`
+exit 0 on the VM (14 baseline errors -> 0), unproved also
+exit 0. Differential 169/169 (overflow-checks on, Jeff
+boundary/type-extreme values). Fixes merged to LenaOS
+`kernel/src/common/scheduler.rs` + host regression
+`tests/rattle_round30_scheduler_backup_host_test.rs`
+(34/34 with backup). Fixed both sides: spec() bit-7
+DAY_NAMES panic (mask), mutate-before-save ghost changes
+(commit-after-save clone), id u32::MAX wrap (Err now),
+append_log cap wiping a huge newline-free log (tail
+kept), now+secs/next_after/tick/runs u64 overflows
+(saturating), civil() wrap at u64::MAX (day cap),
+days_from_civil saturating, guarded unesc slices;
+#[unconfined] IO callers + cookies-form broker (Rattle
+only). No clause weakened (weekday ensures unchanged).
+Still pinned, NOT fixed: no authorisation check in this
+file, disabled jobs run via run-now, panic in execute
+wedges RUNNING (kernel panic=abort), load() uncapped/
+duplicate ids, past one-offs stay enabled next_run 0,
+Feb-31 rolls, %XX mojibake, append_log without broker.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the

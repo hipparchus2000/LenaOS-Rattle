@@ -1,37 +1,31 @@
 # Proof evidence — LenaOS-Rattle session 2
 
-Snapshot at the end of **round 28, 21 December 2026 12:00 GMT** — i.e.
-**63/124 proved before round 29**. Generated from
+Snapshot at the end of **round 30, 21 December 2026 ~13:30 GMT** — i.e.
+**71/124 proved (57.3%)**: round 29 took the count 63 → 64
+(`bundle2-notify`, with `users`/`login-screen` re-proved after the
+security slice) and round 30 took it 64 → 71 (`ai-cmd`, `regex`,
+`bundle2-touch`, `scheduler`, `backup`, `opus-silk`, `exfat-read`).
+Generated from
 `~/workspace/proactivity/lenaos-rattle/session2-logs/SESSION2-RESULTS.md`
-(session 2 log, rounds 1–28) cross-checked against the on-disk
+(session 2 log, rounds 1–29; round 30 proved/blocked results as
+reported at round close, cross-checked against the VM logs named in
+the round-30 update at the end of this file) cross-checked against the on-disk
 `components/` tree in this repo (124 component directories) and
 `docs/CONVERSION-INVENTORY.md` for the not-covered categories.
 Component names, counts and commit hashes below were script-extracted /
 script-checked where the log allows it; anything the log does not record
 is marked as a gap rather than filled in.
 
-> **UPDATE PLACEHOLDER (round 29 onwards):** this file is a frozen
-> snapshot at 63/124. When round 29 (and each later round) lands, update
-> the headline count and basis in §1, append the new components to the
-> table in §3 with round/date/differential, extend the commit and clause
-> tables in §4–§5, and remove the newly proved names from the
-> not-covered list in §7. Do not edit earlier rows to match a later
-> state; if a component later regresses, record that as a new dated
-> note. Next smallest-first queue named at the end of round 28:
-> `ai-cmd` (1082 lines), `regex` (1095), `opus-hybrid` (1104),
-> `bundle2-touch` (1110), `bundle2-notify` (1136); hard tail last
-> (see §7.1). A users security slice was also queued next per Jeff.
-
 ## 1. Headline count and its basis
 
-| Measure | Value at round 28 | Basis |
+| Measure | Value at round 30 | Basis |
 |---|---:|---|
-| Proved components | **63/124 (50.8%)** | Components whose **proved build exited 0 on the VM** (Hetzner CCX43, Helsinki, Ubuntu 24.04, 16 cores / 61 GiB), cumulative over rounds 5–28. Denominator is the 124 directories under `components/`. |
+| Proved components | **71/124 (57.3%)** | Components whose **proved build exited 0 on the VM** (Hetzner CCX43, Helsinki, Ubuntu 24.04, 16 cores / 61 GiB), cumulative over rounds 5–30 (63 at round 28, +`bundle2-notify` round 29, +7 round 30). Denominator is the 124 directories under `components/`. |
 | Unproved build | 124/124 (100%) | Last full unproved census, round 4 (census 10); repeated as “last census” thereafter, not re-run in full every round. |
-| Contract clauses | 931 | Local preflight checker, `Preflight PASS 124 clean, 931 clauses` at round 28. Preflight is a static contract lint, **not** proof checking. |
-| Demo binary | `lena_main`, 851,312 bytes, 64 components linked | **Unproved** demo build, sha256 `e455d74f48333f566f32cf65e83ad345a9aff82d315685fe4f5d0c9e558835b6` (verified local = VM). Not a full OS image; no release published. |
-| LenaOS-Rattle head | `2f545d0` | Pushed round 28 (`05dd231 -> 2f545d0`, 5 batches, 26 files); heads verified on GitHub per the log. |
-| LenaOS head (bug merges) | `458b76e` | Pushed round 28 (`3353bd0 -> 458b76e`, 10 files). |
+| Contract clauses | 956 | Local preflight checker full run at round 30 close: 124 components scanned, 956 contract clauses, 0 errors, 98 warnings, 91 components clean, PASS (round 29: 953 clauses, 100 warnings; round 28: 931). Preflight is a static contract lint, **not** proof checking. |
+| Demo binary | `lena_main`, 986,600 bytes, 72 components linked | **Unproved** demo build (`//lena-main:lena_main` in `/home/rattle/lena-build`, `proved = False`), sha256 `5559900c2d4270fae1683bb4ba25a1176d87920b5ef0b814401e82436d8f4254` (verified local = VM; copied to `session2-logs/lena_main`, runs exit 0 both places). 72 linked = 71 proved − `platform` (excluded, §6) + unproved `fat-read-path` and `tlsf-allocator`. Not a full OS image; no release published. |
+| LenaOS-Rattle head | `a251cb6` at round 29; round 30 not pushed at snapshot | Pushed round 29 (`2f545d0 -> a251cb6`, 5 batches, 38 files). Round 30 work was local/VM only at this snapshot — no push claimed. |
+| LenaOS head (bug merges) | `2a44e97` at round 29; round 30 not pushed at snapshot | Pushed round 29 (`458b76e -> 2a44e97`, 2 batches, 13 files); round-30 bug merges local only at this snapshot. `cargo check -p kernel` exit 0, 16 warnings, at round 30 close. |
 
 Basis caveats that change how the headline should be read:
 
@@ -41,8 +35,8 @@ Basis caveats that change how the headline should be read:
   `opus-celt-energy`, `opus-celt-pvq`, `opus-celt-rate`,
   `opus-celt-synth` (bodies merged into `image-merged` /
   `opus-celt-merged` in round 3 to break dependency cycles). On a
-  “real components only” basis the same numerator is 63/117 (53.8%).
-  The log's basis, used everywhere else in this file, is 63/124.
+  “real components only” basis the same numerator is 71/117 (60.7%).
+  The log's basis, used everywhere else in this file, is 71/124.
 - **“Proved” means the proved build passed for that component as
   written, against its contracts as written.** It is not a claim that
   the contracts capture every property that matters, nor that host
@@ -51,8 +45,8 @@ Basis caveats that change how the headline should be read:
   `users`/`login-screen` pinned security findings).
 - **Smallest-first sequencing.** From round 25 (explicitly Jeff's
   direction, round 27) components were taken smallest/most-likely
-  first, hard tail last. 50.8% of components is therefore **not**
-  50.8% of the code or of the difficulty: the unproved remainder
+  first, hard tail last. 57.3% of components is therefore **not**
+  57.3% of the code or of the difficulty: the unproved remainder
   includes the largest components (`layout`, `js`, `desktop-ui`,
   `browser-session`, `image-merged`, `browser-render`, `css`, …).
 - Rounds 17–20 were **local-only preparation** (no VM, no proofs;
@@ -88,12 +82,14 @@ Basis caveats that change how the headline should be read:
 | 25 | 21 Dec 10:45–11:00 | 48/124 (38.7%) | pcm + next four smallest. |
 | 26 | 21 Dec 11:00–11:15 | 53/124 (42.7%) | Next five smallest. |
 | 27 | 21 Dec 11:15–11:30 | 58/124 (46.8%) | Next five smallest. |
-| 28 | 21 Dec 11:28–12:00 | **63/124 (50.8%)** | Next five smallest. Snapshot for this file. |
+| 28 | 21 Dec 11:28–12:00 | 63/124 (50.8%) | Next five smallest. |
+| 29 | 21 Dec 12:00–13:05 | 64/124 (51.6%) | `bundle2-notify` newly proved; `users` + `login-screen` re-proved after the Jeff-specified security slice; preflight gained 22 bug-class warning checks. |
+| 30 | 21 Dec ~13:05–13:30 | **71/124 (57.3%)** | Seven more proved: `ai-cmd`, `regex`, `bundle2-touch`, `scheduler`, `backup`, `opus-silk`, `exfat-read`. Blocked: `dequant` (float semantics), `opus-hybrid` (celt-merged chain); `fat-read-path` huge-inode flag (see round-30 update). Snapshot for this file. |
 
 Exact end times for rounds 11–16 are not recorded in the log (headings
 give start times only) — gap, not estimated here.
 
-## 3. Proved components (63)
+## 3. Proved components (71)
 
 Differential = stripped-Rust differential checks recorded in the log
 (latest count where a component was counted more than once). “—” means
@@ -167,6 +163,14 @@ snapshot time (script count), but the log only numbers some of them.
 | 61 | `folder-model` | 28 | 21 Dec 11:28–12:00 | 213/213 | second attempt |
 | 62 | `cookies` | 28 | 21 Dec 11:28–12:00 | 93/93 | third attempt |
 | 63 | `ai-knowledge` | 28 | 21 Dec 11:28–12:00 | 94/94 | third attempt |
+| 64 | `bundle2-notify` | 29 | 21 Dec 12:00–13:05 | 38 (round-29 log) | newly proved round 29; linked into `lena_main` round 30 |
+| 65 | `ai-cmd` | 30 | 21 Dec ~13:05–13:30 | 85 (round-29 log) | prep landed round 29 (1–2 errors at that close), proved round 30 |
+| 66 | `regex` | 30 | 21 Dec ~13:05–13:30 | 348 (round-29 log) | false loop invariant fixed (name_len codepoints vs UTF-8 byte length, multibyte group names) |
+| 67 | `bundle2-touch` | 30 | 21 Dec ~13:05–13:30 | 45 (round-29 log) | prep landed round 29, proved round 30 |
+| 68 | `scheduler` | 30 | 21 Dec ~13:05–13:30 | — | bugs fixed both sides: AtTime bit-7 panic, mutate-before-save ghosts, id u32::MAX wrap, log-cap wipe, u64 overflows |
+| 69 | `backup` | 30 | 21 Dec ~13:05–13:30 | — | bugs fixed both sides: legacy-path restore, `..` category bypass, grants rollback, duplicate/destination paths, newline injection, invalid schedule |
+| 70 | `opus-silk` | 30 | 21 Dec ~13:05–13:30 | — | `specs.z_in` signed-domain clauses; crafted pub fields clamped (frame_count > 12, subframes == 0) |
+| 71 | `exfat-read` | 30 | 21 Dec ~13:05–13:30 | — | absurd bitmap/upcase lengths, cyclic walks, u64→u32 truncations fixed; huge INode (> u32::MAX) now refused (contrast FAT flag below) |
 
 ## 4. Commits
 
@@ -198,6 +202,8 @@ this file does not invent the missing links.
 | 26 | `045b1d8 -> 3e67627` (5 batches, 26 files) | `88b46e0 -> 98257f4` (7 files) |
 | 27 | `3e67627 -> 05dd231` (5 batches, 26 files) | `98257f4 -> 3353bd0` (11 files) |
 | 28 | `05dd231 -> 2f545d0` (5 batches, 26 files) | `3353bd0 -> 458b76e` (10 files) |
+| 29 | `2f545d0 -> a251cb6` (5 batches, 38 files) | `458b76e -> 2a44e97` (2 batches, 13 files) |
+| 30 | not pushed at snapshot (local/VM only) | not pushed at snapshot (local only); `cargo check -p kernel` exit 0, 16 warnings |
 
 Heads were verified on GitHub after most pushes from round 21 on
 (log wording varies: “heads verified on GitHub” / “heads from push
@@ -243,6 +249,8 @@ stated.
 | 26 | PASS 124 clean, 902 clauses |
 | 27 | PASS 124 clean, 925 clauses |
 | 28 | PASS 124 clean, 931 clauses |
+| 29 | PASS 124 scanned, 953 clauses, 0 errors, 100 warnings (22 bug-class warning checks added) |
+| 30 | PASS 124 scanned, 956 clauses, 0 errors, 98 warnings, 91 components clean; findings by check: alloc-mul-unchecked=19, len-cast-narrow=13, missing-validation-gate=12, counter-overflow=10, len-sub-underflow=10, recursion-no-depth=9, clamp-unchecked-bounds=5, partial-cmp-unwrap=5, uncapped-alloc=4, drain-arith=3, nan-unsafe-reject=3, parts-index-unguarded=2, tautological-clause=2, shift-from-parsed=1 |
 
 ### 5.2 Differentials and regression tests
 
@@ -282,10 +290,19 @@ stated.
   those edges stubbed/unconfined, not with real hardware behaviour.
 - `platform` is excluded from the `lena_main` demo binary: foreign
   `s3_suspend_asm` needs `--image` (rounds 8–9). The binary is an
-  unproved demo linking 64 components at round 28 — one more than the
-  proved count, because it also links unproved components (it has
-  linked e.g. `tlsf-allocator` and `fat-read-path` since round 9).
-  Binary linkage is not proof.
+  unproved demo linking 72 components at round 30 (64 at round 28;
+  round 30 added `bundle2-notify`, `ai-cmd`, `regex`, `bundle2-touch`,
+  `scheduler`, `backup`, `opus-silk`, `exfat-read`, all called from
+  `main` and visible in its output line: `notify_paired=false
+  regex_ok=true touch_present=false sched_year=1970 backup_cat=true
+  silk_gain=81920 exfat_hash=49282`). 72 linked = 71 proved −
+  `platform` + unproved `tlsf-allocator` and `fat-read-path` (linked
+  since round 9). Binary linkage is not proof. Note the expanded
+  `lena-main` target now lives in the VM workspace
+  `/home/rattle/lena-build` (the 64-component main was ported there
+  from `/home/rattle/lena-float`, whose component sources were stale
+  for the round-30 set; the stale 5-component `lena-build/lena-main`
+  was backed up on the VM before replacement).
 - Pinned findings inside proved components (round 27 audit residue):
   heap provenance, `sys_read`/`sys_write` `from_raw_parts` in LenaOS
   Rust (not merged, separate decision), `x25519` all-zero secret not
@@ -298,23 +315,21 @@ stated.
 
 ## 7. Not covered
 
-### 7.1 Unproved components (61 of 124)
+### 7.1 Unproved components (53 of 124)
 
-Script-derived: all `components/` directories minus the 63 in §3.
+Script-derived: all `components/` directories minus the 71 in §3.
 
-`ai-ask`, `ai-cmd`, `app-isolation`, `backup`, `bluetooth`, `browser-render`, `browser-session`, `bundle1`, `bundle2-drive`, `bundle2-notify`, `bundle2-selftest`, `bundle2-smb`, `bundle2-touch`, `bundle2-vnc`, `bundle2-wireguard`, `css`, `dequant`, `desktop`, `desktop-apps`, `desktop-ui`, `exfat-read`, `exfat-write`, `ext4-read`, `ext4-write`, `fat-read-path`, `fat32-write`, `fs-boot-disk`, `html`, `http-client`, `image`, `image-merged`, `js`, `layout`, `matmul`, `mp3`, `opus-celt-alloc`, `opus-celt-energy`, `opus-celt-merged`, `opus-celt-pvq`, `opus-celt-rate`, `opus-celt-synth`, `opus-hybrid`, `opus-silk`, `opus-silk-synth`, `pdf`, `permissions`, `piper`, `regex`, `revocation`, `scheduler`, `setup`, `tls-client`, `tls-server`, `tlsf-allocator`, `transformer`, `ttf`, `video`, `vorbis`, `vp8`, `wasm`, `whisper`
+`ai-ask`, `app-isolation`, `bluetooth`, `browser-render`, `browser-session`, `bundle1`, `bundle2-drive`, `bundle2-selftest`, `bundle2-smb`, `bundle2-vnc`, `bundle2-wireguard`, `css`, `dequant`, `desktop`, `desktop-apps`, `desktop-ui`, `exfat-write`, `ext4-read`, `ext4-write`, `fat-read-path`, `fat32-write`, `fs-boot-disk`, `html`, `http-client`, `image`, `image-merged`, `js`, `layout`, `matmul`, `mp3`, `opus-celt-alloc`, `opus-celt-energy`, `opus-celt-merged`, `opus-celt-pvq`, `opus-celt-rate`, `opus-celt-synth`, `opus-hybrid`, `opus-silk-synth`, `pdf`, `permissions`, `piper`, `revocation`, `setup`, `tls-client`, `tls-server`, `tlsf-allocator`, `transformer`, `ttf`, `video`, `vorbis`, `vp8`, `wasm`, `whisper`
 
 Of these, 7 are the re-export shims named in §1 (`image`, `vp8`,
 `opus-celt-alloc`, `opus-celt-energy`, `opus-celt-pvq`,
 `opus-celt-rate`, `opus-celt-synth`) whose bodies live in
-`image-merged` / `opus-celt-merged` — so 54 unproved real components.
-Next queue and hard tail as named at round 28: next smallest-first
-`ai-cmd`, `regex`, `opus-hybrid`, `bundle2-touch`, `bundle2-notify`;
-hard tail last — TLSF, `transformer`, `video`, `desktop`, `vorbis`,
+`image-merged` / `opus-celt-merged` — so 46 unproved real components.
+Hard tail last — TLSF, `transformer`, `video`, `desktop`, `vorbis`,
 `html`, `whisper`, `wasm`, `opus-celt-merged`, `css`,
 `browser-render`, `image-merged`, `browser-session`, `desktop-ui`,
 `js`, `layout`. (That hard-tail list is the log's; it is not
-exhaustive of the 61.)
+exhaustive of the 53.)
 
 ### 7.2 TLSF allocator (`tlsf-allocator`) — the hard case
 
@@ -387,12 +402,13 @@ lines plus HOST-SHIM 47 files / 52,550 lines (179,670 Rust lines,
 - Clause-count gaps listed in §5.1 (rounds 7, 9; touched-only scopes
   in rounds 12–13).
 - Differential-count gaps listed in §5.2 (20 proved components with
-  no count in the log).
+  no count in the log at round 28, plus `scheduler`, `backup`,
+  `opus-silk`, `exfat-read` at round 30).
 - No full proved census was re-run after census 13 (round 10);
   later counts are cumulative per-component exit-0 results. A
   regression in an earlier component would only surface if it were
   rebuilt as a dependency or rechecked — the log does not record a
-  full re-verification at 63/124.
+  full re-verification at 71/124.
 - No binary release, no OS image, no Pi/ARM target, and no
   hardware verification are claimed anywhere in the log.
 
@@ -420,3 +436,52 @@ ai-cmd, regex, opus-hybrid, bundle2-touch prep landed with bugs fixed
 both sides but not yet proved (1-2 errors each at round close).
 Preflight enhanced: 22 bug-class warning checks, 934 clauses,
 0 errors, 100 warnings. Book integration queued next slice.
+
+## Round 30 update (21 Dec 2026, ~13:05–13:30 GMT)
+
+Proved now **71/124 (57.3%)** (64 + 7): `ai-cmd`, `regex`,
+`bundle2-touch`, `scheduler`, `backup`, `opus-silk`, `exfat-read`
+proved exit 0 on the VM. No push at snapshot; VM left up.
+
+- **Preflight (full, local):** PASS — 124 components scanned, 956
+  contract clauses, 0 errors, 98 warnings, 91 components clean
+  (round 29: 953 clauses, 100 warnings). Warnings are bug-class lint,
+  not proof and not failures.
+- **Demo binary expanded:** `lena_main` 986,600 bytes, 72 components
+  linked (was 851,312 bytes / 64), adding `bundle2-notify`, `ai-cmd`,
+  `regex`, `bundle2-touch`, `scheduler`, `backup`, `opus-silk`,
+  `exfat-read` — all eight called from `main`, output tail
+  `notify_paired=false regex_ok=true touch_present=false
+  sched_year=1970 backup_cat=true silk_gain=81920 exfat_hash=49282`,
+  run exit 0 on VM and locally. sha256
+  `5559900c2d4270fae1683bb4ba25a1176d87920b5ef0b814401e82436d8f4254`,
+  verified local = VM at `session2-logs/lena_main`. Unproved demo
+  (`proved = False`), not an OS image, no release.
+- **LenaOS kernel:** `cargo check -p kernel` exit 0, 16 warnings.
+- **`dequant` blocked — float semantics.** Proved build exit 1,
+  14 errors (VM `dequant-r30c.log`): `NotNan (float_add binary32 …)`
+  goals in the SSE2-style dot-product accumulators (`sum_sse2`).
+  `InRange (floats (plain_float binary32))` facts on the operands do
+  not by themselves discharge not-NaN of the sums; this needs float
+  finiteness invariants / semantics work, not a tactic tweak. Not
+  proved, not linked into the demo binary.
+- **`opus-hybrid` blocked — celt-merged chain.** Proved build exit 1
+  (VM `opus-hybrid-r30.log`): hybrid depends on the
+  `opus-celt-energy` / `opus-celt-synth` re-export shims over
+  `opus-celt-merged`, which is still unproved (hard tail), and on
+  `opus-silk-synth`, whose proved build currently fails with 1 error
+  (`∨` not in scope in a `requires` clause, `opus-silk-synth`
+  `src/lib.rt:465`). Hybrid cannot prove until that chain does,
+  however clean its own body is. Its unproved build passes.
+- **`fat-read-path` huge-inode flag.** Proved build exit 1, 11 errors
+  (VM `fat-read-path-r30.log`), and a behaviour flag carried forward:
+  `fs_read`, `fs_lookup` and `fs_read_dir` truncate the inode with
+  `inode.as_u64() as u32` (marked PRESERVED in the source), so an
+  INode above `u32::MAX` aliases a low cluster (e.g. 2^32+5 reads
+  cluster 5) instead of being refused. Round 30 fixed exactly this
+  in `exfat-read` (huge INode now `InvalidArgument`, host regression
+  `huge-inode-refused`); FAT has **not** had that fix and remains
+  unproved — the flag stays open until FAT refuses huge inodes the
+  same way and its proved build passes. FAT is nevertheless linked
+  into the unproved demo binary (since round 9), which is linkage,
+  not proof.

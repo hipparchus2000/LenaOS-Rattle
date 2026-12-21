@@ -1,5 +1,25 @@
 # regex — JS-flavoured backtracking regex engine
 
+**Round 30 (21 Dec 2026): PROVED.** `//regex/proved:regex`
+exit 0 on the VM (log `regex-r30b.log`, final rerun
+`regex-r30-final.log`). The sole remaining error was
+`loop-_nc-preserved`: the round-29 invariant claimed
+`name_len == length name` and `length name <= _nc`,
+both false in the model (`length name` is UTF-8 bytes,
+`name_len` counts codepoints; the 10-emoji name is
+40 bytes), and bounded `_nc` by
+`length self.old.chars`, not preservable across
+`&mut self` `next()` calls whose contract does not
+state chars preservation. Invariant now
+`_nc <= chars_len + 1` (bound local, the
+branches_len/states_len form) and `name_len <= _nc`.
+No contract clause weakened, behaviour unchanged,
+no LenaOS code change (kernel push is unguarded and
+correct; host regression
+`tests/rattle_round30_regex_host_test.rs` 31/31 in
+lenaos-bugfix). Differential **349/349**, preflight
+clean (16 clauses). Not pushed.
+
 **Round 29 fifth fix (21 Dec 2026, local only).**
 parse_atom tactic goal: the name.push guard
 compared byte length with codepoint length (no

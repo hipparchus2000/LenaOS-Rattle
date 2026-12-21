@@ -67,6 +67,19 @@
 //! guarded by pattern length with length name
 //! <= _nc in the invariant. All identity on
 //! reachable states; no clause weakened.
+//! Round 30 fix (21 Dec 2026): the fifth fix's
+//! loop-_nc invariant claimed name_len == length
+//! name and length name <= _nc, false in the model
+//! (length name is UTF-8 bytes, name_len counts
+//! codepoints -- the 10-emoji differential name is
+//! 40 bytes); that was the sole remaining error
+//! (loop-_nc-preserved). Invariant now states the
+//! true name_len <= _nc, bounding _nc by a bound
+//! chars_len local (the &mut self next() contract
+//! does not state chars preservation, so
+//! length self.old.chars was not preservable
+//! either). Behaviour unchanged, no clause
+//! weakened.
 //! Round 29 fifth fix (21 Dec 2026, local only):
 //! parse_atom tactic goal -- the name.push guard
 //! compared name.len() (bytes) with chars.len()
@@ -83,8 +96,8 @@
 //! below the pattern length). No clause weakened.
 //! Backtracking regular expression engine (JS-flavoured),
 //! translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle (compiles/
-//! proves next VM session; offline conversion, no server).
+//! PROVED round 30 (21 Dec 2026): //regex/proved:regex
+//! exit 0 on the VM.
 //! Contract clauses are single-line `requires`/`ensures` in
 //! the documented shape (as in components/tokenizer); exact
 //! AnTT syntax to be confirmed against the real toolchain.
@@ -1414,7 +1427,17 @@ impl Parser {
                                     // names and stated no bound
                                     // in the clause model.
                                     let mut name_len = 0usize;
-                                    for _nc in 0..self.chars.len().saturating_add(1) {
+                                    // Bind the pattern length:
+                                    // the invariant cannot bound
+                                    // by self.chars across the
+                                    // &mut self next() calls
+                                    // (their contract states no
+                                    // chars preservation), the
+                                    // branches_len/states_len
+                                    // form. Identity: chars is
+                                    // never mutated.
+                                    let chars_len = self.chars.len();
+                                    for _nc in 0..chars_len.saturating_add(1) {
                                         match self.next() {
                                             Some('>') | None => break,
                                             // Guarded push, identity
@@ -1424,12 +1447,12 @@ impl Parser {
                                             // are consumed, so
                                             // name_len < pattern
                                             // length. Invariant:
-                                            // name_len == length name
-                                            // and length name <= _nc.
+                                            // name_len <= _nc (length
+                                            // name is bytes, so no
+                                            // equality with the
+                                            // codepoint counter).
                                             Some(c) => {
-                                                if name_len
-                                                    < self.chars.len()
-                                                {
+                                                if name_len < chars_len {
                                                     name.push(c);
                                                     name_len =
                                                         name_len

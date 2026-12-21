@@ -8,6 +8,9 @@
 // RUNNING flag and tick throttle are global, as in the
 // source; reload_after_restore is used to re-seed the
 // cache from a crafted /JOBS.TXT between phases, and the
+// Round 30: bit-7 spec panic, mutate-before-save
+// ghosts, id wrap, log-cap wipe and u64 overflows
+// fixed both sides; pins updated. The
 // ask_once-panic phase runs last because it leaves
 // RUNNING set. Findings pinned: handle_command and every
 // CRUD/run entry point have no authorisation check;
@@ -124,9 +127,30 @@ fn main() {
     check!("days0 unparseable", Schedule::parse(&days0.spec(), NOW).is_err());
     let hour25 = Schedule::AtTime { days: 0x7F, hour: 25, minute: 0 };
     check!("hour25 unparseable", Schedule::parse(&hour25.spec(), NOW).is_err());
+    // Round 30 fix: bit 7 is masked, no DAY_NAMES[7] panic.
     let bit7 = Schedule::AtTime { days: 0x80, hour: 7, minute: 30 };
-    check!("bit7 spec panics",
-        std::panic::catch_unwind(|| bit7.spec()).is_err());
+    check!("bit7 spec masked", bit7.spec() == " 07:30");
+    let bit7mon = Schedule::AtTime { days: 0x81, hour: 7, minute: 30 };
+    check!("bit7+mon spec", bit7mon.spec() == "weekly mon 07:30");
+    // Jeff boundary/type-extreme values (round 30):
+    // saturating anchors at u64::MAX, halfway points.
+    check!("once rel saturates",
+        Schedule::parse("once +2h", u64::MAX) == Ok(Schedule::Once(u64::MAX)));
+    check!("once rel max-7199",
+        Schedule::parse("once +2h", u64::MAX - 7201) == Ok(Schedule::Once(u64::MAX - 1)));
+    check!("every next saturates",
+        Schedule::Every(u64::MAX).next_after(NOW) == Some(u64::MAX));
+    check!("every next half",
+        Schedule::Every(3600).next_after(u64::MAX / 2) == Some(u64::MAX / 2 + 3600));
+    check!("daily next at max no panic",
+        Schedule::AtTime { days: 0x7F, hour: 23, minute: 59 }.next_after(u64::MAX).is_none());
+    check!("civil max capped", civil(u64::MAX).0 <= 10184);
+    check!("civil half", civil(u64::MAX / 2).0 <= 10184);
+    for (y, m, d) in [(2025, 1, 1), (2026, 2, 28), (2028, 2, 29), (2100, 12, 31)] {
+        let s = format!("once {:04}-{:02}-{:02} 07:30", y, m, d);
+        check!("date boundary roundtrip",
+            Schedule::parse(&s, NOW).unwrap().spec() == s);
+    }
 
     // ---- next_after ----
     check!("every next", Schedule::Every(3600).next_after(NOW) == Some(NOW + 3600));
@@ -220,16 +244,21 @@ fn main() {
     let j4 = add_job("zero", "once +0s", "hi").unwrap();
     check!("once+0 enabled next0", j4.enabled && j4.next_run == 0);
 
-    // ---- save failure: Err returned, change stands ----
+    // ---- save failure: Err returned, NO ghost change
+    // (round 30 commit-after-save fix) ----
     host::fs::boot_disk::set_write_ok(false);
     let before = list_jobs().len();
     check!("add save-fail err", add_job("ghost", "every 2h", "hi").is_err());
-    check!("ghost stands in memory", list_jobs().len() == before + 1
-        && list_jobs().iter().any(|j| j.name == "ghost"));
+    check!("no ghost in memory", list_jobs().len() == before
+        && !list_jobs().iter().any(|j| j.name == "ghost"));
+    check!("delete save-fail err", delete_job(j.id).is_err()
+        && list_jobs().iter().any(|x| x.id == j.id));
+    check!("disable save-fail err", set_enabled(j.id, false).is_err()
+        && list_jobs().iter().find(|x| x.id == j.id).map(|x| x.enabled) == Some(true));
     host::fs::boot_disk::set_write_ok(true);
-    check!("next save persists ghost",
+    check!("next save has no ghost",
         add_job("after", "every 3h", "hi").is_ok()
-            && disk_read(JOBS_PATH).contains("ghost"));
+            && !disk_read(JOBS_PATH).contains("ghost"));
 
     // ---- update / enable / set-model ----
     let upd = update_job(j.id, "", "every 30m", "new prompt").unwrap();
@@ -339,10 +368,17 @@ fn main() {
     check!("load over cap", list_jobs().len() == 40);
     check!("add full err", add_job("x", "every 1h", "hi").is_err());
 
-    // ---- id overflow wraps in release (debug would panic) ----
-    reseed("4294967295\tmax\t1\tevery 1h\tm\tt\tp\t0\t0\t0\tnever run\t\n");
-    let wrapped = add_job("wrap", "every 1h", "hi").unwrap();
-    check!("id wraps to 0", wrapped.id == 0);
+    // ---- id exhaustion: Err, no wrap to 0 (round 30) ----
+    reseed("4294967295\tmax\t1\tevery 1h\tm\tt\tp\t0\t0\t18446744073709551615\tnever run\t\n");
+    check!("id exhausted err", add_job("wrap", "every 1h", "hi").is_err());
+    check!("max job intact", list_jobs().len() == 1 && list_jobs()[0].id == u32::MAX);
+    // runs counter at u64::MAX saturates on run (below,
+    // after handle_command reseeds; here via run_now).
+    disk_write(DEFAULT_MODEL, "gguf");
+    disk_write(DEFAULT_TABLE, "tok");
+    host::ai::ask::set_answer(Ok("maxruns".to_string()));
+    check!("run at max runs ok", run_now(u32::MAX).is_ok());
+    check!("runs saturated", list_jobs()[0].runs == u64::MAX);
 
     // ---- handle_command surface (no authorisation check) ----
     reseed("# lenaos-jobs v1\n");
@@ -385,7 +421,9 @@ fn main() {
     check!("log oldest dropped", !log.contains("old line 0\n"));
     disk_write(JOBS_LOG_PATH, &"x".repeat(70000));
     run_now(l.id).unwrap();
-    check!("huge single line wipes log", read_log().is_empty());
+    // Round 30: tail kept, new entry survives the cap.
+    check!("huge single line tail kept", read_log().len() <= 65536
+        && read_log().contains("logger ok fresh"));
 
     // ---- panic in execute leaves RUNNING set forever ----
     host::ai::ask::set_panic(true);
