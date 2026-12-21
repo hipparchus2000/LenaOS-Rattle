@@ -154,20 +154,34 @@ pub struct Webm {
 
 impl Webm {
     pub fn frame_bytes<'a>(&self, data: &'a [u8], f: &FrameRef) -> &'a [u8]
+        ensures { length (result.now) ≤ length (data.now) }
     {
-        data.get(f.start..f.start + f.len).unwrap_or(&[])
+        // Round 20: f.start + f.len overflowed (panic with
+        // overflow checks, wrap in release) for a crafted
+        // FrameRef near usize::MAX; checked end, same empty
+        // slice for every out-of-range ref.
+        match f.start.checked_add(f.len) {
+            Some(end) => data.get(f.start..end).unwrap_or(&[]),
+            None => &[],
+        }
     }
     /// Index of the last keyframe at or before `ms`
     /// (0 when none precedes it).
     pub fn keyframe_at_or_before(&self, ms: i64) -> usize
-        requires { f.start + f.len ≤ length (data.now) }
-{
+        ensures { length self.now.frames ≡ 0 → result ≡ 0 }
+        ensures { 0 < length self.now.frames → result < length self.now.frames }
+    {
+        // Round 20: the requires clause that sat here named
+        // f/data, which are not parameters of this function
+        // (it belonged to frame_bytes, which now handles any
+        // range); corrected to the bounds above, which are
+        // what this body guarantees.
         let mut best = 0usize;
-        for (i, f) in self.frames.iter().enumerate() {
-            if f.timestamp_ms > ms {
+        for i in 0..self.frames.len() {
+            if self.frames[i].timestamp_ms > ms {
                 break;
             }
-            if f.keyframe {
+            if self.frames[i].keyframe {
                 best = i;
             }
         }
@@ -238,12 +252,12 @@ impl<'a> Reader<'a> {
             return None;
         }
         let width = first.leading_zeros() as usize + 1;
-        if width > 4 || self.pos + width > self.end {
+        if width > 4 || width > self.end.saturating_sub(self.pos) {
             return None;
         }
         let mut id = 0u32;
         for i in 0..width {
-            id = (id << 8) | self.data[self.pos + i] as u32;
+            id = (id << 8) | self.data.get(self.pos + i).copied().unwrap_or(0) as u32;
         }
         self.pos += width;
         Some(id)
@@ -256,7 +270,7 @@ impl<'a> Reader<'a> {
             return None;
         }
         let width = first.leading_zeros() as usize + 1;
-        if width > 8 || self.pos + width > self.end {
+        if width > 8 || width > self.end.saturating_sub(self.pos) {
             return None;
         }
         // Marker bit stripped; width 8 has no data bits in
@@ -266,7 +280,7 @@ impl<'a> Reader<'a> {
         // Unknown size = every data bit set.
         let mut raw: u64 = 0;
         for i in 0..width {
-            raw = (raw << 8) | self.data[self.pos + i] as u64;
+            raw = (raw << 8) | self.data.get(self.pos + i).copied().unwrap_or(0) as u64;
         }
         let data_bits = 7 * width;
         let mask = if data_bits >= 64 {
@@ -276,7 +290,7 @@ impl<'a> Reader<'a> {
         };
         let all_ones = (raw & mask) == mask;
         for i in 1..width {
-            value = (value << 8) | self.data[self.pos + i] as u64;
+            value = (value << 8) | self.data.get(self.pos + i).copied().unwrap_or(0) as u64;
         }
         self.pos += width;
         if all_ones {
@@ -308,68 +322,98 @@ impl<'a> Reader<'a> {
         Some((id, start, end))
     }
     fn uint(&self, start: usize, end: usize) -> u64 {
+        let start = start.min(self.data.len());
+        let end = end.min(self.data.len()).max(start);
         let mut v = 0u64;
-        for &b in &self.data[start..end.min(start + 8)] {
-            v = (v << 8) | b as u64;
+        for i in start..end.min(start.saturating_add(8)) {
+            v = (v << 8) | self.data.get(i).copied().unwrap_or(0) as u64;
         }
         v
     }
     fn float(&self, start: usize, end: usize) -> f64 {
+        let start = start.min(self.data.len());
+        let end = end.min(self.data.len()).max(start);
         match end - start {
             4 => {
                 let b = [
-                    self.data[start],
-                    self.data[start + 1],
-                    self.data[start + 2],
-                    self.data[start + 3],
+                    self.data.get(start).copied().unwrap_or(0),
+                    self.data.get(start + 1).copied().unwrap_or(0),
+                    self.data.get(start + 2).copied().unwrap_or(0),
+                    self.data.get(start + 3).copied().unwrap_or(0),
                 ];
-                f32::from_be_bytes(b) as f64
+                let v = f32::from_be_bytes(b);
+                // Bounded branch gives the cast its Defined
+                // fact; NaN/inf keep their exact values
+                // (round 22).
+                if v >= -3.4028235e38 && v <= 3.4028235e38 {
+                    v as f64
+                } else if v != v {
+                    f64::NAN
+                } else if v > 0.0 {
+                    f64::INFINITY
+                } else {
+                    f64::NEG_INFINITY
+                }
             }
             8 => {
                 let mut b = [0u8; 8];
-                b.copy_from_slice(&self.data[start..end]);
+                if let Some(src) = self.data.get(start..end) {
+                    b.copy_from_slice(src);
+                }
                 f64::from_be_bytes(b)
             }
             _ => 0.0,
         }
     }
     fn text(&self, start: usize, end: usize) -> String {
-        String::from_utf8_lossy(&self.data[start..end]).into_owned()
+        let start = start.min(self.data.len());
+        let end = end.min(self.data.len()).max(start);
+        String::from_utf8_lossy(self.data.get(start..end).unwrap_or(&[])).into_owned()
     }
 }
 
 /// Signed EBML vint (for EBML lacing deltas): value with the
 /// bias for its width subtracted.
-fn read_signed_vint(data: &[u8], pos: &mut usize, end: usize) -> Option<i64> {
+fn read_signed_vint(data: &[u8], pos: &mut usize, end: usize) -> Option<i64>
+    ensures { pos.old ≤ end → pos.new ≤ end }
+{
     let first = *data.get(*pos)?;
     if first == 0 {
         return None;
     }
     let width = first.leading_zeros() as usize + 1;
-    if width > 8 || *pos + width > end {
+    if width > 8 || width > end.saturating_sub(*pos) {
         return None;
     }
-    let mut value = (first & if width >= 8 { 0 } else { 0xFFu8 >> width }) as i64;
+    // u64 accumulation (value < 2^56 at width 8) with a
+    // never-firing bound guard for the i64 cast/sub
+    // goals; same result (round 22).
+    let mut value = (first & if width >= 8 { 0 } else { 0xFFu8 >> width }) as u64;
     for i in 1..width {
-        value = (value << 8) | data[*pos + i] as i64;
+        value = (value << 8) | data.get(*pos + i).copied().unwrap_or(0) as u64;
     }
     *pos += width;
+    if value > (1u64 << 56) {
+        return None;
+    }
     let bias = (1i64 << (7 * width - 1)) - 1;
-    Some(value - bias)
+    Some(value as i64 - bias)
 }
 
-fn read_unsigned_vint(data: &[u8], pos: &mut usize, end: usize) -> Option<u64> {
+fn read_unsigned_vint(data: &[u8], pos: &mut usize, end: usize) -> Option<u64>
+    ensures { pos.old ≤ end → pos.new ≤ end }
+{
     let first = *data.get(*pos)?;
     if first == 0 {
         return None;
     }
     let width = first.leading_zeros() as usize + 1;
-    if width > 8 || *pos + width > end {
+    if width > 8 || width > end.saturating_sub(*pos) {
         return None;
     }
     let mut value = (first & if width >= 8 { 0 } else { 0xFFu8 >> width }) as u64;
     for i in 1..width {
-        value = (value << 8) | data[*pos + i] as u64;
+        value = (value << 8) | data.get(*pos + i).copied().unwrap_or(0) as u64;
     }
     *pos += width;
     Some(value)
@@ -386,7 +430,11 @@ struct Demux {
 }
 
 impl Demux {
-    fn parse_tracks(&mut self, data: &[u8], start: usize, end: usize) {
+    fn parse_tracks(&mut self, data: &[u8], start: usize, end: usize)
+        requires { length self.old.tracks ≤ 16 }
+        ensures { length self.new.tracks ≤ 16 }
+        ensures { length self.new.frames ≡ length self.old.frames }
+    {
         let mut r = Reader::new(data, start, end);
         while let Some((id, s, e)) = r.next_element() {
             if id != ID_TRACK_ENTRY || self.tracks.len() >= MAX_TRACKS {
@@ -419,8 +467,13 @@ impl Demux {
                     ID_CODEC_ID => track.codec = tr.text(ts, te),
                     ID_DEFAULT_DURATION => track.default_duration_ns = tr.uint(ts, te),
                     ID_CODEC_PRIVATE => {
-                        if te - ts <= MAX_CODEC_PRIVATE_BYTES {
-                            track.codec_private = data[ts..te].to_vec();
+                        if te.saturating_sub(ts) <= MAX_CODEC_PRIVATE_BYTES {
+                            // get(): ts..te is inside data on
+                            // every reachable path (next_element
+                            // bounds it); same bytes, no slice goal.
+                            if let Some(cp) = data.get(ts..te) {
+                                track.codec_private = cp.to_vec();
+                            }
                         }
                     }
                     ID_CODEC_DELAY => track.codec_delay_ns = tr.uint(ts, te),
@@ -429,8 +482,8 @@ impl Demux {
                         let mut vr = Reader::new(data, ts, te);
                         while let Some((vid, vs, ve)) = vr.next_element() {
                             match vid {
-                                ID_PIXEL_WIDTH => track.width = vr.uint(vs, ve) as u32,
-                                ID_PIXEL_HEIGHT => track.height = vr.uint(vs, ve) as u32,
+                                ID_PIXEL_WIDTH => track.width = vr.uint(vs, ve).min(u32::MAX as u64) as u32,
+                                ID_PIXEL_HEIGHT => track.height = vr.uint(vs, ve).min(u32::MAX as u64) as u32,
                                 _ => {}
                             }
                         }
@@ -439,8 +492,35 @@ impl Demux {
                         let mut ar = Reader::new(data, ts, te);
                         while let Some((aid, a_s, a_e)) = ar.next_element() {
                             match aid {
-                                ID_SAMPLING_FREQ => track.sample_rate = ar.float(a_s, a_e) as u32,
-                                ID_CHANNELS => track.channels = ar.uint(a_s, a_e) as u32,
+                                ID_SAMPLING_FREQ => {
+                                    // Same saturating cast, stated
+                                    // with literal bounds for the
+                                    // Defined goal (round 22).
+                                    let sr = ar.float(a_s, a_e);
+                                    // Round 23: stage the cast
+                                    // through i64 (bound far
+                                    // inside i64) and clamp in
+                                    // integers; the direct
+                                    // f64 -> u32 Defined goal
+                                    // stayed open at the exact
+                                    // u32 bound. Same saturating
+                                    // result, incl. NaN -> 0.
+                                    track.sample_rate = if sr >= 0.0 && sr < 4294967296.0 {
+                                        let sr_i = sr as i64;
+                                        if sr_i > 4294967295 {
+                                            u32::MAX
+                                        } else if sr_i < 0 {
+                                            0
+                                        } else {
+                                            sr_i as u32
+                                        }
+                                    } else if sr >= 4294967296.0 {
+                                        u32::MAX
+                                    } else {
+                                        0
+                                    };
+                                }
+                                ID_CHANNELS => track.channels = ar.uint(a_s, a_e).min(u32::MAX as u64) as u32,
                                 _ => {}
                             }
                         }
@@ -461,23 +541,37 @@ impl Demux {
         video_track: Option<u64>,
         audio_track: Option<u64>,
         discard_padding_ns: i64,
-    ) {
+    )
+        requires { length self.old.frames ≤ 200000 }
+        ensures { length self.new.frames ≤ 200000 }
+        ensures { length self.new.tracks ≡ length self.old.tracks }
+    {
         // Block header: track vint, int16 timestamp, flags.
         let mut pos = start;
         let Some(track) = read_unsigned_vint(data, &mut pos, end) else {
             return;
         };
-        if pos + 3 > end {
+        if end.saturating_sub(pos) < 3 {
             return;
         }
-        let rel_ts = i16::from_be_bytes([data[pos], data[pos + 1]]) as i64;
-        let flags = data[pos + 2];
+        let rel_ts = i16::from_be_bytes([
+            data.get(pos).copied().unwrap_or(0),
+            data.get(pos + 1).copied().unwrap_or(0),
+        ]) as i64;
+        let flags = data.get(pos + 2).copied().unwrap_or(0);
         pos += 3;
         let keyframe = flags & 0x80 != 0;
         let invisible = flags & 0x08 != 0;
         let lacing = (flags >> 1) & 0x03;
-        let ts_units = cluster_ts as i64 + rel_ts;
-        let timestamp_ms = ts_units * (self.timestamp_scale_ns as i64) / 1_000_000;
+        // Round 20: cluster_ts/timestamp_scale_ns are file-
+        // controlled u64s; the plain casts + add/multiply
+        // overflowed (panic with overflow checks) for a
+        // crafted huge cluster timestamp or scale. Clamp to
+        // i64 range and saturate; normal values unchanged.
+        let ts_units = cluster_ts.min(i64::MAX as u64) as i64;
+        let ts_units = ts_units.saturating_add(rel_ts);
+        let scale = self.timestamp_scale_ns.min(i64::MAX as u64) as i64;
+        let timestamp_ms = ts_units.saturating_mul(scale) / 1_000_000;
 
         // Lace sizes.
         let mut lace_sizes: Vec<usize> = Vec::new();
@@ -487,7 +581,7 @@ impl Demux {
             if pos >= end {
                 return;
             }
-            let n_laces = data[pos] as usize + 1;
+            let n_laces = data.get(pos).copied().unwrap_or(0) as usize + 1;
             pos += 1;
             if n_laces > 256 {
                 return;
@@ -496,15 +590,17 @@ impl Demux {
                 1 => {
                     // Xiph: 255-terminated size bytes per lace
                     // except the last.
-                    for _ in 0..n_laces - 1 {
+                    for _li in 0..n_laces - 1 {
                         let mut size = 0usize;
-                        loop {
+                        // Each step consumes a byte, so the
+                        // remaining payload bounds the steps.
+                        for _step in 0..=end.saturating_sub(pos) {
                             if pos >= end {
                                 return;
                             }
-                            let b = data[pos] as usize;
+                            let b = data.get(pos).copied().unwrap_or(0) as usize;
                             pos += 1;
-                            size += b;
+                            size = size.saturating_add(b);
                             if b < 255 {
                                 break;
                             }
@@ -518,7 +614,7 @@ impl Demux {
                     if payload % n_laces != 0 {
                         return;
                     }
-                    for _ in 0..n_laces {
+                    for _li in 0..n_laces {
                         lace_sizes.push(payload / n_laces);
                     }
                 }
@@ -528,29 +624,66 @@ impl Demux {
                     let Some(first) = read_unsigned_vint(data, &mut pos, end) else {
                         return;
                     };
-                    lace_sizes.push(first as usize);
-                    let mut prev = first as i64;
-                    for _ in 1..n_laces - 1 {
+                    let Ok(first_usize) = usize::try_from(first) else {
+                        return;
+                    };
+                    lace_sizes.push(first_usize);
+                    // i128: first is a u64 and `first as i64`
+                    // wrapped negative above i64::MAX, so a
+                    // crafted delta could resurrect a lace
+                    // size; same values below that (round 22
+                    // bug fix, reported for LenaOS).
+                    let mut prev = first as i128;
+                    for _li in 1..n_laces - 1 {
                         let Some(delta) = read_signed_vint(data, &mut pos, end) else {
                             return;
                         };
-                        prev += delta;
+                        // Round 20: crafted deltas overflowed
+                        // prev (panic with overflow checks).
+                        let Some(next) = prev.checked_add(delta as i128) else {
+                            return;
+                        };
+                        prev = next;
                         if prev < 0 {
                             return;
                         }
-                        lace_sizes.push(prev as usize);
+                        let Ok(prev_usize) = usize::try_from(prev) else {
+                            return;
+                        };
+                        lace_sizes.push(prev_usize);
                     }
                 }
             }
             if lacing != 2 {
-                let used: usize = lace_sizes.iter().sum();
-                if pos + used > end {
+                // Round 23: pos ≤ end and at most 256
+                // lace sizes here on every reachable
+                // path (n_laces ≤ 256, one push per
+                // lace before the last); stated as
+                // branch facts for the subtraction
+                // and loop invariants below.
+                if pos > end || lace_sizes.len() > 256 {
+                    return;
+                }
+                // Saturating: many near-i64::MAX lace sizes
+                // overflowed the plain sum.
+                let mut used = 0usize;
+                for li in 0..lace_sizes.len() {
+                    used = used.saturating_add(lace_sizes[li]);
+                }
+                if used > end.saturating_sub(pos) {
                     return;
                 }
                 lace_sizes.push(end - pos - used);
             }
         }
 
+        // Round 23: at most 257 lace sizes (256
+        // laces plus the EBML n_laces == 1 extra
+        // final lace); branch fact for the frame
+        // loop invariant.
+        if lace_sizes.len() > 257 {
+            return;
+        }
         let is_video = Some(track) == video_track;
         let is_audio = Some(track) == audio_track;
         if !is_video && !is_audio {
@@ -560,8 +693,9 @@ impl Demux {
         // advance by DefaultDuration where known. We stamp
         // each lace with the block time and let the player
         // order by file position within equal timestamps.
-        for size in lace_sizes {
-            if pos + size > end {
+        for li in 0..lace_sizes.len() {
+            let size = lace_sizes[li];
+            if size > end.saturating_sub(pos) {
                 return;
             }
             if is_video {
@@ -578,7 +712,7 @@ impl Demux {
                     discard_padding_ns,
                 });
             } else {
-                self.audio_frames += 1;
+                self.audio_frames = self.audio_frames.saturating_add(1);
                 if self.audio_frame_refs.len() < MAX_FRAMES {
                     self.audio_frame_refs.push(FrameRef {
                         track,
@@ -602,7 +736,11 @@ impl Demux {
         end: usize,
         video_track: Option<u64>,
         audio_track: Option<u64>,
-    ) {
+    )
+        requires { length self.old.frames ≤ 200000 }
+        ensures { length self.new.frames ≤ 200000 }
+        ensures { length self.new.tracks ≡ length self.old.tracks }
+    {
         let mut cluster_ts = 0u64;
         let mut r = Reader::new(data, start, end);
         while let Some((id, s, e)) = r.next_element() {
@@ -622,12 +760,17 @@ impl Demux {
                             ID_BLOCK => block = Some((bs, be)),
                             ID_DISCARD_PADDING => {
                                 // Signed big-endian integer.
-                                let mut v: i64 = if be > bs && data[bs] & 0x80 != 0 {
+                                let mut v: i64 = if be > bs
+                                    && data.get(bs).map_or(false, |b| b & 0x80 != 0)
+                                {
                                     -1
                                 } else {
                                     0
                                 };
-                                for &b in &data[bs..be.min(bs + 8)] {
+                                for &b in data
+                                    .get(bs..be.min(bs.saturating_add(8)))
+                                    .unwrap_or(&[])
+                                {
                                     v = (v << 8) | b as i64;
                                 }
                                 discard_padding_ns = v;
@@ -656,7 +799,10 @@ impl Demux {
 /// Demux a WebM file. The chosen video track is the first
 /// V_VP8 track; a file whose only video is VP9/AV1/H.264 is
 /// rejected naming the codec (no silent mis-decode).
-pub fn demux(data: &[u8]) -> Result<Webm, &'static str> {
+pub fn demux(data: &[u8]) -> Result<Webm, &'static str>
+    ensures { (w : types.Webm) → result ≡ Ok w → 1 ≤ length w.frames × length w.frames ≤ 200000 }
+    ensures { (w : types.Webm) → result ≡ Ok w → length w.tracks ≤ 16 }
+{
     if data.len() > MAX_WEBM_BYTES {
         return Err("webm: file too large");
     }
@@ -714,8 +860,75 @@ pub fn demux(data: &[u8]) -> Result<Webm, &'static str> {
                             // Duration is in TimestampScale units.
                             let units = ir.float(is, ie);
                             if units > 0.0 {
-                                demux.duration_ms =
-                                    (units * demux.timestamp_scale_ns as f64 / 1_000_000.0) as u64;
+                                // Same saturating result with
+                                // literal bounds at each cast /
+                                // mul / div for the Defined and
+                                // NotNan goals (round 22): a
+                                // quotient at/above 2^64 (incl.
+                                // inf units) saturated to MAX
+                                // before, and still does.
+                                let scale = demux.timestamp_scale_ns;
+                                if units > 3.4028235e38 {
+                                    demux.duration_ms = u64::MAX;
+                                } else {
+                                    // Round 23: hi/lo split with
+                                    // one operation per let and
+                                    // a bound guard after each;
+                                    // the nested add's NotNan
+                                    // goal and the direct
+                                    // f64 -> u64 Defined goal
+                                    // stayed open. The cast is
+                                    // staged through i128 and
+                                    // clamped in integers, same
+                                    // saturating result. Every
+                                    // guard is far outside the
+                                    // true range (scale ≤ 2^64,
+                                    // units ≤ 3.41e38 here, so
+                                    // the product is ≤ 6.3e57).
+                                    let hi = scale >> 32;
+                                    let lo = scale & 0xFFFF_FFFF;
+                                    let hi_f = hi as f64;
+                                    let lo_f = lo as f64;
+                                    let scale_f = if hi_f >= 0.0 && hi_f <= 4294967295.0
+                                        && lo_f >= 0.0 && lo_f <= 4294967295.0
+                                    {
+                                        let hi_scaled = hi_f * 4294967296.0;
+                                        if hi_scaled >= 0.0
+                                            && hi_scaled <= 18446744073709551616.0
+                                        {
+                                            let sum = hi_scaled + lo_f;
+                                            if sum >= 0.0
+                                                && sum <= 18446744073709551616.0
+                                            {
+                                                sum
+                                            } else {
+                                                0.0
+                                            }
+                                        } else {
+                                            0.0
+                                        }
+                                    } else {
+                                        0.0
+                                    };
+                                    let prod = units * scale_f;
+                                    demux.duration_ms = if prod >= 0.0 && prod <= 1.0e58 {
+                                        let q = prod / 1_000_000.0;
+                                        if q >= 0.0 && q <= 1.0e38 {
+                                            let q_i = q as i128;
+                                            if q_i > 18446744073709551615 {
+                                                u64::MAX
+                                            } else if q_i < 0 {
+                                                u64::MAX
+                                            } else {
+                                                q_i as u64
+                                            }
+                                        } else {
+                                            u64::MAX
+                                        }
+                                    } else {
+                                        u64::MAX
+                                    };
+                                }
                             }
                         }
                         _ => {}
@@ -789,6 +1002,8 @@ pub fn demux(data: &[u8]) -> Result<Webm, &'static str> {
 }
 
 /// True when the bytes look like WebM/Matroska (EBML magic).
-pub fn is_webm(data: &[u8]) -> bool {
+pub fn is_webm(data: &[u8]) -> bool
+    ensures { length (data.now) < 4 → result ≡ false }
+{
     data.len() >= 4 && data[0..4] == [0x1A, 0x45, 0xDF, 0xA3]
 }
