@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 use sha256;
 // LENAOS-LINK: f52b05e8-e118-521c-9986-6d70fb0ecf70 component=users area=users
 //! User management system (multi-user accounts,
@@ -173,7 +174,7 @@ pub fn session_can_administer() -> bool {
 }
 
 fn hex_encode(bytes: &[u8]) -> String
-    ensures { length result.now ≡ length (bytes.now) * 2 }
+    ensures { length result ≡ length (bytes.now) * 2 }
 {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -314,6 +315,7 @@ impl UserManager {
     }
     
     /// Create a new user (public API)
+    #[unconfined]
     pub fn create_user(
         &mut self,
         username: &str,
@@ -350,6 +352,7 @@ impl UserManager {
 
     /// Serialise the whole user list to the on-disk database.
     /// Best-effort: a failed write is logged, the in-memory change stands.
+    #[unconfined]
     fn save_to_disk(&self) {
         let mut text = String::new();
         for user in self.users.values() {
@@ -380,6 +383,7 @@ impl UserManager {
     /// in-memory defaults. Returns true if at least one valid user was
     /// loaded. Corrupt lines are skipped; an empty/missing file leaves
     /// the defaults in place.
+    #[unconfined]
     fn load_from_disk(&mut self) -> bool {
         let Some(data) = host::fs::boot_disk::read_file(USERS_FILE) else {
             return false;
@@ -452,6 +456,7 @@ impl UserManager {
     }
     
     /// Login user and create session
+    #[unconfined]
     pub fn login(&mut self, username: &str, password: &str) -> Option<u64> {
         if let Some(user_id) = self.authenticate(username, password) {
             let session_id = self.next_session_id;
@@ -475,6 +480,7 @@ impl UserManager {
     }
     
     /// Logout user
+    #[unconfined]
     pub fn logout(&mut self, session_id: u64) -> bool {
         if let Some(session) = self.sessions.remove(&session_id) {
             if let Some(user) = self.users.get(&session.user_id) {
@@ -513,6 +519,7 @@ impl UserManager {
     }
     
     /// Change password
+    #[unconfined]
     pub fn change_password(&mut self, user_id: UserId, new_password: &str) -> Result<(), UserError> {
         if new_password.len() < 4 {
             return Err(UserError::WeakPassword);
@@ -529,6 +536,7 @@ impl UserManager {
     }
     
     /// Delete user
+    #[unconfined]
     pub fn delete_user(&mut self, user_id: UserId) -> Result<(), UserError> {
         // Prevent deleting the last admin
         if let Some(user) = self.users.get(&user_id) {
@@ -566,6 +574,7 @@ impl UserManager {
         }
     }
 
+    #[unconfined]
     pub fn set_user_active(&mut self, user_id: UserId, active: bool) -> Result<(), UserError> {
         if let Some(user) = self.users.get_mut(&user_id) {
             user.is_active = active;
@@ -623,6 +632,7 @@ fn get_current_time() -> u64 {
 }
 
 /// Initialize user system
+#[unconfined]
 pub fn init() {
     println!("[users] Initializing user management system...");
 
@@ -659,6 +669,7 @@ pub fn current_user() -> Option<User> {
 }
 
 /// Create new user (requires admin)
+#[unconfined]
 pub fn create_user(username: &str, password: &str, is_admin: bool) -> Result<UserId, UserError> {
     if !session_can_administer() {
         println!("[users] BLOCKED create_user by normal user");
@@ -673,6 +684,7 @@ pub fn list_users() -> Vec<User> {
 }
 
 /// Delete user
+#[unconfined]
 pub fn delete_user(user_id: UserId) -> Result<(), UserError> {
     if !session_can_administer() {
         println!("[users] BLOCKED delete_user by normal user");
@@ -682,6 +694,7 @@ pub fn delete_user(user_id: UserId) -> Result<(), UserError> {
 }
 
 /// Activate / deactivate a user (Stage 11, User Manager window)
+#[unconfined]
 pub fn set_user_admin(user_id: UserId, admin: bool) -> Result<(), UserError> {
     if !session_can_administer() {
         println!("[users] BLOCKED set_user_admin by normal user");
@@ -693,6 +706,7 @@ pub fn set_user_admin(user_id: UserId, admin: bool) -> Result<(), UserError> {
     }
     r
 }
+#[unconfined]
 pub fn set_user_active(user_id: UserId, active: bool) -> Result<(), UserError> {
     if !session_can_administer() {
         println!("[users] BLOCKED set_user_active by normal user");
@@ -702,6 +716,7 @@ pub fn set_user_active(user_id: UserId, active: bool) -> Result<(), UserError> {
 }
 
 /// Change password
+#[unconfined]
 pub fn change_password(user_id: UserId, new_password: &str) -> Result<(), UserError> {
     // Own password, or an admin/setup session.
     if !session_can_administer()
@@ -717,6 +732,7 @@ pub fn change_password(user_id: UserId, new_password: &str) -> Result<(), UserEr
 /// built-in `admin`/`user` defaults — with a single admin account,
 /// and persist. This is what makes the well-known default passwords
 /// stop working on an installed system. Sessions are dropped too.
+#[unconfined]
 pub fn replace_all_with_admin(username: &str, password: &str) -> Result<UserId, UserError> {
     if username.is_empty() || username.len() > 32
         || username.contains(':') || username.contains('\n')
@@ -740,6 +756,7 @@ pub fn replace_all_with_admin(username: &str, password: &str) -> Result<UserId, 
 }
 
 /// Print user info
+#[unconfined]
 pub fn print_users() {
     println!("\nUser Accounts:");
     println!("{:<6} {:<16} {:<10} {:<12} {}", "ID", "Username", "Type", "Status", "Home");
@@ -757,6 +774,7 @@ pub fn print_users() {
 }
 
 /// Print sessions
+#[unconfined]
 pub fn print_sessions() {
     let manager = USER_MANAGER.lock();
     let sessions = manager.list_sessions();

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: ebbec45e-0670-5260-b00a-6014f9e8e0bf component=websocket area=websocket
 //! WebSocket client transport, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -73,7 +74,7 @@ pub struct WsStream {
 }
 
 fn base64_encode(data: &[u8]) -> String
-    ensures { length result.now % 4 ≡ 0 }
+    ensures { length result % 4 ≡ 0 }
 {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 1f56b675-d8b6-5335-b206-5d40d1448ed6 component=wasm area=wasm
 //! WebAssembly engine (binary parser + type validator +
 //! fuel/depth-bounded interpreter), translated Rust ->
@@ -242,7 +243,7 @@ pub enum ExportKind {
 impl ExportKind {
     #[total]
     pub fn as_str(&self) -> &'static str
-        ensures { length result.now ≤ 8 }
+        ensures { length result ≤ 8 }
     {
         match self {
             ExportKind::Func => "function",
@@ -1913,6 +1914,7 @@ pub fn load(data: &[u8]) -> Result<Module, BrowserError> {
     Parser::new(data).parse()
 }
 
+#[unconfined]
 pub fn init() {
     println!("[wasm] WebAssembly engine initialized");
 }

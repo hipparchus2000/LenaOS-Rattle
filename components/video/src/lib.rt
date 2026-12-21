@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 60a11320-94d2-55df-8254-3f4bed46a428 component=video area=video
 //! <video> playback player state machine (WebM/VP8
 //! with Opus/Vorbis audio), translated Rust -> Rattle.

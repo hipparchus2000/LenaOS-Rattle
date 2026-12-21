@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: ebb0aebd-9ea9-5eae-9c49-711c5b0490d6 component=whisper area=whisper
 //! Whisper speech-to-text (STT), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (offline
@@ -1663,7 +1664,7 @@ pub fn reflect_idx(mut i: i64, n: usize) -> usize
 /// GGUF; `window` is the 400-sample Hann window from the file.
 pub fn log_mel(host: &mut dyn Host, samples: &[f32], filterbank: &[f32], window: &[f32], mel_bins: usize) -> Vec<f32>
     requires { length (window.now) ≥ 400 }
-    ensures { length result.now ≤ length (samples.now) × mel_bins }
+    ensures { length result ≤ length (samples.now) × mel_bins }
 {
     let frames = samples.len() / HOP;
     let bins = N_FFT / 2 + 1; // 201
@@ -1922,7 +1923,7 @@ impl Decoder {
 
 /// Tokens banned by the no-repeat-trigram rule for the next step.
 pub fn trigram_forbidden(out: &[u32]) -> Vec<u32>
-    ensures { length result.now ≤ length (out.now) }
+    ensures { length result ≤ length (out.now) }
 {
     let mut banned = Vec::new();
     if out.len() >= 2 {
@@ -2274,7 +2275,7 @@ fn transcribe_segment(host: &mut dyn Host, stream: &mut GgufStream, samples: &[i
 /// Inverse of GPT-2 `bytes_to_unicode`: printable bytes map to
 /// themselves, the rest to codepoints 256.. in order.
 pub fn byte_table() -> [Option<u8>; 512]
-    ensures { length result.now ≡ 512 }
+    ensures { length result ≡ 512 }
 {
     let mut table = [None; 512];
     let mut printable = [false; 256];
@@ -2326,7 +2327,7 @@ pub fn detokenize(tokens: &[String], ids: &[u32]) -> String {
 /// rates use linear interpolation (aliasing accepted for file
 /// fixtures — the capture path is natively 48k->16k FIR).
 pub fn parse_wav_16k_mono(data: &[u8]) -> Result<Vec<i16>, String>
-    ensures { result is Ok → length result.now ≤ length (data.now) }
+    ensures { result is Ok → length result ≤ length (data.now) }
 {
     if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
         return Err(String::from("not a RIFF/WAVE file"));

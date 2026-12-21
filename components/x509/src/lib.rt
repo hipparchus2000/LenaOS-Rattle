@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 use std::println;
 use std::vec;
 use sha256;
@@ -437,7 +438,7 @@ impl<'a> Der<'a> {
     /// Read a TLV and require a specific tag; returns the value.
     #[total]
     fn expect(&mut self, tag: u8) -> Result<&'a [u8], X509Error>
-        ensures { (v : List ℕ) → result ≡ Ok v → length (v.now) ≤ length self.old.buf }
+        ensures { (v : List ℕ) → result ≡ Ok v → length (v) ≤ length self.old.buf }
     {
         let (t, v) = self.read_tlv()?;
         if t != tag {
@@ -568,7 +569,7 @@ pub fn parse_sig_scheme(alg_value: &[u8]) -> Result<SigScheme, X509Error> {
 /// Parse a BIT STRING value: first byte is the unused-bits count.
 #[total]
 fn bit_string_contents(value: &[u8]) -> Result<&[u8], X509Error>
-    ensures { (v : List ℕ) → result ≡ Ok v → length (v.now) + 1 ≡ length (value.now) }
+    ensures { (v : List ℕ) → result ≡ Ok v → length (v) + 1 ≡ length (value.now) }
 {
     if value.is_empty() || value[0] != 0 {
         return Err(X509Error::Malformed);
@@ -640,7 +641,7 @@ fn parse_time(tag: u8, value: &[u8]) -> Result<u64, X509Error> {
 /// Extract the commonName (OID 2.5.4.3) from a Name value.
 #[total]
 fn extract_cn(name_value: &[u8]) -> String
-    ensures { length result.now ≤ length (name_value.now) }
+    ensures { length result ≤ length (name_value.now) }
 {
     let mut r = Der::new(name_value);
     while !r.is_empty() {
@@ -748,7 +749,7 @@ fn parse_aia_ocsp(ext_value: &[u8]) -> Vec<String> {
 fn parse_cdp_uris(ext_value: &[u8]) -> Vec<String>
 {
     fn walk(buf: &[u8], depth: usize, out: &mut Vec<String>)
-    ensures { length result.now ≤ 8 }
+    ensures { length result ≤ 8 }
 {
         if depth > 6 || out.len() >= 8 {
             return;
@@ -1020,7 +1021,8 @@ fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
     Some(out)
 }
 
-#[total]
+
+#[unconfined]
 fn check_validity(cert: &Certificate, now: Option<u64>) -> Result<(), X509Error> {
     let Some(now) = now else {
         // No trustworthy clock: skip the expiry check, loudly.
@@ -1097,7 +1099,8 @@ pub fn verify_chain(
     Err(X509Error::ChainDoesNotTerminateAtAnchor)
 }
 
-#[total]
+
+#[unconfined]
 fn build_path(
     certs: &[Certificate],
     idx: usize,

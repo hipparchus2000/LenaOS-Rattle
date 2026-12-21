@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 0f4216e9-4194-5460-9cf1-0bebc46fe904 component=vault area=vault
 //! vault — encrypted volume layer (XChaCha20-Poly1305 sectors, PBKDF2), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -70,7 +71,7 @@ pub const DEFAULT_ITERATIONS: u32 = 20_000;
 
 /// PBKDF2-HMAC-SHA256, 32-byte output (one block).
 pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32]
-    ensures { length result.now ≡ 32 }
+    ensures { length result ≡ 32 }
 {
     let mut block = Vec::with_capacity(salt.len() + 4);
     block.extend_from_slice(salt);
@@ -333,6 +334,7 @@ impl Vault {
     /// Migrate a v1 image to v2 in memory. Every sector must
     /// authenticate under v1 first; on failure the image is left
     /// untouched and false is returned.
+    #[unconfined]
     fn migrate_v1_to_v2(&mut self) -> bool {
         if self.version == 2 {
             return true;
@@ -382,6 +384,7 @@ impl Vault {
         true
     }
 
+    #[unconfined]
     pub fn write_sector(&mut self, sector: u32, data: &[u8; SECTOR_SIZE]) -> bool {
         if sector >= self.sector_count {
             return false;
@@ -452,6 +455,7 @@ impl Vault {
     }
 }
 
+#[unconfined]
 pub fn selftest() -> (u32, u32) {
     let mut pass = 0;
     let mut fail = 0;
