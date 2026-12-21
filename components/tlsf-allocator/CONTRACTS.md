@@ -392,3 +392,80 @@ the BY_HAND owned-bytes vocabulary is available to write
 `(e : Entry …) → …-goal e` proofs against. Preflight:
 PASS, 0 errors/warnings. No LenaOS merge-back: no body
 or behaviour change (contract clauses only).
+
+## Round 16 (21 Dec 2026) — lemma decomposition, BY_HAND survey
+
+VM proved-build baseline (round 15 log): **59 errors**
+(28 raw-pointer "no rule proves this statement", 13
+grind-limit, 9 proofs-unanswered functions, tactic-fail
+functions, witness/field-name errors). After round 16
+(dev checker `--only impl-Heap-`, same error shape):
+**44 errors** = 28 raw-pointer + 9 unanswered +
+6 tactic-fail functions (init, largest_free, find_block
+returns-then, find_block_fallback, alloc
+remove/insert-requires, validate main returns) +
+1 proof-file subproof (find_block heads-2 sl_bits
+positivity in the advanced-fl branch).
+
+Only `proofs/Lib.antt` changed. No body change, no
+clause weakened, core not stubbed. Preflight: PASS
+(28 clauses, 0 errors/warnings). Differential: no
+runnable TLSF harness exists (TEST-VECTORS.md is
+UNVERIFIED/hand-derived); body untouched, so nothing
+to re-run.
+
+Closed this round: mask_round_down, log2 bounds,
+mapping_search mapping_insert-requires + returns,
+dealloc both early returns (dealloc tactic-fail gone),
+alloc not-power-of-two / need-total / or-else-none /
+overflow_add-base, find_block three in_bounds goals
+(heads-2 modulo the positivity subproof above),
+live_histogram + validate total=0 early returns.
+Technique: state early-return content as spec lemmas
+with explicit ghost witnesses; answers extract
+premises from `known`. `grind_qf` closed the or_else
+BestFitResult extraction where `grind` hit step limits
+at every budget. Explicit answers weaker than the
+default tactic were removed — an explicit answer
+replaces the default, so a failing one is worse than
+none.
+
+BY_HAND vocabulary found (rattle-src docs/BY_HAND.md,
+library/bump, core Unsafe/Memory specs): assertions
+`P ∗ Q`, `P ⊢ Q`, `itself`, `a ⨾ b`, `mono`; `room`,
+`points`, `raw_bytes p n`, `own`/`place`/`shared`,
+`alive`, `observed`. Starred clauses
+`requires*`/`ensures* { specs.bytes_at p size }` take
+and return raw memory and need by-hand proofs.
+Whole-function: `f-by_hand: goals.f` in proofs with
+`implementing` scripts (reserving/storing/loading/
+returning/…). One labelled block: contract in
+proofs/Invariants.antt (`f-label-given`), proof
+`(e : Entry …) → f-label-goal e` in proofs/Lib.antt;
+compiler already auto-segments each TLSF deref into
+such subgoals. `unsafe impl Owns` (bump allocator's
+Chunks/Top) makes the type own its window bytes.
+Blocker: none of this is available to current Heap
+methods — `&mut self` owns the fields, not the window;
+ghost `mem`/`OwnedSeparation` is a predicate, not
+`raw_bytes` ownership. Closing the 28 needs an
+ownership redesign: starred `bytes_at origin total`
+threaded through methods + by-hand scripts, or
+`impl Owns` for Heap/a window wrapper, with live
+regions separated from allocator words as real
+ownership formulas.
+
+Suspected false clauses (not weakened, flagged):
+`ListedFreeBlock`/`InsertableFreeBlock` quantify over
+every `mem` with `ListCoherence h mem`. Coherence
+alone has no tiling/count constraint, so a fabricated
+coherent `mem'` can give a listed block a different
+size in the same mapping class, or chain members
+overlapping an insert span. alloc's
+remove_free-requires / insert_free-requires are
+therefore likely unprovable as stated, not merely
+grind-hard. Fix direction: single-mem combined
+predicates or threading a ghost mem/live model
+through contracts, with remove/insert frame clauses
+connecting the mems. Init's insert_free-requires is
+the exception (zero heads make disjointness vacuous).

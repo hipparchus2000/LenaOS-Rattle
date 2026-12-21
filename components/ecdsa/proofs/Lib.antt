@@ -1,3 +1,13 @@
+-- proofs/Lib.antt — ecdsa proof answers.
+--
+-- Round 16: default tactic auto -> with_lists (as
+-- bignum/sha256; every value here is a list model --
+-- limbs and bytes). Loop invariants are in
+-- proofs/Invariants.antt; the contract/body restructures
+-- that make the goals dischargeable (Fp add/sub via rem,
+-- params/order limb bounds by construction, saturating
+-- excess with repeated halving, counted hex/scalar_mul
+-- loops) are recorded at their sites in src/lib.rt.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic

@@ -111,3 +111,58 @@ behaviour preserved (`alloc::vec::Vec`).
    decide with Jeff whether the short-digest underflow is
    fixed in source first (it will trap any overflow-checked
    build on P-521+SHA-512).
+
+## Round 16 (21 Dec 2026, VM proved build)
+
+**Proved: `bazel build //ecdsa/proved:ecdsa` exit 0**
+(11 errors in the round 15 log, bignum having since
+proved). No clause weakened; several restructures are
+value-identical only under the documented reduced-input
+assumptions and are proof-driven, not LenaOS merge
+material -- each is recorded at its site in src/lib.rt:
+
+- `hex`: clause `mod` -> `%` (AnTT reserves `mod`; it
+  did not parse), counted loop, total `hex_digit`
+  (non-hex byte -> 0 instead of to_digit().unwrap()
+  panic; private, curve constants only).
+- `generate_keypair_p256` marked `#[unconfined]`
+  (rng::fill_bytes may do any IO).
+- Limb-length contracts on Fp/pt_double/pt_add/
+  scalar_mul/params/order, bounds by construction
+  because length-only contracts cannot imply a limb
+  count from a value comparison: Fp add via rem
+  (correct mod p for all inputs, slower than one
+  conditional subtract), Fp sub via add(a, p - b),
+  params b/gx/gy reduced mod p (identity, they are
+  < p), nonzero_or_one flooring p/n at one limb
+  (identity, constants are nonzero), qx/qy rem p after
+  the < p check, bits2octets via rem n (identical,
+  z < 2n). verify gains input-length requires
+  (from_be_bytes' 2^58 - 3 byte bound; real encodings
+  <= 66 bytes).
+- **Real bug fix, LenaOS merge candidate**: verify's
+  `digest.len() * 8 - n.bit_len()` underflowed for
+  digests shorter than the order (SHA-512 on P-521
+  included), panicking with overflow checks on. Now
+  saturating (excess 0, the wrapped release result);
+  truncation is repeated halving instead of divmod by
+  a doubling-built 2^excess (same value).
+- sign_p256's hmac closure over `&[&[u8]]` parts
+  replaced by fixed-arity hmac_parts2/4 stating
+  sha256::hmac's length bounds in requires (the parts
+  list's total length is not in the closure's type, so
+  its pre-contract could not discharge them). Same
+  bytes hashed in the same order; bx passed as its
+  two 32-byte halves.
+- scalar_mul counted descending (no .rev());
+  proofs/Invariants.antt for hex/scalar_mul/verify;
+  default tactic auto -> with_lists.
+
+Differential 26/26 re-run against contract-stripped
+Rust **with overflow checks on** (rustc on the VM,
+~22 s; recipe updated in the test header to strip the
+bignum/sha256 components, which now exist) -- the
+P-521 cases that previously trapped in debug now pass.
+Proved means the stated clauses -- limb-length bounds
+and shapes -- not signature correctness, reducedness,
+or constant-time; the findings above otherwise stand.

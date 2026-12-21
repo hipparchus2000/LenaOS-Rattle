@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ecdsa.crate.given use
+  hex-given, scalar_mul-given, verify-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub hex {𝓁} : hex-given {𝓁, _}
+hex = record {
+  -- One output byte pushed per step; step counts byte
+  -- pairs of the input.
+  loop-step = λ now.
+    (now.step ≤ length now.b.now / 2)
+    × (length now.out ≡ now.step);
+}
+
+abbrev pub scalar_mul {𝓁} : scalar_mul-given {𝓁, _}
+scalar_mul = record {
+  -- The accumulator's coordinates stay within p's limb
+  -- count: pt_double/pt_add ensures, starting from
+  -- (1, 1, 0) with p at least one limb.
+  loop-step = λ now.
+    (now.step ≤ now.nbits)
+    × (length now.result.x.limbs
+       ≤ length now.args.fp.now.p.limbs)
+    × (length now.result.y.limbs
+       ≤ length now.args.fp.now.p.limbs)
+    × (length now.result.z.limbs
+       ≤ length now.args.fp.now.p.limbs);
+}
+
+abbrev pub verify {𝓁} : verify-given {𝓁, _}
+verify = record {
+  -- e starts below 2^56 limbs (from_be_bytes ensures,
+  -- under verify's digest-length requires) and halving
+  -- never grows it (divmod result.0 ensures).
+  loop-step = λ now.
+    (now.step ≤ now.excess)
+    × (length now.e.limbs < 72057594037927936);
+}

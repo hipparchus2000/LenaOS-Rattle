@@ -1,34 +1,36 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
-// Expected values cross-checked 20 Dec 2026 against an
-// independent pure-Python ECDSA/RFC 6979 implementation
-// (which reproduced the RFC 6979 Appendix A.2.5 "sample"
-// k/r/s before low-s normalisation), then run against the
-// contract-stripped Rust (see README for the count and
-// runtime -- bignum divmod is binary long division, so
-// P-521 verify is slow; that is the source's cost, kept).
+// Differential vectors for src/lib.rt. Proved as Rattle
+// round 16 (//ecdsa/proved:ecdsa exit 0); these vectors
+// pin the bodies, which the weak limb-length contracts
+// do not. Expected values cross-checked 20 Dec 2026
+// against an independent pure-Python ECDSA/RFC 6979
+// implementation (which reproduced the RFC 6979
+// Appendix A.2.5 "sample" k/r/s before low-s
+// normalisation), then run against the contract-stripped
+// Rust (26/26; bignum divmod is binary long division, so
+// P-521 verify is slow -- that is the source's cost, kept).
 //
-// Dependencies: components/sha256 exists; bignum does NOT
-// exist as a component yet and rng is a boundary, so the
-// strip recipe takes the LenaOS bignum source verbatim via
-// $BIGNUM_RS and supplies a DETERMINISTIC TEST DOUBLE for
-// crate::rng (wiring only, not entropy). When a bignum
-// component lands, point the recipe at it instead:
-//   BIGNUM_RS=~/workspace/lenaos-beta101/slice6-docs/kernel/src/common/crypto/bignum.rs
+// Dependencies: components/sha256 and components/bignum
+// (both proved), rng is a boundary supplied as a
+// DETERMINISTIC TEST DOUBLE for crate::rng (wiring only,
+// not entropy). Strip recipe (from components/ecdsa):
 //   { echo 'pub mod sha256 {';
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]' \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
 //       ../sha256/src/lib.rt;
 //     echo '}';
-//     echo 'pub mod bignum {'; grep -v '^//!' "$BIGNUM_RS" | sed 's/alloc::/std::/g'; echo '}';
+//     echo 'pub mod bignum {';
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' \
+//       ../bignum/src/lib.rt | sed -E 's/derive\(([^)]*), Drop\)/derive(\1)/; s/alloc::/std::/g';
+//     echo '}';
 //     echo 'pub mod rng { pub fn fill_bytes(b: &mut [u8]) {';
 //     echo '  for (i, x) in b.iter_mut().enumerate() { *x = (i as u8) + 1; } } }';
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt | sed 's/alloc::/std::/g'; } > tests/lib.rs
-//   rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-ecdsa && /tmp/diff-ecdsa
-// NOTE: -O matters: verify() underflows
-// `digest.len() * 8 - n.bit_len()` whenever the digest is
-// shorter than the order -- including SHA-512 on P-521 --
-// so a debug/overflow-checked build panics at p521-verify
-// (proved 20 Dec 2026; finding in README/lib.rt).
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' \
+//       src/lib.rt | sed -E 's/derive\(([^)]*), Drop\)/derive(\1)/; s/#\[derive\(Drop\)\]//; s/alloc::/std::/g'; } > tests/lib.rs
+//   rustc --edition 2021 -C overflow-checks=on tests/differential.rs -o /tmp/diff-ecdsa && /tmp/diff-ecdsa
+// Round 16: overflow checks ON is now the recipe --
+// verify()'s excess computation is saturating, so the
+// short-digest / SHA-512-on-P-521 cases that panicked
+// in debug builds before round 16 pass (26/26, ~22 s
+// on the VM). Generated tests/lib.rs is not kept.
 #[path = "lib.rs"]
 mod lib;
 pub use lib::sha256;

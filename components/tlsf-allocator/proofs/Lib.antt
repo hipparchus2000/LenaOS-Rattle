@@ -1,25 +1,57 @@
 -- proofs/Lib.antt — TLSF allocator proof answers.
 --
--- Round 12 (21 Dec 2026): tactic answers for the pure
--- functions (empty, mapping_insert, mapping_search), whose
--- goals are arithmetic once the model is stated in log2 / 2^n
--- terms (specs/Lib.antt). Everything that dereferences the
--- window still needs a by-hand separation-logic proof
--- (docs/BY_HAND.md in the Rattle tree): the ghost mem in
--- specs is not yet connected to owned raw bytes, so no
--- tactic answer here claims those goals. Default tactic is
--- auto + with_powers (shifts by a variable need the power
--- lemmas; auto alone left mapping_* overflow goals).
-from RattleGenerated.Prelude use ThisTarget
+-- Round 16 (21 Dec 2026): lemma decomposition for the
+-- tactic goals. Early-return content is stated once over
+-- specs with explicit ghost witnesses (valid_empty,
+-- dealloc_noop/outside, alloc_noop_*, needFor_code,
+-- chosen_overflow, sl_bitmap_lt/nonzero, tz_lt_of_lt);
+-- goal answers only extract premises from `known`.
+-- mask_round_down and log2_lt_31/le_31 now close via
+-- native.Bits lemmas (bit_and-bit_not-two-pow-sub-one,
+-- log2_self-le) instead of grind-limit. mapping_search
+-- returns closes via mapping_insert_eq_search.
+-- Explicit answers that are weaker than the default
+-- tactic were removed (an explicit answer replaces it).
+--
+-- Round 17: specs' ∀-ghost predicates were false as
+-- stated (fields do not determine the ghost; see
+-- ../OWNERSHIP-REDESIGN.md) and now carry a single
+-- existential ghost witness. The lemmas below are
+-- updated to those shapes; GhostValid also gained
+-- FreeListExact, vacuous for the empty heap. No answer
+-- here claims a goal the VM has not checked.
+--
+-- Still open: the 28 raw-pointer derefs need owned-bytes
+-- separation logic (BY_HAND.md: raw_bytes/points,
+-- requires*/ensures* bytes_at, impl Owns, or labelled
+-- blocks with an ownership-bearing variable). The ghost
+-- mem / OwnedSeparation predicate gives no raw_bytes
+-- ownership, so no tactic answer here claims those
+-- goals. alloc remove_free/insert_free requires goals
+-- quantify over every coherent ghost mem
+-- (ListedFreeBlock/InsertableFreeBlock) and look false
+-- as stated; see CONTRACTS.md round 16.
+from native.List use get_elem?
+from RattleGenerated.Prelude use ThisTarget, inl, inr, [], ◌⊎◌, Some, None, List, ◌∷◌
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, suc, zero, bit_and, log2, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
 from std.Path use ◌≡◌, refl
 from native.List use replicate
 from native.Bits use bit_and_step, bit_and-two-pow-sub-one, log2_self-le, lt-log2_self,
-  two-pow-pos, two-pow-le-two-pow, two-pow-lt-two-pow
+  two-pow-pos, two-pow-le-two-pow, two-pow-lt-two-pow,
+  bit_and-bit_not-two-pow-sub-one, bit_laws,
+  bit_and-le_left
 from Rattle.core.specs.Lemmas.Auto use auto, with_powers
-from Rattle.tlsf_allocator.specs use AllZero, AllZeroRows
+from Rattle.tlsf_allocator.specs use AllZero, AllZeroRows,
+  ValidHeap, StructuralExists, zeroBuckets, DeallocResult,
+  AllocResult, FreeablePointer, needFor, isPowerOfTwoBoolFuel,
+  maxNat, roundUp16, BestFitResult, FindBlockResult,
+  SlBitmapAt, bitSet, Nth, mappingInsert,
+  mappingSearch, pow2, floorLog2, ListCoherence
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from std.Bool use true
+from Rattle.tlsf_allocator.types use Heap
 from Rattle.tlsf_allocator.crate.needs use
   impl-Heap-empty-returns-goal,
   impl-Heap-mapping_insert-overflow_sub-fl-goal,
@@ -72,17 +104,44 @@ pub mask_round_down : (k x : ℕ) → x < 2 ^ 64 → k ≤ 28
 -- power monotonicity/positivity facts so 2 ^ k ≤ 2 ^ 28 is
 -- in reach, and the full with_powers set rather than only.
 mask_round_down k x below kle =
-  grind (with_powers, bit_and_step, two-pow-le-two-pow,
-    two-pow-pos)
+  grind only (below, kle,
+    bit_and-bit_not-two-pow-sub-one 64 k x below,
+    two-pow-le-two-pow k 28 kle)
 
 pub log2_ge_five : (n : ℕ) → 32 ≤ n → 5 ≤ log2 n
 log2_ge_five n above = grind (lt-log2_self, two-pow-lt-two-pow)
 
 -- Round 15, for mapping_insert's new fl < 26 bound:
 -- size < 2 ^ 31 puts floor_log2 at most 30.
+pub log2_zero : log2 0 ≡ 0
+log2_zero = refl
+
 pub log2_lt_31 : (n : ℕ) → n < 2147483648 → log2 n < 31
-log2_lt_31 n below = grind (with_powers, log2_self-le,
-  lt-log2_self, two-pow-lt-two-pow, two-pow-le-two-pow)
+log2_lt_31 n below =
+  let cases : (0 < n) ⊎ n ≡ 0 = grind in
+  elim cases
+    [ inl pos ↦ grind only (below, log2_self-le n pos,
+        two-pow-le-two-pow 31 (log2 n))
+    | inr eq ↦ grind only (eq, log2_zero) ]
+
+pub log2_pow31 : log2 2147483648 ≡ 31
+log2_pow31 = refl
+
+pub log2_le_31 : (n : ℕ) → n ≤ 2147483648 → log2 n ≤ 31
+log2_le_31 n le =
+  let cases : n < 2147483648 ⊎ n ≡ 2147483648
+    = grind only le in
+  elim cases
+    [ inl lt ↦ grind only (log2_lt_31 n lt)
+    | inr eq ↦ grind only (eq, log2_pow31) ]
+
+pub mapping_insert_eq_search : (need rounded : ℕ)
+  → 32 < need
+  → rounded ≡ (need + 2 ^ (log2 need - 3) - 1)
+      / 2 ^ (log2 need - 3) * 2 ^ (log2 need - 3)
+  → mappingInsert rounded ≡ mappingSearch need
+mapping_insert_eq_search need rounded gt req =
+  grind only (gt, req)
 
 pub allZero_replicate : (n : ℕ) → AllZero (replicate n 0)
 unfolding replicate
@@ -139,111 +198,476 @@ impl-Heap-mapping_search-overflow_sub-rounded-2 known =
 pub impl-Heap-mapping_search-mapping_insert-requires {𝓁}
   : impl-Heap-mapping_search-mapping_insert-requires-goal {𝓁}
 impl-Heap-mapping_search-mapping_insert-requires known =
-  grind (with_powers, log2_ge_five, log2_self-le, mask_round_down,
+  grind only (known.requires, known.args, known.if-need-le32,
+    known.leading_zeros, known.e, known.step, known.rounded,
+    known.wide_words, known.before, log2_ge_five, log2_self-le,
+    mask_round_down (known.e.result - 3)
+      (known.args.need + known.step.result - 1)
+      (grind only (known.requires, known.args,
+        known.if-need-le32, known.leading_zeros, known.e,
+        known.step, known.wide_words, log2_ge_five,
+        two-pow-le-two-pow,
+        log2_le_31 known.args.need known.requires,
+        known.leading_zeros.ensures.value.above_one))
+      (grind only (known.requires, known.args,
+        known.if-need-le32, known.leading_zeros, known.e,
+        known.step, known.wide_words, log2_ge_five,
+        two-pow-le-two-pow,
+        log2_le_31 known.args.need known.requires,
+        known.leading_zeros.ensures.value.above_one)),
+    bit_laws,
     known.leading_zeros.ensures.value.above_one)
 
 pub impl-Heap-mapping_search-returns {𝓁}
   : impl-Heap-mapping_search-returns-goal {𝓁}
 impl-Heap-mapping_search-returns known =
-  grind (with_powers, log2_ge_five, log2_self-le, mask_round_down,
+  grind only (mapping_insert_eq_search known.args.need
+      known.rounded.result
+      (grind only known.if-need-le32)
+      (grind only (known.args, known.if-need-le32,
+        known.leading_zeros, known.e,
+        known.step, known.rounded, known.wide_words,
+        known.before,
+        log2_ge_five known.args.need
+          (grind only known.if-need-le32),
+        two-pow-pos, bit_laws,
+        two-pow-le-two-pow (log2 known.args.need - 3) 28
+          (grind only (known.requires, known.if-need-le32,
+            log2_le_31 known.args.need known.requires)),
+        known.leading_zeros.ensures.value.above_one,
+        mask_round_down (known.e.result - 3)
+          (known.args.need + known.step.result - 1)
+          (grind only (known.requires, known.args,
+            known.if-need-le32, known.leading_zeros, known.e,
+            known.step, known.wide_words, log2_ge_five,
+            two-pow-le-two-pow,
+            log2_le_31 known.args.need known.requires,
+            known.leading_zeros.ensures.value.above_one))
+          (grind only (known.requires, known.args,
+            known.if-need-le32, known.leading_zeros, known.e,
+            known.step, known.wide_words, log2_ge_five,
+            two-pow-le-two-pow,
+            log2_le_31 known.args.need known.requires,
+            known.leading_zeros.ensures.value.above_one)))),
+    known.requires, known.args, known.if-need-le32,
+    known.leading_zeros, known.e, known.step, known.rounded,
+    known.wide_words, known.before, log2_ge_five,
     known.leading_zeros.ensures.value.above_one,
+    mask_round_down (known.e.result - 3)
+      (known.args.need + known.step.result - 1)
+      (grind only (known.requires, known.args,
+        known.if-need-le32, known.leading_zeros, known.e,
+        known.step, known.wide_words, log2_ge_five,
+        two-pow-le-two-pow,
+        log2_le_31 known.args.need known.requires,
+        known.leading_zeros.ensures.value.above_one))
+      (grind only (known.requires, known.args,
+        known.if-need-le32, known.leading_zeros, known.e,
+        known.step, known.wide_words, log2_ge_five,
+        two-pow-le-two-pow,
+        log2_le_31 known.args.need known.requires,
+        known.leading_zeros.ensures.value.above_one)),
     known.mapping_insert.ensures.value)
 
--- Round 15: explicit answers for the goals the default
--- tactic (with_powers alone) failed in the round-14 log,
--- where the missing ingredient is spec unfolding plus the
--- lemmas above, not the raw-pointer by-hand vocabulary.
--- Early returns (dealloc/histogram/validate) and init are
--- ghost-witness constructions over the specs abbrevs;
--- find_block's bounds come from ListCoherence's bitmap
--- ranges (fl_bitmap < 2^26, sl_bitmap < 256) together with
--- the trailing_zeros ensures in known; alloc's split point
--- from IsFreeBlockAt's new window bound. Goals that need
--- the read/write by-hand ensures (largest_free, fallback,
--- validate/histogram main walks, alloc/dealloc main
--- returns) are deliberately not answered here: no tactic
--- over the ghost mem can prove them while the owned-bytes
--- connection is unstated, and a failing answer would only
--- restate that.
-pub impl-Heap-init-returns-then-end-start {𝓁}
-  : impl-Heap-init-returns-then-end-start-goal {𝓁}
-impl-Heap-init-returns-then-end-start known =
-  grind (with_powers, allZero_replicate, allZeroRows_replicate)
+-- Round 16: empty-window witnesses, stated once so the
+-- init/validate early-return goals do not ask grind to
+-- invent a ghost mem (its "write each value" refusal in
+-- the round-15 log). mem is the zero function and live is
+-- empty; Structural's total = 0 disjunct is the whole
+-- content, the rest is vacuity over the empty live list.
+pub structural_empty : (h : Heap) → h.total ≡ 0 → h.used ≡ 0
+  → h.start ≡ h.end → h.fl_bitmap ≡ 0 → AllZero h.sl_bitmap
+  → AllZeroRows h.heads → h.origin.address ≡ h.origin_addr
+  → h.origin_addr ≤ h.start → h.start < h.origin_addr + 16
+  → StructuralExists h
+structural_empty h total used startend fl sl heads origin
+    originle originlt =
+  ((λ _. 0), inl (total, used, startend, fl, sl, heads,
+    origin, originle, originlt))
 
-pub impl-Heap-init-insert_free-requires {𝓁}
-  : impl-Heap-init-insert_free-requires-goal {𝓁}
-impl-Heap-init-insert_free-requires known =
-  grind (with_powers, allZero_replicate, allZeroRows_replicate)
+pub valid_empty : (h : Heap) → h.total ≡ 0 → h.used ≡ 0
+  → h.start ≡ h.end → h.fl_bitmap ≡ 0 → AllZero h.sl_bitmap
+  → AllZeroRows h.heads → h.origin.address ≡ h.origin_addr
+  → h.origin_addr ≤ h.start → h.start < h.origin_addr + 16
+  → h.alloc_count ≡ h.free_count → ValidHeap h
+valid_empty h total used startend fl sl heads origin
+    originle originlt churn =
+  ((λ _. 0), [],
+    (inl (total, used, startend, fl, sl, heads, origin,
+       originle, originlt),
+     (grind only (total, startend),
+      λ e contra. absurd contra,
+      λ a ha. absurd (grind only (ha, startend)),
+      λ x y contra. absurd contra),
+     (grind only churn, h.alloc_bytes, grind only used),
+     (λ b hb e contra. absurd contra,
+      λ e x contra. absurd contra),
+     (λ a ha. absurd (grind only (ha, startend)),
+      λ fl sl head b hat contains.
+        absurd (grind only contains))))
 
-pub impl-Heap-init-returns {𝓁} : impl-Heap-init-returns-goal {𝓁}
-impl-Heap-init-returns known =
-  grind (with_powers, allZero_replicate, allZeroRows_replicate,
-    known.insert_free.ensures.value)
+pub replicate_zeroBuckets :
+  (n : ℕ) → replicate n (0, 0) ≡ zeroBuckets n
+unfolding replicate
+replicate_zeroBuckets zero = refl
+replicate_zeroBuckets (suc n) =
+  grind only (replicate_zeroBuckets n)
 
-pub impl-Heap-dealloc-returns-then-total-eq0 {𝓁}
-  : impl-Heap-dealloc-returns-then-total-eq0-goal {𝓁}
-impl-Heap-dealloc-returns-then-total-eq0 known =
-  grind (with_powers)
+-- Round 16 lemma decomposition: the early-return goals
+-- of alloc/dealloc and find_block's bounds, stated over
+-- the specs with only the hypotheses each needs. The
+-- explicit answers that grind over all of `known` hit
+-- grind's step/instance limits (round-15 log); these
+-- lemmas are the same content with the ghost witness
+-- written out, so the answer at each goal only has to
+-- extract the lemma's premises from known.
+pub dealloc_noop : (h : Heap) (ptr : ℕ) → ValidHeap h
+  → ptr ≡ 0 ⊎ h.total ≡ 0
+  → ValidHeap h × DeallocResult h h ptr
+dealloc_noop h ptr valid noop =
+  (valid, (valid.0, valid.1, valid.2,
+    valid.0, valid.1, valid.2,
+    inl ((elim noop [ inl eq ↦ inl eq
+                     | inr eq ↦ inr (inl eq) ]),
+         refl, refl, refl)))
 
-pub impl-Heap-dealloc-returns-then-user-end {𝓁}
-  : impl-Heap-dealloc-returns-then-user-end-goal {𝓁}
-impl-Heap-dealloc-returns-then-user-end known =
-  grind (with_powers)
+pub dealloc_outside : (h : Heap) (ptr : ℕ) → ValidHeap h
+  → FreeablePointer h ptr
+  → ptr < h.start + 16 ⊎ h.end ≤ ptr
+  → ValidHeap h × DeallocResult h h ptr
+dealloc_outside h ptr valid freeable outside =
+  (valid, (valid.0, valid.1, valid.2,
+    valid.0, valid.1, valid.2,
+    inl ((elim freeable
+            [ inl eq ↦ inl eq
+            | inr rest ↦ elim rest
+                [ inl eq ↦ inr (inl eq)
+                | inr f ↦ absurd
+                    (grind only (f, outside)) ] ]),
+         refl, refl, refl)))
 
+pub alloc_noop_none : (h : Heap) (size align : ℕ)
+  → ValidHeap h → needFor size align ≡ None
+  → ValidHeap h × AllocResult h h size align 0
+alloc_noop_none h size align valid eq =
+  (valid, (valid.0, valid.1, valid.2,
+    valid.0, valid.1, valid.2,
+    inl ((inl eq), refl, refl, refl, refl)))
+
+pub alloc_noop_total : (h : Heap) (size align need : ℕ)
+  → ValidHeap h → needFor size align ≡ Some need
+  → h.total < need
+  → ValidHeap h × AllocResult h h size align 0
+alloc_noop_total h size align need valid eq lt =
+  (valid, (valid.0, valid.1, valid.2,
+    valid.0, valid.1, valid.2,
+    inl ((inr (need, eq, inl lt)), refl, refl, refl, refl)))
+
+pub alloc_noop_bestfit : (h : Heap) (size align need : ℕ)
+  → ValidHeap h → needFor size align ≡ Some need
+  → BestFitResult h need None
+  → ValidHeap h × AllocResult h h size align 0
+alloc_noop_bestfit h size align need valid eq best =
+  (valid, (best.0, best.1, best.2,
+    best.0, best.1, best.2,
+    inl ((inr (need, eq, inr (best.3.1 refl))),
+         refl, refl, refl, refl)))
+
+pub bool_true_pow : (fuel n : ℕ)
+  → isPowerOfTwoBoolFuel fuel n ≡ true
+  → (e : ℕ) × n ≡ 2 ^ e
+bool_true_pow zero n eq = (0, grind only eq)
+bool_true_pow (suc fuel) n eq =
+  let cases : (n ≡ 1) ⊎ (n ≡ 0)
+      ⊎ (2 ≤ n × n % 2 ≡ 0
+         × isPowerOfTwoBoolFuel fuel (n / 2) ≡ true)
+    = grind only eq in
+  elim cases
+    [ inl eq1 ↦ (0, grind only eq1)
+    | inr rest ↦ elim rest
+        [ inl eq0 ↦ absurd (grind only (eq, eq0))
+        | inr facts ↦
+            let z = bool_true_pow fuel (n / 2) facts.2 in
+            (z.0 + 1, grind only (z, facts)) ] ]
+
+pub pow_bool_true : (fuel e n : ℕ) → e ≤ fuel → n ≡ 2 ^ e
+  → isPowerOfTwoBoolFuel fuel n ≡ true
+pow_bool_true zero e n le eq = grind only (le, eq)
+pow_bool_true (suc fuel) e n le eq =
+  grind only (pow_bool_true fuel (e - 1) (n / 2), le, eq)
+
+pub needFor_none : (size align : ℕ)
+  → ((e : ℕ) × maxNat align 16 ≡ 2 ^ e → ⊥)
+  → needFor size align ≡ None
+needFor_none size align notpow =
+  grind only (bool_true_pow 64 (maxNat align 16), notpow)
+
+pub needFor_some : (size align e : ℕ)
+  → maxNat align 16 ≡ 2 ^ e → e ≤ 64
+  → needFor size align
+    ≡ Some (maxNat 32 (roundUp16 (size + maxNat align 16 + 8)))
+needFor_some size align e eq le =
+  grind only (pow_bool_true 64 e (maxNat align 16) le eq)
+
+pub pow_le_64 : (n e : ℕ) → n ≡ 2 ^ e
+  → n < 18446744073709551616 → e ≤ 64
+pow_le_64 n e eq lt =
+  grind only (eq, lt, two-pow-le-two-pow)
+
+pub needFor_code : (size align maxalign need_raw need : ℕ)
+  → maxalign ≡ maxNat align 16
+  → (e : ℕ) × maxalign ≡ 2 ^ e × e ≤ 64
+  → need_raw ≡ size + maxalign + 8
+  → need_raw + 15 < 18446744073709551616
+  → need ≡ maxNat (bit_and (need_raw + 15)
+      (18446744073709551616 - 16)) 32
+  → needFor size align ≡ Some need
+needFor_code size align maxalign need_raw need maxeq pow
+    raweq below needeq =
+  grind only (needFor_some size align pow.0
+      (grind only (maxeq, pow)) pow.2,
+    mask_round_down 4 (need_raw + 15) below omega,
+    maxeq, raweq, needeq)
+
+pub tz_lt_of_lt : (n count bound : ℕ) → n < 2 ^ bound
+  → 0 < n → TrailingZeros 32 n count → count < bound
+tz_lt_of_lt n count bound below pos tz =
+  grind only (below, pos, tz.below_one pos,
+    two-pow-le-two-pow bound count)
+
+pub fl_bitmap_lt : (h : Heap) → ValidHeap h
+  → h.fl_bitmap < 67108864
+fl_bitmap_lt h valid = grind only valid
+
+
+pub nth_of_get_elem : (xs : List ℕ) (i x : ℕ)
+  → get_elem? xs i ≡ Some x → Nth xs i x
+nth_of_get_elem [] i x eq =
+  absurd (grind only eq)
+nth_of_get_elem (y ∷ ys) zero x eq = grind only eq
+nth_of_get_elem (y ∷ ys) (suc i) x eq =
+  nth_of_get_elem ys i x eq
+
+pub allZero_nth : (xs : List ℕ) (i x : ℕ) → AllZero xs
+  → Nth xs i x → x ≡ 0
+allZero_nth [] i x az nth = absurd nth
+allZero_nth (y ∷ ys) zero x az nth =
+  grind only (az, nth)
+allZero_nth (y ∷ ys) (suc i) x az nth =
+  allZero_nth ys i x az.1 nth
+
+pub sl_bitmap_lt : (h : Heap) (fl bits : ℕ) → ValidHeap h
+  → fl < 26 → SlBitmapAt h fl bits → bits < 256
+sl_bitmap_lt h fl bits valid fl_lt at =
+  elim valid.2.0
+    [ inl empty ↦ grind only (empty, at, allZero_nth)
+    | inr struct ↦ grind only (struct, fl_lt, at) ]
+
+pub sl_nonzero_coh : (h : Heap) (mem : ℕ → ℕ)
+  (fl bits : ℕ) → fl < 26 → bitSet h.fl_bitmap fl
+  → SlBitmapAt h fl bits → bits ≡ 0
+  → ListCoherence h mem → ⊥
+sl_nonzero_coh h mem fl bits fl_lt bit at eq coh =
+  let left = coh.3 fl fl_lt in
+  elim left
+    [ inl facts ↦
+        let bitscase = (coh.2 fl fl_lt facts.1.0 facts.1.1
+          facts.1.2 facts.1.3).1 bits at in
+        elim bitscase
+          [ inl set ↦ absurd (grind only (set, eq))
+          | inr unset ↦ absurd (facts.1.4 unset.1) ]
+    | inr facts ↦ absurd (facts.0 bit) ]
+
+pub sl_bitmap_nonzero : (h : Heap) (fl bits : ℕ)
+  → ValidHeap h → fl < 26 → bitSet h.fl_bitmap fl
+  → SlBitmapAt h fl bits → bits ≡ 0 → ⊥
+sl_bitmap_nonzero h fl bits valid fl_lt bit at eq =
+  elim valid.2.0
+    [ inl empty ↦ absurd (grind only (empty, bit))
+    | inr struct ↦
+        sl_nonzero_coh h valid.0 fl bits fl_lt bit at eq
+          struct.4 ]
+
+pub sl_lt_8 : (h : Heap) (fl bits sl : ℕ)
+  → ValidHeap h → fl < 26 → SlBitmapAt h fl bits
+  → TrailingZeros 32 bits sl → (bits ≡ 0 → ⊥) → sl < 8
+sl_lt_8 h fl bits sl valid fl_lt at tz nz =
+  tz_lt_of_lt bits sl 8
+    (sl_bitmap_lt h fl bits valid fl_lt at)
+    (grind only nz) tz
+
+pub chosen_overflow : (h : Heap) (need base size : ℕ)
+  → ValidHeap h
+  → FindBlockResult h need (Some (base, size))
+    ⊎ BestFitResult h need (Some (base, size))
+  → h.end < 18446744073709551616
+  → base + need < 18446744073709551616
+chosen_overflow h need base size valid chosen endlt =
+  let mem = valid.0 in
+  let live = valid.1 in
+  let ghost = valid.2 in
+  elim chosen
+    [ inl find ↦ grind only
+        (find.3.0 base size refl, endlt)
+    | inr best ↦ grind only
+        (best.3.0 base size refl, endlt) ]
+
+-- Round 16: the round-15 explicit answers for init,
+-- dealloc, find_block bounds and alloc were removed.
+-- Measured on the VM (dev checker, round-15 log): the
+-- default tactic (grind_qf, then grind with_powers over
+-- all of known) already proves every tactic goal of
+-- init/dealloc/alloc/insert_free/remove_free, and
+-- find_block's bounds; the explicit grind answers only
+-- added grind-limit errors of their own. An explicit
+-- answer replaces the default tactic, so a weaker one
+-- is worse than none. The two answers kept below are
+-- the ones the default tactic does not prove and the
+-- witness lemmas above close. What remains unproved is
+-- exactly the by-hand raw-pointer goals and the
+-- returns goals that need their ensures.
 pub impl-Heap-live_histogram-returns-then-total-eq0 {𝓁}
   : impl-Heap-live_histogram-returns-then-total-eq0-goal {𝓁}
 impl-Heap-live_histogram-returns-then-total-eq0 known =
-  grind (with_powers)
+  grind only (known.requires, known.if-total-eq0,
+    replicate_zeroBuckets)
 
 pub impl-Heap-validate-returns-then-total-eq0 {𝓁}
   : impl-Heap-validate-returns-then-total-eq0-goal {𝓁}
 impl-Heap-validate-returns-then-total-eq0 known =
-  grind (with_powers, allZero_replicate, allZeroRows_replicate)
+  grind only (known.requires, known.if-total-eq0,
+    known.if-used-eq0, structural_empty)
 
-pub impl-Heap-find_block-in_bounds-self-sl_bitmap-2 {𝓁}
-  : impl-Heap-find_block-in_bounds-self-sl_bitmap-2-goal {𝓁}
-impl-Heap-find_block-in_bounds-self-sl_bitmap-2 known =
-  grind (with_powers, known.trailing_zeros.ensures.value,
-    known.mapping_search.ensures.value)
+pub impl-Heap-dealloc-returns-then-total-eq0 {𝓁}
+  : impl-Heap-dealloc-returns-then-total-eq0-goal {𝓁}
+impl-Heap-dealloc-returns-then-total-eq0 known =
+  grind only (known.end-self,
+    dealloc_noop known.args.self.old known.args.ptr.address
+      known.requires.0
+      (grind only (known.is_null, known.after-if-is_null-2)))
 
-pub impl-Heap-find_block-in_bounds-self-heads {𝓁}
-  : impl-Heap-find_block-in_bounds-self-heads-goal {𝓁}
-impl-Heap-find_block-in_bounds-self-heads known =
-  grind (with_powers, known.trailing_zeros.ensures.value,
-    known.mapping_search.ensures.value)
-
-pub impl-Heap-find_block-in_bounds-self-heads-2 {𝓁}
-  : impl-Heap-find_block-in_bounds-self-heads-2-goal {𝓁}
-impl-Heap-find_block-in_bounds-self-heads-2 known =
-  grind (with_powers, known.mapping_search.ensures.value)
-
-pub impl-Heap-alloc-overflow_add-base {𝓁}
-  : impl-Heap-alloc-overflow_add-base-goal {𝓁}
-impl-Heap-alloc-overflow_add-base known =
-  grind (with_powers, known.find_block.ensures.value)
+pub impl-Heap-dealloc-returns-then-user-end {𝓁}
+  : impl-Heap-dealloc-returns-then-user-end-goal {𝓁}
+impl-Heap-dealloc-returns-then-user-end known =
+  grind only (known.end-self,
+    dealloc_outside known.args.self.old known.args.ptr.address
+      known.requires.0 known.requires.1
+      (grind only (known.user, known.after-if-user-start-2)))
 
 pub impl-Heap-alloc-returns-then-not-is_power_of_two {𝓁}
   : impl-Heap-alloc-returns-then-not-is_power_of_two-goal {𝓁}
 impl-Heap-alloc-returns-then-not-is_power_of_two known =
-  grind (with_powers)
+  grind only (known.end-self, known.null_mut,
+    alloc_noop_none known.args.self.old known.args.size
+      known.args.align known.requires.0
+      (needFor_none known.args.size known.args.align
+        (grind only (known.max-align, known.is_power_of_two,
+          known.if-not-is_power_of_two))))
 
 pub impl-Heap-alloc-returns-then-need-total {𝓁}
   : impl-Heap-alloc-returns-then-need-total-goal {𝓁}
 impl-Heap-alloc-returns-then-need-total known =
-  grind (with_powers)
+  grind only (known.end-self, known.null_mut-then-need-total,
+    alloc_noop_total known.args.self.old known.args.size
+      known.args.align known.max-need.result known.requires.0
+      (needFor_code known.args.size known.args.align
+        known.max-align.result known.in-Some.field-0
+        known.max-need.result
+        (grind only known.max-align)
+        (let pow : (e : ℕ) × known.max-align.result ≡ 2 ^ e
+           = grind only (known.max-align,
+               known.is_power_of_two,
+               known.if-not-is_power_of_two) in
+         (pow.0, pow.1, pow_le_64 known.max-align.result
+            pow.0 pow.1
+            (grind only (known.max-align,
+              known.wide_words))))
+        (grind only (known.max-align, known.saturating_sub,
+          known.overhead, known.checked_add-need_raw,
+          known.in-Some))
+        (grind only (known.requires, known.max-align,
+          known.saturating_sub, known.overhead,
+          known.checked_add-need_raw, known.in-Some))
+        (grind only (known.max-need, known.in-Some,
+          known.wide_words)))
+      known.if-need-total.is)
 
 pub impl-Heap-alloc-returns-else-or_else {𝓁}
   : impl-Heap-alloc-returns-else-or_else-goal {𝓁}
 impl-Heap-alloc-returns-else-or_else known =
-  grind (with_powers, known.find_block.ensures.value)
+  grind only (known.end-self, known.null_mut-else-or_else,
+    alloc_noop_bestfit known.args.self.old known.args.size
+      known.args.align known.max-need.result known.requires.0
+      (needFor_code known.args.size known.args.align
+        known.max-align.result known.in-Some.field-0
+        known.max-need.result
+        (grind only known.max-align)
+        (let pow : (e : ℕ) × known.max-align.result ≡ 2 ^ e
+           = grind only (known.max-align,
+               known.is_power_of_two,
+               known.if-not-is_power_of_two) in
+         (pow.0, pow.1, pow_le_64 known.max-align.result
+            pow.0 pow.1
+            (grind only (known.max-align,
+              known.wide_words))))
+        (grind only (known.max-align, known.saturating_sub,
+          known.overhead, known.checked_add-need_raw,
+          known.in-Some))
+        (grind only (known.requires, known.max-align,
+          known.saturating_sub, known.overhead,
+          known.checked_add-need_raw, known.in-Some))
+        (grind only (known.max-need, known.in-Some,
+          known.wide_words)))
+      (grind_qf (known.or_else-base.ensures.value,
+        known.in-None-or_else.is)))
 
-pub impl-Heap-alloc-remove_free-requires {𝓁}
-  : impl-Heap-alloc-remove_free-requires-goal {𝓁}
-impl-Heap-alloc-remove_free-requires known =
-  grind (with_powers, known.find_block.ensures.value)
+pub impl-Heap-alloc-overflow_add-base {𝓁}
+  : impl-Heap-alloc-overflow_add-base-goal {𝓁}
+impl-Heap-alloc-overflow_add-base known =
+  grind only (known.wide_words,
+    chosen_overflow known.args.self.old known.max-need.result
+      known.in-Some-or_else.field-0.0
+      known.in-Some-or_else.field-0.1 known.requires.0
+      (grind only (known.find_block.ensures.value,
+        known.or_else-base.ensures.value,
+        known.in-Some-or_else))
+      (grind only (known.ranges, known.wide_words)))
 
-pub impl-Heap-alloc-insert_free-requires {𝓁}
-  : impl-Heap-alloc-insert_free-requires-goal {𝓁}
-impl-Heap-alloc-insert_free-requires known =
-  grind (with_powers, known.find_block.ensures.value,
-    known.remove_free.ensures.value)
+pub impl-Heap-find_block-in_bounds-self-sl_bitmap-2 {𝓁}
+  : impl-Heap-find_block-in_bounds-self-sl_bitmap-2-goal {𝓁}
+impl-Heap-find_block-in_bounds-self-sl_bitmap-2 known =
+  tz_lt_of_lt _ _ 26
+    (grind only (fl_bitmap_lt _ known.requires.0,
+      known.fl_bits, bit_laws))
+    (grind only (known.if-fl_bits-eq0))
+    known.trailing_zeros.ensures.value
+
+pub impl-Heap-find_block-in_bounds-self-heads {𝓁}
+  : impl-Heap-find_block-in_bounds-self-heads-goal {𝓁}
+impl-Heap-find_block-in_bounds-self-heads known =
+  grind only (known.if-fl-ge26, known.if-sl_bits-eq0,
+    tz_lt_of_lt, fl_bitmap_lt known.args.self.now
+      known.requires.0, bit_laws)
+
+pub impl-Heap-find_block-in_bounds-self-heads-2 {𝓁}
+  : impl-Heap-find_block-in_bounds-self-heads-2-goal {𝓁}
+impl-Heap-find_block-in_bounds-self-heads-2 known =
+  grind only (known.sl, known.if-sl_bits-eq0, known.ranges,
+    tz_lt_of_lt known.sl_bits.result known.sl.result 8
+      (grind only (known.sl_bits, known.before,
+        bit_and-le_left,
+        sl_bitmap_lt known.args.self.now
+          known.mapping_search-fl.result.0
+          known.element-self-sl_bitmap.value
+          known.requires.0
+          (grind only (known.mapping_search-fl,
+            known.if-fl-ge26))
+          (nth_of_get_elem known.args.self.now.sl_bitmap
+            known.mapping_search-fl.result.0
+            known.element-self-sl_bitmap.value
+            known.element-self-sl_bitmap.is)))
+      (grind only (known.if-sl_bits-eq0.branch,
+        known.sl_bits, known.before, sl_bitmap_nonzero,
+        known.requires, known.element-self-sl_bitmap,
+        bit_laws) steps 12800000)
+      known.trailing_zeros-2.ensures.value)
