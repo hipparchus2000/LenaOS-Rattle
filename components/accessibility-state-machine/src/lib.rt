@@ -1,15 +1,20 @@
 #![targets("x86_64-linux")]
+#![total(derives)]
 // LENAOS-LINK: e61a4266-1a22-5bae-ba4f-3ab3b2f09463 component=accessibility-state-machine area=accessibility-state-machine
 //! Slice 4 — accessibility listen / wake-word state machine,
-//! translated Rust -> Rattle. Body compiled UNPROVED on the
-//! 19 Dec 2026 bootstrap VM (after `#[derive(Drop)]` on
-//! LineWriter); the proved build stopped at contract
-//! vocabulary (`specs.is_ok/is_err/is_some` undefined, enum
-//! variants and constants not in scope in clauses). Those
-//! clauses are now transcribed to AnTT form (`types.*`
-//! variants/constants, `specs/Lib.antt` definitions) but are
-//! UNVERIFIED until the next VM session — see
-//! docs/CONTRACT-FIXES.md and CONTRACTS.md.
+//! translated Rust -> Rattle.
+//! PROVED 21 Dec 2026 (round 12): bazel proved target
+//! //accessibility-state-machine/proved:accessibility_state_machine
+//! exit 0 on the Rattle VM (unproved also exit 0). What it
+//! took beyond the clause transcription: `#![total(derives)]`,
+//! loop invariants in proofs/Invariants.antt (LineWriter,
+//! parse_u32, set_wake_phrase, load_setting, indicator_text),
+//! wrapping-counter ensures stated modulo 2^64, frame/mute
+//! ensures on set_listen_mode/capture_allowed, Default
+//! delegating to a directly-constructing `new`, and
+//! defensive clamps/guards (phrase_len, indicator and
+//! wake-phrase writes) that are no-ops for states the
+//! constructors can produce. See CONTRACTS.md.
 //!
 //! Source of truth translated as-is (LenaOS, 19 Dec 2026,
 //! commit 05ac45b "Beta 1.01 accessibility"):
@@ -200,16 +205,21 @@ pub struct ListenState {
 }
 
 impl Default for ListenState {
-    /// Boot defaults: Off, unmuted-but-explicit-only, wake
-    /// disarmed, no consent yet, autoload off, idle 5 min,
-    /// phrase "Computer". Nothing listens by default.
+    /// Boot defaults: see `ListenState::new`.
+    #[total]
     fn default() -> ListenState {
-        let mut phrase = [0u8; WAKE_PHRASE_MAX];
-        let mut i = 0;
-        while i < DEFAULT_WAKE_PHRASE.len() {
-            phrase[i] = DEFAULT_WAKE_PHRASE[i];
-            i += 1;
-        }
+        ListenState::new()
+    }
+}
+
+impl ListenState {
+    #[total]
+    pub fn new() -> ListenState
+        ensures { result.mode ≡ types.ListenMode.Off }
+        ensures { result.wake_armed ≡ false }
+        ensures { result.consent ≡ false }
+        ensures { result.capture_active ≡ false }
+    {
         ListenState {
             mode: ListenMode::Off,
             mic_muted: false,
@@ -224,28 +234,20 @@ impl Default for ListenState {
             last_voice_use_ms: 0,
             gguf_autoload: false,
             idle_unload_min: DEFAULT_IDLE_UNLOAD_MIN,
-            phrase,
+            // "Computer", zero-padded to WAKE_PHRASE_MAX.
+            phrase: [
+                b'C', b'o', b'm', b'p', b'u', b't', b'e', b'r',
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
             phrase_len: DEFAULT_WAKE_PHRASE.len(),
         }
-    }
-}
-
-impl ListenState {
-    #[total]
-    pub fn new() -> ListenState
-        ensures { result.mode ≡ types.ListenMode.Off }
-        ensures { result.wake_armed ≡ false }
-        ensures { result.consent ≡ false }
-        ensures { result.capture_active ≡ false }
-    {
-        ListenState::default()
     }
 
     // ------------------------- wake phrase -------------------------
 
     #[total]
     pub fn wake_phrase(&self) -> &[u8] {
-        &self.phrase[..self.phrase_len]
+        &self.phrase[..self.phrase_len.min(WAKE_PHRASE_MAX)]
     }
 
     /// Set the wake phrase. As in the Rust: keep only ASCII
@@ -286,7 +288,7 @@ impl ListenState {
             Some(v) => v,
             None => return Err("wake phrase must be 3-24 letters/spaces"),
         };
-        let len = last + 1 - lo;
+        let len = (last + 1).saturating_sub(lo);
         if len < 3 || len > WAKE_PHRASE_MAX {
             return Err("wake phrase must be 3-24 letters/spaces");
         }
@@ -299,7 +301,9 @@ impl ListenState {
             let c = phrase[i];
             if c.is_ascii_alphabetic() || c == b' ' {
                 if p >= lo && p <= last {
-                    out[n] = c;
+                    if n < WAKE_PHRASE_MAX {
+                        out[n] = c;
+                    }
                     n += 1;
                 }
                 p += 1;
@@ -329,6 +333,7 @@ impl ListenState {
         ensures { specs.is_ok result → self.new.mic_muted ≡ self.old.mic_muted }
         ensures { specs.is_err result → self.old.mic_muted ≡ true × mode ≢ types.ListenMode.Off }
         ensures { specs.is_err result → self.new ≡ self.old }
+        ensures { mode ≢ types.ListenMode.Off × self.old.mic_muted ≡ true → specs.is_err result }
     {
         if mode != ListenMode::Off && self.mic_muted {
             return Err("microphone muted");
@@ -418,8 +423,11 @@ impl ListenState {
         ensures { self.old.mic_muted ≡ true → specs.is_err result }
         ensures { explicit ≡ false × self.old.wake_armed ≡ false → specs.is_err result }
         ensures { explicit ≡ false × self.old.mode ≢ types.ListenMode.WakeWord → specs.is_err result }
-        ensures { specs.is_err result → self.new.captures_refused ≡ self.old.captures_refused + 1 }
+        ensures { specs.is_err result → self.new.captures_refused ≡ (self.old.captures_refused + 1) % 18446744073709551616 }
         ensures { specs.is_ok result → self.new ≡ self.old }
+        ensures { self.new.capture_active ≡ self.old.capture_active }
+        ensures { self.new.mode ≡ self.old.mode }
+        ensures { self.new.mic_muted ≡ self.old.mic_muted }
     {
         if self.mic_muted {
             self.captures_refused = self.captures_refused.wrapping_add(1);
@@ -439,7 +447,7 @@ impl ListenState {
     #[total]
     pub fn note_capture_start(&mut self)
         ensures { self.new.capture_active ≡ true }
-        ensures { self.new.captures_started ≡ self.old.captures_started + 1 }
+        ensures { self.new.captures_started ≡ (self.old.captures_started + 1) % 18446744073709551616 }
     {
         self.captures_started = self.captures_started.wrapping_add(1);
         self.capture_active = true;
@@ -514,22 +522,31 @@ impl ListenState {
                 let mut n = 0usize;
                 let head = b"Say \"";
                 while n < head.len() {
-                    out[n] = head[n];
+                    if n < 32 {
+                        out[n] = head[n];
+                    }
                     n += 1;
                 }
+                let plen = self.phrase_len.min(WAKE_PHRASE_MAX);
                 let mut i = 0usize;
-                while i < self.phrase_len {
-                    out[n] = self.phrase[i];
+                while i < plen {
+                    if n < 32 {
+                        out[n] = self.phrase[i];
+                    }
                     n += 1;
                     i += 1;
                 }
-                out[n] = b'"';
+                if n < 32 {
+                    out[n] = b'"';
+                }
                 return n + 1;
             }
         };
         let mut n = 0usize;
         while n < fixed.len() {
-            out[n] = fixed[n];
+            if n < 32 {
+                out[n] = fixed[n];
+            }
             n += 1;
         }
         n
@@ -596,9 +613,9 @@ impl ListenState {
 
     #[total]
     pub fn note_wake_window(&mut self, detected: bool, error: bool)
-        ensures { self.new.wake_windows ≡ self.old.wake_windows + 1 }
-        ensures { detected ≡ true → self.new.wake_detections ≡ self.old.wake_detections + 1 }
-        ensures { error ≡ true → self.new.wake_errors ≡ self.old.wake_errors + 1 }
+        ensures { self.new.wake_windows ≡ (self.old.wake_windows + 1) % 18446744073709551616 }
+        ensures { detected ≡ true → self.new.wake_detections ≡ (self.old.wake_detections + 1) % 18446744073709551616 }
+        ensures { error ≡ true → self.new.wake_errors ≡ (self.old.wake_errors + 1) % 18446744073709551616 }
     {
         self.wake_windows = self.wake_windows.wrapping_add(1);
         if detected {

@@ -52,7 +52,7 @@
 -- Models: integers and raw pointers are ℕ; arrays are List;
 -- (usize, usize) is ℕ × ℕ; Option/Result as usual.
 
-from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, zero, log2, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
 from std.Bool use Bool, cond, false, true
 from native.Bool use ltb
 from std.Path use ◌≡◌
@@ -74,44 +74,22 @@ minNat a b = cond (ltb a b) a b
 abbrev pub maxNat : ℕ → ℕ → ℕ
 maxNat a b = cond (ltb a b) b a
 
+-- Round 12: pow2 n is 2 ^ n outright (same values as the
+-- recursive form), so model terms match the shift/division
+-- form goals present code in (x >> k is x / 2 ^ k).
 abbrev pub pow2 : ℕ → ℕ
-pow2 zero = 1
-pow2 (suc n) = 2 * pow2 n
+pow2 n = 2 ^ n
 
--- floor(log2 n) for n >= 32, up to 2^64-1 (round 10: the
--- chain formerly stopped at 30, so mappingInsert/mappingSearch
--- disagreed with the code for sizes/needs >= 2^31, where the
--- code returns fl = 26+ and find_block treats it as past the
--- table). Below 32 it returns 5, matching mapping_insert's
--- domain; mapping_search only calls it above 32. Values below
--- 2^31 are unchanged.
+-- floor(log2 n) for n >= 32 (round 10: extended past 2^31,
+-- where the code returns fl = 26+ and find_block treats it as
+-- past the table; round 12: stated with Prim log2 instead of
+-- a 64-way cond chain, same values -- log2 is floor log2, and
+-- core's LeadingZeros record is stated in terms of it, which
+-- is what mapping_insert/mapping_search proofs consume).
+-- Below 32 it returns 5, matching mapping_insert's domain;
+-- mapping_search only calls it above 32.
 abbrev pub floorLog2 : ℕ → ℕ
-floorLog2 n = cond (ltb n 32) 5 (cond (ltb n 64) 5 (cond (ltb n 128) 6 (cond
-  (ltb n 256) 7 (cond (ltb n 512) 8 (cond (ltb n 1024) 9 (cond (ltb n 2048)
-  10 (cond (ltb n 4096) 11 (cond (ltb n 8192) 12 (cond (ltb n 16384) 13
-  (cond (ltb n 32768) 14 (cond (ltb n 65536) 15 (cond (ltb n 131072) 16
-  (cond (ltb n 262144) 17 (cond (ltb n 524288) 18 (cond (ltb n 1048576) 19
-  (cond (ltb n 2097152) 20 (cond (ltb n 4194304) 21 (cond (ltb n 8388608) 22
-  (cond (ltb n 16777216) 23 (cond (ltb n 33554432) 24 (cond (ltb n 67108864)
-  25 (cond (ltb n 134217728) 26 (cond (ltb n 268435456) 27 (cond (ltb n
-  536870912) 28 (cond (ltb n 1073741824) 29 (cond (ltb n 2147483648) 30
-  (cond (ltb n 4294967296) 31 (cond (ltb n 8589934592) 32 (cond (ltb n
-  17179869184) 33 (cond (ltb n 34359738368) 34 (cond (ltb n 68719476736)
-  35 (cond (ltb n 137438953472) 36 (cond (ltb n 274877906944) 37 (cond
-  (ltb n 549755813888) 38 (cond (ltb n 1099511627776) 39 (cond (ltb n
-  2199023255552) 40 (cond (ltb n 4398046511104) 41 (cond (ltb n
-  8796093022208) 42 (cond (ltb n 17592186044416) 43 (cond (ltb n
-  35184372088832) 44 (cond (ltb n 70368744177664) 45 (cond (ltb n
-  140737488355328) 46 (cond (ltb n 281474976710656) 47 (cond (ltb n
-  562949953421312) 48 (cond (ltb n 1125899906842624) 49 (cond (ltb n
-  2251799813685248) 50 (cond (ltb n 4503599627370496) 51 (cond (ltb n
-  9007199254740992) 52 (cond (ltb n 18014398509481984) 53 (cond (ltb n
-  36028797018963968) 54 (cond (ltb n 72057594037927936) 55 (cond (ltb n
-  144115188075855872) 56 (cond (ltb n 288230376151711744) 57 (cond (ltb
-  n 576460752303423488) 58 (cond (ltb n 1152921504606846976) 59 (cond
-  (ltb n 2305843009213693952) 60 (cond (ltb n 4611686018427387904) 61
-  (cond (ltb n 9223372036854775808) 62
-  63))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+floorLog2 n = cond (ltb n 32) 5 (log2 n)
 
 abbrev pub ceilLog2 : ℕ → ℕ
 ceilLog2 n = cond (eqNatBool (pow2 (floorLog2 n)) n)
@@ -387,8 +365,18 @@ ListLengthSum h mem zero fl = 0
 ListLengthSum h mem (suc fuel) fl =
   RowLengthSum h mem 8 fl 0 + ListLengthSum h mem fuel (fl + 1)
 
+-- Round 12: bitmap ranges are part of coherence. Without
+-- fl_bitmap < 2^26 and sl_bitmap[fl] < 256 the spec allowed
+-- bits the code never sets (insert_free sets fl < 26, sl < 8
+-- under InsertableSize; remove_free only clears; init/empty
+-- zero them), and find_block's trailing_zeros could then
+-- land at >= 26 / >= 8 and index out of bounds under a
+-- supposedly valid heap -- a false safety claim by omission.
 abbrev pub ListCoherence : Heap → (ℕ → ℕ) → Type 0
 ListCoherence h mem =
+  h.fl_bitmap < 67108864
+  × ((fl : ℕ) → fl < 26 → (bits : ℕ) → SlBitmapAt h fl bits → bits < 256)
+  ×
   ((fl : ℕ) → fl < 26 → (sl : ℕ) → sl < 8 →
     (head : ℕ) → HeadAt h fl sl head →
     ListChain h mem head 0 fl sl (h.total / 32 + 1)
@@ -417,18 +405,33 @@ AllZeroRows (row ∷ rows) = AllZero row × AllZeroRows rows
 -- cannot wrap under ValidHeap alone (AllocArgsInRange bounds
 -- align, this bounds base). Both are facts init establishes,
 -- stated where the proof consumes them.
+-- Round 12: the empty branch now says what empty/init-small
+-- actually establish (used and both bitmaps and all heads
+-- zero). Before, ReadableWindow admitted a total = 0 heap
+-- with nonzero bitmaps, validate returned Ok for it, and
+-- ValidateResult's Ok -> StructuralExists was false.
+-- Provenance coherence (round 11 origin, stated round 12):
+-- origin_addr is origin's address, at most start, less than
+-- 16 below it (start is align_up16 of the init base; empty
+-- has both 0), so ptr_at's addr - origin_addr offset for an
+-- in-window addr is the byte offset from the window base.
 abbrev pub WindowCoherent : Heap → Type 0
 WindowCoherent h =
-  (h.total ≡ 0 × h.start ≡ h.end)
-  ⊎ (16 ≤ h.start × h.start % 16 ≡ 0 × h.end % 16 ≡ 0
-     × h.total ≡ h.end - h.start × 32 ≤ h.total
-     × h.total ≤ 2147483648 - 16
-     × h.end ≤ 18446744073709551615 - 2147483648)
+  ((h.total ≡ 0 × h.start ≡ h.end × h.used ≡ 0
+    × h.fl_bitmap ≡ 0 × AllZero h.sl_bitmap × AllZeroRows h.heads)
+   ⊎ (16 ≤ h.start × h.start % 16 ≡ 0 × h.end % 16 ≡ 0
+      × h.total ≡ h.end - h.start × 32 ≤ h.total
+      × h.total ≤ 2147483648 - 16
+      × h.end ≤ 18446744073709551615 - 2147483648))
+  × h.origin.address ≡ h.origin_addr
+  × h.origin_addr ≤ h.start × h.start < h.origin_addr + 16
 
 abbrev pub Structural : Heap → (ℕ → ℕ) → Type 0
 Structural h mem =
   (h.total ≡ 0 × h.used ≡ 0 × h.start ≡ h.end
-   × h.fl_bitmap ≡ 0 × AllZero h.sl_bitmap × AllZeroRows h.heads)
+   × h.fl_bitmap ≡ 0 × AllZero h.sl_bitmap × AllZeroRows h.heads
+   × h.origin.address ≡ h.origin_addr
+   × h.origin_addr ≤ h.start × h.start < h.origin_addr + 16)
   ⊎ (WindowCoherent h × 32 ≤ h.total
      × Tiling h mem h.start false (h.total / 32 + 1)
      × UsedSum h mem h.start (h.total / 32 + 1) ≡ h.used
@@ -487,7 +490,8 @@ ListInvariant h =
 
 abbrev pub EmptyHeap : Heap → Type 0
 EmptyHeap h =
-  h.start ≡ 0 × h.end ≡ 0 × h.total ≡ 0 × h.used ≡ 0
+  h.origin.address ≡ 0 × h.origin_addr ≡ 0
+  × h.start ≡ 0 × h.end ≡ 0 × h.total ≡ 0 × h.used ≡ 0
   × h.alloc_count ≡ 0 × h.alloc_bytes ≡ 0 × h.free_count ≡ 0
   × h.fl_bitmap ≡ 0 × AllZero h.sl_bitmap × AllZeroRows h.heads
 
@@ -532,6 +536,7 @@ Initialised h base size =
   × capped ≡ minNat size (2147483648 - 16)
   × start ≡ alignUp16 base
   × end ≡ alignDown16 (base + capped)
+  × h.origin.address ≡ base × h.origin_addr ≡ base
   × h.used ≡ 0 × h.alloc_count ≡ 0 × h.alloc_bytes ≡ 0
   × h.free_count ≡ 0
   × ((end < start + 32 × h.start ≡ start × h.end ≡ start
@@ -573,7 +578,8 @@ ListedFreeBlock h base size =
 
 abbrev pub FieldsUnchangedExceptLists : Heap → Heap → Type 0
 FieldsUnchangedExceptLists h h' =
-  h'.start ≡ h.start × h'.end ≡ h.end × h'.total ≡ h.total
+  h'.origin ≡ h.origin × h'.origin_addr ≡ h.origin_addr
+  × h'.start ≡ h.start × h'.end ≡ h.end × h'.total ≡ h.total
   × h'.used ≡ h.used × h'.alloc_count ≡ h.alloc_count
   × h'.alloc_bytes ≡ h.alloc_bytes × h'.free_count ≡ h.free_count
 
@@ -692,6 +698,8 @@ AllocResult h h' size align result =
         × mem' (result - 8) ≡ base
         × mem' base ≡ alloc_size + 1
         × mem' (base + alloc_size - 8) ≡ alloc_size + 1
+        × h'.origin ≡ h.origin × h'.origin_addr ≡ h.origin_addr
+        × h'.start ≡ h.start × h'.end ≡ h.end × h'.total ≡ h.total
         × h'.used ≡ h.used + alloc_size
         × h'.alloc_count ≡ h.alloc_count + 1
         × h'.alloc_bytes ≡ h.alloc_bytes + alloc_size
@@ -732,6 +740,8 @@ DeallocResult h h' ptr =
   × (((ptr ≡ 0 ⊎ h.total ≡ 0 ⊎ DoubleFreeCase h mem ptr)
       × h' ≡ h × mem' ≡ mem × live' ≡ live)
      ⊎ ((e : LiveEntry) × InLive e live × e.user ≡ ptr
+        × h'.origin ≡ h.origin × h'.origin_addr ≡ h.origin_addr
+        × h'.start ≡ h.start × h'.end ≡ h.end × h'.total ≡ h.total
         × h'.used ≡ h.used - e.block_size
         × h'.free_count ≡ h.free_count + 1
         × h'.alloc_count ≡ h.alloc_count

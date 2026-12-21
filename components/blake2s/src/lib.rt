@@ -1,12 +1,13 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 6acee907-2e66-57be-bbad-89becd5f6931 component=blake2s area=blake2s
 //! BLAKE2s-256 (RFC 7693, unkeyed), translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle (compiles/
-//! proves next VM session). Contract clauses are in the
-//! documented Rattle shape (`requires`/`ensures`, `result`,
-//! `self.old`/`self.new`), as in
-//! components/accessibility-state-machine; exact AnTT syntax
-//! to be confirmed against the real toolchain.
+//! Round 12 (21 Dec 2026): proved-shape contracts/invariants
+//! following sha256/sha1/sha384 (buffer_len bound, compress
+//! preserves buf_len/total, Invariants.antt loop invariants).
+//! The 64-bit byte counter `total` is wrapping_add: RFC 7693's
+//! t is a 64-bit counter, so it wraps modulo 2^64 rather than
+//! panicking past 2^64 bytes fed (the Rust source's plain `+=`
+//! would panic in debug / wrap in release).
 //!
 //! Source of truth translated as-is (LenaOS, 19 Dec 2026):
 //!   kernel/src/common/crypto/blake2s.rs (135 lines; no
@@ -74,7 +75,10 @@ impl Blake2s {
     }
 
     #[total]
-    fn compress(&mut self, block: &[u8; 64], count: u64, last: bool) {
+    fn compress(&mut self, block: &[u8; 64], count: u64, last: bool)
+        ensures { self.new.buf_len ≡ self.old.buf_len }
+        ensures { self.new.total ≡ self.old.total }
+    {
         let mut m = [0u32; 16];
         for i in 0..16 {
             m[i] = u32::from_le_bytes([
@@ -84,8 +88,10 @@ impl Blake2s {
         let mut v = [0u32; 16];
         v[..8].copy_from_slice(&self.h);
         v[8..].copy_from_slice(&IV);
-        v[12] ^= count as u32;
-        v[13] ^= (count >> 32) as u32;
+        // Mask before cast: Rattle cast goals are lossless-only,
+        // and the counter words are count's low/high 32 bits.
+        v[12] ^= (count & 0xffff_ffff) as u32;
+        v[13] ^= ((count >> 32) & 0xffff_ffff) as u32;
         if last {
             v[14] = !v[14];
         }
@@ -115,7 +121,7 @@ impl Blake2s {
         while !data.is_empty() {
             if self.buf_len == 64 {
                 let block = self.buf;
-                self.total += 64;
+                self.total = self.total.wrapping_add(64);
                 self.compress(&block, self.total, false);
                 self.buf_len = 0;
             }
@@ -130,7 +136,7 @@ impl Blake2s {
     pub fn finalize(mut self) -> [u8; 32]
         requires { self.buf_len ≤ 64 }
     {
-        self.total += self.buf_len as u64;
+        self.total = self.total.wrapping_add(self.buf_len as u64);
         let mut block = [0u8; 64];
         block[..self.buf_len].copy_from_slice(&self.buf[..self.buf_len]);
         self.compress(&block, self.total, true);

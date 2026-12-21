@@ -1,11 +1,10 @@
 # hkdf
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape, differential vectors not yet run against it.
-Never present this slice as verified. Converted offline; no
-server was used.
+**PROVED (round 12, 21 Dec 2026)** — `bazel build
+//hkdf/proved:hkdf` exit 0 on the Hetzner VM (~/lena-float
+tree, against //sha256/proved:sha256), unproved variant also
+exit 0. Differential vectors not yet run against the Rattle
+build.
 
 Next-tranche component (19 Dec 2026): HKDF-SHA-256 (RFC 5869)
 plus TLS 1.3 HKDF-Expand-Label / Derive-Secret (RFC 8446 §7.1)
@@ -74,11 +73,14 @@ owns key storage, zeroisation and when derivation happens.
 
 ## Compile-later checklist (VM session)
 
-1. Confirm AnTT clause syntax, the `length`-parameter
-   collision, and how a sibling component (sha256) is
-   imported/linked in the userspace build; adjust syntax
-   and import spelling, not semantics.
-2. `rattle build --unproved`, then proved; record any clause
-   that had to weaken (a weakening is a finding).
+1. ~~Confirm AnTT clause syntax, the `length`-parameter
+   collision, sibling import~~ done round 12 (`length` param
+   renamed `out_len`; clauses use numeric 32, DIGEST_SIZE is
+   not in scope in AnTT clauses; sha256::hmac length bounds
+   propagated; expand loop counted 0..n with invariant in
+   `proofs/Invariants.antt`; also fixed a missing `>` in
+   make_label's `-> Vec<u8>` return type).
+2. ~~`rattle build --unproved`, then proved~~ both exit 0
+   round 12; no contract weakening.
 3. Run `tests/differential.rs` (strip recipe in its header)
    against the stripped Rust and the Rattle build.

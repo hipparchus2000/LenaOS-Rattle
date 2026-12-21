@@ -1,0 +1,89 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.accessibility_state_machine.crate.given use
+  impl-LineWriter-a-u32-given, parse_u32-given,
+  impl-ListenState-set_wake_phrase-given,
+  impl-ListenState-load_setting-given, impl-LineWriter-a-key-given,
+  impl-ListenState-indicator_text-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub impl-LineWriter-a-u32 {𝓁} : impl-LineWriter-a-u32-given {𝓁, _}
+impl-LineWriter-a-u32 = record {
+  -- Decimal digits of a u32: after n extractions the remaining
+  -- value has at most 10-n digits, so digits[n] is in bounds
+  -- whenever the loop body runs (v > 0).
+  loop-v = λ now.
+    (now.n ≤ 10)
+    × (now.n ≡ 0 → now.v ≤ 4294967295)
+    × (now.n ≡ 1 → now.v ≤ 429496729)
+    × (now.n ≡ 2 → now.v ≤ 42949672)
+    × (now.n ≡ 3 → now.v ≤ 4294967)
+    × (now.n ≡ 4 → now.v ≤ 429496)
+    × (now.n ≡ 5 → now.v ≤ 42949)
+    × (now.n ≡ 6 → now.v ≤ 4294)
+    × (now.n ≡ 7 → now.v ≤ 429)
+    × (now.n ≡ 8 → now.v ≤ 42)
+    × (now.n ≡ 9 → now.v ≤ 4)
+    × (now.n ≡ 10 → now.v ≡ 0);
+  loop-v-measure = λ now. now.v;
+  loop-n = λ now. now.n ≤ 10;
+  loop-n-measure = λ now. now.n;
+}
+
+abbrev pub parse_u32 {𝓁} : parse_u32-given {𝓁, _}
+parse_u32 = record {
+  loop-i = λ now. now.i ≤ length now.s.now;
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub impl-ListenState-set_wake_phrase {𝓁} :
+  impl-ListenState-set_wake_phrase-given {𝓁, _}
+impl-ListenState-set_wake_phrase = record {
+  -- Pass 1: pos counts filtered chars seen, so pos ≤ i; last is
+  -- the filtered position of the last non-space char, hence
+  -- last < pos once any filtered char has been seen.
+  loop-i = λ now.
+    (now.i ≤ length now.phrase.now)
+    × (now.pos ≤ now.i)
+    × (now.pos ≡ 0 → now.last ≡ 0)
+    × (0 < now.pos → now.last < now.pos);
+  loop-i-measure = λ now. length now.phrase - now.i;
+  -- Pass 2: p and n advance at most once per input byte (the
+  -- out[n] write itself is guarded by n < WAKE_PHRASE_MAX).
+  loop-i-2 = λ now.
+    (now.i ≤ length now.phrase.now)
+    × (now.p ≤ now.i)
+    × (now.n ≤ now.i);
+  loop-i-2-measure = λ now. length now.phrase - now.i;
+}
+
+abbrev pub impl-ListenState-load_setting {𝓁} :
+  impl-ListenState-load_setting-given {𝓁, _}
+impl-ListenState-load_setting = record {
+  -- The loop only runs when value.len() ≤ WAKE_PHRASE_MAX = 24.
+  loop-i = λ now.
+    (now.i ≤ length now.value.now) × (now.i ≤ 24);
+  loop-i-measure = λ now. length now.value - now.i;
+}
+
+abbrev pub impl-LineWriter-a-key {𝓁} : impl-LineWriter-a-key-given {𝓁, _}
+impl-LineWriter-a-key = record {
+  loop-i = λ now. now.i ≤ length now.k.now;
+  loop-i-measure = λ now. length now.k - now.i;
+}
+
+abbrev pub impl-ListenState-indicator_text {𝓁} :
+  impl-ListenState-indicator_text-given {𝓁, _}
+impl-ListenState-indicator_text = record {
+  -- SayWakePhrase: 5-byte head, then at most 24 phrase bytes
+  -- (plen is clamped), so n = 5 + i ≤ 29 < 32. Writes are
+  -- additionally guarded by n < 32.
+  loop-n = λ now. now.n ≤ 5;
+  loop-n-measure = λ now. 5 - now.n;
+  loop-i = λ now. (now.i ≤ 24) × (now.n ≡ 5 + now.i);
+  loop-i-measure = λ now. 24 - now.i;
+  loop-n-2 = λ now. now.n ≤ length now.fixed.now;
+  loop-n-2-measure = λ now. length now.fixed - now.n;
+}

@@ -1,8 +1,9 @@
 # Contracts — accessibility state machine (slice 4)
 
-**UNVERIFIED.** No Rattle toolchain has compiled or proved any of
-this (bootstrap needs a ≥32 GiB machine; see `docs/PLAN.md` slice
-0). The clauses in `src/lib.rt` use the documented Rattle shape —
+**PROVED 21 Dec 2026 (round 12)** — bazel proved target
+`//accessibility-state-machine/proved:accessibility_state_machine`
+exit 0 on the Rattle VM. The clauses in `src/lib.rt` use the
+documented Rattle shape —
 `requires`/`ensures` with an AnTT proposition, `result`,
 `self.old`/`self.new`, `≡`/`×`/`→` — but the exact AnTT syntax,
 the `specs.*` predicate names, and whether multiple `ensures`

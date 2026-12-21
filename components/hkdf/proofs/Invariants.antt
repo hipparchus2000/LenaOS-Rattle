@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.hkdf.crate.given use expand-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+abbrev pub expand {𝓁} : expand-given {𝓁, _}
+expand = record {
+  -- After i blocks okm holds exactly i * 32 bytes and t is the
+  -- previous block (empty first, then 32); n = i-end ≤ 255 from
+  -- out_len ≤ 255 * 32, and out_len ≤ n * 32 by the ceil
+  -- division, so truncate(out_len) at the end is exact and the
+  -- counter byte i + 1 ≤ 255 never wraps.
+  loop-i = λ now. (length now.okm ≡ now.i * 32) × (length now.t ≤ 32) × (now.i-end ≤ 255) × (now.args.out_len ≤ now.i-end * 32);
+}

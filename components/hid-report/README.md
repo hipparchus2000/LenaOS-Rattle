@@ -1,10 +1,10 @@
 # hid-report — USB HID boot-protocol report parsing
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used.
+**PROVED 21 Dec 2026 (round 12)** — bazel proved target
+`//hid-report/proved:hid_report` exit 0 on the Rattle VM
+(unproved target also exit 0). The emit sink is
+`&mut (dyn FnMut(HidEvent) + Unconditional)`: callers must
+supply a closure with no preconditions.
 The differential tests *have* been run against the
 contract-stripped Rust (recipe in the test header): 18/18 passed
 20 Dec 2026 with `~/.cargo/bin/rustc --edition 2021 -O`, on

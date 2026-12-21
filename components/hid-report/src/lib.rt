@@ -2,9 +2,13 @@
 // LENAOS-LINK: cf794655-9d4a-5ee5-ac7f-0e57532969c0 component=hid-report area=hid-report
 //! USB HID boot-report parsing, translated
 //! Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (compiles/proves next VM session; offline
-//! conversion, no server). Contract clauses are
+//! PROVED 21 Dec 2026 (round 12): bazel proved target
+//! //hid-report/proved:hid_report exit 0 on the Rattle
+//! VM. The emit callbacks are
+//! `&mut (dyn FnMut(HidEvent) + Unconditional)` — the
+//! sink must have no preconditions; that annotation is
+//! what discharges the FnMut call_mut requires goals.
+//! Contract clauses are
 //! single-line `requires`/`ensures` in the documented
 //! shape (as in components/wasm/js); exact AnTT syntax
 //! to be confirmed against the real toolchain. Clauses
@@ -504,7 +508,7 @@ impl HidParser {
     pub fn process_keyboard_report(
         &mut self,
         report: &[u8],
-        emit: &mut dyn FnMut(HidEvent),
+        emit: &mut (dyn FnMut(HidEvent) + Unconditional),
     ) {
         if report.len() < 8 {
             return;
@@ -610,7 +614,7 @@ impl HidParser {
     pub fn process_mouse_report(
         &mut self,
         report: &[u8],
-        emit: &mut dyn FnMut(HidEvent),
+        emit: &mut (dyn FnMut(HidEvent) + Unconditional),
     ) {
         if report.len() < 3 {
             return;

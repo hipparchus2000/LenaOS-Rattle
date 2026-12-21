@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.blake2s.crate.given use impl-Blake2s-update-given, hash_parts-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+abbrev pub impl-Blake2s-update {𝓁} : impl-Blake2s-update-given {𝓁, _}
+impl-Blake2s-update = record {
+  -- buf_len ≤ 64 at loop head (a full buffer is compressed and
+  -- reset to 0 before take, and take ≤ 64 - buf_len); compress
+  -- preserves buf_len/total (its ensures clauses). The last
+  -- block stays buffered, so 64 itself is reachable.
+  loop-data = λ now. now.self.old.buf_len ≤ 64;
+  loop-data-measure = λ now. length now.data;
+}
+abbrev pub hash_parts {𝓁} : hash_parts-given {𝓁, _}
+hash_parts = record {
+  loop-p = λ now. now.h.buf_len ≤ 64;
+}

@@ -218,3 +218,64 @@ invariants), ghost-field encoding of `(mem, live)` (F8), and
 `ReadableWindow` not bounding `validate`'s chain reads (F5).
 Preflight passes locally (28 clauses); that is neither a compile
 nor a proof.
+
+## Round 12 tactic/ghost pass (21 Dec 2026, local, UNVERIFIED)
+
+Baseline proved build on the VM (`//tlsf-allocator/proved:tlsf_allocator`,
+round-11 tree): **49 errors** — 28 "no rule proves this statement:
+this makes or follows a raw pointer", 9 functions with goals
+`proofs/` doesn't answer (165 goal lines, incl. 28 by-hand
+raw-deref subgoals and loop invariants for
+largest_free/find_block_fallback/live_histogram/validate), and
+12 functions with tactic-unproved goals (38 goal lines: mostly
+`returns` ghost clauses, plus mapping_*/find_block arithmetic).
+`used`/`total`/`churn` already prove. Proved exit 0 is not
+feasible in one round: per Rattle's BY_HAND.md, every function
+that dereferences the window needs a handwritten
+separation-logic proof, and the ghost `mem : ℕ → ℕ` in specs is
+not yet connected to owned raw bytes (`requires*`/`ensures*`
+`bytes_at`), so read values are unconstrained for tactics and
+loop invariants over list walks cannot be preserved yet. That
+ownership encoding (starred clauses + a ghost field/formula
+carrying the window, then by-hand proofs per dereferencing
+function) is the remaining work, in that order; nothing was
+stubbed and no clause was weakened to reduce the count.
+
+Done this round, all strengthening or value-preserving:
+
+- **Model aligned with code arithmetic** (`specs/Lib.antt`):
+  `pow2 n = 2 ^ n` (was recursive, same values) and
+  `floorLog2 n = cond (ltb n 32) 5 (log2 n)` (was a 64-way cond
+  chain, same values). Core's `LeadingZeros` record is stated
+  in `log2`, and goals present shifts as `x / 2 ^ k`, so the
+  pure mapping goals become arithmetic instead of chain
+  unfolding.
+- **Bitmap ranges in `ListCoherence`**: `fl_bitmap < 2^26` and
+  every `sl_bitmap[fl] < 256`. Without them the spec allowed
+  bits the code never sets and `find_block`'s `trailing_zeros`
+  could land ≥ 26 / ≥ 8 and index out of bounds under a
+  supposedly valid heap — false safety by omission.
+- **Empty-window coherence**: `WindowCoherent`'s total = 0
+  branch (and `Structural`'s) now states used/bitmaps/heads
+  zero, as empty/init-small establish. Before, `ReadableWindow`
+  admitted total = 0 with nonzero bitmaps, `validate` returned
+  `Ok`, and `ValidateResult`'s Ok → `StructuralExists` was false.
+- **Provenance stated**: `WindowCoherent`/`Structural` carry
+  `origin.address ≡ origin_addr ≤ start < origin_addr + 16`;
+  `EmptyHeap`/`Initialised` name the origin;
+  `FieldsUnchangedExceptLists` and the alloc/dealloc success
+  cases now frame origin/start/end/total unchanged.
+- **Tactic answers for the pure functions**
+  (`proofs/Lib.antt`): default tactic is now `with_powers`
+  (auto + shift/power lemmas); per-goal `grind` answers for
+  `empty` returns and all 8 `mapping_insert`/`mapping_search`
+  goals, with lemmas `bit_and_seven` (bit_and n 7 = n % 8),
+  `mask_round_down` (masking = rounding down to a multiple of
+  2^k, the division form `mappingSearch` states),
+  `log2_ge_five`, and `AllZero`/`AllZeroRows` over `replicate`.
+
+**Not yet verified**: these edits were synced to the VM but
+the confirming proved build was not run (see the round-12
+report); treat the goal reduction as intended, not measured,
+until `bazel build //tlsf-allocator/proved:tlsf_allocator`
+is run and the error count compared with the 49 baseline.

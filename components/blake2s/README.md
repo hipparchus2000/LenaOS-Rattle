@@ -1,10 +1,9 @@
 # blake2s
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape, differential vectors not yet run against it.
-Never present this slice as verified.
+**PROVED (round 12, 21 Dec 2026)** — `bazel build
+//blake2s/proved:blake2s` exit 0 on the Hetzner VM
+(~/lena-float tree), unproved variant also exit 0.
+Differential vectors not yet run against the Rattle build.
 
 Next-tranche component (19 Dec 2026): BLAKE2s-256 (RFC 7693,
 unkeyed — the form WireGuard's Noise handshake uses) as a
@@ -23,7 +22,7 @@ Rattle userspace library.
 - Quirk preserved: last block stays buffered until finalize,
   so `buf_len` may be exactly 64 between updates (contract
   says `≤ 64`, unlike sha256's `< 64`). `derive(Drop)` on the
-  state for linearity; syntax UNVERIFIED.
+  state for linearity.
 
 ## Files
 
@@ -36,7 +35,9 @@ Rattle userspace library.
 
 ## Compile-later checklist (VM session)
 
-1. Confirm AnTT clause syntax + `derive(Drop)`; adjust syntax,
-   not semantics.
-2. `rattle build --unproved`, then proved; record weakenings.
+1. ~~Confirm AnTT clause syntax + `derive(Drop)`~~ done round 12.
+2. ~~`rattle build --unproved`, then proved~~ both exit 0 round 12;
+   no contract weakening (counter made wrapping_add, RFC 7693 t
+   is 64-bit; cast masking; compress preserves buf_len/total;
+   `proofs/Invariants.antt` loop invariants).
 3. Run `tests/differential.rs` (strip recipe in its header).

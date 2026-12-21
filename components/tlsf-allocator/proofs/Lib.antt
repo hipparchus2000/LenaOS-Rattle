@@ -1,3 +1,116 @@
+-- proofs/Lib.antt — TLSF allocator proof answers.
+--
+-- Round 12 (21 Dec 2026): tactic answers for the pure
+-- functions (empty, mapping_insert, mapping_search), whose
+-- goals are arithmetic once the model is stated in log2 / 2^n
+-- terms (specs/Lib.antt). Everything that dereferences the
+-- window still needs a by-hand separation-logic proof
+-- (docs/BY_HAND.md in the Rattle tree): the ghost mem in
+-- specs is not yet connected to owned raw bytes, so no
+-- tactic answer here claims those goals. Default tactic is
+-- auto + with_powers (shifts by a variable need the power
+-- lemmas; auto alone left mapping_* overflow goals).
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use ℕ, suc, zero, bit_and, log2, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from std.Path use ◌≡◌, refl
+from native.List use replicate
+from native.Bits use bit_and_step, log2_self-le, lt-log2_self,
+  two-pow-pos, two-pow-le-two-pow, two-pow-lt-two-pow
+from Rattle.core.specs.Lemmas.Auto use auto, with_powers
+from Rattle.tlsf_allocator.specs use AllZero, AllZeroRows
+from Rattle.tlsf_allocator.crate.needs use
+  impl-Heap-empty-returns-goal,
+  impl-Heap-mapping_insert-overflow_sub-fl-goal,
+  impl-Heap-mapping_insert-overflow_sub-sl-goal,
+  impl-Heap-mapping_insert-returns-goal,
+  impl-Heap-mapping_search-overflow_sub-step-goal,
+  impl-Heap-mapping_search-overflow_add-rounded-goal,
+  impl-Heap-mapping_search-overflow_sub-rounded-2-goal,
+  impl-Heap-mapping_search-mapping_insert-requires-goal,
+  impl-Heap-mapping_search-returns-goal
+
+pub ruleset default_tactic = (with_powers)
+
+-- bit_and with 7 is mod 8: three bit_and_step unfoldings,
+-- then div/mod arithmetic.
+pub bit_and_seven : (n : ℕ) → bit_and n 7 ≡ n % 8
+bit_and_seven n = grind (bit_and_step)
+
+-- Rounding down to a multiple of 2^k by masking, for a
+-- 64-bit word: bit_and x (2^64 - 2^k) = (x / 2^k) * 2^k.
+-- This is mapping_search's `(need + step - 1) & !(step - 1)`
+-- with step = 2^k, stated against the division form the
+-- model (mappingSearch) uses.
+pub mask_round_down : (k x : ℕ) → x < 2 ^ 64
+  → bit_and x (2 ^ 64 - 2 ^ k) ≡ (x / 2 ^ k) * 2 ^ k
+mask_round_down k x below = grind (bit_and_step)
+
+pub log2_ge_five : (n : ℕ) → 32 ≤ n → 5 ≤ log2 n
+log2_ge_five n above = grind (lt-log2_self, two-pow-lt-two-pow)
+
+pub allZero_replicate : (n : ℕ) → AllZero (replicate n 0)
+unfolding replicate
+allZero_replicate zero = refl
+allZero_replicate (suc n) = (refl, allZero_replicate n)
+
+pub allZeroRows_replicate :
+  (n : ℕ) → AllZeroRows (replicate n (replicate 8 0))
+unfolding replicate
+allZeroRows_replicate zero = refl
+allZeroRows_replicate (suc n) =
+  (allZero_replicate 8, allZeroRows_replicate n)
+
+pub impl-Heap-empty-returns {𝓁} : impl-Heap-empty-returns-goal {𝓁}
+impl-Heap-empty-returns known =
+  grind (with_powers, allZero_replicate, allZeroRows_replicate,
+    known.null_mut.ensures.value)
+
+pub impl-Heap-mapping_insert-overflow_sub-fl {𝓁}
+  : impl-Heap-mapping_insert-overflow_sub-fl-goal {𝓁}
+impl-Heap-mapping_insert-overflow_sub-fl known =
+  grind (with_powers, log2_ge_five,
+    known.leading_zeros.ensures.value.above_one)
+
+pub impl-Heap-mapping_insert-overflow_sub-sl {𝓁}
+  : impl-Heap-mapping_insert-overflow_sub-sl-goal {𝓁}
+impl-Heap-mapping_insert-overflow_sub-sl known =
+  grind (with_powers, log2_ge_five,
+    known.leading_zeros.ensures.value.above_one)
+
+pub impl-Heap-mapping_insert-returns {𝓁}
+  : impl-Heap-mapping_insert-returns-goal {𝓁}
+impl-Heap-mapping_insert-returns known =
+  grind (with_powers, log2_ge_five, bit_and_seven,
+    known.leading_zeros.ensures.value.above_one)
+
+pub impl-Heap-mapping_search-overflow_sub-step {𝓁}
+  : impl-Heap-mapping_search-overflow_sub-step-goal {𝓁}
+impl-Heap-mapping_search-overflow_sub-step known =
+  grind (with_powers, log2_ge_five,
+    known.leading_zeros.ensures.value.above_one)
+
+pub impl-Heap-mapping_search-overflow_add-rounded {𝓁}
+  : impl-Heap-mapping_search-overflow_add-rounded-goal {𝓁}
+impl-Heap-mapping_search-overflow_add-rounded known =
+  grind (with_powers, log2_ge_five, log2_self-le,
+    known.leading_zeros.ensures.value.above_one)
+
+pub impl-Heap-mapping_search-overflow_sub-rounded-2 {𝓁}
+  : impl-Heap-mapping_search-overflow_sub-rounded-2-goal {𝓁}
+impl-Heap-mapping_search-overflow_sub-rounded-2 known =
+  grind (with_powers)
+
+pub impl-Heap-mapping_search-mapping_insert-requires {𝓁}
+  : impl-Heap-mapping_search-mapping_insert-requires-goal {𝓁}
+impl-Heap-mapping_search-mapping_insert-requires known =
+  grind (with_powers, log2_ge_five, log2_self-le, mask_round_down,
+    known.leading_zeros.ensures.value.above_one)
+
+pub impl-Heap-mapping_search-returns {𝓁}
+  : impl-Heap-mapping_search-returns-goal {𝓁}
+impl-Heap-mapping_search-returns known =
+  grind (with_powers, log2_ge_five, log2_self-le, mask_round_down,
+    known.leading_zeros.ensures.value.above_one,
+    known.mapping_insert.ensures.value)

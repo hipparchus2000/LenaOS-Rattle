@@ -1,15 +1,14 @@
 # accessibility-state-machine
 
-> **Update 19 Dec 2026 (evening):** body compiled unproved on the
-> bootstrap VM; contract vocabulary transcribed (`types.*`,
-> `specs/Lib.antt`), still UNVERIFIED. See `../../docs/CONTRACT-FIXES.md`.
+> **Update 21 Dec 2026 (round 12): PROVED** — bazel proved
+> target `//accessibility-state-machine/proved:accessibility_state_machine`
+> exit 0 on the Rattle VM (unproved also exit 0). Loop
+> invariants live in `proofs/Invariants.antt`; see the
+> header of `src/lib.rt` for what the proof required.
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-The Rattle bootstrap needs a ≥32 GiB x86-64 Linux machine
-(`docs/PLAN.md` slice 0); until then this is a Rust-dialect
-translation with contract clauses in the documented shape,
-checked only as plain Rust against differential vectors.
-Never present this slice as verified.
+Originally checked as plain Rust against differential
+vectors; the Rattle proof above now covers the contracts
+as written in `src/lib.rt`.
 
 Slice 4 of LenaOS-Rattle: the accessibility listen / wake-word
 state machine and the microphone privacy gate — the component
