@@ -515,7 +515,7 @@ impl Fat32Fs {
     /// data_start_sector (saturating_sub), so a directory entry with
     /// start cluster 0 reads the root cluster's sector, not an error.
     fn cluster_to_sector(&self, cluster: u32) -> u64
-        ensures { result ≥ self.data_start_sector }
+        ensures { result ≥ self.now.data_start_sector }
     {
         let cluster_offset = cluster.saturating_sub(2);
         (self.data_start_sector as u64)

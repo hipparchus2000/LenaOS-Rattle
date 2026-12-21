@@ -826,7 +826,7 @@ impl ExFatFs {
 
     /// Cluster number -> first sector of that cluster.
     fn cluster_to_sector(&self, cluster: u32) -> u64
-        ensures { result ≥ self.heap_offset }
+        ensures { result ≥ self.now.heap_offset }
     {
         self.heap_offset + (cluster.saturating_sub(2) as u64) * (self.sectors_per_cluster as u64)
     }
@@ -851,7 +851,7 @@ impl ExFatFs {
     /// out-of-range (a corrupt next pointer ends the chain instead
     /// of following it off the volume).
     fn next_cluster(&self, cluster: u32) -> Option<u32>
-        ensures { (next : ℕ) → result ≡ Some next → 2 ≤ next ∧ next ≤ self.cluster_count + 1 }
+        ensures { (next : ℕ) → result ≡ Some next → 2 ≤ next ∧ next ≤ self.now.cluster_count + 1 }
     {
         let entry = *self.fat.borrow_mut().get(cluster as usize)?;
         if (2..=FAT_ENTRY_NEXT_MAX).contains(&entry) && entry <= self.cluster_count + 1 {
