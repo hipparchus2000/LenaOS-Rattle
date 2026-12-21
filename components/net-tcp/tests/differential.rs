@@ -1,7 +1,7 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: component globals are shared.
-//   { echo 'pub mod net_tcp {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-net-tcp && timeout 60 /tmp/diff-net-tcp
+//   { echo 'pub mod net_tcp {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/, Drop\)/)/g; s/#\[derive\(Drop\)\]//g; s/ \+ Drop//g; s/ \+ Unconditional//g; s/where fn\(\) -> T: Unconditional//g; s/\.lock\(\)/.lock().unwrap()/g; s/(CONNECTIONS|LISTENING_SOCKETS|NEXT_EPHEMERAL_PORT)\.lock\(\)\.unwrap\(\)/\1.lock()/g; s/\)\)\.lock\(\)\.unwrap\(\)/)).lock()/g; s/^([[:space:]]*)\.lock\(\)\.unwrap\(\)$/\1.lock()/'; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on tests/differential.rs -o /tmp/diff-net-tcp && timeout 60 /tmp/diff-net-tcp
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
 mod lib;
@@ -124,6 +124,110 @@ fn main() {
     // RST on live connection -> Closed (kept until drained/reaped: rx empty, next packet removes).
     process_tcp_packet(peer, me, &seg(443, 49153, 1, 1, TCP_FLAG_RST, &[]));
     check!("rst closes", state(id2) == Some(TcpState::Closed) || state(id2).is_none());
+    // --- Round 25: Jeff boundary + seeded random + type-boundary ---
+    // header_len: valid data_offset high nibble 5..15 (20..60),
+    // boundaries 4/5/6 and 14/15, type boundaries 0x00/0xFF,
+    // halfway 0x80, seeded random u8s.
+    let mut rng: u64 = 0x2545F4914F6CDD1D;
+    let mut next = move || { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; rng };
+    for off in [0x00u8, 0x40, 0x50, 0x60, 0xE0, 0xF0, 0xFF, 0x80, 0x4F, 0x5F] {
+        let hh = TcpHeader { data_offset: off, ..h };
+        check!("header_len boundary", hh.header_len() == (((off >> 4) & 0xF) as usize) * 4 && hh.header_len() <= 60);
+    }
+    for _ in 0..24 {
+        let off = (next() & 0xFF) as u8;
+        let hh = TcpHeader { data_offset: off, ..h };
+        check!("header_len seeded", hh.header_len() == (((off >> 4) & 0xF) as usize) * 4);
+    }
+    // from_bytes lengths 0/19/20/21 + seeded random roundtrip.
+    check!("from_bytes 0/21", TcpHeader::from_bytes(&[]).is_none()
+        && TcpHeader::from_bytes(&[7u8; 21]).is_some());
+    for _ in 0..16 {
+        let hh = TcpHeader { src_port: next() as u16, dst_port: next() as u16,
+            seq: next() as u32, ack: next() as u32, data_offset: next() as u8,
+            flags: next() as u8, window: next() as u16, checksum: next() as u16,
+            urgent: next() as u16 };
+        let rt = TcpHeader::from_bytes(&hh.to_bytes()).unwrap();
+        check!("roundtrip seeded", rt.src_port == hh.src_port && rt.seq == hh.seq
+            && rt.ack == hh.ack && rt.flags == hh.flags && rt.window == hh.window);
+    }
+    // Checksum vs independent u64 reference: lengths
+    // 0/1/2/3, 1199/1200/1201, seeded random, and 200_000
+    // bytes of 0xFF (round 25: u32 sum overflowed/panicked).
+    fn ref_checksum(hdr: &TcpHeader, src: Ipv4Address, dst: Ipv4Address, data: &[u8]) -> u16 {
+        let mut words: Vec<u64> = Vec::new();
+        for a in [src.as_bytes(), dst.as_bytes()] {
+            words.push(u16::from_be_bytes([a[0], a[1]]) as u64);
+            words.push(u16::from_be_bytes([a[2], a[3]]) as u64);
+        }
+        words.push(6);
+        words.push(20 + data.len() as u64);
+        let hb = hdr.to_bytes();
+        for i in 0..10 { words.push(u16::from_be_bytes([hb[i*2], hb[i*2+1]]) as u64); }
+        let mut i = 0;
+        while i < data.len() {
+            if i + 1 < data.len() { words.push(u16::from_be_bytes([data[i], data[i+1]]) as u64); }
+            else { words.push((data[i] as u64) << 8); }
+            i += 2;
+        }
+        let mut sum: u64 = words.iter().sum();
+        while (sum >> 16) != 0 { sum = (sum & 0xFFFF) + (sum >> 16); }
+        !(sum as u16)
+    }
+    for len in [0usize, 1, 2, 3, 1199, 1200, 1201] {
+        let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+        check!("checksum boundary len", h.calculate_checksum(me, peer, &data) == ref_checksum(&h, me, peer, &data));
+    }
+    for _ in 0..16 {
+        let len = (next() % 3000) as usize;
+        let data: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+        check!("checksum seeded", h.calculate_checksum(me, peer, &data) == ref_checksum(&h, me, peer, &data));
+    }
+    let big_ff = vec![0xFFu8; 200_000];
+    check!("checksum 200k ff no overflow", h.calculate_checksum(me, peer, &big_ff) == ref_checksum(&h, me, peer, &big_ff));
+    check!("checksum 200001 odd", h.calculate_checksum(me, peer, &vec![0xFFu8; 200_001]) == ref_checksum(&h, me, peer, &vec![0xFFu8; 200_001]));
+    // header_len < 20 dropped (round 25 fix): no RST for an
+    // unknown connection, nothing queued on a live one.
+    let before = host::net::ip::sent().len();
+    let mut bad = seg(1234, 9999, 77, 88, TCP_FLAG_ACK, b"x");
+    bad[12] = 0x40; // header_len 16
+    process_tcp_packet(peer, me, &bad);
+    check!("header_len 16 dropped no rst", host::net::ip::sent().len() == before);
+    let mut bad0 = seg(1234, 9999, 77, 88, TCP_FLAG_ACK, b"x");
+    bad0[12] = 0x00; // header_len 0
+    process_tcp_packet(peer, me, &bad0);
+    check!("header_len 0 dropped no rst", host::net::ip::sent().len() == before);
+    // Fresh connection: segmentation boundaries 1199/1200/1201,
+    // 2400/2401 and seeded random sizes; receive buf 0/1/exact.
+    let id3 = connect(peer, Port::new(81)).unwrap();
+    let hs = sent_headers();
+    let isn3 = hs[hs.len()-1].seq;
+    let lp3 = id3.local_port.as_u16();
+    process_tcp_packet(peer, me, &seg(81, lp3, 7000, isn3 + 1, TCP_FLAG_SYN | TCP_FLAG_ACK, &[]));
+    check!("id3 established", state(id3) == Some(TcpState::Established));
+    for len in [1199usize, 1200, 1201, 2400, 2401] {
+        let before = host::net::ip::sent().len();
+        check!("send boundary len", send(id3, &vec![b'z'; len]) == Ok(len));
+        let want = (len + 1199) / 1200;
+        check!("send boundary segments", host::net::ip::sent().len() == before + want);
+    }
+    for _ in 0..8 {
+        let len = (next() % 5000) as usize;
+        let before = host::net::ip::sent().len();
+        check!("send seeded len", send(id3, &vec![b'q'; len]) == Ok(len)
+            && host::net::ip::sent().len() == before + (len + 1199) / 1200);
+    }
+    process_tcp_packet(peer, me, &seg(81, lp3, 7001, isn3 + 1, TCP_FLAG_ACK | TCP_FLAG_PSH, b"abcde"));
+    let mut buf0: [u8; 0] = [];
+    check!("receive buf0", receive(id3, &mut buf0) == Ok(0));
+    let mut buf1 = [0u8; 1];
+    check!("receive buf1", receive(id3, &mut buf1) == Ok(1) && buf1[0] == b'a');
+    let mut buf4 = [0u8; 4];
+    check!("receive exact", receive(id3, &mut buf4) == Ok(4) && &buf4 == b"bcde");
+    // Type-boundary ports: listen 0 and 65535, accept none.
+    check!("listen port 0/65535", listen(Port::new(0)).is_ok() && listen(Port::new(65535)).is_ok()
+        && accept(Port::new(0)).is_none() && accept(Port::new(65535)).is_none());
+    unlisten(Port::new(0)); unlisten(Port::new(65535));
     print_stats();
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }

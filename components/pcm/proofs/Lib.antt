@@ -27,23 +27,17 @@ from Rattle.ai_math.specs use
   fin_lt, fin_neg_2pow33, fin_2pow33
 from Rattle.pcm.specs use
   fin_le, fin0, fin_2pow100, fin_neg32768, fin32768,
-  fin_2pow24, fin_neg_2pow24
+  fin10000000, fin_neg10000000
 from RattleSep.Proofs.Ieee.Class use fits
 from native.List use elements, replicate
 from Rattle.pcm.crate.needs use
   decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires-goal,
   decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires-goal,
   rms-loop-i-preserved-goal,
-  rms-cast-result-goal,
-  rms_u64-cast-result-goal,
-  interp_sample-cast-idx-goal,
-  interp_sample-cast-result-goal,
-  interp_sample-cast-result-else-v-ge-goal,
   decimate48_stereo_to_16k_mono-loop-i-preserved-goal,
   decimate48_stereo_to_16k_mono-loop-c-init-goal,
   decimate48_stereo_to_16k_mono-loop-c-preserved-goal,
-  decimate48_stereo_to_16k_mono-loop-i-2-preserved-goal,
-  decimate48_stereo_to_16k_mono-cast-acc-goal
+  decimate48_stereo_to_16k_mono-loop-i-2-preserved-goal
 
 -- Round 23 (from round-22 log, 13 errors):
 -- int -> f32 casts that can be inexact (interp
@@ -77,36 +71,6 @@ pub rms-loop-i-preserved {𝓁} : rms-loop-i-preserved-goal {𝓁}
 unfolding fin_le fin0 fin_2pow100
 rms-loop-i-preserved known = grind
 
-pub rms-cast-result {𝓁} : rms-cast-result-goal {𝓁}
-unfolding fits usize_bits
-rms-cast-result known =
-  grind (with_powers) steps 12800000
-
-pub rms_u64-cast-result {𝓁} : rms_u64-cast-result-goal {𝓁}
-unfolding fits usize_bits
-rms_u64-cast-result known =
-  grind only (known.rms-r, known.if-r-ge0,
-    known.if-r-le, with_powers)
-
-pub interp_sample-cast-idx {𝓁}
-  : interp_sample-cast-idx-goal {𝓁}
-unfolding fits usize_bits
-interp_sample-cast-idx known =
-  grind only (known.pos, known.if-pos-ge0,
-    known.if-pos-le, with_powers)
-
-pub interp_sample-cast-result {𝓁}
-  : interp_sample-cast-result-goal {𝓁}
-unfolding fits usize_bits
-interp_sample-cast-result known =
-  grind only (known.v, known.a, known.if-v-ge,
-    known.if-v-le, with_powers) steps 12800000
-
-pub interp_sample-cast-result-else-v-ge {𝓁}
-  : interp_sample-cast-result-else-v-ge-goal {𝓁}
-unfolding fits
-interp_sample-cast-result-else-v-ge known = grind
-
 pub decimate48_stereo_to_16k_mono-loop-i-preserved {𝓁}
   : decimate48_stereo_to_16k_mono-loop-i-preserved-goal {𝓁}
 unfolding fin_le fin_neg32768 fin32768
@@ -127,11 +91,25 @@ decimate48_stereo_to_16k_mono-loop-c-preserved known =
 
 pub decimate48_stereo_to_16k_mono-loop-i-2-preserved {𝓁}
   : decimate48_stereo_to_16k_mono-loop-i-2-preserved-goal {𝓁}
-unfolding fin_le fin_neg_2pow24 fin_2pow24
-decimate48_stereo_to_16k_mono-loop-i-2-preserved known = grind
+unfolding fin_le fin_neg10000000 fin10000000
+decimate48_stereo_to_16k_mono-loop-i-2-preserved known =
+  grind steps 12800000
 
-pub decimate48_stereo_to_16k_mono-cast-acc {𝓁}
-  : decimate48_stereo_to_16k_mono-cast-acc-goal {𝓁}
-unfolding fits usize_bits replicate
-decimate48_stereo_to_16k_mono-cast-acc known =
-  grind (with_powers)
+-- Round 25 (from round-24 log, 10 own errors):
+-- the six grind-limit answers (rms/rms_u64/
+-- interp idx+result casts, loop-i-2-preserved,
+-- decimate cast-acc) and the four function
+-- goals (interp mul NotNan, both resample div
+-- NotNan, tone cast) are addressed in src:
+-- bounded cast helpers in tiny contexts,
+-- bounded lets before the mul/div, fir_step
+-- with ensures = the tightened loop-i-2
+-- invariant. The obsolete cast answers are
+-- gone; helper goals are left to the default
+-- tactic first. No clause weakened.
+
+-- Round 25b/c: helper cast answers removed --
+-- the casts are exact-conversion goals, false
+-- for fractional values; src now truncates/
+-- rounds from the IEEE bits (sbc/imdct-fft
+-- patterns), so no cast goals remain.

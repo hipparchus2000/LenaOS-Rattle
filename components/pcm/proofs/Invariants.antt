@@ -11,7 +11,7 @@ from std.Path use ◌≡◌
 from native.List use length
 from Rattle.pcm.specs use
   fin_le, fin0, fin_2pow100, fin_neg32768, fin32768,
-  fin_2pow24, fin_neg_2pow24
+  fin10000000, fin_neg10000000
 
 abbrev pub rms {𝓁} : rms-given {𝓁, _}
 rms = record {
@@ -67,10 +67,13 @@ decimate48_stereo_to_16k_mono = record {
   loop-c = λ now.
     (now.c ≤ 31) × (length now.coef ≡ 31);
   loop-o = λ now. now.o ≤ now.frames;
+  -- Round 25: acc bound is fir_step's ensures
+  -- exactly (+/-10^7, the body clamp), tightened
+  -- from +/-2^24.
   loop-i-2 = λ now.
     (now.i ≤ 31)
-    × (fin_le fin_neg_2pow24 now.acc)
-    × (fin_le now.acc fin_2pow24)
+    × (fin_le fin_neg10000000 now.acc)
+    × (fin_le now.acc fin10000000)
     × (length now.mono ≡ now.frames);
 }
 

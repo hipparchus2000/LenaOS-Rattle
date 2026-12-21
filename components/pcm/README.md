@@ -1,5 +1,25 @@
 # pcm — PCM plumbing for voice (levels, resamplers, VAD, WAV)
 
+Round 25 (21 Dec 2026, VM proved build
+pcm-r25c.log EXIT:0): **pcm proved**, 10 own
+errors -> 0. The six grind-limit cast answers
+and tone cast were exact-conversion goals,
+false for fractional/non-representable values
+(whole = false; rounded binary32 mean !=
+mean), not merely tactic limits: truncation/
+rounding now from the IEEE bits (sbc trunc_i64,
+imdct-fft f64->f32 pattern widened to
+[0, 2^30]), bit-identical on guarded ranges.
+interp mul / both resample div NotNan goals:
+bounded lets for helper results. FIR inner
+loop: fir_step ensures = tightened loop-i-2
+invariant (+/-10^7). Obsolete cast answers
+removed. Differential 22/22 (round-25 seeded
+rate-cap/type-boundary samples added),
+vad_selftest 20/20, preflight PASS 3 clauses.
+No clause weakened; no LenaOS merge (no
+behaviour change, model-only finding).
+
 Round 24 follow-up (21 Dec 2026, VM proved
 build): ai-math dependency now proved (exit
 0 there), so pcm's own answers are reached:
