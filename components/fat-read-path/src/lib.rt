@@ -346,13 +346,16 @@ fn read_blocks(
     count: usize,
     buf: &mut [u8],
 ) -> FsResult<()>
-    ensures { specs.is_err result ⊎ length (buf.now.new) ≥ count * block_size }
+    ensures { specs.is_err result ⊎ length (buf.new) ≥ count * block_size }
 {
     let byte_start = match start.checked_mul(block_size as u64) {
         Some(v) => v,
         None => return Err(FsError::IoError),
     };
-    let byte_len = count * block_size;
+    let byte_len = match count.checked_mul(block_size) {
+        Some(v) => v,
+        None => return Err(FsError::IoError),
+    };
     if buf.len() < byte_len {
         return Err(FsError::IoError);
     }
@@ -569,8 +572,8 @@ impl Fat32Fs {
         offset: u64,
         buf: &mut [u8],
     ) -> FsResult<usize>
-        requires { 0 < self.old.bytes_per_cluster }
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
+        requires { 0 < self.now.bytes_per_cluster }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.old) }
     {
         let mut current_cluster = start_cluster;
         let cluster_offset = (offset / self.bytes_per_cluster as u64) as u32;
@@ -647,7 +650,7 @@ impl Fat32Fs {
         &self,
         cluster: u32,
     ) -> FsResult<Vec<(String, DirEntry, u32, usize)>>
-        ensures { specs.ScanEntriesOk result self.bytes_per_cluster }
+        ensures { specs.ScanEntriesOk result self.now.bytes_per_cluster }
     {
         let mut entries = Vec::new();
         let mut cluster_data = vec![0u8; self.bytes_per_cluster as usize];

@@ -133,3 +133,8 @@ isPowerOfTwoBool moved above needFor, nthNat/nthRow/
 headLength/RowLengthSum/ListLengthSum above ListCoherence,
 LiveEntry made pub. Ghost-state design (mem/live) unchanged;
 separation-logic proof still the open work.
+Iteration 2: ≥ import, ValidateResult binder, pointer
+clauses use base.address/ptr.address/result.address —
+contracts now typecheck; remaining proved errors are the
+9 number-to-pointer casts in the allocator core plus
+tactic goals (separation-logic ghost proof proper).

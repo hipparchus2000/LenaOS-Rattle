@@ -135,10 +135,10 @@ impl Heap {
     /// heap, and outlive every allocation. Called once at boot
     /// (re-init discards all previous allocations).
     pub unsafe fn init(&mut self, base: *mut u8, size: usize)
-        requires { specs.ValidWindow base size }
+        requires { specs.ValidWindow base.address size }
         ensures {
             specs.ValidHeap self.new
-                  × specs.Initialised self.new base size }
+                  × specs.Initialised self.new base.address size }
     {
         // The class table tops out below 2 GiB; the kernel caps
         // the heap at 1280 MiB, and anything larger is truncated
@@ -359,7 +359,7 @@ impl Heap {
                    × specs.AllocArgsInRange size align }
         ensures {
             specs.ValidHeap self.new
-                  × specs.AllocResult self.old self.new size align result }
+                  × specs.AllocResult self.old self.new size align result.address }
     {
         let align = align.max(16);
         if !align.is_power_of_two() {
@@ -410,10 +410,10 @@ impl Heap {
     pub unsafe fn dealloc(&mut self, ptr: *mut u8)
         requires {
             specs.ValidHeap self.old
-                   × specs.FreeablePointer self.old ptr }
+                   × specs.FreeablePointer self.old ptr.address }
         ensures {
             specs.ValidHeap self.new
-                  × specs.DeallocResult self.old self.new ptr }
+                  × specs.DeallocResult self.old self.new ptr.address }
     {
         if ptr.is_null() || self.total == 0 {
             return;

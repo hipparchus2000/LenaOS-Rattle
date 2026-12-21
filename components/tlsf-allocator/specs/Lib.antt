@@ -40,7 +40,7 @@ from std.Bool use Bool, cond, false, true
 from native.Bool use ltb
 from std.Path use ◌≡◌
 from native.List use length
-from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, []
+from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, [], ◌≥◌
 from RattleGenerated.Prelude use Result, Ok, Err, Option, Some, None
 from Rattle.tlsf_allocator.types use Heap
 
@@ -676,7 +676,7 @@ StructuralExists h = (mem : ℕ → ℕ) × Structural h mem
 -- Ok exactly when StructuralValid (validate cannot check
 -- the ghost live set or churn history).
 abbrev pub ValidateResult : {E : Type 0} → Heap → Result Unit E → Type 0
-ValidateResult h r =
+ValidateResult {E = E} h r =
   (r ≡ Ok (record {}) → StructuralExists h)
   × (StructuralExists h → (e : E) → r ≡ Err e → ⊥)
 

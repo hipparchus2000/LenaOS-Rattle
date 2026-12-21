@@ -58,3 +58,6 @@ Round 9 (21 Dec 2026): specs forward references removed —
 rev/revAll helpers and splitOn moved above components,
 implicit {E}/{X} binders bound in ScanEntryOk/
 AllScanEntries/ScanEntriesOk clauses.
+Iteration 2: clause fields fixed (buf.new/buf.old,
+self.now.bytes_per_cluster), read_blocks checked_mul.
+Specs parse; proved reaches tactic goals in 11 functions.

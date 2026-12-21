@@ -47,3 +47,5 @@ modulo before +1, format_int separator without subtraction,
 u32_at/u64_at/scan_sleep_package checked offsets, ipp_attr
 and l2cap_frame truncate to u16 length fields instead of
 wrapping (supersedes the ipp_attr/l2cap findings above).
+Result: tactic-goal functions 14 -> 5 (init_acpi,
+print_document, selftest, timer elapsed_ms, net poll).

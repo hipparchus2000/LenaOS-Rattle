@@ -149,3 +149,5 @@ i32 range in syscall_handler, pid/tid via clamp_i64 instead
 of truncating to negative. These were the 3 remaining
 tactic cast goals; also real truncation bugs to merge to
 LenaOS Rust.
+Result: syscall proved exit 0 — third proved component
+after shared-types and sha256.
