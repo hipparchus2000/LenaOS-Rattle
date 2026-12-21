@@ -1,0 +1,121 @@
+-- specs/Lib.antt — contract vocabulary for the HTML
+-- parser/DOM component (src/lib.rt).
+--
+-- UNVERIFIED AnTT, written 21 Dec 2026 (round 35 attempt 2;
+-- attempt 3 qualified the Element type, see below)
+-- after the proved build's contracts step rejected 7 clause
+-- forms (see README): the `∃ (k : String), ...` binder
+-- (existentials are `(k : T) × P`, the fat-read-path form),
+-- `contains`/`∈` (not in clause scope), `.tag`/`.children`
+-- projection from the recursive Element type (not a record
+-- in the clause layer: `types.Element-Type`/`Element-Value`),
+-- and `doc.root` on a `&Document` (RefValue, only `.now`).
+-- No proposition was weakened: each predicate below is the
+-- original clause content stated over the generated Element
+-- type, following the fat-read-path/tlsf specs pattern
+-- (specs predicates over generated types, field access in
+-- specs). Whether Element's fields are projectable here is
+-- exactly what the next proved attempt must confirm; if the
+-- recursive type is abstract in specs too, these definitions
+-- are where that error will land, with the propositions
+-- intact rather than dropped.
+--
+-- BLOCKER, confirmed round 35 attempt 4 (21 Dec 2026, log
+-- html-c.log): Element's fields are NOT projectable in
+-- specs either. The contracts step's only 4 errors are
+-- exactly the projections below -- `.attributes` (line 52),
+-- `.tag` (63), `.children` (69, 74): "projects from a
+-- record, but this has type `Element-Type`". No error at
+-- any clause site (`specs.TagIsHtml d.root`,
+-- `specs.AttrMember self.now ...`, `specs.NoChildren
+-- elem.now`), so `Element-Type` is the correct model type
+-- name for Element; it is simply abstract, not a record,
+-- because Element/Node are mutually recursive
+-- (Element.children : Vec<Node>, Node::Element(Element)).
+-- Document, by contrast, is a plain record (`d.root`
+-- projects fine). There is currently no way to state these
+-- four propositions without weakening them:
+--  * No `Model` impl pattern exists to copy: searching
+--    every component's specs/src/proofs, the only mention
+--    is tlsf-allocator's comment that "a ghost field /
+--    Model on Heap" is the proper fix there -- no syntax,
+--    no example, nothing proved. Inventing `impl Model`
+--    syntax would be guessing at the toolchain.
+--  * The fat-read-path/tlsf pattern (import the generated
+--    type, project its fields in specs) works only for
+--    non-recursive types (Fat32Fs/DirEntry/Heap are plain
+--    records); Element is the recursive case it cannot do.
+--  * The one proved recursive-type pattern, regex's arena
+--    (children as usize indices), applied to a private
+--    Node inside Regex. Here Element/Node are the public
+--    DOM API (pub fields, tree-walking helpers taking
+--    &Element, differential tests matching Node::Element
+--    and reading .children/.tag directly), so an arena is
+--    an API-breaking redesign that would also have to land
+--    identically in LenaOS -- a decision for Jeff, not a
+--    specs fix. js/wasm/css/layout recursive types are all
+--    still UNVERIFIED with no specs pattern to copy.
+--  * Restating without projection (e.g. an existential
+--    over a tag/children value not tied to `e`) would be
+--    vacuously true and weaken the propositions; refused.
+-- What unblocks this, in order of preference: (1) Rattle
+-- support for recursive-type models -- a Model/ghost-field
+-- declaration, generated field accessors, or an eliminator
+-- for Element-Type that specs can use; (2) Jeff's decision
+-- to arena-ize the DOM both sides. Until then the four
+-- definitions below stay as written, propositions intact,
+-- and html cannot pass the contracts step. ContainsAmp
+-- (no Element projection) is unaffected.
+--
+-- Models: String/slices/Vec are List ℕ (bytes); integers ℕ;
+-- `x.now` is the value behind a shared reference, so a
+-- `&str` argument/result contributes its byte list as
+-- `s.now`/`v.now`, and `doc.now.root` is the root Element.
+
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌
+from native.List use length
+from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, []
+-- No `use Element` import (attempt 3): bare `Element` is
+-- ambiguous -- it is also a variant constructor name
+-- (`Rattle.html.types.Node-Type.Element` and
+-- `Rattle.html.types.SerializeStep.Element`), so the
+-- contracts step rejected it in type position at all four
+-- predicate signatures below. The struct type itself is
+-- `Element-Type`, written fully qualified as
+-- `Rattle.html.types.Element-Type` at each signature.
+-- Only the type name was qualified; every proposition
+-- below is unchanged, none weakened.
+
+-- get_attr: the returned value is the second component of
+-- some attribute pair of the element (original clause:
+-- ∃ k, (k, v) ∈ self.attributes).
+abbrev pub AttrMemberIn : List (List ℕ × List ℕ) → List ℕ → List ℕ → Type 0
+AttrMemberIn [] k v = ⊥
+AttrMemberIn (p ∷ ps) k v =
+  (p.0 ≡ k × p.1 ≡ v) ⊎ AttrMemberIn ps k v
+
+abbrev pub AttrMember : Rattle.html.types.Element-Type → List ℕ → List ℕ → Type 0
+AttrMember e k v = AttrMemberIn e.attributes k v
+
+-- decode_entities: the input byte list contains '&' (38)
+-- (original clause: contains s '&').
+abbrev pub ContainsAmp : List ℕ → Type 0
+ContainsAmp [] = ⊥
+ContainsAmp (b ∷ bs) = b ≡ 38 ⊎ ContainsAmp bs
+
+-- parse: the root element's tag is "html"
+-- (original clause: d.root.tag ≡ [ 104, 116, 109, 108 ]).
+abbrev pub TagIsHtml : Rattle.html.types.Element-Type → Type 0
+TagIsHtml e = e.tag ≡ [ 104, 116, 109, 108 ]
+
+-- parse / create_test_document: the root has exactly two
+-- children, head and body
+-- (original clause: length d.root.children ≡ 2).
+abbrev pub TwoChildren : Rattle.html.types.Element-Type → Type 0
+TwoChildren e = length e.children ≡ 2
+
+-- text_content: the element has no children
+-- (original clause: length elem.children ≡ 0).
+abbrev pub NoChildren : Rattle.html.types.Element-Type → Type 0
+NoChildren e = length e.children ≡ 0

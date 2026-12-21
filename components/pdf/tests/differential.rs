@@ -1,58 +1,67 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
-// expected results are hand-built PDFs (builders below:
-// object-scan documents, content streams, image/form
-// XObjects, inline images, a stored-block zlib stream)
-// with geometry/colours worked by hand, plus as-is
-// behaviour. The strip recipe builds the image/vp8 and
-// ai-math siblings as modules (as ttf builds image/vp8
-// and pcm builds ai-math) and re-exports them at the
-// crate root so `crate::image::unzlib` and
-// `crate::ai_math::sqrt_f32` resolve unchanged.
-// Findings pinned: the xref is logged, never used;
-// count_pages is a substring count (/PageX counts,
-// render_page disagrees); stream Length is ignored
-// (endstream search truncates binary/text containing
-// it, trailing CR/LF is stripped from raw data); a
-// Contents array renders only its first stream (the
-// "triples" chunking drops the R tokens); duplicate
-// object ids are first-wins; text extraction counts
-// comment text and needs no BT, Td always breaks a
-// line, TJ kern -250 is the word-gap threshold;
-// unsupported/lookalike filters silently drop streams;
-// sc/scn colour is chosen by operand arity with cs
-// ignored, NaN colour paints black, stroke brush
-// clamps to 15px; Indexed colour space is read as
-// RGB, 2/4/16 bpc images are unsupported, TIFF
-// predictor 2 is ignored; bfrange array destinations
-// are read as a contiguous range and ranges of 4096+
-// are dropped whole; an unterminated array value in
-// an inline-image dict panics (the module doc says
-// never panics), and deeply nested content arrays
-// recurse without a depth cap (pinned at 1,000 deep
-// here; 50,000 aborts the stripped-Rust process with
-// a stack overflow, so it is not run in-process); and
-// (boundary, not source) the empty host glyph stub
-// means text runs count/advance but paint no ink, so
-// the in-source selftest is 10/11, and the
-// uninitialised host framebuffer makes
-// render_text_page draw 0 and
-// render_page_to_framebuffer error. NOT run against
-// Rattle.
-//   { echo 'pub mod vp8 {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       ../vp8/src/lib.rt; echo '}'; \
-//     echo 'pub mod image {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       ../image/src/lib.rt; echo '}'; \
-//     echo 'pub mod ai_math {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       ../ai-math/src/lib.rt; echo '}'; \
-//     echo 'pub mod pdf {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
+// Differential vectors for src/lib.rt (49 checks;
+// attempt 3 added cubic/huge-cancel/cmyk identity).
+// UNVERIFIED as
+// Rattle (image/vp8 deps unproved, so the proved build
+// is likely blocked this round; prep/fix only). Round
+// 35 (21 Dec 2026) bug fixes pinned below, each
+// reproduced pre-fix by the audit/differential pins:
+// inline-image unterminated array/ID-at-EOF panics,
+// lone '[' content panic, /Length ignored + inline
+// /L f32 overflow, unbounded nested-array recursion,
+// ToUnicode bfrange u32 overflow + array-destination
+// corruption, PNG predictor Columns/Colors/BPC
+// overflow, render_page unbounded raster, q-stack
+// clip-clone exhaustion, path/fill/stroke DoS on
+// huge/infinite coordinates, form-XObject branching,
+// aggregate decoded streams (4096 x 4 MiB), contents
+// repetition, MAX_TEXT blown by one string, Contents
+// array rendering only its first stream, substring
+// dict/filter matching, NaN/inf numbers, count_pages
+// counting /PageX, CMap invalid-hex corruption.
+// Kept as-is pins: xref logged never used, duplicate
+// object ids first-wins, extraction needs no BT and
+// counts comment text, Td always breaks a line, TJ
+// kern -250 word gap, sc/scn by arity, stroke brush
+// clamps to 15px, Indexed read as RGB, 2/4/16 bpc
+// unsupported, TIFF predictor ignored, degenerate
+// MediaBox renders at max size, host glyph stub
+// paints no ink (selftest 10/11), uninitialised host
+// framebuffer errors. Jeff boundary method:
+// limit-1/limit/limit+1 (array depth 16/17, q stack
+// 64/65, contents refs 1024/1025, raster pixels
+// 8,388,608, cmap range 4095/4096, image dim
+// 4096/4097, aggregate streams 7/8 x 4 MiB), seeded-
+// random mutation + token soup, type extremes
+// (u32::MAX raster request, 1e30 coordinates).
+// Strip recipe (siblings are image-merged + ai-math;
+// ensures/requires/total/unconfined/targets/Drop out,
+// sibling spellings imported into the pdf module):
+//   python3 - <<'PY'
+//   import re, pathlib
+//   root = pathlib.Path('..')
+//   def strip(path):
+//       out = []
+//       for l in path.read_text().splitlines():
+//           if re.match(r'\s*(ensures|requires) \{', l): continue
+//           if re.match(r'\s*#\[(total|unconfined)\]', l): continue
+//           if l.startswith('//!') or l.startswith('#![targets'): continue
+//           out.append(l.replace(', Drop)', ')')
+//                        .replace('#[derive(Drop)]', ''))
+//       return '\n'.join(out)
+//   parts = [
+//     'pub mod image_merged {\n'
+//       + strip(root/'image-merged/src/lib.rt') + '\n}',
+//     'pub mod image { pub use super::image_merged::image::*; }',
+//     'pub mod vp8 { pub use super::image_merged::vp8::*; }',
+//     'pub mod ai_math {\n' + strip(root/'ai-math/src/lib.rt') + '\n}',
+//     'pub mod pdf { use super::{ai_math, image};\n'
+//       + strip(pathlib.Path('src/lib.rt')) + '\n}',
+//   ]
+//   pathlib.Path('tests/lib.rs').write_text('\n'.join(parts) + '\n')
+//   PY
 //   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-pdf \
-//     && timeout 60 /tmp/diff-pdf
+//     -C overflow-checks=on tests/differential.rs \
+//     -o /tmp/diff-pdf && timeout 120 /tmp/diff-pdf
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
 mod lib;
@@ -132,10 +141,11 @@ fn main() {
     let mut p = page(b"BT (Hi) Tj ET", b"");
     p.extend(b"startxref\n999999\n%%EOF\n");
     check!("bogus xref ignored", parse(&p).map(|d| d.text) == Ok("Hi\n".to_string()));
-    // count_pages substring count vs render_page pages.
+    // count_pages: exact /Page token only (round 35:
+    // /PageX and /Pages do not count).
     check!(
-        "count_pages /PageX disagrees with render",
-        count_pages(b"/Type /PageX /Type /Pages /Type/Page /Type /Page") == 3
+        "count_pages /PageX not counted",
+        count_pages(b"/Type /PageX /Type /Pages /Type/Page /Type /Page") == 2
             && render_page(
                 String::from_utf8_lossy(&page(b"0 0 100 100 re f", b""))
                     .replace("/Type /Page", "/Type /PageX")
@@ -167,9 +177,12 @@ fn main() {
             && text_of(b"% (Fake) Tj\nBT (Real) Tj ET") == "FakeReal\n"
             && text_of(b"BT (A\\101\\nB) Tj ET") == "AA\nB\n"
     );
-    // Length ignored: "endstream" inside a string ends
-    // the stream, so the Tj is never seen.
-    check!("endstream in text truncates", text_of(b"BT (aendstreamb) Tj ET") == "");
+    // /Length honoured (round 35): "endstream" inside a
+    // string no longer truncates the stream.
+    check!(
+        "Length honoured over endstream in text",
+        text_of(b"BT (aendstreamb) Tj ET") == "aendstreamb\n"
+    );
 
     // FlateDecode via the real image sibling: zlib stored
     // block, and raw-deflate fallback.
@@ -192,8 +205,10 @@ fn main() {
         flate_doc(&z) == Ok("Flated\n".to_string())
             && flate_doc(&z[2..z.len() - 4]) == Ok("Flated\n".to_string())
     );
-    // Unsupported filter and lookalike /FilterX both drop
-    // the stream silently (substring filter check).
+    // Exact filter matching (round 35): unsupported
+    // filters drop the stream; /FilterX is not a filter
+    // key and "(FlateDecode)" in a string is not a
+    // filter, so those streams decode raw.
     let filtered = |f: &str| {
         let mut p = Vec::new();
         p.extend(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n");
@@ -201,9 +216,13 @@ fn main() {
         parse(&p).map(|d| d.text)
     };
     check!(
-        "unsupported/lookalike filter drops stream",
+        "exact filter matching, lookalikes raw",
         filtered("/Filter /ASCIIHexDecode") == Ok(String::new())
-            && filtered("/FilterX /FlateDecode") == Ok(String::new())
+            && filtered("/Filter /FlateDecodeX") == Ok(String::new())
+            && filtered("/Filter [/FlateDecode /ASCIIHexDecode]")
+                == Ok(String::new())
+            && filtered("/FilterX /FlateDecode") == Ok("Hi\n".to_string())
+            && filtered("/Info (FlateDecode)") == Ok("Hi\n".to_string())
     );
 
     // Rendering: fill, nonzero vs even-odd, clip.
@@ -244,15 +263,15 @@ fn main() {
             && px(&r, 50, 5) == 0xFFFFFFFF
             && u.stats.unsupported_ops == 2
     );
-    // Contents array: only the first stream renders.
+    // Contents array: every stream renders (round 35).
     let mut p = Vec::new();
     p.extend(b"%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 100 100] /Contents [2 0 R 3 0 R] >> endobj\n2 0 obj << >> stream\n1 0 0 rg 0 0 50 100 re f\nendstream endobj\n3 0 obj << >> stream\n0 0 1 rg 50 0 50 100 re f\nendstream endobj\n");
     let r = render_page(&p, 0, 100, 100).unwrap();
     check!(
-        "contents array first stream only (finding)",
+        "contents array renders all streams",
         px(&r, 25, 50) == 0xFFFF0000
-            && px(&r, 75, 50) == 0xFFFFFFFF
-            && r.stats.paths_filled == 1
+            && px(&r, 75, 50) == 0xFF0000FF
+            && r.stats.paths_filled == 2
     );
     // Duplicate object id: first wins.
     let mut p = page(b"1 0 0 rg 0 0 100 100 re f", b"");
@@ -261,9 +280,10 @@ fn main() {
         "duplicate object first-wins",
         px(&render_page(&p, 0, 100, 100).unwrap(), 50, 50) == 0xFFFF0000
     );
-    // MediaBox quirks: degenerate box still renders at
-    // max size, NaN/inf collapse an axis, 0x0 request
-    // is 1x1, missing page/content error.
+    // MediaBox: degenerate box still renders at max
+    // size; NaN/inf/extreme boxes reject the array and
+    // fall back to the default 612x792 (round 35);
+    // 0x0 request is 1x1, missing page/content error.
     let mb = |box_: &str| {
         let mut p = Vec::new();
         p.extend(format!("%PDF-1.4\n1 0 obj << /Type /Page /MediaBox {} /Contents 2 0 R >> endobj\n2 0 obj << >> stream\n1 0 0 rg 0 0 100 100 re f\nendstream endobj\n", box_).as_bytes());
@@ -272,8 +292,10 @@ fn main() {
     check!(
         "mediabox degenerate/NaN/inf, 0x0, errors",
         mb("[0 0 0 0]") == Ok((100, 100))
-            && mb("[0 0 NaN 100]") == Ok((1, 100))
-            && mb("[0 0 inf 100]") == Ok((1, 1))
+            && mb("[0 0 NaN 100]") == Ok((77, 99))
+            && mb("[0 0 inf 100]") == Ok((77, 99))
+            && mb("[0 0 1000000 1000000]") == Ok((100, 100))
+            && mb("[0 0 1000001 100]") == Ok((77, 99))
             && render_page(&page(b"0 0 100 100 re f", b""), 0, 0, 0)
                 .map(|r| (r.width, r.height))
                 == Ok((1, 1))
@@ -325,12 +347,12 @@ fn main() {
             && px(&pred, 75, 50) == 0xFFFFFF00
             && px(&tiff, 75, 50) == 0xFF00FF00
     );
-    // Raw image data ending in CR/LF loses those bytes
-    // to the trailing-EOL strip and fails to decode.
+    // Raw image data ending in CR/LF decodes (round 35:
+    // /Length honoured, only one separator EOL stripped).
     let nl = img("/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB", &[255, 0, 10]);
     check!(
-        "trailing newline byte stripped from image",
-        nl.stats.images == 0 && nl.stats.unsupported_ops == 1
+        "trailing newline byte kept in image",
+        nl.stats.images == 1 && px(&nl, 50, 50) == 0xFFFF000A
     );
     // Inline image and form XObject recursion cap.
     let r = render(b"q 100 0 0 100 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q", b"");
@@ -362,10 +384,11 @@ fn main() {
                 (0x10, "a".to_string()), (0x11, "b".to_string()), (0x12, "c".to_string())]
     );
     check!(
-        "cmap array dest contiguous, 4096 range dropped",
+        "cmap array dest per-entry, range cap boundary",
         parse_cmap(b"beginbfrange\n<0001> <0003> [<0041> <005A> <0043>]\nendbfrange\n")
-            == [(1, "A".to_string()), (2, "B".to_string()), (3, "C".to_string())]
+            == [(1, "A".to_string()), (2, "Z".to_string()), (3, "C".to_string())]
             && parse_cmap(b"beginbfrange\n<0000> <1000> <0041>\nendbfrange\n").is_empty()
+            && parse_cmap(b"beginbfrange\n<0000> <0FFF> <0041>\nendbfrange\n").len() == 4096
     );
     check!(
         "winansi undefined slot is space",
@@ -383,25 +406,313 @@ fn main() {
                 == Some("pdf: framebuffer not initialized")
     );
 
-    // Panic finding: unterminated array value in an
-    // inline-image dict walks past the end.
+    // Round 35: unterminated inline-image array no
+    // longer panics.
     let bad = page(b"BI /W [1 ID abc EI", b"");
     check!(
-        "inline-image unterminated array panics (finding)",
-        catch_unwind(AssertUnwindSafe(|| render_page(&bad, 0, 10, 10))).is_err()
+        "inline-image unterminated array no panic",
+        catch_unwind(AssertUnwindSafe(|| render_page(&bad, 0, 10, 10)))
+            .map(|r| r.is_ok())
+            .unwrap_or(false)
     );
-    // Nested content arrays recurse; 1,000 deep is fine
-    // here (50,000 aborts -- see header, not run).
-    let mut c = vec![b'['; 1000];
-    c.extend(vec![b']'; 1000]);
-    c.extend(b" TJ");
+
+    // ---- Round 35 regressions ----
+    // EOF/lone-token content never panics.
+    let eof_cases: Vec<&[u8]> = vec![
+        b"[", b"[1 2", b"BI", b"BI /W", b"BI /W [1", b"BI /W 1 ID",
+        b"BI /W 1 ID ", b"<<", b"<", b"(", b"BT (abc Tj", b"1 0 0 rg [",
+    ];
     check!(
-        "nested arrays 1000 deep",
-        render_page(&page(&c, b""), 0, 10, 10).map(|r| r.stats.text_runs) == Ok(0)
+        "EOF/lone-token content no panic",
+        eof_cases.iter().all(|c| {
+            catch_unwind(AssertUnwindSafe(|| {
+                render_page(&page(c, b""), 0, 10, 10)
+            }))
+            .is_ok()
+        })
     );
+    // Nested arrays: depth cap 16, 50,000 deep safe.
+    let nested = |n: usize| {
+        let mut c = vec![b'['; n];
+        c.extend(vec![b']'; n]);
+        c.extend(b" TJ");
+        render_page(&page(&c, b""), 0, 10, 10)
+            .map(|r| r.stats.text_runs)
+    };
+    check!(
+        "nested arrays depth 16/17/50000",
+        nested(16) == Ok(0) && nested(17) == Ok(0) && nested(50_000) == Ok(0)
+    );
+    // Inline /L overflow/invalid falls back to EI search;
+    // exact /L honoured.
+    let inline_len = |l: &str| {
+        let mut content = Vec::new();
+        content.extend(format!(
+            "q 100 0 0 100 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 /L {} ID ",
+            l
+        ).as_bytes());
+        content.extend([255u8, 0, 0]);
+        content.extend(b" EI Q");
+        px(&render(&content, b""), 50, 50)
+    };
+    check!(
+        "inline Length overflow/invalid/exact",
+        inline_len("1e999") == 0xFFFF0000
+            && inline_len("999999999") == 0xFFFF0000
+            && inline_len("-1") == 0xFFFF0000
+            && inline_len("3") == 0xFFFF0000
+    );
+    // q stack cap 64/65 and Q balance past the cap.
+    let qdoc = |n: usize| {
+        let mut c = String::from("1 0 0 rg ");
+        for _ in 0..n { c.push_str("q "); }
+        c.push_str("0 0 1 rg ");
+        for _ in 0..n { c.push_str("Q "); }
+        c.push_str("0 0 100 100 re f");
+        render(c.as_bytes(), b"")
+    };
+    check!(
+        "q stack cap 64/65 balanced",
+        qdoc(64).stats.unsupported_ops == 0
+            && qdoc(65).stats.unsupported_ops == 1
+            && px(&qdoc(65), 50, 50) == 0xFFFF0000
+    );
+    // Path point cap.
+    let mut c = String::from("0 0 m ");
+    for _ in 0..40_000 { c.push_str("1 1 l "); }
+    c.push_str("f");
+    let r = render(c.as_bytes(), b"");
+    check!(
+        "path point cap",
+        r.stats.paths_filled == 1 && r.stats.unsupported_ops >= 1
+    );
+    // Huge finite coordinates fill/stroke clipped, not
+    // looped; inf/NaN operands rejected as unsupported.
+    let huge_fill = render(b"1 0 0 rg -1e30 -1e30 2e30 2e30 re f", b"");
+    let huge_stroke = render(b"0 0 1 RG 5 w -1e30 50 m 1e30 50 l S", b"");
+    let inf_fill = render(b"inf 0 0 rg 0 0 100 100 re f", b"");
+    check!(
+        "huge coords clipped, inf rejected",
+        px(&huge_fill, 50, 50) == 0xFFFF0000
+            && px(&huge_stroke, 50, 50) == 0xFF0000FF
+            && px(&inf_fill, 50, 50) == 0xFF000000
+            && inf_fill.stats.unsupported_ops >= 1
+    );
+    // Raster cap: u32::MAX request, pixel-cap boundary.
+    let big = render_page(&page(b"0 0 100 100 re f", b""), 0, u32::MAX, u32::MAX)
+        .unwrap();
+    let edge = render_page(&page(b"0 0 100 100 re f", b""), 0, 8192, 1024)
+        .unwrap();
+    check!(
+        "raster cap u32::MAX and pixel boundary",
+        big.width <= 8192
+            && big.height <= 8192
+            && (big.width as u64) * (big.height as u64) <= 8_388_608
+            && big.width > 2000
+            && (edge.width, edge.height) == (1024, 1024)
+    );
+    // Predictor geometry overflow/invalid rejected.
+    let pred_bad = |parms: &str| {
+        img(
+            &format!(
+                "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /DecodeParms << {} >>",
+                parms
+            ),
+            &[0, 255, 0, 0],
+        )
+        .stats
+        .images
+    };
+    check!(
+        "predictor geometry invalid rejected",
+        pred_bad("/Predictor 12 /Columns 1e30") == 0
+            && pred_bad("/Predictor 12 /Columns 1048577") == 0
+            && pred_bad("/Predictor 12 /Colors 5") == 0
+            && pred_bad("/Predictor 12 /BitsPerComponent 3") == 0
+            && pred_bad("/Predictor 16") == 0
+            && pred_bad("/Predictor 12 /Columns 1") == 1
+    );
+    // CMap corruption: invalid hex, odd/lone-surrogate
+    // destinations skipped; last-unit overflow stops.
+    check!(
+        "cmap invalid entries skipped, overflow stops",
+        parse_cmap(b"beginbfchar\n<ZZZZ> <0041>\n<0001> <041>\n<0002> <D83D>\n<0003> <0042>\nendbfchar\n")
+            == [(3, "B".to_string())]
+            && parse_cmap(b"beginbfrange\n<0000> <0002> <FFFE>\nendbfrange\n")
+                == [(0, "\u{FFFE}".to_string()), (1, "\u{FFFF}".to_string())]
+            && parse_cmap(b"beginbfrange\n<0000> <0002> <FFFFFFFE>\nendbfrange\n")
+                == [(0, "\u{FFFF}\u{FFFE}".to_string()),
+                    (1, "\u{FFFF}\u{FFFF}".to_string())]
+            && parse_cmap(b"beginbfrange\n<0001> <0002> [<0041> <0042> <0043>]\nendbfrange\n")
+                == [(1, "A".to_string()), (2, "B".to_string())]
+    );
+    // MAX_TEXT: one huge string capped exactly.
+    let mut c = vec![b'('];
+    c.extend(vec![b'A'; 300_000]);
+    c.extend(b") Tj");
+    check!(
+        "MAX_TEXT single string capped",
+        parse(&page(&c, b"")).map(|d| d.text.len()) == Ok(256 * 1024)
+    );
+    // Contents repetition: refs capped at 1024.
+    let contents_doc = |refs: usize| {
+        let mut p = Vec::new();
+        p.extend(b"%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 100 100] /Contents [");
+        for _ in 0..refs { p.extend(b"2 0 R "); }
+        p.extend(b"] >> endobj\n2 0 obj << >> stream\n1 0 0 rg 0 0 100 100 re f\nendstream endobj\n%%EOF\n");
+        render_page(&p, 0, 100, 100).unwrap()
+    };
+    check!(
+        "contents refs cap 1024/1025",
+        contents_doc(1024).stats.paths_filled == 1024
+            && contents_doc(1025).stats.paths_filled == 1024
+            && contents_doc(100_000).stats.paths_filled == 1024
+    );
+    // Form XObject branching bounded by budgets.
+    let mut form = Vec::new();
+    form.extend(b"5 0 obj << /Type /XObject /Subtype /Form /Matrix [1 0 0 1 0 0] >> stream\n1 0 0 rg 0 0 50 50 re f ");
+    for _ in 0..100 { form.extend(b"/Fm1 Do "); }
+    form.extend(b"\nendstream endobj\n");
+    let f = render(b"/Fm1 Do", &form);
+    check!(
+        "form branching budget bounded",
+        f.stats.paths_filled > 100
+            && f.stats.paths_filled <= 2000
+            && f.stats.unsupported_ops >= 1
+    );
+    // Aggregate decoded streams: 7 x 4 MiB junk leaves
+    // room for the content stream, 8 x 4 MiB exhausts
+    // the 32 MiB budget and the content is dropped.
+    let junk_hex = "78daedc101010000008220ffaf6e484001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007c1b03c00001";
+    let junk: Vec<u8> = (0..junk_hex.len() / 2)
+        .map(|i| u8::from_str_radix(&junk_hex[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
+    let aggregate_doc = |junk_count: usize| {
+        let mut p = Vec::new();
+        p.extend(b"%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 100 100] /Contents 2 0 R >> endobj\n");
+        for n in 0..junk_count {
+            p.extend(format!(
+                "{} 0 obj << /Filter /FlateDecode /Length {} >> stream\n",
+                10 + n,
+                junk.len()
+            ).as_bytes());
+            p.extend(&junk);
+            p.extend(b"\nendstream endobj\n");
+        }
+        p.extend(b"2 0 obj << >> stream\n1 0 0 rg 0 0 100 100 re f\nendstream endobj\n%%EOF\n");
+        render_page(&p, 0, 100, 100)
+    };
+    check!(
+        "aggregate decoded stream budget 7/8 x 4MiB",
+        aggregate_doc(7).is_ok() && aggregate_doc(8).is_err()
+    );
+    // Image dimension boundaries.
+    check!(
+        "image dims 4096/4097, fractional, inf",
+        img("/Width 4097 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", &[0])
+            .stats.images == 0
+            && img("/Width 1.5 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", &[0])
+                .stats.images == 0
+            && img("/Width inf /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", &[0])
+                .stats.images == 0
+            && img("/Width 1024 /Height 1024 /BitsPerComponent 8 /ColorSpace /DeviceGray", &[0])
+                .stats.images == 0
+    );
+    // Wrong/indirect Length: past-EOF falls back to
+    // endstream search; short Length truncates by spec.
+    let length_doc = |len: &str| {
+        let mut p = Vec::new();
+        p.extend(b"%PDF-1.4\n1 0 obj << /Type /Page /Contents 2 0 R >> endobj\n");
+        p.extend(format!("2 0 obj << /Length {} >> stream\nBT (Hi) Tj ET\nendstream endobj\n", len).as_bytes());
+        parse(&p).map(|d| d.text)
+    };
+    check!(
+        "Length past-EOF fallback, short truncates",
+        length_doc("999999") == Ok("Hi\n".to_string())
+            && length_doc("5") == Ok(String::new())
+    );
+    // Repeated full-page fills exhaust the work budget
+    // (counted unsupported) instead of painting forever.
+    let mut c = String::new();
+    for _ in 0..10_000 { c.push_str("1 0 0 rg 0 0 100 100 re f "); }
+    let r = render(c.as_bytes(), b"");
+    check!(
+        "painting work budget",
+        px(&r, 50, 50) == 0xFFFF0000 && r.stats.unsupported_ops > 0
+    );
+    // Attempt 3 tactic shaping identity: cubic c/v/y
+    // through cubic_point, huge-coordinate cancellation
+    // in fadd (-1e30 + 2e30), cmyk through fsub/fmul.
+    let cubic = render(
+        b"1 0 0 rg 10 10 m 10 90 90 90 90 10 c h f \
+          0 0 1 RG 3 w 10 50 m 50 90 90 50 v S \
+          0 1 0 RG 10 20 m 50 60 90 20 y S",
+        b"",
+    );
+    let huge_cancel = render(b"1 0 0 rg -1e30 -1e30 2e30 2e30 re f", b"");
+    let cmyk = render(b"0 1 1 0 k 0 0 100 100 re f", b"");
+    check!(
+        "attempt3 cubic/huge-cancel/cmyk identity",
+        px(&cubic, 50, 80) == 0xFFFF0000
+            && cubic.stats.paths_filled >= 1
+            && cubic.stats.paths_stroked == 2
+            && px(&huge_cancel, 50, 50) == 0xFFFF0000
+            && px(&cmyk, 50, 50) == 0xFFFF0000
+    );
+
+    // Seeded-random mutation + token soup: no panics.
+    let mut seed = 0x2545F491u32;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let base = page(
+        b"BT /F1 24 Tf (Hi) Tj ET 1 0 0 rg 10 10 50 50 re f q 40 0 0 40 0 0 cm /Im1 Do Q BI /W 1 /H 1 ID \xff\x00\x00 EI",
+        &imgobj(
+            "/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB",
+            &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
+        ),
+    );
+    let mut panics = 0;
+    for _ in 0..3000 {
+        let mut d = base.clone();
+        for _ in 0..(rnd() % 8 + 1) {
+            let i = (rnd() as usize) % d.len();
+            d[i] = rnd() as u8;
+        }
+        if catch_unwind(AssertUnwindSafe(|| render_page(&d, 0, 50, 50)))
+            .is_err()
+        {
+            panics += 1;
+        }
+    }
+    let pieces: Vec<&[u8]> = vec![
+        b"BT", b"(Hi) Tj", b"[", b"]", b"q", b"Q", b"1e30", b"NaN",
+        b"/F1 12 Tf", b"0 0 100 100 re f", b"BI /W 1 ID x EI", b"<<>>",
+        b"<4869> Tj", b"/Im1 Do", b"1 0 0 1 0 0 cm", b"TJ", b"'",
+        b"inf", b"-1e30 50 m 1e30 50 l S", b"/Fm1 Do",
+    ];
+    for _ in 0..1000 {
+        let mut c = Vec::new();
+        for _ in 0..40 {
+            c.extend(pieces[(rnd() as usize) % pieces.len()]);
+            c.push(b' ');
+        }
+        if catch_unwind(AssertUnwindSafe(|| {
+            render_page(&page(&c, b""), 0, 50, 50)
+        }))
+        .is_err()
+        {
+            panics += 1;
+        }
+    }
+    check!("seeded random mutation/token soup no panics", panics == 0);
+
     // Truncation/single-byte-flip sweep over render
-    // (parse prints per run, so render only): the only
-    // panics are the inline-image array walk above.
+    // (parse prints per run, so render only): zero
+    // panics since round 35.
     let base = page(
         b"BT /F1 24 Tf (Hi) Tj ET 1 0 0 rg 10 10 50 50 re f q 40 0 0 40 0 0 cm /Im1 Do Q BI /W 1 /H 1 ID \xff\x00\x00 EI",
         &imgobj(
@@ -429,7 +740,7 @@ fn main() {
         }
     }
     println!("sweep {} runs, {} panics", runs, panics);
-    check!("sweep panics only inline-image array", panics == 3);
+    check!("sweep zero panics (round 35)", panics == 0);
 
     unsafe {
         println!("{}/{} passed", PASS, PASS + FAIL);
