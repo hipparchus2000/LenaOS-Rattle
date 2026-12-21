@@ -1,3 +1,31 @@
+-- proofs/Lib.antt — x509 proof answers.
+--
+-- Round 24: default tactic auto -> with_lists (as
+-- ecdsa/bignum/sha256; every value here is a list model --
+-- DER bytes, names, URLs). Loop invariants are in
+-- proofs/Invariants.antt.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic
+
+-- Round 24: explicit answers for the stable-label goals
+-- the default tactic left open: the parse_certificate
+-- extension-loop invariant entry (buffer-length chain
+-- through expect/seq ensures) and the two returns goals
+-- (length bounds through to_vec/clone ensures).
+from Rattle.x509.crate.needs use
+  parse_certificate-loop-tbs_r-init-goal,
+  parse_certificate-returns-2-goal,
+  verify_chain-returns-goal
+
+pub parse_certificate-loop-tbs_r-init {𝓁} :
+  parse_certificate-loop-tbs_r-init-goal {𝓁}
+parse_certificate-loop-tbs_r-init known = grind
+
+pub parse_certificate-returns-2 {𝓁} :
+  parse_certificate-returns-2-goal {𝓁}
+parse_certificate-returns-2 known = grind
+
+pub verify_chain-returns {𝓁} :
+  verify_chain-returns-goal {𝓁}
+verify_chain-returns known = grind

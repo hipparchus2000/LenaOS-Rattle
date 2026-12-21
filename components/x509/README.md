@@ -199,3 +199,37 @@ check with a loud warning) and owns all I/O. No `derive(Drop)`.
 4. Re-run `tests/differential.rs` (strip recipe in its header)
    against the Rattle build, and against the real Mozilla
    roots slice once it exists.
+
+## Round 24 proved build (21 Dec 2026)
+
+`bazel build //x509/proved:x509` **passes** (exit 0), and
+`//testing/proved:testing` passes against it. Round 23 log
+had 28 errors, all here. No contract weakened; clauses
+were corrected to the real models (`self.now.buf.now`,
+slice binders `(v : _)`, `length (v.now)`), `check_validity`
+callers (`verify_chain`, `build_path_test`) marked
+`#[unconfined]`, default tactic `with_lists`, loop
+invariants/measures in `proofs/Invariants.antt` (DER walks:
+pos within buffer, measure buf-pos; CDP walk recursion
+size `7 - depth`), explicit grind answers for three
+returns/init goals. Differential **42/42** (40 original +
+seeded/boundary hostname samples; adapted strip recipe:
+unconfined/Drop stripped, sibling imports `crate::`-qualified,
+roots/test-anchor placeholders substituted with the test
+double / leaf — the header recipe is stale).
+
+Behaviour changes made for the prover, identical on valid
+inputs except where stated: CDP URL cap now enforced inside
+the walk loop too (entry check alone let one level push
+past 8, so the stated cap was false); `find_roots` on a
+truncated/corrupt LRS1 blob now stops / yields Unsupported
+instead of panicking (supersedes the panic finding above;
+well-formed blob unchanged); RSA verify rebuilds the key
+from its byte encoding (same n/e; modulus/exponent over
+1 MiB rejected) so the limb bound is ensured by
+construction; unreachable length guards (hash/rsa/ecdsa
+input bounds, year > 9999, from_be_bytes lengths) reject
+instead of overflowing; `days_from_civil` takes `y: u32`;
+pre-1970 time wrap preserved via wrapping arithmetic.
+The intermediate-constraint and malformed-EKU/SAN findings
+above are unchanged and still pinned.

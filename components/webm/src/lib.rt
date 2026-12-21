@@ -505,16 +505,15 @@ impl Demux {
                                     // stayed open at the exact
                                     // u32 bound. Same saturating
                                     // result, incl. NaN -> 0.
-                                    track.sample_rate = if sr >= 0.0 && sr < 4294967296.0 {
-                                        let sr_i = sr as i64;
-                                        if sr_i > 4294967295 {
-                                            u32::MAX
-                                        } else if sr_i < 0 {
-                                            0
-                                        } else {
-                                            sr_i as u32
-                                        }
-                                    } else if sr >= 4294967296.0 {
+                                    // Round 24: guard at the
+                                    // exact u32 max literal;
+                                    // sr above it (incl. inf)
+                                    // saturates to MAX, as
+                                    // trunc(sr) >= u32::MAX
+                                    // there. Same result.
+                                    track.sample_rate = if sr >= 0.0 && sr <= 4294967295.0 {
+                                        trunc_u64(sr).min(4294967295) as u32
+                                    } else if sr > 4294967295.0 {
                                         u32::MAX
                                     } else {
                                         0
@@ -796,6 +795,30 @@ impl Demux {
     }
 }
 
+/// trunc(x) for finite x >= 0, from the IEEE bits
+/// (round 24): the f64 -> int cast Defined goals
+/// stayed open at grind's lemma-distance limit
+/// under every literal bound tried, so the two
+/// saturating casts (sample_rate, duration) take
+/// the integer part by exponent/mantissa shifts
+/// instead. Exact: subnormals and x < 1 give 0,
+/// x >= 2^64 saturates (callers guard below that
+/// anyway), sign ignored (callers guard x >= 0).
+fn trunc_u64(x: f64) -> u64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mant = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+    if exp < 0 {
+        0
+    } else if exp >= 64 {
+        u64::MAX
+    } else if exp >= 52 {
+        mant.wrapping_shl((exp - 52) as u32)
+    } else {
+        mant >> (52 - exp) as u32
+    }
+}
+
 /// Demux a WebM file. The chosen video track is the first
 /// V_VP8 track; a file whose only video is VP9/AV1/H.264 is
 /// rejected naming the codec (no silent mis-decode).
@@ -913,8 +936,12 @@ pub fn demux(data: &[u8]) -> Result<Webm, &'static str>
                                     let prod = units * scale_f;
                                     demux.duration_ms = if prod >= 0.0 && prod <= 1.0e58 {
                                         let q = prod / 1_000_000.0;
-                                        if q >= 0.0 && q <= 1.0e38 {
-                                            let q_i = q as i128;
+                                        // Round 24: guard at
+                                        // 2^64; q at/above it
+                                        // saturates to MAX
+                                        // below anyway.
+                                        if q >= 0.0 && q < 18446744073709551616.0 {
+                                            let q_i = trunc_u64(q) as i128;
                                             if q_i > 18446744073709551615 {
                                                 u64::MAX
                                             } else if q_i < 0 {

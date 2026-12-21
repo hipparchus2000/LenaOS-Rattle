@@ -1,0 +1,125 @@
+-- proofs/Invariants.antt — x509 loop invariants (round 24).
+--
+-- Every DER walk keeps the reader position within its
+-- buffer (read_tlv/expect/seq ensures), and each buffer is
+-- a sub-slice of the function's input (expect/seq ensures
+-- length bounds), so the measure length buf - pos falls
+-- by at least the 2 header bytes on every continuing
+-- iteration (read_tlv Ok ensures).
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.x509.crate.given use
+  extract_cn-given, parse_san-given, parse_eku-given,
+  parse_aia_ocsp-given, parse_pss_params-given,
+  parse_certificate-given, find_roots-given,
+  build_path-given, build_path_test-given,
+  parse_cdp_uris-block-1-walk-given
+use Rattle.x509.crate.given as given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub extract_cn {𝓁} : extract_cn-given {𝓁, _}
+extract_cn = record {
+  loop-r = λ now.
+    (now.r.pos ≤ length now.r.buf.now)
+    × (length now.r.buf.now
+       ≤ length now.args.name_value.now);
+  loop-r-measure = λ now.
+    length now.r.buf.now - now.r.pos;
+  loop-s = λ now.
+    (now.s.pos ≤ length now.s.buf.now)
+    × (length now.s.buf.now
+       ≤ length now.args.name_value.now)
+    × (now.r.pos ≤ length now.r.buf.now)
+    × (length now.r.buf.now
+       ≤ length now.args.name_value.now);
+  loop-s-measure = λ now.
+    length now.s.buf.now - now.s.pos;
+}
+
+abbrev pub parse_san {𝓁} : parse_san-given {𝓁, _}
+parse_san = record {
+  loop-r = λ now. now.r.pos ≤ length now.r.buf.now;
+  loop-r-measure = λ now.
+    length now.r.buf.now - now.r.pos;
+}
+
+abbrev pub parse_eku {𝓁} : parse_eku-given {𝓁, _}
+parse_eku = record {
+  loop-r = λ now. now.r.pos ≤ length now.r.buf.now;
+  loop-r-measure = λ now.
+    length now.r.buf.now - now.r.pos;
+}
+
+abbrev pub parse_aia_ocsp {𝓁} : parse_aia_ocsp-given {𝓁, _}
+parse_aia_ocsp = record {
+  loop-r = λ now. now.r.pos ≤ length now.r.buf.now;
+  loop-r-measure = λ now.
+    length now.r.buf.now - now.r.pos;
+}
+
+abbrev pub parse_pss_params {𝓁} :
+  parse_pss_params-given {𝓁, _}
+parse_pss_params = record {
+  loop-r = λ now. now.r.pos ≤ length now.r.buf.now;
+  loop-r-measure = λ now.
+    length now.r.buf.now - now.r.pos;
+  loop-b = λ now. 0 ≤ now.n;
+}
+
+abbrev pub parse_certificate {𝓁} :
+  parse_certificate-given {𝓁, _}
+parse_certificate = record {
+  loop-tbs_r = λ now.
+    now.tbs_r.pos ≤ length now.tbs_r.buf.now;
+  loop-tbs_r-measure = λ now.
+    length now.tbs_r.buf.now - now.tbs_r.pos;
+  loop-exts = λ now.
+    (now.exts.pos ≤ length now.exts.buf.now)
+    × (now.tbs_r.pos ≤ length now.tbs_r.buf.now);
+  loop-exts-measure = λ now.
+    length now.exts.buf.now - now.exts.pos;
+}
+
+abbrev pub find_roots {𝓁} : find_roots-given {𝓁, _}
+find_roots = record {
+  -- pos advances by 32 + klen (klen a u16) per record and
+  -- the loop test keeps pos + 32 within the blob, so pos
+  -- overshoots the blob by at most 65535 - 32 at exit.
+  loop-pos = λ now.
+    now.pos ≤ length now.blob.now + 65567;
+  loop-pos-measure = λ now.
+    length now.blob - now.pos;
+}
+
+abbrev pub build_path {𝓁} : build_path-given {𝓁, _}
+build_path = record {
+  loop-root = λ now. 0 ≤ now.ca_below;
+  loop-i = λ now. 0 ≤ length now.visited.old;
+  loop-j = λ now. 0 ≤ now.ca_below;
+}
+
+abbrev pub parse_cdp_uris-block-1-walk {𝓁} :
+  parse_cdp_uris-block-1-walk-given {𝓁, _}
+parse_cdp_uris-block-1-walk = record {
+  loop-r = λ now.
+    (now.r.pos ≤ length now.r.buf.now)
+    × (length now.out.old ≤ 8)
+    × (now.depth ≤ 6);
+  loop-r-measure = λ now.
+    length now.r.buf.now - now.r.pos;
+}
+
+-- Recursion size for walk: depth rises by one per level
+-- and the guard stops it past 6.
+abbrev pub parse_cdp_uris-block-1-walk-size {𝓁} :
+  given.parse_cdp_uris-block-1-walk-size-type {𝓁}
+parse_cdp_uris-block-1-walk-size buf depth out =
+  7 - depth
+
+abbrev pub build_path_test {𝓁} :
+  build_path_test-given {𝓁, _}
+build_path_test = record {
+  loop-j = λ now. 0 ≤ length now.visited.old;
+}
