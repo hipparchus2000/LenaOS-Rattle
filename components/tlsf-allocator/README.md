@@ -127,3 +127,9 @@ Round 8 (21 Dec 2026): specs/Lib.antt import fixes (reserved
 ◌×◌/◌⊎◌/◌≢◌ removed, ≢ rewritten as ≡→⊥, binder parentheses,
 Rattle.tlsf_allocator.types). Pointer core remains: proved
 needs separation-logic ghost state, not a stub.
+
+Round 9 (21 Dec 2026): specs forward references removed —
+isPowerOfTwoBool moved above needFor, nthNat/nthRow/
+headLength/RowLengthSum/ListLengthSum above ListCoherence,
+LiveEntry made pub. Ghost-state design (mem/live) unchanged;
+separation-logic proof still the open work.

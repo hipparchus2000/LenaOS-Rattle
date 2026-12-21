@@ -53,3 +53,8 @@ would explain it surviving unnoticed.
    out-of-bounds read; directory walk terminates).
 4. Prove contracts one property at a time; report proved / unproved /
    holes honestly.
+
+Round 9 (21 Dec 2026): specs forward references removed —
+rev/revAll helpers and splitOn moved above components,
+implicit {E}/{X} binders bound in ScanEntryOk/
+AllScanEntries/ScanEntriesOk clauses.

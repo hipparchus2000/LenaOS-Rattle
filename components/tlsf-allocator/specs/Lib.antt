@@ -116,16 +116,6 @@ mappingSearch need =
       (((need + pow2 (floorLog2 need - 3) - 1)
         / pow2 (floorLog2 need - 3)) * pow2 (floorLog2 need - 3)))
 
--- needFor size align: None when the promoted alignment is
--- not a power of two (alloc then returns null), else the
--- block size alloc searches for. Overhead a + 8 where
--- a = max(align, 16); align < 16 silently promotes to 16.
-abbrev pub needFor : ℕ → ℕ → Option ℕ
-needFor size align =
-  cond (isPowerOfTwoBool (maxNat align 16))
-    (Some (maxNat 32 (roundUp16 (size + maxNat align 16 + 8))))
-    None
-
 abbrev pub isPowerOfTwoBoolFuel : ℕ → ℕ → Bool
 isPowerOfTwoBoolFuel zero n = eqNatBool n 1
 isPowerOfTwoBoolFuel (suc fuel) n =
@@ -136,6 +126,17 @@ isPowerOfTwoBoolFuel (suc fuel) n =
 abbrev pub isPowerOfTwoBool : ℕ → Bool
 isPowerOfTwoBool n = isPowerOfTwoBoolFuel 64 n
 
+
+-- needFor size align: None when the promoted alignment is
+-- not a power of two (alloc then returns null), else the
+-- block size alloc searches for. Overhead a + 8 where
+-- a = max(align, 16); align < 16 silently promotes to 16.
+abbrev pub needFor : ℕ → ℕ → Option ℕ
+needFor size align =
+  cond (isPowerOfTwoBool (maxNat align 16))
+    (Some (maxNat 32 (roundUp16 (size + maxNat align 16 + 8))))
+    None
+
 abbrev pub AllocArgsInRange : ℕ → ℕ → Type 0
 AllocArgsInRange size align =
   size + maxNat align 16 + 23 ≤ 18446744073709551615
@@ -144,7 +145,7 @@ AllocArgsInRange size align =
 -- Ghost state: live entries, blocks in memory
 -- ------------------------------------------------------------------
 
-record LiveEntry : Type 0 where
+pub record LiveEntry : Type 0 where
   base : ℕ
   block_size : ℕ
   user : ℕ
@@ -273,6 +274,30 @@ FreeBlockCount h mem addr (suc fuel) =
 -- total list length equals the tiling free-block count
 -- (with ListChain's class discipline, that is "free blocks
 -- are exactly the list members, each once, in its class").
+abbrev pub nthNat : List ℕ → ℕ → ℕ
+nthNat [] i = 0
+nthNat (x ∷ xs) zero = x
+nthNat (x ∷ xs) (suc i) = nthNat xs i
+
+abbrev pub nthRow : List (List ℕ) → ℕ → List ℕ
+nthRow [] i = []
+nthRow (row ∷ rows) zero = row
+nthRow (row ∷ rows) (suc i) = nthRow rows i
+
+abbrev pub headLength : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
+headLength h mem fl sl =
+  ChainLength mem (nthNat (nthRow h.heads fl) sl) (h.total / 32 + 1)
+
+abbrev pub RowLengthSum : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+RowLengthSum h mem zero fl sl = 0
+RowLengthSum h mem (suc fuel) fl sl =
+  headLength h mem fl sl + RowLengthSum h mem fuel fl (sl + 1)
+
+abbrev pub ListLengthSum : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
+ListLengthSum h mem zero fl = 0
+ListLengthSum h mem (suc fuel) fl =
+  RowLengthSum h mem 8 fl 0 + ListLengthSum h mem fuel (fl + 1)
+
 abbrev pub ListCoherence : Heap → (ℕ → ℕ) → Type 0
 ListCoherence h mem =
   ((fl : ℕ) → fl < 26 → (sl : ℕ) → sl < 8 →
@@ -287,30 +312,6 @@ ListCoherence h mem =
         × ((sl : ℕ) → sl < 8 → (head : ℕ) → HeadAt h fl sl head → head ≡ 0)))
   × ListLengthSum h mem 26 0
       ≡ FreeBlockCount h mem h.start (h.total / 32 + 1)
-
-abbrev pub ListLengthSum : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
-ListLengthSum h mem zero fl = 0
-ListLengthSum h mem (suc fuel) fl =
-  RowLengthSum h mem 8 fl 0 + ListLengthSum h mem fuel (fl + 1)
-
-abbrev pub RowLengthSum : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
-RowLengthSum h mem zero fl sl = 0
-RowLengthSum h mem (suc fuel) fl sl =
-  headLength h mem fl sl + RowLengthSum h mem fuel fl (sl + 1)
-
-abbrev pub nthNat : List ℕ → ℕ → ℕ
-nthNat [] i = 0
-nthNat (x ∷ xs) zero = x
-nthNat (x ∷ xs) (suc i) = nthNat xs i
-
-abbrev pub nthRow : List (List ℕ) → ℕ → List ℕ
-nthRow [] i = []
-nthRow (row ∷ rows) zero = row
-nthRow (row ∷ rows) (suc i) = nthRow rows i
-
-abbrev pub headLength : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
-headLength h mem fl sl =
-  ChainLength mem (nthNat (nthRow h.heads fl) sl) (h.total / 32 + 1)
 
 abbrev pub AllZero : List ℕ → Type 0
 AllZero [] = Unit {0}
