@@ -78,6 +78,14 @@ fin_eq x y = eq x y ≡ true
 abbrev pub add32 : Float → Float → Float
 add32 x y = add binary32 x y
 
+-- f32::MAX = (2^24 - 1) * 2^104 (round 31 Err contract:
+-- Ok dot results are finite, i.e. within +-f32::MAX).
+abbrev pub fin_max : Float
+fin_max = fin false 16777215 (pos 104)
+
+abbrev pub fin_neg_max : Float
+fin_neg_max = fin true 16777215 (pos 104)
+
 abbrev pub is_finite : Float → Bool
 is_finite (fin _ _ _) = true
 is_finite (inf _) = false

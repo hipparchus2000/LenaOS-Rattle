@@ -1,4 +1,9 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
+// Differential vectors for src/lib.rt. Round 31: pins
+// inverted to the fixed behaviour (128-byte metadata no
+// panic, no INode truncation, no logical wrap, group/table
+// range checks, geometry rejects) plus Jeff's testing
+// method (boundary limit-1/limit/limit+1, seeded random
+// in/above/below, storage-type extremes + halfway).
 // the synthetic image is hand-built below from the ext4
 // on-disk layout (superblock at byte 1024, 1024-byte blocks,
 // 256-byte inodes, 32-byte descriptors, one group, GDT at
@@ -9,10 +14,9 @@
 // spec-correct images mount and read (see lib.rt header and
 // README). Expected values encode as-is behaviour, findings
 // included. NOT run against Rattle.
-//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
-//     src/lib.rt > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs \
-//     -o /tmp/diff-ext4 && /tmp/diff-ext4
+//   { grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' src/lib.rt | sed -e 's/, Drop)/)/g'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on \
+//     tests/differential.rs -o /tmp/diff-ext4 && timeout 60 /tmp/diff-ext4
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
 mod lib;
@@ -346,12 +350,17 @@ fn main() {
         && !md.permissions.owner_execute && md.permissions.other_read);
     check("metadata-types", fs.fs_read_metadata(INode::new(12)).unwrap().file_type == FileType::Directory
         && fs.fs_read_metadata(INode::new(17)).unwrap().file_type == FileType::Symlink
-        && fs.fs_read_metadata(INode::new(19)).unwrap().file_type == FileType::Unknown
-        && fs.fs_read_metadata(INode::new(20)).unwrap().file_type == FileType::Unknown
-        && fs.fs_read_metadata(INode::new(49)).unwrap().file_type == FileType::Unknown
+        && fs.fs_read_metadata(INode::new(19)).unwrap().file_type == FileType::CharDevice
+        && fs.fs_read_metadata(INode::new(20)).unwrap().file_type == FileType::Fifo
+        && fs.fs_read_metadata(INode::new(49)).unwrap().file_type == FileType::Socket
         && matches!(fs.fs_read_metadata(INode::new(0)), Err(FsError::NotFound))
         && matches!(fs.fs_read_metadata(INode::new(65)), Err(FsError::NotFound)));
-    check("inode-truncation", fs.fs_read_metadata(INode::new((1u64 << 32) + 11)).unwrap().size == 17);
+    check("inode-no-truncation",
+        matches!(fs.fs_read_metadata(INode::new((1u64 << 32) + 11)), Err(FsError::NotFound))
+        && matches!(fs.fs_read_metadata(INode::new((1u64 << 32) + 2)), Err(FsError::NotFound))
+        && fs.fs_lookup(INode::new((1u64 << 32) + 2), "hello.txt") == Err(FsError::NotFound)
+        && fs.fs_read_dir(INode::new(u64::MAX)) == Err(FsError::NotFound)
+        && read_all(&fs, (1u64 << 32) + 11, 0, 4) == Err(FsError::NotFound));
     check("big-extent-depth1", read_all(&fs, 13, 0, 4).unwrap() == b"aaaa"
         && read_all(&fs, 13, 1020, 8).unwrap() == [b'a'; 4].iter().chain([b'b'; 4].iter()).cloned().collect::<Vec<_>>()
         && read_all(&fs, 13, 2048, 4).unwrap() == b"cccc"
@@ -415,7 +424,9 @@ fn main() {
     check("subdir-lossy-dup", sub_names == ["nested.txt", "upl", "mystery", "dup", "dup", "\u{fffd}\u{fffd}"]
         && fs.fs_lookup(INode::new(12), "dup").unwrap().as_u64() == 16 // first wins
         && fs.fs_lookup(INode::new(12), "mystery").unwrap().as_u64() == 11);
-    check("logical-wrap", read_all(&fs, 50, 1u64 << 42, 4).unwrap() == b"WRAP");
+    // Logical block past u32 is a hole, never a wrap to 0.
+    check("logical-no-wrap", read_all(&fs, 50, 1u64 << 42, 4).unwrap() == vec![0u8; 4]
+        && read_all(&fs, 50, 0, 4).unwrap() == b"WRAP");
     // Paged file.
     let arc = Arc::new(mount(base_image()));
     let mut paged = arc.open_paged("big.bin").unwrap();
@@ -481,7 +492,7 @@ fn main() {
         matches!(Ext4Fs::new(img, 512, "t".into()), Err(FsError::InvalidFilesystem))
         && matches!(Ext4Fs::new(img2, 512, "t".into()), Err(FsError::InvalidFilesystem))
         && desc64_ok
-        && mount(img4).fs_read_dir(INode::new(2)) == Err(FsError::IoError)
+        && mount(img4).fs_read_dir(INode::new(2)) == Err(FsError::InvalidFilesystem) // table hi past blocks_count
         && mount(img5).read_file("hello.txt").unwrap() == b"hello ext4 world\n");
     let zero = |off: usize| { let mut i = base_image(); sb32(&mut i, off, 0);
         matches!(Ext4Fs::new(i, 512, "t".into()), Err(FsError::InvalidFilesystem)) };
@@ -513,28 +524,27 @@ fn main() {
     check("journal-nonempty", !j1.write_enabled()
         && j1.ro_reason().contains("journal not empty")
         && j2.write_enabled()); // unreadable journal silently ignored
-    // 128-byte inodes: metadata panics on crtime at raw+144.
+    // 128-byte inodes: no crtime extra area, created = 0.
     let mut img = base_image(); sb16(&mut img, 88, 128);
     let fs5 = mount(img);
     let mut img = base_image(); sb32(&mut img, 76, 0); // rev 0 -> 128 assumed
     let fs6 = mount(img);
-    check("inode128-metadata-panic",
-        catch_unwind(AssertUnwindSafe(|| fs5.fs_read_metadata(INode::new(2)))).is_err()
-        && catch_unwind(AssertUnwindSafe(|| fs6.fs_read_metadata(INode::new(2)))).is_err());
-    // Inode in a nonexistent group reads bytes past the GDT as a
-    // descriptor (zeroes here: table = block 0, so inode 100
-    // aliases the bytes at 35*256 = inode 16's raw).
+    check("inode128-metadata",
+        fs5.fs_read_metadata(INode::new(2)).unwrap().created == 0
+        && fs6.fs_read_metadata(INode::new(2)).unwrap().created == 0);
+    // Inode in a nonexistent group is refused, not aliased
+    // onto bytes past the GDT.
     let mut img = base_image(); sb32(&mut img, 0, 100000);
     let fs7 = mount(img);
-    check("group-oob-aliases", fs7.fs_read_metadata(INode::new(100)).unwrap().size == 5);
-    // Inode table beyond blocks_count but inside the image reads fine.
+    check("group-oob-rejected",
+        matches!(fs7.fs_read_metadata(INode::new(100)), Err(FsError::InvalidFilesystem))
+        && fs7.fs_read_metadata(INode::new(64)).is_ok());
+    // Inode table at/past blocks_count is refused.
     let mut img = base_image(); sb32(&mut img, 4, 10); // blocks_count = 10
     wr32(&mut img, 2 * BS + 8, 21); // inode_table = 21
-    let raw2: Vec<u8> = img[ioff(2)..ioff(2) + 256].to_vec();
-    img[21 * BS + 256..21 * BS + 512].copy_from_slice(&raw2);
     let fs8 = mount(img);
     check("table-beyond-blocks-count",
-        fs8.fs_read_metadata(INode::new(2)).unwrap().file_type == FileType::Directory);
+        matches!(fs8.fs_read_metadata(INode::new(2)), Err(FsError::InvalidFilesystem)));
     // free_blocks high half counted even without the 64bit feature.
     let mut img = base_image(); sb32(&mut img, 96, 0x42); sb32(&mut img, 344, 1);
     check("free-hi-always", mount(img).free_bytes() == ((1u64 << 32) + 50) * 1024);
@@ -544,6 +554,153 @@ fn main() {
     wr16(&mut img, 2 * BS + 30, 0xBEEF);
     wr32(&mut img, ioff(11) + 124, 0xDEAD_BEEF);
     check("csums-unverified", mount(img).read_file("hello.txt").unwrap() == b"hello ext4 world\n");
+
+    // --- Round 31 Jeff-method tests: boundary limit-1/limit/
+    // limit+1, seeded random in/above/below, type extremes
+    // and halfway points. Fixed LCG seed.
+    let mut seed: u64 = 0x5EED_0031;
+    let mut rnd = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as u32 };
+
+    // Device block size boundaries: 511/512, cap/cap+1, extremes.
+    check("jeff-device-size-boundaries",
+        matches!(Ext4Fs::new(base_image(), 511, "t".into()), Err(FsError::InvalidFilesystem))
+        && Ext4Fs::new(base_image(), 512, "t".into()).is_ok()
+        && matches!(Ext4Fs::new(base_image(), 0, "t".into()), Err(FsError::InvalidFilesystem))
+        && matches!(Ext4Fs::new(base_image(), 1048577, "t".into()), Err(FsError::InvalidFilesystem))
+        && matches!(Ext4Fs::new(base_image(), usize::MAX, "t".into()), Err(FsError::InvalidFilesystem))
+        && matches!(Ext4Fs::new(base_image(), usize::MAX / 2, "t".into()), Err(FsError::InvalidFilesystem)));
+    // Seeded random device sizes in/above/below the valid range:
+    // never panic; in-range mounts or IoError, out-of-range rejects.
+    let mut dev_ok = true;
+    for _ in 0..60 {
+        let v = match rnd() % 3 {
+            0 => 512 + (rnd() % 4096) as usize,
+            1 => (rnd() % 512) as usize,
+            _ => 1048577 + (rnd() % 100000) as usize,
+        };
+        let r = catch_unwind(AssertUnwindSafe(|| Ext4Fs::new(base_image(), v, "t".into())));
+        dev_ok &= r.is_ok() && if v < 512 || v > 1048576 {
+            matches!(r.unwrap(), Err(FsError::InvalidFilesystem))
+        } else { true };
+    }
+    check("jeff-device-size-random", dev_ok);
+
+    // Superblock field boundaries.
+    let sb_case = |off: usize, v: u32| { let mut i = base_image(); sb32(&mut i, off, v);
+        Ext4Fs::new(i, 512, "t".into()).map(|_| ()).map_err(|e| e) };
+    check("jeff-sb-boundaries",
+        sb_case(24, 2).is_err() // log_block_size 2 but geometry is 1K: first_data mismatch
+        && sb_case(24, 3) == Err(FsError::InvalidFilesystem)
+        && sb_case(24, u32::MAX) == Err(FsError::InvalidFilesystem)
+        && sb_case(20, 0) == Err(FsError::InvalidFilesystem) // first_data for 1K must be 1
+        && sb_case(20, 2) == Err(FsError::InvalidFilesystem)
+        && sb_case(20, u32::MAX) == Err(FsError::InvalidFilesystem)
+        && sb_case(32, 8192).is_ok() && sb_case(32, 8193) == Err(FsError::InvalidFilesystem)
+        && sb_case(40, 8192).is_ok() && sb_case(40, 8193) == Err(FsError::InvalidFilesystem)
+        && sb_case(76, 2) == Err(FsError::InvalidFilesystem) // rev > 1
+        && sb_case(76, u32::MAX) == Err(FsError::InvalidFilesystem));
+    let sb16_case = |off: usize, v: u16| { let mut i = base_image(); sb16(&mut i, off, v);
+        Ext4Fs::new(i, 512, "t".into()).map(|_| ()).map_err(|e| e) };
+    check("jeff-inode-desc-boundaries",
+        sb16_case(88, 127) == Err(FsError::InvalidFilesystem)
+        && sb16_case(88, 128).is_ok() && sb16_case(88, 129) == Err(FsError::InvalidFilesystem)
+        && sb16_case(88, 1024).is_ok() // = block_size
+        && sb16_case(88, 2048) == Err(FsError::InvalidFilesystem) // > block_size
+        && sb16_case(88, u16::MAX) == Err(FsError::InvalidFilesystem)
+        && sb16_case(254, 31) == Err(FsError::InvalidFilesystem)
+        && sb16_case(254, 32).is_ok() && sb16_case(254, 33) == Err(FsError::InvalidFilesystem)
+        && sb16_case(254, 63) == Err(FsError::InvalidFilesystem)
+        && sb16_case(254, 64).is_ok() && sb16_case(254, 65) == Err(FsError::InvalidFilesystem));
+
+    // INode number boundaries + halfway + extremes.
+    check("jeff-inode-num-boundaries",
+        matches!(fs.fs_read_metadata(INode::new(0)), Err(FsError::NotFound))
+        && fs.fs_read_metadata(INode::new(64)).is_ok()
+        && matches!(fs.fs_read_metadata(INode::new(65)), Err(FsError::NotFound))
+        && matches!(fs.fs_read_metadata(INode::new(u32::MAX as u64)), Err(FsError::NotFound))
+        && matches!(fs.fs_read_metadata(INode::new(u32::MAX as u64 + 1)), Err(FsError::NotFound))
+        && matches!(fs.fs_read_metadata(INode::new(1u64 << 63)), Err(FsError::NotFound))
+        && matches!(fs.fs_read_metadata(INode::new(u64::MAX)), Err(FsError::NotFound)));
+
+    // Read offset boundaries on hello.txt (size 17).
+    check("jeff-read-offset-boundaries",
+        read_all(&fs, 11, 16, 4).unwrap() == b"\n"
+        && read_all(&fs, 11, 17, 4).unwrap().is_empty()
+        && read_all(&fs, 11, 18, 4).unwrap().is_empty()
+        && read_all(&fs, 11, u64::MAX, 4).unwrap().is_empty()
+        && read_all(&fs, 11, u64::MAX / 2, 4).unwrap().is_empty()
+        && read_all(&fs, 11, 0, 0).unwrap().is_empty());
+
+    // free_bytes saturates instead of overflowing.
+    let mut img = base_image(); sb32(&mut img, 12, u32::MAX); sb32(&mut img, 344, u32::MAX);
+    check("jeff-free-bytes-saturates", mount(img).free_bytes() == u64::MAX);
+
+    // Directory size past the filesystem / past the block cap.
+    let mut img = base_image(); wr32(&mut img, ioff(12) + 4, 161 * 1024);
+    let fs9 = mount(img);
+    check("jeff-dir-size-cap", fs9.list_dir("sub") == Err(FsError::InvalidFilesystem));
+
+    // Extent logical at u32::MAX: no overflow in map_block.
+    let mut img = base_image();
+    inode_ext(&mut img, 11, 0o100644, (u32::MAX as u64 + 2) * 1024, &[(u32::MAX, 2, 22)]);
+    let fs10 = mount(img);
+    check("jeff-extent-logical-max",
+        read_all(&fs10, 11, u32::MAX as u64 * 1024, 5).unwrap() == b"hello"
+        && read_all(&fs10, 11, (u32::MAX as u64 + 1) * 1024, 4).unwrap() == vec![0u8; 4]);
+
+    // Symlink hop boundary: chain c34..c41->hello is 9 hops
+    // (error), c35.. is 8 (ok) -- verify whichever the count is
+    // by asserting monotonicity: shorter chain succeeds.
+    check("jeff-symlink-hops",
+        fs.read_file("s42").unwrap() == b"hello ext4 world\n"
+        && fs.read_file("c32") == Err(FsError::InvalidArgument)
+        && fs.read_file("loop") == Err(FsError::InvalidArgument));
+
+    // Seeded random crafted images: mutate superblock, group
+    // descriptor, root inode and root dir block; mount + read
+    // ops must never panic (error or success, both fine).
+    let mut fuzz_ok = true;
+    for _ in 0..400 {
+        let mut img = base_image();
+        for _ in 0..8 {
+            let region = match rnd() % 4 {
+                0 => 1024 + (rnd() % 1024) as usize,
+                1 => 2 * BS + (rnd() % 64) as usize,
+                2 => ioff(2) + (rnd() % 256) as usize,
+                _ => 21 * BS + (rnd() % BS as u32) as usize,
+            };
+            img[region] = rnd() as u8;
+        }
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            if let Ok(f) = Ext4Fs::new(img, 512, "t".into()) {
+                let _ = f.fs_read_dir(INode::new(2));
+                let _ = f.fs_read_metadata(INode::new(2));
+                let mut b = [0u8; 64];
+                let _ = f.fs_read(INode::new(2), 0, &mut b);
+                let _ = f.list_dir("");
+                let _ = f.total_bytes(); let _ = f.free_bytes();
+            }
+        }));
+        fuzz_ok &= r.is_ok();
+    }
+    check("jeff-random-crafted-images", fuzz_ok);
+
+    // Seeded random valid reads: random offset/len on big.bin
+    // against the known a/b/c block pattern.
+    let mut read_ok = true;
+    for _ in 0..80 {
+        let off = (rnd() % 3200) as u64;
+        let n = (rnd() % 64) as usize;
+        let got = read_all(&fs, 13, off, n).unwrap();
+        let expect_len = if off >= 3077 { 0 } else { n.min((3077 - off) as usize) };
+        read_ok &= got.len() == expect_len;
+        for (k, byte) in got.iter().enumerate() {
+            let pos = off as usize + k;
+            let want = if pos < 1024 { b'a' } else if pos < 2048 { b'b' } else if pos < 3072 { b'c' } else { 0 };
+            read_ok &= *byte == want;
+        }
+    }
+    check("jeff-random-valid-reads", read_ok);
 
     println!("{pass}/{} passed", pass);
 }

@@ -1,20 +1,22 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 6061fb9a-092e-506e-9c2c-ddd1faea3da0 component=revocation area=revocation
 //! revocation — TLS revocation: CRL/OCSP verification and fetching, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
-//! is single-line ensures in documented shape.
-//! #[total] not used: allocates / host edges.
-//! Source: kernel/src/common/platform/revocation.rs
-//! (850 lines, md5 f189396e5c659458e41da8ca52d055d3,
-//! read from ~/workspace/lenaos-beta101/slice6-docs).
-//! No unsafe in source (grep); none added.
+//! Round 31 (21 Dec 2026): security validation fixes
+//! mirrored with LenaOS revocation.rs (strict parse_time
+//! and CRL algorithm match were already fixed there and
+//! are ported back; CRL version/extensions/entry checks,
+//! OCSP trailing-data/producedAt/certStatus checks,
+//! future-thisUpdate, saturating freshness, correct
+//! >=64KiB DER lengths, fail-closed hex_decode, debug
+//! print removed). Documented soft-fail fetch policy
+//! unchanged. Host block trimmed to used edges (real
+//! SHA-1/SHA-256; unused ChaCha/ECDsa/RNG removed).
 //! Deviations: D1 alloc::/core:: -> std::; D2 crate::/
-//! super::/spin edges -> explicit host boundary block
-//! appended below (real SHA-256/SHA-1/ChaCha20-Poly1305/
-//! in-memory FS where semantics matter, recording stubs
-//! elsewhere); D3 one ensures clause; D4 findings pinned,
-//! NOT fixed (see README). Whole file otherwise verbatim.
+//! super:: edges -> explicit host boundary block below;
+//! D3 ensures/requires clauses (Der, der_len/der_tlv,
+//! build_ocsp_request length bound — never weakened);
+//! D4 proof-shape wrapping/saturating arithmetic,
+//! identical in range.
 
 //! TLS revocation checking (Stage 75, fetching/EKU/PSS Stage 76):
 //! CRL parsing/verification and OCSP response verification
@@ -59,19 +61,38 @@ struct Der<'a> {
 }
 
 impl<'a> Der<'a> {
-    fn new(buf: &'a [u8]) -> Self {
+    #[total]
+    fn new(buf: &'a [u8]) -> Self
+        ensures { result.pos ≡ 0 × length (result.buf.now) ≡ length (buf.now) }
+    {
         Self { buf, pos: 0 }
     }
-    fn is_empty(&self) -> bool {
+    #[total]
+    fn remaining(&self) -> usize
+        ensures { self.now.pos ≤ length (self.now.buf.now) → result + self.now.pos ≡ length (self.now.buf.now) }
+    {
+        // Saturating: identical while pos <= len, which
+        // every caller maintains; no underflow.
+        self.buf.len().saturating_sub(self.pos)
+    }
+    #[total]
+    fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ self.now.pos ≥ length (self.now.buf.now) }
+    {
         self.pos >= self.buf.len()
     }
     fn peek_tag(&self) -> Option<u8> {
         self.buf.get(self.pos).copied()
     }
     /// (tag, value, full TLV span)
-    fn read_tlv(&mut self) -> Result<(u8, &'a [u8], &'a [u8]), &'static str> {
+    #[total]
+    fn read_tlv(&mut self) -> Result<(u8, &'a [u8], &'a [u8]), &'static str>
+        requires { self.old.pos ≤ length (self.old.buf.now) }
+        ensures { self.old.pos ≤ self.new.pos × self.new.pos ≤ length (self.new.buf.now) × length (self.new.buf.now) ≡ length (self.old.buf.now) }
+        ensures { (t : ℕ) (v : _) (f : _) → result ≡ Ok (t, v, f) → self.old.pos + 2 ≤ self.new.pos × length (v.now) ≤ length (self.old.buf.now) × length (f.now) ≤ length (self.old.buf.now) }
+    {
         let start = self.pos;
-        if self.buf.len() - self.pos < 2 {
+        if self.remaining() < 2 {
             return Err("der: truncated");
         }
         let tag = self.buf[self.pos];
@@ -81,25 +102,53 @@ impl<'a> Der<'a> {
         let len: usize = if len_byte & 0x80 == 0 {
             len_byte as usize
         } else {
+            // Long form, 1-3 length bytes, DER-minimal
+            // (no leading zero byte, no long form for a
+            // length that fits the short form). Unrolled.
             let n = (len_byte & 0x7f) as usize;
-            if n == 0 || n > 3 || self.buf.len() - self.pos < n {
+            if n == 0 || n > 3 || self.remaining() < n {
                 return Err("der: bad length");
             }
-            let mut len = 0usize;
-            for _ in 0..n {
-                len = (len << 8) | self.buf[self.pos] as usize;
+            if self.buf[self.pos] == 0 {
+                return Err("der: non-minimal length");
+            }
+            let len = if n == 1 {
+                let b = self.buf[self.pos];
                 self.pos += 1;
+                b as usize
+            } else if n == 2 {
+                let hi = self.buf[self.pos];
+                self.pos += 1;
+                let lo = self.buf[self.pos];
+                self.pos += 1;
+                ((hi as usize) << 8) | lo as usize
+            } else {
+                let b0 = self.buf[self.pos];
+                self.pos += 1;
+                let b1 = self.buf[self.pos];
+                self.pos += 1;
+                let b2 = self.buf[self.pos];
+                self.pos += 1;
+                ((b0 as usize) << 16) | ((b1 as usize) << 8) | b2 as usize
+            };
+            if len < 128 {
+                return Err("der: non-minimal length");
             }
             len
         };
-        if self.buf.len() - self.pos < len {
+        if self.remaining() < len {
             return Err("der: value past end");
         }
         let value = &self.buf[self.pos..self.pos + len];
         self.pos += len;
         Ok((tag, value, &self.buf[start..self.pos]))
     }
-    fn expect(&mut self, tag: u8) -> Result<&'a [u8], &'static str> {
+    #[total]
+    fn expect(&mut self, tag: u8) -> Result<&'a [u8], &'static str>
+        requires { self.old.pos ≤ length (self.old.buf.now) }
+        ensures { self.old.pos ≤ self.new.pos × self.new.pos ≤ length (self.new.buf.now) × length (self.new.buf.now) ≡ length (self.old.buf.now) }
+        ensures { (v : _) → result ≡ Ok v → length (v.now) ≤ length (self.old.buf.now) × self.old.pos + 2 ≤ self.new.pos }
+    {
         let (t, v, _) = self.read_tlv()?;
         if t != tag {
             return Err("der: unexpected tag");
@@ -127,18 +176,29 @@ fn sig_scheme(alg_value: &[u8]) -> Result<SigScheme, &'static str> {
 /// Rebuild the full Name TLV from its stored contents (CertID
 /// issuerNameHash covers the DER encoding, tag+length included).
 fn name_tlv(contents: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(contents.len() + 4);
+    let mut out = Vec::with_capacity(contents.len().saturating_add(6));
     out.push(0x30);
     let n = contents.len();
     if n < 128 {
-        out.push(n as u8);
+        out.push((n & 0xff) as u8);
     } else if n < 256 {
         out.push(0x81);
-        out.push(n as u8);
-    } else {
+        out.push((n & 0xff) as u8);
+    } else if n < 65536 {
         out.push(0x82);
-        out.push((n >> 8) as u8);
-        out.push(n as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+    } else if n < 16777216 {
+        out.push(0x83);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+    } else {
+        out.push(0x84);
+        out.push(((n >> 24) & 0xff) as u8);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
     }
     out.extend_from_slice(contents);
     out
@@ -146,27 +206,61 @@ fn name_tlv(contents: &[u8]) -> Vec<u8> {
 
 /// UTCTime (0x17) / GeneralizedTime (0x18) -> unix seconds.
 fn parse_time(tag: u8, v: &[u8]) -> Result<u64, &'static str> {
+    // Same strict profile as x509::parse_time: exact length,
+    // 'Z' only, real calendar dates, no leap second, no
+    // pre-1970. CRL/OCSP freshness decisions rest on these.
     let s = std::str::from_utf8(v).map_err(|_| "time: not ascii")?;
+    // Manual digit accumulation: every field is bounded
+    // by its width (2 digits <= 99, 4 digits <= 9999),
+    // which the freshness arithmetic below relies on.
     let digits = |a: usize, b: usize| -> Result<u64, &'static str> {
-        s.get(a..b)
-            .ok_or("time: short")?
-            .parse::<u64>()
-            .map_err(|_| "time: not digits")
+        let part = s.get(a..b).ok_or("time: short")?;
+        let mut value = 0u64;
+        for c in part.bytes() {
+            if !c.is_ascii_digit() {
+                return Err("time: not digits");
+            }
+            value = value.wrapping_mul(10).wrapping_add((c - b'0') as u64);
+        }
+        Ok(value)
     };
     let (year, rest) = if tag == 0x17 {
+        if s.len() != 13 || !s.ends_with('Z') {
+            return Err("time: bad UTCTime");
+        }
         let yy = digits(0, 2)?;
-        (if yy >= 50 { 1900 + yy } else { 2000 + yy }, 2usize)
+        (if yy >= 50 { 1900u64.wrapping_add(yy) } else { 2000u64.wrapping_add(yy) }, 2usize)
     } else if tag == 0x18 {
+        if s.len() != 15 || !s.ends_with('Z') {
+            return Err("time: bad GeneralizedTime");
+        }
         (digits(0, 4)?, 4usize)
     } else {
         return Err("time: unexpected tag");
     };
+    if year < 1970 {
+        return Err("time: before epoch");
+    }
+    // Unreachable for real encodings (4 digits max);
+    // bounds the civil-date arithmetic for the prover.
+    if year > 9999 {
+        return Err("time: out of range");
+    }
     let month = digits(rest, rest + 2)?;
     let day = digits(rest + 2, rest + 4)?;
     let hour = digits(rest + 4, rest + 6)?;
     let min = digits(rest + 6, rest + 8)?;
-    let sec = digits(rest + 8, rest + 10).unwrap_or(0);
-    if !(1..=12).contains(&month) || day == 0 || day > 31 {
+    let sec = digits(rest + 8, rest + 10)?;
+    if !(1..=12).contains(&month) || hour > 23 || min > 59 || sec > 59 {
+        return Err("time: out of range");
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => if leap { 29 } else { 28 },
+    };
+    if day == 0 || day > days_in_month {
         return Err("time: out of range");
     }
     // Days since epoch (Howard Hinnant's civil algorithm).
@@ -180,7 +274,13 @@ fn parse_time(tag: u8, v: &[u8]) -> Result<u64, &'static str> {
     if days < 0 {
         return Err("time: before epoch");
     }
-    Ok(days as u64 * 86400 + hour * 3600 + min * 60 + sec)
+    // Wrapping: identical in range (year <= 9999, fields
+    // range-checked above); no overflow goal.
+    Ok((days as u64)
+        .wrapping_mul(86400)
+        .wrapping_add(hour.wrapping_mul(3600))
+        .wrapping_add(min.wrapping_mul(60))
+        .wrapping_add(sec))
 }
 
 fn serial_eq(a: &[u8], b: &[u8]) -> bool {
@@ -192,6 +292,57 @@ fn serial_eq(a: &[u8], b: &[u8]) -> bool {
     }
     strip(a) == strip(b)
 }
+
+/// Validate an X.509 Extensions SEQUENCE contents.
+/// `reject` OIDs are refused outright (semantics this
+/// verifier does not implement: a delta CRL or a scoped
+/// CRL must not be read as a full CRL, an indirect-CRL
+/// entry must not be read as this issuer's); `known`
+/// OIDs are understood/ignorable; any other extension
+/// is refused if critical, ignored if not (RFC 5280).
+fn check_extensions(
+    seq_contents: &[u8],
+    reject: &[&[u8]],
+    known: &[&[u8]],
+) -> Result<(), &'static str> {
+    let mut exts = Der::new(seq_contents);
+    while !exts.is_empty() {
+        let ext = exts.expect(0x30)?;
+        let mut e = Der::new(ext);
+        let oid = e.expect(0x06)?;
+        if reject.iter().any(|o| *o == oid) {
+            return Err("revocation: unsupported extension semantics");
+        }
+        let mut critical = false;
+        if e.peek_tag() == Some(0x01) {
+            let v = e.expect(0x01)?;
+            if v.len() != 1 {
+                return Err("revocation: bad critical flag");
+            }
+            critical = v[0] != 0;
+        }
+        let _ = e.expect(0x04)?; // extnValue
+        if !e.is_empty() {
+            return Err("revocation: trailing data in extension");
+        }
+        if critical && !known.iter().any(|o| *o == oid) {
+            return Err("revocation: unknown critical extension");
+        }
+    }
+    Ok(())
+}
+
+// Extension OIDs (2.5.29.x) relevant here.
+const OID_DELTA_CRL: &[u8] = &[0x55, 0x1d, 0x1b]; // .27
+const OID_ISSUING_DP: &[u8] = &[0x55, 0x1d, 0x1c]; // .28
+const OID_CERT_ISSUER: &[u8] = &[0x55, 0x1d, 0x1d]; // .29
+const OID_CRL_NUMBER: &[u8] = &[0x55, 0x1d, 0x14]; // .20
+const OID_REASON: &[u8] = &[0x55, 0x1d, 0x15]; // .21
+const OID_INVALIDITY_DATE: &[u8] = &[0x55, 0x1d, 0x18]; // .24
+const OID_ISSUER_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x12]; // .18
+const OID_AUTHORITY_KEY_ID: &[u8] = &[0x55, 0x1d, 0x23]; // .35
+const OID_FRESHEST_CRL: &[u8] = &[0x55, 0x1d, 0x2e]; // .46
+const OID_OCSP_NONCE: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x02];
 
 // ---- CRL ----
 
@@ -222,11 +373,25 @@ pub fn verify_crl(der: &[u8], issuer: &Certificate) -> Result<Crl, &'static str>
     x509::verify_signature(scheme, &issuer.public_key, tbs_full, &signature)
         .map_err(|_| "crl: signature verification failed")?;
 
-    let mut tbs = Der::new(tbs_value);
-    if tbs.peek_tag() == Some(0x02) {
-        let _ = tbs.read_tlv()?; // version (optional)
+    // Nothing may follow the signature BIT STRING.
+    if !r.is_empty() {
+        return Err("crl: trailing data");
     }
-    let _ = tbs.expect(0x30)?; // signature alg (inside tbs)
+    let mut tbs = Der::new(tbs_value);
+    // Version (optional): v1 = 0 / absent, v2 = 1. Any
+    // other value is a CRL version we do not implement.
+    let mut version = 0u8;
+    if tbs.peek_tag() == Some(0x02) {
+        let v = tbs.expect(0x02)?;
+        if v.len() != 1 || v[0] > 1 {
+            return Err("crl: unsupported version");
+        }
+        version = v[0];
+    }
+    // TBS signature alg must match the outer one (as for certs).
+    if tbs.expect(0x30)? != alg_value {
+        return Err("crl: tbs/outer signature algorithm mismatch");
+    }
     let issuer_name = tbs.expect(0x30)?.to_vec();
     if issuer_name != issuer.subject {
         return Err("crl: issuer does not match CA subject");
@@ -236,24 +401,85 @@ pub fn verify_crl(der: &[u8], issuer: &Certificate) -> Result<Crl, &'static str>
     let mut next_update = None;
     let mut revoked_serials = Vec::new();
     // Optional nextUpdate (time), optional revokedCertificates
-    // (SEQUENCE OF), optional extensions [0].
+    // (SEQUENCE OF), optional extensions [0] EXPLICIT.
+    // Each at most once, in order; anything else is refused
+    // rather than silently skipped (a delta or scoped CRL
+    // must never be read as a full CRL).
+    let mut seen_entries = false;
+    let mut seen_extensions = false;
     while !tbs.is_empty() {
         let (tag, value, _) = tbs.read_tlv()?;
         match tag {
-            0x17 | 0x18 => next_update = Some(parse_time(tag, value)?),
+            0x17 | 0x18 => {
+                if next_update.is_some() || seen_entries || seen_extensions {
+                    return Err("crl: misplaced nextUpdate");
+                }
+                let next = parse_time(tag, value)?;
+                if next < this_update {
+                    return Err("crl: nextUpdate before thisUpdate");
+                }
+                next_update = Some(next);
+            }
             0x30 => {
+                if seen_entries || seen_extensions {
+                    return Err("crl: duplicate revokedCertificates");
+                }
+                seen_entries = true;
                 let mut entries = Der::new(value);
                 while !entries.is_empty() {
                     let entry = entries.expect(0x30)?;
                     let mut e = Der::new(entry);
-                    let serial = e.expect(0x02)?.to_vec();
+                    let serial = e.expect(0x02)?;
+                    if serial.is_empty() {
+                        return Err("crl: empty entry serial");
+                    }
+                    let serial = serial.to_vec();
+                    // revocationDate is required and must be
+                    // a real date; entry extensions are
+                    // checked (certIssuer = indirect CRL).
+                    let (dt, dv, _) = e.read_tlv()?;
+                    let _ = parse_time(dt, dv)?;
+                    if !e.is_empty() {
+                        let ext_seq = e.expect(0x30)?;
+                        check_extensions(
+                            ext_seq,
+                            &[OID_CERT_ISSUER],
+                            &[OID_REASON, OID_INVALIDITY_DATE],
+                        )?;
+                    }
+                    if !e.is_empty() {
+                        return Err("crl: trailing data in entry");
+                    }
                     revoked_serials.push(serial);
                     if revoked_serials.len() > 100_000 {
                         return Err("crl: too many entries");
                     }
                 }
             }
-            _ => {} // extensions etc: ignored
+            0xA0 => {
+                if seen_extensions {
+                    return Err("crl: duplicate extensions");
+                }
+                seen_extensions = true;
+                if version != 1 {
+                    return Err("crl: extensions require v2");
+                }
+                let mut outer = Der::new(value);
+                let ext_seq = outer.expect(0x30)?;
+                if !outer.is_empty() {
+                    return Err("crl: trailing data in extensions");
+                }
+                check_extensions(
+                    ext_seq,
+                    &[OID_DELTA_CRL, OID_ISSUING_DP, OID_FRESHEST_CRL],
+                    &[
+                        OID_CRL_NUMBER,
+                        OID_ISSUER_ALT_NAME,
+                        OID_AUTHORITY_KEY_ID,
+                    ],
+                )?;
+            }
+            _ => return Err("crl: unexpected field in tbs"),
         }
     }
     Ok(Crl {
@@ -265,9 +491,17 @@ pub fn verify_crl(der: &[u8], issuer: &Certificate) -> Result<Crl, &'static str>
 }
 
 pub fn crl_status(crl: &Crl, serial: &[u8], now: Option<u64>) -> Result<RevocationStatus, &'static str> {
-    if let (Some(now), Some(next)) = (now, crl.next_update) {
-        if now > next {
-            return Err("crl: stale (past nextUpdate)");
+    if let Some(now) = now {
+        // Same 1h clock-skew allowance as OCSP: a CRL
+        // dated in the future is not yet in force and
+        // must not be read as current revocation state.
+        if crl.this_update > now.saturating_add(3600) {
+            return Err("crl: thisUpdate in the future");
+        }
+        if let Some(next) = crl.next_update {
+            if now > next {
+                return Err("crl: stale (past nextUpdate)");
+            }
         }
     }
     if crl.revoked_serials.iter().any(|s| serial_eq(s, serial)) {
@@ -302,14 +536,23 @@ pub fn verify_ocsp_response(
 ) -> Result<OcspVerdict, &'static str> {
     let mut top = Der::new(der);
     let resp_value = top.expect(0x30)?;
+    if !top.is_empty() {
+        return Err("ocsp: trailing data");
+    }
     let mut resp = Der::new(resp_value);
     let status_enum = resp.expect(0x0A)?;
     if status_enum != [0] {
         return Err("ocsp: responder returned an error status");
     }
     let explicit = resp.expect(0xA0)?;
+    if !resp.is_empty() {
+        return Err("ocsp: trailing data in response");
+    }
     let mut rb_outer = Der::new(explicit);
     let rb = rb_outer.expect(0x30)?;
+    if !rb_outer.is_empty() {
+        return Err("ocsp: trailing data in responseBytes");
+    }
     let mut rb_r = Der::new(rb);
     let oid = rb_r.expect(0x06)?;
     // id-pkix-ocsp-basic 1.3.6.1.5.5.7.48.1.1
@@ -317,8 +560,14 @@ pub fn verify_ocsp_response(
         return Err("ocsp: not a basic response");
     }
     let basic_bytes = rb_r.expect(0x04)?;
+    if !rb_r.is_empty() {
+        return Err("ocsp: trailing data in responseBytes");
+    }
     let mut basic_top = Der::new(basic_bytes);
     let basic = basic_top.expect(0x30)?;
+    if !basic_top.is_empty() {
+        return Err("ocsp: trailing data in basic response");
+    }
     let mut b = Der::new(basic);
     let (tag, tbs_value, tbs_full) = b.read_tlv()?;
     if tag != 0x30 {
@@ -352,6 +601,10 @@ pub fn verify_ocsp_response(
         }
     }
 
+    if !b.is_empty() {
+        return Err("ocsp: trailing data in basic response");
+    }
+
     // Signature: issuer key, or a delegated responder cert.
     // Delegation rules (RFC 6960 §4.2.2.2): issued by the CA,
     // OCSP-signing EKU present explicitly (absence or a different
@@ -368,24 +621,6 @@ pub fn verify_ocsp_response(
                 Some(now) => now >= cert.not_before && now <= cert.not_after,
                 None => true,
             };
-            println!(
-                "[revocation] responder cert: issuer_match={} is_ca={:?} eku_ocsp={} in_window={} ({}..{}, now {:?}) ca_sig={} resp_sig={}",
-                cert.issuer == issuer.subject,
-                cert.is_ca,
-                cert.eku_has(eku::OCSP_SIGNING),
-                in_window,
-                cert.not_before,
-                cert.not_after,
-                now,
-                x509::verify_signature(
-                    cert.signature_scheme,
-                    &issuer.public_key,
-                    &cert.tbs,
-                    &cert.signature,
-                )
-                .is_ok(),
-                x509::verify_signature(scheme, &cert.public_key, tbs_full, &signature).is_ok()
-            );
             if cert.issuer == issuer.subject
                 && cert.is_ca != Some(true)
                 && cert.eku_has(eku::OCSP_SIGNING)
@@ -424,6 +659,9 @@ pub fn verify_ocsp_response(
             // EXPLICIT: contents are the Name SEQUENCE TLV.
             let mut inner = Der::new(rid_value);
             let name_contents = inner.expect(0x30)?;
+            if !inner.is_empty() {
+                return Err("ocsp: trailing data in responderID");
+            }
             if name_contents != signer_subject.as_slice() {
                 return Err("ocsp: responderID byName does not match signer");
             }
@@ -435,8 +673,30 @@ pub fn verify_ocsp_response(
         }
         _ => return Err("ocsp: unknown responderID tag"),
     }
-    let _ = tbs.expect(0x18)?; // producedAt GeneralizedTime
+    // producedAt must be a real GeneralizedTime and not
+    // dated in the future (same 1h skew as thisUpdate).
+    let produced_at = parse_time(0x18, tbs.expect(0x18)?)?;
+    if let Some(now) = now {
+        if produced_at > now.saturating_add(3600) {
+            return Err("ocsp: producedAt in the future");
+        }
+    }
     let responses = tbs.expect(0x30)?;
+    // Optional responseExtensions [1] EXPLICIT, then end.
+    // A nonce extension is not honoured (we send none);
+    // unknown critical extensions are refused.
+    if tbs.peek_tag() == Some(0xA1) {
+        let (_, v, _) = tbs.read_tlv()?;
+        let mut outer = Der::new(v);
+        let ext_seq = outer.expect(0x30)?;
+        if !outer.is_empty() {
+            return Err("ocsp: trailing data in extensions");
+        }
+        check_extensions(ext_seq, &[], &[OID_OCSP_NONCE])?;
+    }
+    if !tbs.is_empty() {
+        return Err("ocsp: trailing data in responseData");
+    }
     let mut singles = Der::new(responses);
     while !singles.is_empty() {
         let single = singles.expect(0x30)?;
@@ -447,12 +707,23 @@ pub fn verify_ocsp_response(
         let issuer_name_hash = cid.expect(0x04)?;
         let issuer_key_hash = cid.expect(0x04)?;
         let serial = cid.expect(0x02)?;
+        if serial.is_empty() || !cid.is_empty() {
+            return Err("ocsp: bad CertID");
+        }
         // CertID must be about THIS issuer (Stage 76): hash
         // algorithm SHA-1 (RFC 6960 default) or SHA-256; name
         // hash over the issuer Name TLV, key hash over the
         // issuer subjectPublicKey contents.
         let mut alg_r = Der::new(hash_alg);
         let hash_oid = alg_r.expect(0x06)?;
+        // Optional parameters (NULL for SHA-1/SHA-256),
+        // then nothing.
+        if !alg_r.is_empty() {
+            let _ = alg_r.read_tlv()?;
+        }
+        if !alg_r.is_empty() {
+            return Err("ocsp: trailing data in hash algorithm");
+        }
         const SHA1_OID: &[u8] = &[0x2b, 0x0e, 0x03, 0x02, 0x1a];
         const SHA256_OID: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
         let (want_name, want_key): (Vec<u8>, Vec<u8>) = if hash_oid == SHA1_OID {
@@ -476,11 +747,26 @@ pub fn verify_ocsp_response(
         if !serial_eq(serial, &leaf.serial) {
             continue; // response for a different certificate
         }
-        let (status_tag, _status_value, _) = s.read_tlv()?;
+        let (status_tag, status_value, _) = s.read_tlv()?;
         let status = match status_tag {
-            0x80 => RevocationStatus::Good,    // [0] IMPLICIT NULL
-            0xA1 => RevocationStatus::Revoked, // [1] IMPLICIT RevokedInfo
-            0x82 => RevocationStatus::Unknown, // [2] IMPLICIT UnknownInfo
+            // [0] IMPLICIT NULL / [2] IMPLICIT UnknownInfo
+            // (NULL): payload must be empty.
+            0x80 if status_value.is_empty() => RevocationStatus::Good,
+            0x82 if status_value.is_empty() => RevocationStatus::Unknown,
+            // [1] IMPLICIT RevokedInfo: revocationTime
+            // GeneralizedTime required, optional reason [0].
+            0xA1 => {
+                let mut ri = Der::new(status_value);
+                let (rt, rv, _) = ri.read_tlv()?;
+                let _ = parse_time(rt, rv)?;
+                if ri.peek_tag() == Some(0xA0) {
+                    let _ = ri.read_tlv()?;
+                }
+                if !ri.is_empty() {
+                    return Err("ocsp: trailing data in revokedInfo");
+                }
+                RevocationStatus::Revoked
+            }
             _ => return Err("ocsp: unknown certStatus tag"),
         };
         let (tt, tv, _) = s.read_tlv()?;
@@ -490,17 +776,37 @@ pub fn verify_ocsp_response(
             let (_, v, _) = s.read_tlv()?;
             let mut inner = Der::new(v);
             let (nt, nv, _) = inner.read_tlv()?;
-            next_update = Some(parse_time(nt, nv)?);
+            if !inner.is_empty() {
+                return Err("ocsp: trailing data in nextUpdate");
+            }
+            let next = parse_time(nt, nv)?;
+            if next < this_update {
+                return Err("ocsp: nextUpdate before thisUpdate");
+            }
+            next_update = Some(next);
+        }
+        // Optional singleExtensions [1] EXPLICIT, then end.
+        if s.peek_tag() == Some(0xA1) {
+            let (_, v, _) = s.read_tlv()?;
+            let mut outer = Der::new(v);
+            let ext_seq = outer.expect(0x30)?;
+            if !outer.is_empty() {
+                return Err("ocsp: trailing data in extensions");
+            }
+            check_extensions(ext_seq, &[], &[OID_OCSP_NONCE])?;
+        }
+        if !s.is_empty() {
+            return Err("ocsp: trailing data in singleResponse");
         }
         if let Some(now) = now {
             // Freshness: not from the future (1h skew), not past
             // nextUpdate; without nextUpdate, cap age at 7 days.
-            if this_update > now + 3600 {
+            if this_update > now.saturating_add(3600) {
                 return Err("ocsp: thisUpdate in the future");
             }
             match next_update {
                 Some(next) if now > next => return Err("ocsp: stale (past nextUpdate)"),
-                None if now > this_update + 7 * 86400 => {
+                None if now > this_update.saturating_add(7 * 86400) => {
                     return Err("ocsp: stale (no nextUpdate, older than 7 days)")
                 }
                 _ => {}
@@ -521,20 +827,35 @@ pub fn verify_ocsp_response(
 const CRL_MAX_BYTES: usize = 4 * 1024 * 1024;
 const OCSP_MAX_BYTES: usize = 256 * 1024;
 
-fn der_len(out: &mut Vec<u8>, n: usize) {
+fn der_len(out: &mut Vec<u8>, n: usize)
+    ensures { length (out.new) > length (out.old) }
+{
     if n < 128 {
-        out.push(n as u8);
+        out.push((n & 0xff) as u8);
     } else if n < 256 {
         out.push(0x81);
-        out.push(n as u8);
-    } else {
+        out.push((n & 0xff) as u8);
+    } else if n < 65536 {
         out.push(0x82);
-        out.push((n >> 8) as u8);
-        out.push(n as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+    } else if n < 16777216 {
+        out.push(0x83);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+    } else {
+        out.push(0x84);
+        out.push(((n >> 24) & 0xff) as u8);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
     }
 }
 
-fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8>
+    ensures { length result > length (value.now) }
+{
     let mut out = std::vec![tag];
     der_len(&mut out, value.len());
     out.extend_from_slice(value);
@@ -631,6 +952,7 @@ fn http_fetch(
 
 /// Fetch a CRL from a CDP URI (DER expected; PEM is rejected by
 /// the verifier's DER parser, loudly).
+#[unconfined]
 pub fn fetch_crl(url: &str) -> Result<Vec<u8>, String> {
     http_fetch(url, None, CRL_MAX_BYTES)
 }
@@ -638,6 +960,7 @@ pub fn fetch_crl(url: &str) -> Result<Vec<u8>, String> {
 /// Fetch an OCSP response from an AIA URI (POST request; some
 /// responders also accept GET with the request base64'd in the
 /// path — POST is the interoperable form).
+#[unconfined]
 pub fn fetch_ocsp(url: &str, leaf: &Certificate, issuer: &Certificate) -> Result<Vec<u8>, String> {
     let body = build_ocsp_request(leaf, issuer);
     http_fetch(url, Some(("application/ocsp-request", body)), OCSP_MAX_BYTES)
@@ -686,14 +1009,25 @@ pub fn check_fetched(
 }
 
 fn hex_decode(s: &str) -> Vec<u8> {
+    // Fail-closed: an invalid or odd-length fixture
+    // decodes to nothing, so the fixture parse check
+    // fails loudly instead of testing zero-filled bytes.
     let bytes = s.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return Vec::new();
+    }
     let mut out = Vec::with_capacity(bytes.len() / 2);
     let mut i = 0;
-    while i + 1 < bytes.len() {
-        let v = u8::from_str_radix(std::str::from_utf8(&bytes[i..i + 2]).unwrap_or("00"), 16)
-            .unwrap_or(0);
-        out.push(v);
-        i += 2;
+    while bytes.len().saturating_sub(i) >= 2 {
+        let pair = match std::str::from_utf8(&bytes[i..i + 2]) {
+            Ok(pair) => pair,
+            Err(_) => return Vec::new(),
+        };
+        match u8::from_str_radix(pair, 16) {
+            Ok(v) => out.push(v),
+            Err(_) => return Vec::new(),
+        }
+        i = i.saturating_add(2);
     }
     out
 }
@@ -701,14 +1035,14 @@ fn hex_decode(s: &str) -> Vec<u8> {
 #[unconfined]
 pub fn selftest() -> (u32, u32) {
     use host::fixtures;
-    let mut pass = 0;
-    let mut fail = 0;
+    let mut pass: u32 = 0;
+    let mut fail: u32 = 0;
     let mut check = |name: &str, ok: bool| {
         if ok {
-            pass += 1;
+            pass = pass.saturating_add(1);
             println!("[platformtest] PASS {}", name);
         } else {
-            fail += 1;
+            fail = fail.saturating_add(1);
             println!("[platformtest] FAIL {}", name);
         }
     };
@@ -742,7 +1076,9 @@ pub fn selftest() -> (u32, u32) {
     // Tampered CRL must fail signature verification.
     let mut bad_crl = hex_decode(fixtures::CRL_DER_HEX);
     let n = bad_crl.len();
-    bad_crl[n - 10] ^= 0xFF;
+    if n >= 10 {
+        bad_crl[n - 10] ^= 0xFF;
+    }
     check("crl tamper rejected", verify_crl(&bad_crl, &ca).is_err());
 
     check(
@@ -760,7 +1096,9 @@ pub fn selftest() -> (u32, u32) {
     let mut bad_ocsp = hex_decode(fixtures::OCSP_GOOD_HEX);
     // Flip a signature byte (the tail is the embedded responder
     // cert, which the issuer-key path correctly ignores).
-    bad_ocsp[300] ^= 0xFF;
+    if bad_ocsp.len() > 300 {
+        bad_ocsp[300] ^= 0xFF;
+    }
     check(
         "ocsp tamper rejected",
         verify_ocsp_response(&bad_ocsp, &good, &ca, now).is_err(),
@@ -889,24 +1227,32 @@ pub mod crypto {
             0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
             0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
             0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
-        #[derive(Drop)]
-        pub struct Sha256 { buf: Vec<u8> }
-        impl Sha256 {
-            pub fn new() -> Self { Self { buf: Vec::new() } }
-            pub fn update(&mut self, data: &[u8]) { self.buf.extend_from_slice(data); }
-            pub fn finalize(self) -> [u8; 32] { hash(&self.buf) }
-        }
-        impl Default for Sha256 { fn default() -> Self { Self::new() } }
         pub fn hash(data: &[u8]) -> [u8; 32] {
             let mut h: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-            let bitlen = (data.len() as u64) * 8;
+            let bitlen = (data.len() as u64).wrapping_mul(8);
             let mut msg = data.to_vec();
             msg.push(0x80);
             while msg.len() % 64 != 56 { msg.push(0); }
             msg.extend_from_slice(&bitlen.to_be_bytes());
             for chunk in msg.chunks_exact(64) {
                 let mut w = [0u32; 64];
-                for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                let c: [u8; 64] = chunk.try_into().unwrap_or([0u8; 64]);
+                w[0] = u32::from_be_bytes([c[0],c[1],c[2],c[3]]);
+                w[1] = u32::from_be_bytes([c[4],c[5],c[6],c[7]]);
+                w[2] = u32::from_be_bytes([c[8],c[9],c[10],c[11]]);
+                w[3] = u32::from_be_bytes([c[12],c[13],c[14],c[15]]);
+                w[4] = u32::from_be_bytes([c[16],c[17],c[18],c[19]]);
+                w[5] = u32::from_be_bytes([c[20],c[21],c[22],c[23]]);
+                w[6] = u32::from_be_bytes([c[24],c[25],c[26],c[27]]);
+                w[7] = u32::from_be_bytes([c[28],c[29],c[30],c[31]]);
+                w[8] = u32::from_be_bytes([c[32],c[33],c[34],c[35]]);
+                w[9] = u32::from_be_bytes([c[36],c[37],c[38],c[39]]);
+                w[10] = u32::from_be_bytes([c[40],c[41],c[42],c[43]]);
+                w[11] = u32::from_be_bytes([c[44],c[45],c[46],c[47]]);
+                w[12] = u32::from_be_bytes([c[48],c[49],c[50],c[51]]);
+                w[13] = u32::from_be_bytes([c[52],c[53],c[54],c[55]]);
+                w[14] = u32::from_be_bytes([c[56],c[57],c[58],c[59]]);
+                w[15] = u32::from_be_bytes([c[60],c[61],c[62],c[63]]);
                 for i in 16..64 {
                     let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
                     let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
@@ -922,34 +1268,40 @@ pub mod crypto {
                     let t2 = s0.wrapping_add(maj);
                     hh = g; g = f; f = e; e = d.wrapping_add(t1); d = c; c = b; b = a; a = t1.wrapping_add(t2);
                 }
-                for (i, v) in [a,b,c,d,e,f,g,hh].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+                h[0]=h[0].wrapping_add(a); h[1]=h[1].wrapping_add(b); h[2]=h[2].wrapping_add(c); h[3]=h[3].wrapping_add(d); h[4]=h[4].wrapping_add(e); h[5]=h[5].wrapping_add(f); h[6]=h[6].wrapping_add(g); h[7]=h[7].wrapping_add(hh);
             }
             let mut out = [0u8; 32];
             for i in 0..8 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
             out
         }
-        pub fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
-            let mut k = if key.len() > 64 { hash(key).to_vec() } else { key.to_vec() };
-            k.resize(64, 0);
-            let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
-            let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
-            let mut inner = ipad; inner.extend_from_slice(data);
-            let ih = hash(&inner);
-            let mut outer = opad; outer.extend_from_slice(&ih);
-            hash(&outer)
-        }
     }
     pub mod sha1 {
         pub fn hash(data: &[u8]) -> [u8; 20] {
             let mut h: [u32; 5] = [0x67452301,0xEFCDAB89,0x98BADCFE,0x10325476,0xC3D2E1F0];
-            let bitlen = (data.len() as u64) * 8;
+            let bitlen = (data.len() as u64).wrapping_mul(8);
             let mut msg = data.to_vec();
             msg.push(0x80);
             while msg.len() % 64 != 56 { msg.push(0); }
             msg.extend_from_slice(&bitlen.to_be_bytes());
             for chunk in msg.chunks_exact(64) {
                 let mut w = [0u32; 80];
-                for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                let c: [u8; 64] = chunk.try_into().unwrap_or([0u8; 64]);
+                w[0] = u32::from_be_bytes([c[0],c[1],c[2],c[3]]);
+                w[1] = u32::from_be_bytes([c[4],c[5],c[6],c[7]]);
+                w[2] = u32::from_be_bytes([c[8],c[9],c[10],c[11]]);
+                w[3] = u32::from_be_bytes([c[12],c[13],c[14],c[15]]);
+                w[4] = u32::from_be_bytes([c[16],c[17],c[18],c[19]]);
+                w[5] = u32::from_be_bytes([c[20],c[21],c[22],c[23]]);
+                w[6] = u32::from_be_bytes([c[24],c[25],c[26],c[27]]);
+                w[7] = u32::from_be_bytes([c[28],c[29],c[30],c[31]]);
+                w[8] = u32::from_be_bytes([c[32],c[33],c[34],c[35]]);
+                w[9] = u32::from_be_bytes([c[36],c[37],c[38],c[39]]);
+                w[10] = u32::from_be_bytes([c[40],c[41],c[42],c[43]]);
+                w[11] = u32::from_be_bytes([c[44],c[45],c[46],c[47]]);
+                w[12] = u32::from_be_bytes([c[48],c[49],c[50],c[51]]);
+                w[13] = u32::from_be_bytes([c[52],c[53],c[54],c[55]]);
+                w[14] = u32::from_be_bytes([c[56],c[57],c[58],c[59]]);
+                w[15] = u32::from_be_bytes([c[60],c[61],c[62],c[63]]);
                 for i in 16..80 { w[i] = (w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]).rotate_left(1); }
                 let (mut a,mut b,mut c,mut d,mut e) = (h[0],h[1],h[2],h[3],h[4]);
                 for i in 0..80 {
@@ -962,7 +1314,7 @@ pub mod crypto {
                     let tmp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
                     e = d; d = c; c = b.rotate_left(30); b = a; a = tmp;
                 }
-                for (i, v) in [a,b,c,d,e].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+                h[0]=h[0].wrapping_add(a); h[1]=h[1].wrapping_add(b); h[2]=h[2].wrapping_add(c); h[3]=h[3].wrapping_add(d); h[4]=h[4].wrapping_add(e);
             }
             let mut out = [0u8; 20];
             for i in 0..5 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
@@ -971,159 +1323,6 @@ pub mod crypto {
         pub fn selftest() -> bool {
             hash(b"abc") == [0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d]
         }
-    }
-    pub mod chacha20 {
-        fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
-            s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(16);
-            s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(12);
-            s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(8);
-            s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(7);
-        }
-        fn block(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> [u8; 64] {
-            let mut s = [0u32; 16];
-            s[0] = 0x61707865; s[1] = 0x3320646e; s[2] = 0x79622d32; s[3] = 0x6b206574;
-            for i in 0..8 { s[4+i] = u32::from_le_bytes(key[i*4..i*4+4].try_into().unwrap()); }
-            s[12] = counter;
-            for i in 0..3 { s[13+i] = u32::from_le_bytes(nonce[i*4..i*4+4].try_into().unwrap()); }
-            let orig = s;
-            for _ in 0..10 {
-                quarter(&mut s,0,4,8,12); quarter(&mut s,1,5,9,13);
-                quarter(&mut s,2,6,10,14); quarter(&mut s,3,7,11,15);
-                quarter(&mut s,0,5,10,15); quarter(&mut s,1,6,11,12);
-                quarter(&mut s,2,7,8,13); quarter(&mut s,3,4,9,14);
-            }
-            let mut out = [0u8; 64];
-            for i in 0..16 { out[i*4..i*4+4].copy_from_slice(&s[i].wrapping_add(orig[i]).to_le_bytes()); }
-            out
-        }
-        fn xor_stream(key: &[u8; 32], nonce: &[u8; 12], data: &mut [u8]) {
-            let mut counter = 1u32;
-            for chunk in data.chunks_mut(64) {
-                let ks = block(key, nonce, counter);
-                counter += 1;
-                for (i, b) in chunk.iter_mut().enumerate() { *b ^= ks[i]; }
-            }
-        }
-        // Poly1305 via [u64;6] schoolbook + reduction mod 2^130-5.
-        fn reduce(mut v: [u64; 6]) -> [u64; 3] {
-            loop {
-                // hi = v >> 130 ; lo = v & (2^130-1)
-                let hi = [ (v[2] >> 2) | (v[3] << 62), (v[3] >> 2) | (v[4] << 62), (v[4] >> 2) | (v[5] << 62), v[5] >> 2 ];
-                if hi.iter().all(|&x| x == 0) { break; }
-                let mut nv = [v[0], v[1], v[2] & 0x3, 0, 0, 0];
-                let mut carry: u128 = 0;
-                for i in 0..4 {
-                    let t = nv[i] as u128 + hi[i] as u128 * 5 + carry;
-                    nv[i] = t as u64; carry = t >> 64;
-                }
-                let mut i = 4;
-                while carry > 0 && i < 6 { let t = nv[i] as u128 + carry; nv[i] = t as u64; carry = t >> 64; i += 1; }
-                v = nv;
-            }
-            // conditional subtract p = 2^130 - 5
-            let p = [0xFFFF_FFFF_FFFF_FFFBu64, 0xFFFF_FFFF_FFFF_FFFF, 0x3];
-            let ge = v[2] > p[2] || (v[2] == p[2] && (v[1] > p[1] || (v[1] == p[1] && v[0] >= p[0])));
-            if ge {
-                let mut borrow = 0i128;
-                for i in 0..3 {
-                    let t = v[i] as i128 - p[i] as i128 - borrow;
-                    if t < 0 { v[i] = (t + (1i128 << 64)) as u64; borrow = 1; } else { v[i] = t as u64; borrow = 0; }
-                }
-            }
-            [v[0], v[1], v[2]]
-        }
-        fn poly1305(msg: &[u8], key: &[u8; 32]) -> [u8; 16] {
-            let mut r = [0u8; 16]; r.copy_from_slice(&key[..16]);
-            r[3] &= 15; r[7] &= 15; r[11] &= 15; r[15] &= 15;
-            r[4] &= 252; r[8] &= 252; r[12] &= 252;
-            let rl = [u64::from_le_bytes(r[0..8].try_into().unwrap()), u64::from_le_bytes(r[8..16].try_into().unwrap()), 0];
-            let mut acc = [0u64; 3];
-            for chunk in msg.chunks(16) {
-                let mut block = [0u8; 17];
-                block[..chunk.len()].copy_from_slice(chunk);
-                block[chunk.len()] = 1;
-                // acc += block
-                let bl = [u64::from_le_bytes(block[0..8].try_into().unwrap()),
-                          u64::from_le_bytes(block[8..16].try_into().unwrap()),
-                          block[16] as u64];
-                let mut carry: u128 = 0;
-                for i in 0..3 { let t = acc[i] as u128 + bl[i] as u128 + carry; acc[i] = t as u64; carry = t >> 64; }
-                // acc *= r
-                let mut prod = [0u64; 6];
-                for i in 0..3 {
-                    let mut carry: u128 = 0;
-                    for j in 0..3 {
-                        let t = prod[i+j] as u128 + acc[i] as u128 * rl[j] as u128 + carry;
-                        prod[i+j] = t as u64; carry = t >> 64;
-                    }
-                    let mut k = i + 3;
-                    while carry > 0 && k < 6 { let t = prod[k] as u128 + carry; prod[k] = t as u64; carry = t >> 64; k += 1; }
-                }
-                acc = reduce(prod);
-            }
-            // tag = (acc + s) mod 2^128
-            let s = [u64::from_le_bytes(key[16..24].try_into().unwrap()), u64::from_le_bytes(key[24..32].try_into().unwrap())];
-            let mut out = [0u8; 16];
-            let mut carry: u128 = 0;
-            for i in 0..2 {
-                let t = acc[i] as u128 + s[i] as u128 + carry;
-                out[i*8..i*8+8].copy_from_slice(&(t as u64).to_le_bytes());
-                carry = t >> 64;
-            }
-            out
-        }
-        fn tag_for(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], cipher: &[u8]) -> [u8; 16] {
-            let poly_key_full = block(key, nonce, 0);
-            let mut poly_key = [0u8; 32]; poly_key.copy_from_slice(&poly_key_full[..32]);
-            let mut mac_data = Vec::new();
-            mac_data.extend_from_slice(aad);
-            while mac_data.len() % 16 != 0 { mac_data.push(0); }
-            mac_data.extend_from_slice(cipher);
-            while mac_data.len() % 16 != 0 { mac_data.push(0); }
-            mac_data.extend_from_slice(&(aad.len() as u64).to_le_bytes());
-            mac_data.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
-            poly1305(&mac_data, &poly_key)
-        }
-        #[derive(Drop)]
-        pub struct ChaCha20Poly1305;
-        impl ChaCha20Poly1305 {
-            pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
-                xor_stream(key, nonce, data);
-                tag_for(key, nonce, aad, data)
-            }
-            pub fn decrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
-                if tag_for(key, nonce, aad, data) != *tag { return false; }
-                xor_stream(key, nonce, data);
-                true
-            }
-        }
-    }
-
-    pub mod ecdsa {
-        use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
-        pub enum Curve { P256, P384, P521 }
-        static VERDICT: Mutex<bool> = Mutex::new(false);
-        static CALLS: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
-        pub fn verify(_curve: Curve, qx: &[u8], _qy: &[u8], digest: &[u8], _r: &[u8], _s: &[u8]) -> bool {
-            CALLS.lock().push((qx.to_vec(), digest.to_vec()));
-            *VERDICT.lock()
-        }
-        pub fn set_verdict(v: bool) { *VERDICT.lock() = v; }
-        pub fn calls() -> Vec<(Vec<u8>, Vec<u8>)> { CALLS.lock().clone() }
-        pub fn reset() { set_verdict(false); CALLS.lock().clear(); }
-    }
-    pub mod rng {
-        use std::sync::Mutex;
-        static STATE: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
-        pub fn fill_bytes(out: &mut [u8]) {
-            let mut s = STATE.lock();
-            for b in out.iter_mut() {
-                *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
-                *b = (*s >> 32) as u8;
-            }
-        }
-        pub fn set_seed(seed: u64) { *STATE.lock() = if seed == 0 { 1 } else { seed }; }
     }
 }
 pub mod tls {

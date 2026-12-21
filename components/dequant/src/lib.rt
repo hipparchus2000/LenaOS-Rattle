@@ -79,6 +79,21 @@
 //! lengths (now min length). The xsums/dot length
 //! `requires` clauses are removed because the bodies now
 //! check (stronger, not weaker); no ensures weakened.
+//! Round 31 (21 Dec 2026, Jeff decision): non-finite
+//! weights are rejected loudly -- Err("non-finite
+//! weight") from every entry point, block fns now
+//! return Result (their only caller was dequant_row,
+//! so no NaN-fill fallback is needed), dequant_row
+//! validates before writing (out untouched on Err),
+//! and a non-finite dot total (non-finite x/xsums or
+//! overflow) is Err("non-finite dot result"). No
+//! silent clamp-to-zero. This corrects the implicit
+//! false NotNan assumption behind the round-30 goals:
+//! counterexample Q8_0 scale bits 0x7E00 (NaN) with
+//! qs[0]=1 gave out[0]=NaN and Ok; F32 NaN weight gave
+//! Ok(NaN) dot. The Err contract is the correction;
+//! intermediate dot NotNan goals remain open until x
+//! and accumulators are bounded (README round 31).
 
 //! GGML block dequantisation to f32 (LenaOS M3).
 //!
@@ -159,14 +174,20 @@ fn scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
 }
 
 /// Dequantise one 144-byte Q4_K block into 256 f32 values.
-pub fn dequant_q4k_block(block: &[u8], out: &mut [f32])
+pub fn dequant_q4k_block(block: &[u8], out: &mut [f32]) -> Result<(), &'static str>
     requires { (length (block.now) ≡ 144) × (length (out.old) ≡ 256) }
 {
     if block.len() < 144 || out.len() < 256 {
-        return;
+        return Err("block too short");
     }
     let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    if !(d >= -65504.0 && d <= 65504.0) {
+        return Err("non-finite weight");
+    }
     let dmin = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
+    if !(dmin >= -65504.0 && dmin <= 65504.0) {
+        return Err("non-finite weight");
+    }
     let scales = &block[4..16];
     let qs = &block[16..144];
     for q4k_chunk in 0..4usize {
@@ -175,29 +196,56 @@ pub fn dequant_q4k_block(block: &[u8], out: &mut [f32])
         let ooff = q4k_chunk * 64;
         let (sc0, m0) = scale_min_k4(is, scales);
         let (sc1, m1) = scale_min_k4(is + 1, scales);
+        // Guarded intermediates (round 31): bounds are
+        // 65504*63 and that*15; Err is unreachable for a
+        // finite scale, loud rather than clamped if not.
         let d1 = d * sc0 as f32;
+        if !(d1 >= -4126752.0 && d1 <= 4126752.0) {
+            return Err("non-finite weight");
+        }
         let m1f = dmin * m0 as f32;
+        if !(m1f >= -4126752.0 && m1f <= 4126752.0) {
+            return Err("non-finite weight");
+        }
         let d2 = d * sc1 as f32;
+        if !(d2 >= -4126752.0 && d2 <= 4126752.0) {
+            return Err("non-finite weight");
+        }
         let m2f = dmin * m1 as f32;
+        if !(m2f >= -4126752.0 && m2f <= 4126752.0) {
+            return Err("non-finite weight");
+        }
         for q4k_l0 in 0..32usize {
-            out[ooff + q4k_l0] = d1 * (qs[qoff + q4k_l0] & 0xF) as f32 - m1f;
+            let p0 = d1 * (qs[qoff + q4k_l0] & 0xF) as f32;
+            if !(p0 >= -61901280.0 && p0 <= 61901280.0) {
+                return Err("non-finite weight");
+            }
+            out[ooff + q4k_l0] = p0 - m1f;
         }
         for q4k_l1 in 0..32usize {
-            out[ooff + 32 + q4k_l1] = d2 * (qs[qoff + q4k_l1] >> 4) as f32 - m2f;
+            let p1 = d2 * (qs[qoff + q4k_l1] >> 4) as f32;
+            if !(p1 >= -61901280.0 && p1 <= 61901280.0) {
+                return Err("non-finite weight");
+            }
+            out[ooff + 32 + q4k_l1] = p1 - m2f;
         }
     }
+    Ok(())
 }
 
 /// Dequantise one 210-byte Q6_K block into 256 f32 values.
 /// Layout (llama.cpp `block_q6_K`): ql[128], qh[64], scales[16]
 /// (i8), d: f16 LAST — not first (M4 fix, issue #87).
-pub fn dequant_q6k_block(block: &[u8], out: &mut [f32])
+pub fn dequant_q6k_block(block: &[u8], out: &mut [f32]) -> Result<(), &'static str>
     requires { (length (block.now) ≡ 210) × (length (out.old) ≡ 256) }
 {
     if block.len() < 210 || out.len() < 256 {
-        return;
+        return Err("block too short");
     }
     let d = f16_to_f32(u16::from_le_bytes([block[208], block[209]]));
+    if !(d >= -65504.0 && d <= 65504.0) {
+        return Err("non-finite weight");
+    }
     // ql[128] at 0..128, qh[64] at 128..192, scales[16] (i8) at 192..208.
     for q6k_half in 0..2usize {
         let ql_off = q6k_half * 64;
@@ -216,41 +264,79 @@ pub fn dequant_q6k_block(block: &[u8], out: &mut [f32])
             let q4 = ((block[ql_off + q6k_l + 32] >> 4)
                 | (((block[qh_off + q6k_l] >> 6) & 3) << 4)) as i32
                 - 32;
-            out[ooff + q6k_l] = d * block[sc_off + is] as i8 as f32 * q1 as f32;
-            out[ooff + q6k_l + 32] = d * block[sc_off + is + 2] as i8 as f32 * q2 as f32;
-            out[ooff + q6k_l + 64] = d * block[sc_off + is + 4] as i8 as f32 * q3 as f32;
-            out[ooff + q6k_l + 96] = d * block[sc_off + is + 6] as i8 as f32 * q4 as f32;
+            // Guarded intermediates: 65504*128, that*32.
+            let ds0 = d * block[sc_off + is] as i8 as f32;
+            if !(ds0 >= -8384512.0 && ds0 <= 8384512.0) {
+                return Err("non-finite weight");
+            }
+            let ds1 = d * block[sc_off + is + 2] as i8 as f32;
+            if !(ds1 >= -8384512.0 && ds1 <= 8384512.0) {
+                return Err("non-finite weight");
+            }
+            let ds2 = d * block[sc_off + is + 4] as i8 as f32;
+            if !(ds2 >= -8384512.0 && ds2 <= 8384512.0) {
+                return Err("non-finite weight");
+            }
+            let ds3 = d * block[sc_off + is + 6] as i8 as f32;
+            if !(ds3 >= -8384512.0 && ds3 <= 8384512.0) {
+                return Err("non-finite weight");
+            }
+            out[ooff + q6k_l] = ds0 * q1 as f32;
+            out[ooff + q6k_l + 32] = ds1 * q2 as f32;
+            out[ooff + q6k_l + 64] = ds2 * q3 as f32;
+            out[ooff + q6k_l + 96] = ds3 * q4 as f32;
         }
     }
+    Ok(())
 }
 
 /// Dequantise one 18-byte Q4_0 block into 32 f32 values.
-pub fn dequant_q4_0_block(block: &[u8], out: &mut [f32])
+pub fn dequant_q4_0_block(block: &[u8], out: &mut [f32]) -> Result<(), &'static str>
     requires { (length (block.now) ≡ 18) × (length (out.old) ≡ 32) }
 {
     if block.len() < 18 || out.len() < 32 {
-        return;
+        return Err("block too short");
     }
     let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-    for q40_l in 0..16usize {
-        out[q40_l] = d * (block[2 + q40_l] & 0xF) as f32 - 8.0 * d;
-        out[16 + q40_l] = d * (block[2 + q40_l] >> 4) as f32 - 8.0 * d;
+    if !(d >= -65504.0 && d <= 65504.0) {
+        return Err("non-finite weight");
     }
+    let e = 8.0 * d;
+    if !(e >= -524032.0 && e <= 524032.0) {
+        return Err("non-finite weight");
+    }
+    for q40_l in 0..16usize {
+        let p0 = d * (block[2 + q40_l] & 0xF) as f32;
+        if !(p0 >= -982560.0 && p0 <= 982560.0) {
+            return Err("non-finite weight");
+        }
+        out[q40_l] = p0 - e;
+        let p1 = d * (block[2 + q40_l] >> 4) as f32;
+        if !(p1 >= -982560.0 && p1 <= 982560.0) {
+            return Err("non-finite weight");
+        }
+        out[16 + q40_l] = p1 - e;
+    }
+    Ok(())
 }
 
 /// Dequantise one 34-byte Q8_0 block into 32 f32 values.
-pub fn dequant_q8_0_block(block: &[u8], out: &mut [f32])
+pub fn dequant_q8_0_block(block: &[u8], out: &mut [f32]) -> Result<(), &'static str>
     requires { (length (block.now) ≡ 34) × (length (out.old) ≡ 32) }
 {
     if block.len() < 34 || out.len() < 32 {
-        return;
+        return Err("block too short");
     }
     let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    if !(d >= -65504.0 && d <= 65504.0) {
+        return Err("non-finite weight");
+    }
     for q80_l in 0..32usize {
         let byte = block[2 + q80_l] as i32;
         let q = if byte >= 128 { byte - 256 } else { byte };
         out[q80_l] = d * q as f32;
     }
+    Ok(())
 }
 
 /// Dequantise a whole row (`data` is one row's bytes, `out.len()` is
@@ -275,8 +361,44 @@ pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static
     if data.len() != want {
         return Err("row byte length does not match element count");
     }
+    // Round 31 (Jeff decision): reject non-finite weights
+    // loudly. Validate every quant block scale/min before
+    // writing any output, so Err leaves out untouched.
+    // A finite f16 scale lies in [-65504, 65504]; NaN fails
+    // both comparisons and +-inf fails one. No clamp-to-zero:
+    // silent wrong inference is worse than loud failure.
+    if ty == 2 || ty == 3 || ty == 6 || ty == 7 || ty == 8
+        || ty == 12 || ty == 14
+    {
+        for row_val_b in 0..out.len() / block_elems {
+            let blk = &data[row_val_b * block_bytes..(row_val_b + 1) * block_bytes];
+            let d_off = if ty == 14 { 208usize } else { 0usize };
+            let d = f16_to_f32(u16::from_le_bytes([blk[d_off], blk[d_off + 1]]));
+            if !(d >= -65504.0 && d <= 65504.0) {
+                return Err("non-finite weight");
+            }
+            if ty == 12 || ty == 3 || ty == 7 {
+                let m = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                if !(m >= -65504.0 && m <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+            }
+        }
+    }
     match ty {
         0 => {
+            // Validate first (round 31): out untouched on Err.
+            for row_f32_v in 0..out.len() {
+                let w = f32::from_le_bytes([
+                    data[row_f32_v * 4],
+                    data[row_f32_v * 4 + 1],
+                    data[row_f32_v * 4 + 2],
+                    data[row_f32_v * 4 + 3],
+                ]);
+                if !(w >= -3.4028235e38 && w <= 3.4028235e38) {
+                    return Err("non-finite weight");
+                }
+            }
             for row_f32_i in 0..out.len() {
                 out[row_f32_i] = f32::from_le_bytes([
                     data[row_f32_i * 4],
@@ -287,6 +409,15 @@ pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static
             }
         }
         1 => {
+            for row_f16_v in 0..out.len() {
+                let w = f16_to_f32(u16::from_le_bytes([
+                    data[row_f16_v * 2],
+                    data[row_f16_v * 2 + 1],
+                ]));
+                if !(w >= -65504.0 && w <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+            }
             for row_f16_i in 0..out.len() {
                 out[row_f16_i] = f16_to_f32(u16::from_le_bytes([
                     data[row_f16_i * 2],
@@ -297,7 +428,7 @@ pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static
         30 => return Err("BF16 weights not supported"),
         2 => {
             for row_b2 in 0..out.len() / 32 {
-                dequant_q4_0_block(&data[row_b2 * 18..(row_b2 + 1) * 18], &mut out[row_b2 * 32..(row_b2 + 1) * 32]);
+                dequant_q4_0_block(&data[row_b2 * 18..(row_b2 + 1) * 18], &mut out[row_b2 * 32..(row_b2 + 1) * 32])?;
             }
         }
         3 | 6 | 7 => {
@@ -310,12 +441,18 @@ pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static
             for row_b367 in 0..out.len() / 32 {
                 let blk = &data[row_b367 * bb..(row_b367 + 1) * bb];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let (m, qh, qs_off) = match ty {
                     3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4usize),
                     6 => (0.0, u32::from_le_bytes([blk[2], blk[3], blk[4], blk[5]]), 6usize),
                     _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
                           u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]), 8usize),
                 };
+                if ty != 6 && !(m >= -65504.0 && m <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 for row_l367 in 0..16usize {
                     let lo = (blk[qs_off + row_l367] & 0xF) as u32 | (((qh >> row_l367) & 1) << 4);
                     let hi = (blk[qs_off + row_l367] >> 4) as u32 | (((qh >> (row_l367 + 16)) & 1) << 4);
@@ -327,17 +464,17 @@ pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static
         }
         8 => {
             for row_b8 in 0..out.len() / 32 {
-                dequant_q8_0_block(&data[row_b8 * 34..(row_b8 + 1) * 34], &mut out[row_b8 * 32..(row_b8 + 1) * 32]);
+                dequant_q8_0_block(&data[row_b8 * 34..(row_b8 + 1) * 34], &mut out[row_b8 * 32..(row_b8 + 1) * 32])?;
             }
         }
         12 => {
             for row_b12 in 0..out.len() / 256 {
-                dequant_q4k_block(&data[row_b12 * 144..(row_b12 + 1) * 144], &mut out[row_b12 * 256..(row_b12 + 1) * 256]);
+                dequant_q4k_block(&data[row_b12 * 144..(row_b12 + 1) * 144], &mut out[row_b12 * 256..(row_b12 + 1) * 256])?;
             }
         }
         14 => {
             for row_b14 in 0..out.len() / 256 {
-                dequant_q6k_block(&data[row_b14 * 210..(row_b14 + 1) * 210], &mut out[row_b14 * 256..(row_b14 + 1) * 256]);
+                dequant_q6k_block(&data[row_b14 * 210..(row_b14 + 1) * 210], &mut out[row_b14 * 256..(row_b14 + 1) * 256])?;
             }
         }
         _ => return Err("ggml type known but no dequantiser implemented"),
@@ -351,6 +488,7 @@ pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static
 /// group structure: per 32-group, d*sc*sum(q*x) - dmin*m*sum(x).
 pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
     ensures { length (x.now) ≡ 0 × length (data.now) ≡ 0 × (ty ≡ 0 ⊎ ty ≡ 2 ⊎ ty ≡ 12) → result ≡ Ok specs.fin0 }
+    ensures { (v : _) → result ≡ Ok v → specs.fin_le specs.fin_neg_max v × specs.fin_le v specs.fin_max }
 {
     if x.len() > MAX_COLS {
         return Err("row too wide");
@@ -368,17 +506,25 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
     match ty {
         0 => {
             for sc_f32_i in 0..x.len() {
-                total += f32::from_le_bytes([
+                let w = f32::from_le_bytes([
                     data[sc_f32_i * 4], data[sc_f32_i * 4 + 1],
                     data[sc_f32_i * 4 + 2], data[sc_f32_i * 4 + 3],
-                ]) * x[sc_f32_i];
+                ]);
+                if !(w >= -3.4028235e38 && w <= 3.4028235e38) {
+                    return Err("non-finite weight");
+                }
+                total += w * x[sc_f32_i];
             }
         }
         1 => {
             for sc_f16_i in 0..x.len() {
-                total += f16_to_f32(u16::from_le_bytes([
+                let w = f16_to_f32(u16::from_le_bytes([
                     data[sc_f16_i * 2], data[sc_f16_i * 2 + 1],
-                ])) * x[sc_f16_i];
+                ]));
+                if !(w >= -65504.0 && w <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                total += w * x[sc_f16_i];
             }
         }
         30 => return Err("BF16 weights not supported"),
@@ -386,6 +532,9 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
             for sc_b2 in 0..x.len() / 32 {
                 let blk = &data[sc_b2 * 18..(sc_b2 + 1) * 18];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let xb = &x[sc_b2 * 32..(sc_b2 + 1) * 32];
                 let mut s = 0.0f32;
                 for sc_l2 in 0..16usize {
@@ -403,12 +552,18 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
             for sc_b367 in 0..x.len() / 32 {
                 let blk = &data[sc_b367 * bb..(sc_b367 + 1) * bb];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let (m, qh, qs_off) = match ty {
                     3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4usize),
                     6 => (0.0, u32::from_le_bytes([blk[2], blk[3], blk[4], blk[5]]), 6usize),
                     _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
                           u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]), 8usize),
                 };
+                if ty != 6 && !(m >= -65504.0 && m <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let xb = &x[sc_b367 * 32..(sc_b367 + 1) * 32];
                 let base = if ty == 6 { -16.0 * d } else { m };
                 let mut s = 0.0f32;
@@ -426,6 +581,9 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
             for sc_b8 in 0..x.len() / 32 {
                 let blk = &data[sc_b8 * 34..(sc_b8 + 1) * 34];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let xb = &x[sc_b8 * 32..(sc_b8 + 1) * 32];
                 let mut s = 0.0f32;
                 for sc_l8 in 0..32usize {
@@ -438,7 +596,13 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
             for sc_b12 in 0..x.len() / 256 {
                 let blk = &data[sc_b12 * 144..(sc_b12 + 1) * 144];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                if !(dmin >= -65504.0 && dmin <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let scales = &blk[4..16];
                 let qs = &blk[16..144];
                 let xb = &x[sc_b12 * 256..(sc_b12 + 1) * 256];
@@ -468,6 +632,9 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
             for sc_b14 in 0..x.len() / 256 {
                 let blk = &data[sc_b14 * 210..(sc_b14 + 1) * 210];
                 let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let xb = &x[sc_b14 * 256..(sc_b14 + 1) * 256];
                 for sc_half14 in 0..2usize {
                     let ql_off = sc_half14 * 64;
@@ -494,6 +661,9 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
         }
         _ => return Err("ggml type known but no dequantiser implemented"),
     }
+    if !(total >= -3.4028235e38 && total <= 3.4028235e38) {
+        return Err("non-finite dot result");
+    }
     Ok(total)
 }
 
@@ -519,6 +689,7 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
 /// order: agrees to float rounding (checked by `ai dotbench`).
 pub fn dequant_dot(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
     ensures { length (x.now) ≡ 0 × length (data.now) ≡ 0 × (ty ≡ 0 ⊎ ty ≡ 2 ⊎ ty ≡ 12) → result ≡ Ok specs.fin0 }
+    ensures { (v : _) → result ≡ Ok v → specs.fin_le specs.fin_neg_max v × specs.fin_le v specs.fin_max }
 {
     if x.len() > MAX_COLS {
         return Err("row too wide");
@@ -544,6 +715,7 @@ pub fn dequant_dot_xsums(
     x: &[f32],
     xsums: &[f32],
 ) -> Result<f32, &'static str>
+    ensures { (v : _) → result ≡ Ok v → specs.fin_le specs.fin_neg_max v × specs.fin_le v specs.fin_max }
 {
     if x.len() > MAX_COLS {
         return Err("row too wide");
@@ -591,6 +763,9 @@ pub fn dequant_dot_xsums(
                             data[(i + xs_j) * 2], data[(i + xs_j) * 2 + 1],
                         ]))
                     };
+                    if !(q[xs_j] >= -3.4028235e38 && q[xs_j] <= 3.4028235e38) {
+                        return Err("non-finite weight");
+                    }
                 }
                 total += dot(&q[..n], &x[i..i + n]);
             }
@@ -601,6 +776,9 @@ pub fn dequant_dot_xsums(
             for xs_b2 in 0..x.len() / 32 {
                 let blk = &data[xs_b2 * 18..(xs_b2 + 1) * 18];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 for xs_l2 in 0..16usize {
                     q[xs_l2] = (blk[2 + xs_l2] & 0xF) as f32;
                     q[16 + xs_l2] = (blk[2 + xs_l2] >> 4) as f32;
@@ -610,6 +788,9 @@ pub fn dequant_dot_xsums(
             }
         }
         _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    if !(total >= -3.4028235e38 && total <= 3.4028235e38) {
+        return Err("non-finite dot result");
     }
     Ok(total)
 }
@@ -625,6 +806,7 @@ pub fn dequant_dot_multiacc(
     x: &[f32],
     xsums: &[f32],
 ) -> Result<f32, &'static str>
+    ensures { (v : _) → result ≡ Ok v → specs.fin_le specs.fin_neg_max v × specs.fin_le v specs.fin_max }
 {
     if x.len() > MAX_COLS {
         return Err("row too wide");
@@ -652,6 +834,9 @@ pub fn dequant_dot_multiacc(
             for ma_b2 in 0..x.len() / 32 {
                 let blk = &data[ma_b2 * 18..(ma_b2 + 1) * 18];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let xb = &x[ma_b2 * 32..(ma_b2 + 1) * 32];
                 let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                 for ma_s2 in 0..4usize {
@@ -672,12 +857,18 @@ pub fn dequant_dot_multiacc(
             for ma_b367 in 0..x.len() / 32 {
                 let blk = &data[ma_b367 * bb..(ma_b367 + 1) * bb];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let (m, qh, qs_off) = match ty {
                     3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4usize),
                     6 => (0.0, u32::from_le_bytes([blk[2], blk[3], blk[4], blk[5]]), 6usize),
                     _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
                           u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]), 8usize),
                 };
+                if ty != 6 && !(m >= -65504.0 && m <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let xb = &x[ma_b367 * 32..(ma_b367 + 1) * 32];
                 let base = if ty == 6 { -16.0 * d } else { m };
                 let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -703,6 +894,9 @@ pub fn dequant_dot_multiacc(
             for ma_b8 in 0..x.len() / 32 {
                 let blk = &data[ma_b8 * 34..(ma_b8 + 1) * 34];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let xb = &x[ma_b8 * 32..(ma_b8 + 1) * 32];
                 let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                 for ma_s8 in 0..8usize {
@@ -719,7 +913,13 @@ pub fn dequant_dot_multiacc(
             for ma_b12 in 0..x.len() / 256 {
                 let blk = &data[ma_b12 * 144..(ma_b12 + 1) * 144];
                 let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                if !(dmin >= -65504.0 && dmin <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let scales = &blk[4..16];
                 let qs = &blk[16..144];
                 let xb = &x[ma_b12 * 256..(ma_b12 + 1) * 256];
@@ -757,6 +957,9 @@ pub fn dequant_dot_multiacc(
             for ma_b14 in 0..x.len() / 256 {
                 let blk = &data[ma_b14 * 210..(ma_b14 + 1) * 210];
                 let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
                 let xb = &x[ma_b14 * 256..(ma_b14 + 1) * 256];
                 for ma_half14 in 0..2usize {
                     let ql_off = ma_half14 * 64;
@@ -790,6 +993,9 @@ pub fn dequant_dot_multiacc(
             }
         }
         _ => return Err("multiacc: type not implemented"),
+    }
+    if !(total >= -3.4028235e38 && total <= 3.4028235e38) {
+        return Err("non-finite dot result");
     }
     Ok(total)
 }

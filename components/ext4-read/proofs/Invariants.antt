@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ext4_read.crate.given use
+  impl-Inner-read_bytes-given,
+  impl-Inner-read_inode_bytes-given,
+  impl-Inner-dir_entries-given,
+  impl-Inner-parse_dir_block-given,
+  impl-Ext4PagedFile-read-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 31: counted loops; invariants are the counter
+-- bounds plus the length relations the ensures need.
+
+abbrev pub impl-Inner-read_bytes {𝓁} :
+  impl-Inner-read_bytes-given {𝓁, _}
+impl-Inner-read_bytes = record {
+  loop-_step = λ now. now.done ≤ length now.buf.old;
+}
+
+abbrev pub impl-Inner-read_inode_bytes {𝓁} :
+  impl-Inner-read_inode_bytes-given {𝓁, _}
+impl-Inner-read_inode_bytes = record {
+  loop-_step = λ now. now.done ≤ now.want;
+  loop-_bi = λ now. now._bi ≤ now.chunk;
+}
+
+abbrev pub impl-Inner-dir_entries {𝓁} :
+  impl-Inner-dir_entries-given {𝓁, _}
+impl-Inner-dir_entries = record {
+  loop-logical = λ now.
+    (now.logical ≤ now.blocks)
+    × (length now.out ≤ 1048576);
+}
+
+abbrev pub impl-Inner-parse_dir_block {𝓁} :
+  impl-Inner-parse_dir_block-given {𝓁, _}
+impl-Inner-parse_dir_block = record {
+  loop-_step = λ now.
+    (now.off ≤ now.bs)
+    × (length now.out.old ≤ 1048576);
+}
+
+abbrev pub impl-Ext4PagedFile-read {𝓁} :
+  impl-Ext4PagedFile-read-given {𝓁, _}
+impl-Ext4PagedFile-read = record {
+  loop-_step = λ now. now.done ≤ now.want;
+  loop-_bi = λ now. now._bi ≤ now.chunk;
+}
