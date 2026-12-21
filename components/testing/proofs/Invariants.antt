@@ -1,0 +1,28 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.testing.crate.given use
+  impl-TestSuite-run-given, hex_bytes-given,
+  hex_eq-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub impl-TestSuite-run {𝓁} :
+  impl-TestSuite-run-given {𝓁, _}
+impl-TestSuite-run = record {
+  loop-ti = λ now.
+    (now.ti ≤ length now.self.now.tests)
+    × (now.passed + now.failed + now.skipped ≡ now.ti);
+}
+
+abbrev pub hex_bytes {𝓁} : hex_bytes-given {𝓁, _}
+hex_bytes = record {
+  loop-i = λ now.
+    (now.i * 2 ≤ length now.b.now)
+    × (length now.out ≡ now.i);
+}
+
+abbrev pub hex_eq {𝓁} : hex_eq-given {𝓁, _}
+hex_eq = record {
+  loop-i = λ now. now.i ≤ length now.bytes.now;
+}

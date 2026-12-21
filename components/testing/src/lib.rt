@@ -77,11 +77,12 @@ impl TestSuite {
         println!("║              {} Test Suite              ║", self.name);
         println!("╚════════════════════════════════════════════════════════════╝");
         
-        let mut passed = 0;
-        let mut failed = 0;
-        let mut skipped = 0;
+        let mut passed: usize = 0;
+        let mut failed: usize = 0;
+        let mut skipped: usize = 0;
         
-        for test in &self.tests {
+        for ti in 0..self.tests.len() {
+            let test = &self.tests[ti];
             let symbol = match test.result {
                 TestResult::Passed => "✓",
                 TestResult::Failed => "✗",
@@ -105,9 +106,9 @@ impl TestSuite {
             );
             
             match test.result {
-                TestResult::Passed => passed += 1,
-                TestResult::Failed => failed += 1,
-                TestResult::Skipped => skipped += 1,
+                TestResult::Passed => passed = passed.saturating_add(1),
+                TestResult::Failed => failed = failed.saturating_add(1),
+                TestResult::Skipped => skipped = skipped.saturating_add(1),
             }
         }
         
@@ -150,6 +151,8 @@ pub fn run_tests() {
 }
 
 /// Memory management tests
+// Round 22: IO caller (suite.run() is #[unconfined]).
+#[unconfined]
 fn run_memory_tests() {
     let mut suite = TestSuite::new("Memory Management");
     
@@ -170,6 +173,8 @@ fn run_memory_tests() {
 }
 
 /// Process management tests
+// Round 22: IO caller (suite.run() is #[unconfined]).
+#[unconfined]
 fn run_process_tests() {
     let mut suite = TestSuite::new("Process Management");
     
@@ -187,6 +192,8 @@ fn run_process_tests() {
 }
 
 /// Network stack tests
+// Round 22: IO caller (suite.run() is #[unconfined]).
+#[unconfined]
 fn run_network_tests() {
     let mut suite = TestSuite::new("Network Stack");
     
@@ -210,6 +217,8 @@ fn run_network_tests() {
 }
 
 /// Cryptography tests
+// Round 22: IO caller (suite.run() is #[unconfined]).
+#[unconfined]
 fn run_crypto_tests() {
     let mut suite = TestSuite::new("Cryptography");
     
@@ -237,6 +246,8 @@ fn run_crypto_tests() {
 /// value below was computed on the host with Python/OpenSSL:
 /// FIPS 180-4 hashes, RFC 5869 HKDF, RFC 7748 X25519, RFC 8439
 /// ChaCha20-Poly1305, and RSA vectors from `tests/tls/gen_certs.py`.
+// Round 22: IO caller (suite.run() is #[unconfined]).
+#[unconfined]
 fn run_tls_tests() {
     let mut suite = TestSuite::new("TLS 1.3 (Stage 62)");
 
@@ -367,7 +378,7 @@ fn run_tls_tests() {
         &rsa_sig,
     );
     let mut bad_sig = rsa_sig.clone();
-    bad_sig[0] ^= 0x01;
+    if let Some(b) = bad_sig.first_mut() { *b ^= 0x01; }
     let pkcs1_bad = host::crypto::rsa::pkcs1_v15_verify(
         &rsa_key,
         host::crypto::rsa::RsaHash::Sha256,
@@ -447,7 +458,12 @@ fn add_x509_tests(suite: &mut TestSuite) {
 }
 
 /// Decode a lowercase hex string (no 0x, even length).
-fn hex_bytes(s: &str) -> std::vec::Vec<u8> {
+/// Round 19 bug fix: an odd-length string panicked on the
+/// final b[i + 1]; a trailing lone nibble is now dropped.
+fn hex_bytes(s: &str) -> std::vec::Vec<u8>
+    ensures { length result * 2 ≤ length (s.now) }
+    ensures { length (s.now) < length result * 2 + 2 }
+{
     let b = s.as_bytes();
     let mut out = std::vec::Vec::with_capacity(b.len() / 2);
     let nib = |c: u8| -> u8 {
@@ -457,21 +473,22 @@ fn hex_bytes(s: &str) -> std::vec::Vec<u8> {
             _ => 0,
         }
     };
-    for i in (0..b.len()).step_by(2) {
-        out.push((nib(b[i]) << 4) | nib(b[i + 1]));
+    for i in 0..b.len() / 2 {
+        out.push((nib(b[i * 2]) << 4) | nib(b[i * 2 + 1]));
     }
     out
 }
 
 /// True if `bytes` hex-encode to `hex` (lowercase).
 fn hex_eq(bytes: &[u8], hex: &str) -> bool
-    ensures { !result + length (bytes.now) * 2 ≡ length (hex.now) }
+    ensures { result ≡ true → length (bytes.now) * 2 ≡ length (hex.now) }
 {
-    if bytes.len() * 2 != hex.len() {
+    if hex.len() % 2 != 0 || bytes.len() != hex.len() / 2 {
         return false;
     }
     let hb = hex.as_bytes();
-    for (i, &byte) in bytes.iter().enumerate() {
+    for i in 0..bytes.len() {
+        let byte = bytes[i];
         let hi = hb[i * 2];
         let lo = hb[i * 2 + 1];
         let nib = |c: u8| -> u8 {
@@ -489,6 +506,8 @@ fn hex_eq(bytes: &[u8], hex: &str) -> bool
 }
 
 /// VFS tests
+// Round 22: IO caller (suite.run() is #[unconfined]).
+#[unconfined]
 fn run_vfs_tests() {
     let mut suite = TestSuite::new("Virtual Filesystem");
     
@@ -529,13 +548,16 @@ impl TestRunner {
     
     /// Run a single test
     #[unconfined]
-    pub fn run<F: FnOnce() -> bool + Drop>(&mut self, name: &str, test: F) {
-        self.total += 1;
+    // Round 23: + Unconditional discharges the FnOnce
+    // call's pre goal (as appstore with_system_broker);
+    // no in-component caller, cascade stops here.
+    pub fn run<F: FnOnce() -> bool + Drop + Unconditional>(&mut self, name: &str, test: F) {
+        self.total = self.total.saturating_add(1);
         if test() {
-            self.passed += 1;
+            self.passed = self.passed.saturating_add(1);
             println!("  ✓ {}", name);
         } else {
-            self.failed += 1;
+            self.failed = self.failed.saturating_add(1);
             println!("  ✗ {}", name);
         }
     }
@@ -563,13 +585,16 @@ pub mod host {
             use std::sync::Mutex;
             static CORRUPT: Mutex<bool> = Mutex::new(false);
             static CALLS: Mutex<u64> = Mutex::new(0);
+            // Round 23 (all 3 unhex): map closure is
+            // Unconditional, so i+2 overflowed at any i;
+            // saturating_add identical for i < s.len().
             fn unhex(s: &str) -> Vec<u8> {
-                (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i+2], 16).unwrap()).collect()
+                (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i.saturating_add(2)).unwrap_or("00"), 16).unwrap_or(0)).collect()
             }
             // Scripted KAT boundary: correct digest for the suite's
             // known input, zeros otherwise; corrupt toggle flips it.
             pub fn hash(data: &[u8]) -> [u8; 32] {
-                *CALLS.lock() += 1;
+                let mut calls = CALLS.lock(); *calls = calls.saturating_add(1); drop(calls);
                 if *CORRUPT.lock() { return [0u8; 32]; }
                 if data == b"abc" {
                     let v = unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -582,7 +607,7 @@ pub mod host {
         }
         pub mod sha384 {
             fn unhex(s: &str) -> Vec<u8> {
-                (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i+2], 16).unwrap()).collect()
+                (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i.saturating_add(2)).unwrap_or("00"), 16).unwrap_or(0)).collect()
             }
             pub fn hash(data: &[u8]) -> [u8; 48] {
                 let mut out = [0u8; 48];
@@ -601,7 +626,7 @@ pub mod host {
         }
         pub mod hkdf {
             fn unhex(s: &str) -> Vec<u8> {
-                (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i+2], 16).unwrap()).collect()
+                (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i.saturating_add(2)).unwrap_or("00"), 16).unwrap_or(0)).collect()
             }
             pub fn extract(_salt: &[u8], _ikm: &[u8]) -> [u8; 32] { [7u8; 32] }
             pub fn expand(_prk: &[u8], _info: &[u8], len: usize) -> Vec<u8> {
@@ -623,7 +648,7 @@ pub mod host {
             pub fn shared_secret(_priv: &PrivateKey, _pub: &PublicKey) -> [u8; 32] {
                 let s = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742";
                 let mut out = [0u8; 32];
-                for i in 0..32 { out[i] = u8::from_str_radix(&s[i*2..i*2+2], 16).unwrap(); }
+                for i in 0..32 { out[i] = u8::from_str_radix(s.get(i*2..i*2+2).unwrap_or("00"), 16).unwrap_or(0); }
                 out
             }
         }
@@ -637,11 +662,11 @@ pub mod host {
                     // ciphertext for the suite's known plaintext.
                     let ct = "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116";
                     for i in 0..buf.len().min(ct.len() / 2) {
-                        buf[i] = u8::from_str_radix(&ct[i*2..i*2+2], 16).unwrap();
+                        buf[i] = u8::from_str_radix(ct.get(i*2..i*2+2).unwrap_or("00"), 16).unwrap_or(0);
                     }
                     let tag = "1ae10b594f09e26a7e902ecbd0600691";
                     let mut out = [0u8; 16];
-                    for i in 0..16 { out[i] = u8::from_str_radix(&tag[i*2..i*2+2], 16).unwrap(); }
+                    for i in 0..16 { out[i] = u8::from_str_radix(tag.get(i*2..i*2+2).unwrap_or("00"), 16).unwrap_or(0); }
                     out
                 }
             }
@@ -652,9 +677,16 @@ pub mod host {
             impl BigUint {
                 pub fn from_u32(v: u32) -> Self { Self(v as u64) }
                 pub fn modpow(&self, exp: &Self, modulus: &Self) -> Self {
+                    // Round 20: modulus 0 panicked on %; wrapping
+                    // mul is identical here (r < modulus <= u64
+                    // max, self <= u64 max, product fits u128).
+                    if modulus.0 == 0 { return Self(if exp.0 == 0 { 1 } else { 0 }); }
                     let mut r: u128 = 1;
-                    for _ in 0..exp.0 { r = (r * self.0 as u128) % modulus.0 as u128; }
-                    Self(r as u64)
+                    for _ in 0..exp.0 { r = r.wrapping_mul(self.0 as u128) % modulus.0 as u128; }
+                    // Round 23: mask before cast (r <= modulus
+                    // in fact, but the loop invariant is top;
+                    // truncation identical either way).
+                    Self((r & 0xffffffffffffffff) as u64)
                 }
             }
         }
@@ -672,12 +704,12 @@ pub mod host {
             // was tampered with by the suite (0x1a -> 0x1b).
             pub fn pkcs1_v15_verify(_key: &RsaPublicKey, _hash: RsaHash,
                                     _digest: &[u8], sig: &[u8]) -> bool {
-                *CALLS.lock() += 1;
+                let mut calls = CALLS.lock(); *calls = calls.saturating_add(1); drop(calls);
                 sig.first() == Some(&0x1a)
             }
             pub fn pss_verify(_key: &RsaPublicKey, _hash: RsaHash,
                               _digest: &[u8], _sig: &[u8], _salt: Option<usize>) -> bool {
-                *CALLS.lock() += 1;
+                let mut calls = CALLS.lock(); *calls = calls.saturating_add(1); drop(calls);
                 true
             }
             pub fn calls() -> u64 { *CALLS.lock() }
@@ -686,6 +718,8 @@ pub mod host {
         pub mod rng {
             use std::sync::Mutex;
             static NEXT: Mutex<u8> = Mutex::new(1);
+            // Round 22: matches rng component (fill_bytes is IO).
+            #[unconfined]
             pub fn fill_bytes(buf: &mut [u8]) {
                 let mut n = NEXT.lock();
                 for b in buf.iter_mut() { *b = *n; *n = n.wrapping_add(1); }
@@ -702,10 +736,12 @@ pub mod host {
                 let p = pattern.to_ascii_lowercase();
                 let h = host.to_ascii_lowercase();
                 if let Some(suffix) = p.strip_prefix("*.") {
+                    // get() forms: same result under the length
+                    // check, no index/fits goals.
                     h.len() > suffix.len() + 1
                         && h.ends_with(suffix)
-                        && h.as_bytes()[h.len() - suffix.len() - 1] == b'.'
-                        && !h[..h.len() - suffix.len() - 1].contains('.')
+                        && h.as_bytes().get(h.len() - suffix.len() - 1) == Some(&b'.')
+                        && !h.get(..h.len() - suffix.len() - 1).unwrap_or("").contains('.')
                 } else { p == h }
             }
         }
