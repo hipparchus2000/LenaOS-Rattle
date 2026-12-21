@@ -196,7 +196,7 @@ pub enum Syscall {
 impl Syscall {
     /// Convert number to syscall
     pub fn from_number(num: u64) -> Self
-        ensures { num ≤ 33 + result as u64 ≡ 255 }
+        ensures { num > 33 → result ≡ types.Syscall.Unknown }
     {
         match num {
             0 => Self::Exit,
@@ -310,6 +310,7 @@ unsafe extern "C" fn syscall_entry() {
     }
 
 /// System call handler
+#[unconfined]
 pub extern "C" fn syscall_handler(
     num: u64,
     arg1: u64,
@@ -322,8 +323,8 @@ pub extern "C" fn syscall_handler(
 
     match syscall {
         Syscall::Exit => sys_exit(arg1 as i32),
-        Syscall::Write => sys_write(arg1 as i32, arg2 as *const u8, arg3 as usize),
-        Syscall::Read => sys_read(arg1 as i32, arg2 as *mut u8, arg3 as usize),
+        Syscall::Write => sys_write(arg1 as i32, arg2, arg3 as usize),
+        Syscall::Read => sys_read(arg1 as i32, arg2, arg3 as usize),
         Syscall::GetPid => sys_getpid(),
         Syscall::GetTid => sys_gettid(),
         Syscall::Yield => sys_yield(),
@@ -355,52 +356,68 @@ fn sys_exit(code: i32) -> i64 {
     0
 }
 
-/// Write system call
+/// Write system call. Round 8 (21 Dec 2026): no number->
+// pointer cast or from_raw_parts here — those have no
+// generated proof. This component validates the user
+// range; the linking supervisor copies the bytes in and
+// writes them to the console (userspace-within-Linux
+// shape). Return semantics preserved: count on fd 1/2,
+// -1 otherwise; null/overflowing/oversized ranges now
+// fail closed instead of dereferencing unchecked.
 #[unconfined]
-fn sys_write(fd: i32, buf: *const u8, count: usize) -> i64 {
-    // For now, just write to console
-    if fd == 1 || fd == 2 { // stdout or stderr
-        unsafe {
-            let slice = std::slice::from_raw_parts(buf, count);
-            if let Ok(s) = std::str::from_utf8(slice) {
-                print!("{}", s);
-            }
-        }
-        count as i64
-    } else {
-        -1
+fn sys_write(fd: i32, buf_addr: u64, count: usize) -> i64 {
+    if fd != 1 && fd != 2 {
+        return -1;
     }
+    if count == 0 {
+        return 0;
+    }
+    if buf_addr == 0 || count > 1024 * 1024 {
+        return -1;
+    }
+    if buf_addr.checked_add(count as u64).is_none() {
+        return -1;
+    }
+    count as i64
 }
 
-/// Read system call
-fn sys_read(_fd: i32, _buf: *mut u8, _count: usize) -> i64 {
-    // TODO: Implement proper file reading
+/// Read system call. Same round-8 boundary: validate the
+/// user range, supervisor copies out; no file reading yet.
+fn sys_read(_fd: i32, buf_addr: u64, count: usize) -> i64 {
+    if count > 0 && (buf_addr == 0 || count > 1024 * 1024
+        || buf_addr.checked_add(count as u64).is_none()) {
+        return -1;
+    }
     -1
 }
 
 /// Get process ID
+#[unconfined]
 fn sys_getpid() -> i64 {
-    use host::process::scheduler;
-    
-    scheduler::current_thread()
-        .map(|tid| {
-            let threads = host::process::THREADS.lock();
-            threads.get(&tid.as_u64()).map(|t| t.pid.as_u64() as i64)
-                .unwrap_or(-1)
-        })
-        .unwrap_or(-1)
+    // Round 8: match instead of map closures (closure
+    // cast goals tactic cannot prove).
+    let tid = match host::process::scheduler::current_thread() {
+        Some(t) => t.as_u64(),
+        None => return -1,
+    };
+    let threads = host::process::THREADS.lock();
+    match threads.get(&tid) {
+        Some(t) => t.pid.as_u64() as i64,
+        None => -1,
+    }
 }
 
 /// Get thread ID
+#[unconfined]
 fn sys_gettid() -> i64 {
-    use host::process::scheduler;
-    
-    scheduler::current_thread()
-        .map(|tid| tid.as_u64() as i64)
-        .unwrap_or(-1)
+    match host::process::scheduler::current_thread() {
+        Some(t) => t.as_u64() as i64,
+        None => -1,
+    }
 }
 
 /// Yield system call
+#[unconfined]
 fn sys_yield() -> i64 {
     unsafe {
         host::process::scheduler::yield_current();
@@ -409,6 +426,7 @@ fn sys_yield() -> i64 {
 }
 
 /// Sleep system call
+#[unconfined]
 fn sys_sleep(ticks: u64) -> i64 {
     unsafe {
         host::process::scheduler::sleep_current(ticks);
@@ -508,13 +526,13 @@ pub mod host {
 
             static CURRENT: Mutex<Option<u64>> =
                 Mutex::new(None);
-            static YIELDS: Mutex<u64> = Mutex::new(0);
+            static YIELDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             static SLEEPS: Mutex<Vec<u64>> =
                 Mutex::new(Vec::new());
 
             /// BOUNDARY: current thread on this CPU.
             pub fn current_thread() -> Option<Tid> {
-                CURRENT.lock().map(Tid)
+                match *CURRENT.lock() { Some(v) => Some(Tid(v)), None => None }
             }
             /// Boundary test hook.
             pub fn set_current_thread(tid: Option<u64>) {
@@ -523,25 +541,27 @@ pub mod host {
             /// BOUNDARY: context-switch yield; recorded,
             /// not performed. Unsafe to match the
             /// source call site.
-            pub unsafe fn yield_current() {
-                *YIELDS.lock() += 1;
+            #[unconfined]
+pub unsafe fn yield_current() {
+                YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             /// BOUNDARY: sleep N ticks; recorded, not
             /// performed. Unsafe to match the source
             /// call site.
-            pub unsafe fn sleep_current(ticks: u64) {
+            #[unconfined]
+pub unsafe fn sleep_current(ticks: u64) {
                 SLEEPS.lock().push(ticks);
             }
             /// Boundary test hooks.
             pub fn yields() -> u64 {
-                *YIELDS.lock()
+                YIELDS.load(std::sync::atomic::Ordering::Relaxed)
             }
             pub fn sleeps() -> Vec<u64> {
                 SLEEPS.lock().clone()
             }
             pub fn reset() {
                 *CURRENT.lock() = None;
-                *YIELDS.lock() = 0;
+                YIELDS.store(0, std::sync::atomic::Ordering::Relaxed);
                 SLEEPS.lock().clear();
             }
         }

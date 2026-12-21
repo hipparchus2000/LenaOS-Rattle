@@ -35,3 +35,8 @@ translation is verbatim.
 ## Files
 - `src/lib.rt` — translation.
 - `tests/differential.rs` — 82 checks, strip recipe in header.
+
+Round 8 (21 Dec 2026): volatile/MMIO helpers removed;
+phys_read and acpi_suspend are validate-then-refuse host stubs
+(kernel counterpart keeps phys reads + S3 trampoline). Proved
+build reaches tactic goals only (14 functions).

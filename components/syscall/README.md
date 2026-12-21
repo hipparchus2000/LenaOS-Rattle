@@ -138,3 +138,8 @@ userspace within Unix/Linux (Hurd-style).
 - `tests/differential.rs` — 133 checks; strip recipe in its
   header (needs the `naked_functions` feature gate it
   carries). Generated `tests/lib.rs` deleted after each run.
+
+Round 8 (21 Dec 2026): pointer casts removed — sys_write/sys_read
+validate the user range, supervisor copies; from_number clause
+fixed to types.Syscall.Unknown; closure-free getpid/gettid,
+atomic yield counter. Proved build reaches tactic goals only.
