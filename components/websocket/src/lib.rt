@@ -13,6 +13,23 @@
 //! lazy_static edges -> host boundaries (appended block);
 //! D3 ensures clause (one, structural bound only).
 //! Findings pinned, NOT fixed: see README.md.
+//! Round 25 (21 Dec 2026): counted loops + invariants
+//! (base64 groups, handshake head attempts, write_raw
+//! steps, read_available pages, send_frame mask bytes,
+//! poll_message steps, find_subslice, host fill_bytes),
+//! saturating deadline/capacity/host counters, recv
+//! counts clamped to the buffer before slicing, mask
+//! masked before the u32 cast. Real bugs fixed (each
+//! reproduced first; see README): poll_message hung
+//! forever on a partial frame with no new bytes (and
+//! on an endless ping/fragment stream), read_available
+//! drained TCP unbounded, status line merely containing
+//! " 101" passed, Connection header unverified,
+//! duplicate Sec-WebSocket-Accept last-wins, unsolicited
+//! subprotocol ignored, CRLF in URL/origin/protocol
+//! injected into the request, 1-byte close payload
+//! became Close(1005), send after close/done still sent.
+//! No clause weakened; base64 ensures unchanged.
 
 // Boundary placeholder for tcp::ConnectionId (socket::tcp_id
 // return type); the real type lives in net-tcp.
@@ -73,27 +90,53 @@ pub struct WsStream {
     done: bool,
 }
 
+/// The base64 alphabet byte for a 6-bit index, by
+/// arithmetic on the four alphabet ranges instead
+/// of a table lookup (bundle2 round-23 idiom: a
+/// table element is only known < 256 in the model,
+/// so pushing it as a char could abstractly append
+/// 2 UTF-8 bytes; ensures < 128 makes each push
+/// exactly one byte). idx clamped to 63 (call sites
+/// mask with & 63, so the clamp is the identity).
+fn b64_byte(idx: usize) -> u8
+    ensures { result < 128 }
+{
+    let i = idx.min(63) as u8;
+    if i < 26 {
+        b'A' + i
+    } else if i < 52 {
+        b'a' + (i - 26)
+    } else if i < 62 {
+        b'0' + (i - 52)
+    } else if i == 62 {
+        b'+'
+    } else {
+        b'/'
+    }
+}
+
 fn base64_encode(data: &[u8]) -> String
     ensures { length result % 4 ≡ 0 }
 {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        out.push(T[(b[0] >> 2) as usize] as char);
-        out.push(T[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            T[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            T[(b[2] & 63) as usize] as char
-        } else {
-            '='
-        });
+    // Round 25: counted 3-byte groups (was chunks(3),
+    // whose chunk length the tactic could not bound).
+    for g in 0..data.len().div_ceil(3) {
+        let chunk = &data[g * 3..(g * 3 + 3).min(data.len())];
+        let n = chunk.len();
+        let v = ((chunk[0] as u32) << 16)
+            | if n > 1 { (chunk[1] as u32) << 8 } else { 0 }
+            | if n > 2 { chunk[2] as u32 } else { 0 };
+        out.push(b64_byte((v >> 18) as usize & 63) as char);
+        out.push(b64_byte((v >> 12) as usize & 63) as char);
+        out.push(if n > 1 { b64_byte((v >> 6) as usize & 63) as char } else { '=' });
+        out.push(if n > 2 { b64_byte(v as usize & 63) as char } else { '=' });
     }
     out
+}
+
+fn has_crlf(s: &str) -> bool {
+    s.contains('\r') || s.contains('\n')
 }
 
 #[derive(Drop)]
@@ -105,6 +148,12 @@ struct WsUrl {
 }
 
 fn parse_ws_url(url: &str) -> Result<WsUrl, HttpError> {
+    // Round 25: CR/LF/space anywhere in the URL would
+    // be interpolated into the request line / Host
+    // header (request splitting). Reject up front.
+    if has_crlf(url) || url.contains(' ') {
+        return Err(HttpError::InvalidUrl);
+    }
     let (secure, rest) = if let Some(r) = url.strip_prefix("ws://") {
         (false, r)
     } else if let Some(r) = url.strip_prefix("wss://") {
@@ -183,6 +232,18 @@ impl WsStream {
         host::crypto::rng::fill_bytes(&mut nonce);
         let key = base64_encode(&nonce);
 
+        // Round 25: protocol/origin are interpolated
+        // into request headers; reject CRLF injection.
+        for p in protocols {
+            if has_crlf(p) {
+                return Err(HttpError::InvalidUrl);
+            }
+        }
+        if let Some(o) = origin {
+            if has_crlf(o) {
+                return Err(HttpError::InvalidUrl);
+            }
+        }
         let host_header = if (u.secure && u.port == 443) || (!u.secure && u.port == 80) {
             u.host.clone()
         } else {
@@ -238,32 +299,26 @@ impl WsStream {
 
         // Read the upgrade response head (blocking with deadline,
         // like HTTP). Any bytes past \r\n\r\n are frame data.
-        let deadline = host::drivers::timer::elapsed_ms() + 15_000;
-        let head_end = loop {
-            if let Some(pos) = find_subslice(&stream.rx, b"\r\n\r\n") {
-                break pos + 4;
-            }
-            if stream.rx.len() > 64 * 1024 {
-                return Err(HttpError::InvalidResponse);
-            }
-            if host::drivers::timer::elapsed_ms() > deadline {
-                return Err(HttpError::Timeout);
-            }
-            match stream.read_blocking_chunk() {
-                Ok(n) if n > 0 => {}
-                _ => return Err(HttpError::ConnectionFailed),
-            }
-        };
+        let head_end = stream.read_head()?;
         let head = String::from_utf8_lossy(&stream.rx[..head_end]).into_owned();
         stream.rx.drain(..head_end);
 
         let mut lines = head.lines();
         let status_line = lines.next().unwrap_or("");
-        if !status_line.contains(" 101") {
+        // Round 25: the status line must actually be a
+        // 101 response, not merely contain " 101"
+        // somewhere ("HTTP/1.1 404 error 101" passed).
+        if !(status_line.starts_with("HTTP/1.1 101 ")
+            || status_line == "HTTP/1.1 101"
+            || status_line.starts_with("HTTP/1.0 101 ")
+            || status_line == "HTTP/1.0 101")
+        {
             return Err(HttpError::InvalidResponse);
         }
         let mut accept_ok = false;
+        let mut accept_seen = false;
         let mut upgrade_ok = false;
+        let mut connection_ok = false;
         for line in lines {
             let Some((name, value)) = line.split_once(':') else {
                 continue;
@@ -271,6 +326,12 @@ impl WsStream {
             let value = value.trim();
             match name.trim().to_ascii_lowercase().as_str() {
                 "sec-websocket-accept" => {
+                    // Round 25: duplicate Accept headers
+                    // were last-wins; reject instead.
+                    if accept_seen {
+                        return Err(HttpError::InvalidResponse);
+                    }
+                    accept_seen = true;
                     let expect = base64_encode(&host::crypto::sha1::hash(
                         std::format!("{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key)
                             .as_bytes(),
@@ -280,34 +341,91 @@ impl WsStream {
                 "upgrade" => {
                     upgrade_ok = value.eq_ignore_ascii_case("websocket");
                 }
+                "connection" => {
+                    // Round 25: Connection: Upgrade was
+                    // not verified at all.
+                    connection_ok =
+                        value.to_ascii_lowercase().contains("upgrade");
+                }
                 "sec-websocket-protocol" => {
                     // Only accept a protocol we offered.
                     if protocols.iter().any(|p| p == value) {
                         stream.protocol = value.to_string();
-                    } else if !protocols.is_empty() {
+                    } else {
+                        // Round 25: an unsolicited
+                        // subprotocol was ignored when
+                        // none was offered; RFC 6455
+                        // requires failing the handshake.
                         return Err(HttpError::InvalidResponse);
                     }
                 }
                 _ => {}
             }
         }
-        if !accept_ok || !upgrade_ok {
+        if !accept_ok || !upgrade_ok || !connection_ok {
             return Err(HttpError::InvalidResponse);
         }
         Ok(stream)
     }
 
+    /// Read the handshake response head into `rx`;
+    /// returns the head length (past the blank line).
+    /// Round 25: counted attempts (was an unbounded
+    /// loop). A legitimate head is at most 64 KiB +
+    /// one chunk and every successful read adds at
+    /// least one byte, so 131072 attempts is more
+    /// than twice the worst legitimate count; the
+    /// 15 s deadline still bounds it in practice.
+    fn read_head(&mut self) -> Result<usize, HttpError>
+        ensures { (v : ℕ) → result ≡ Ok v → v ≤ length self.new.rx }
+    {
+        let deadline =
+            host::drivers::timer::elapsed_ms().saturating_add(15_000);
+        for attempt in 0..131072 {
+            if let Some(pos) = find_subslice(&self.rx, b"\r\n\r\n") {
+                return Ok(pos.saturating_add(4).min(self.rx.len()));
+            }
+            if self.rx.len() > 64 * 1024 {
+                return Err(HttpError::InvalidResponse);
+            }
+            if host::drivers::timer::elapsed_ms() > deadline {
+                return Err(HttpError::Timeout);
+            }
+            match self.read_blocking_chunk() {
+                Ok(n) if n > 0 => {}
+                _ => return Err(HttpError::ConnectionFailed),
+            }
+        }
+        Err(HttpError::Timeout)
+    }
+
     fn write_raw(&mut self, data: &[u8]) -> Result<(), ()> {
         match &mut self.transport {
             Transport::Plain(fd) => {
-                let mut sent = 0;
-                while sent < data.len() {
+                // Round 25: counted steps (each Ok(n>0)
+                // sends at least one byte, so data.len()
+                // steps suffice) and n clamped to the
+                // remaining bytes -- a lying send that
+                // reported more than asked panicked the
+                // next slice / overflowed sent.
+                let mut sent = 0usize;
+                for _step in 0..data.len() {
+                    if sent >= data.len() {
+                        break;
+                    }
                     match socket::send(*fd, &data[sent..], 0) {
-                        Ok(n) if n > 0 => sent += n,
+                        Ok(n) if n > 0 => {
+                            sent = sent
+                                .saturating_add(n.min(data.len() - sent));
+                        }
                         _ => return Err(()),
                     }
                 }
-                Ok(())
+                if sent < data.len() {
+                    Err(())
+                } else {
+                    Ok(())
+                }
             }
             Transport::Tls(t) => t.write_all(data).map_err(|_| ()),
         }
@@ -320,6 +438,9 @@ impl WsStream {
             Transport::Plain(fd) => socket::recv(*fd, &mut buf, 0).map_err(|_| ())?,
             Transport::Tls(t) => t.read(&mut buf).map_err(|_| ())?,
         };
+        // Round 25: clamp a lying recv count to the
+        // buffer before slicing (buf[..n] panicked).
+        let n = n.min(buf.len());
         self.rx.extend_from_slice(&buf[..n]);
         Ok(n)
     }
@@ -334,9 +455,19 @@ impl WsStream {
                 let Some(conn) = socket::tcp_id(*fd) else {
                     return false;
                 };
-                loop {
+                // Round 25: counted pages (was an
+                // unbounded drain: a peer that always
+                // fills the buffer looped forever,
+                // growing rx without limit). One call
+                // moves at most 256 pages = 1 MiB; the
+                // caller polls, so the rest follows.
+                // Counts clamped to the buffer.
+                for page in 0..256 {
                     match tcp::receive(conn, &mut buf) {
-                        Ok(n) if n > 0 => self.rx.extend_from_slice(&buf[..n]),
+                        Ok(n) if n > 0 => {
+                            let n = n.min(buf.len());
+                            self.rx.extend_from_slice(&buf[..n]);
+                        }
                         Ok(_) => {
                             // Empty: EOF only if closing/closed.
                             return !matches!(
@@ -351,9 +482,11 @@ impl WsStream {
                         Err(_) => return false,
                     }
                 }
+                true
             }
             Transport::Tls(t) => match t.try_read(&mut buf) {
                 Ok(n) if n > 0 => {
+                    let n = n.min(buf.len());
                     self.rx.extend_from_slice(&buf[..n]);
                     true
                 }
@@ -364,9 +497,9 @@ impl WsStream {
     }
 
     fn send_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), ()> {
-        let mask = (host::crypto::rng::random_u64() as u32).to_be_bytes();
-        let mut frame = Vec::with_capacity(payload.len() + 14);
-        frame.push(0x80 | opcode);
+        let mask = ((host::crypto::rng::random_u64() & 0xFFFF_FFFF) as u32).to_be_bytes();
+        let mut frame = Vec::with_capacity(payload.len().saturating_add(14));
+        frame.push(0x80 | (opcode & 0x0F));
         if payload.len() < 126 {
             frame.push(0x80 | payload.len() as u8);
         } else if payload.len() <= 0xFFFF {
@@ -377,17 +510,25 @@ impl WsStream {
             frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
         }
         frame.extend_from_slice(&mask);
-        for (i, b) in payload.iter().enumerate() {
-            frame.push(b ^ mask[i % 4]);
+        for i in 0..payload.len() {
+            frame.push(payload[i] ^ mask[i % 4]);
         }
         self.write_raw(&frame)
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), ()> {
+        // Round 25: sending after close()/done used to
+        // put frames on a closing/dead transport.
+        if self.close_sent || self.done {
+            return Err(());
+        }
         self.send_frame(1, text.as_bytes())
     }
 
     pub fn send_binary(&mut self, data: &[u8]) -> Result<(), ()> {
+        if self.close_sent || self.done {
+            return Err(());
+        }
         self.send_frame(2, data)
     }
 
@@ -426,7 +567,11 @@ impl WsStream {
         if self.done {
             return None;
         }
-        loop {
+        // Round 25: counted steps (was `loop`). At most
+        // 1024 frames are consumed per poll -- an endless
+        // ping/fragment stream stalled the desktop pump
+        // forever; the caller polls again for the rest.
+        for step in 0..1024 {
             // Try to parse a frame from rx first.
             match self.parse_frame() {
                 FrameParse::Incomplete => {}
@@ -442,6 +587,13 @@ impl WsStream {
                     }
                     10 => continue, // pong: ignore
                     8 => {
+                        // Round 25: a 1-byte close payload
+                        // is a protocol error (RFC 6455
+                        // §5.5.1), not Close(1005).
+                        if payload.len() == 1 {
+                            self.shutdown();
+                            return Some(WsMessage::Failed);
+                        }
                         let (code, reason) = if payload.len() >= 2 {
                             (
                                 u16::from_be_bytes([payload[0], payload[1]]),
@@ -494,7 +646,12 @@ impl WsStream {
                     }
                 },
             }
-            // Need more bytes.
+            // Need more bytes. Round 25: if the read
+            // added nothing and rx holds a partial
+            // frame, return None -- this used to loop
+            // forever (read_available reports true for
+            // an established connection, rx non-empty).
+            let before = self.rx.len();
             if !self.read_available() {
                 self.shutdown();
                 return Some(if self.close_sent {
@@ -506,10 +663,11 @@ impl WsStream {
                     WsMessage::Failed
                 });
             }
-            if self.rx.is_empty() {
+            if self.rx.len() <= before {
                 return None;
             }
         }
+        None
     }
 
     fn parse_frame(&mut self) -> FrameParse {
@@ -548,11 +706,12 @@ impl WsStream {
         if opcode >= 8 && (!fin || len > 125) {
             return FrameParse::ProtocolError;
         }
-        if b.len() < pos + len as usize {
+        let end = pos.saturating_add(len as usize);
+        if b.len() < end {
             return FrameParse::Incomplete;
         }
-        let payload = b[pos..pos + len as usize].to_vec();
-        self.rx.drain(..pos + len as usize);
+        let payload = b[pos..end].to_vec();
+        self.rx.drain(..end);
         FrameParse::Frame(fin, opcode, payload)
     }
 }
@@ -578,10 +737,21 @@ fn message_from(opcode: u8, payload: Vec<u8>) -> WsMessage {
     }
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|w| w == needle)
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → i + length (needle.now) ≤ length (haystack.now) }
+{
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if haystack.len() < needle.len() {
+        return None;
+    }
+    for i in 0..haystack.len() - needle.len() + 1 {
+        if &haystack[i..i + needle.len()] == needle {
+            return Some(i);
+        }
+    }
+    None
 }
 
 // ------------------------------------------------------------------
@@ -596,9 +766,9 @@ pub mod host {
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); let mut n = NOW.lock(); *n = n.saturating_add(ms); }
             pub fn set_now(v: u64) { *NOW.lock() = v; }
-            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            pub fn advance(ms: u64) { let mut n = NOW.lock(); *n = n.saturating_add(ms); }
             pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
             pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
@@ -627,9 +797,17 @@ pub mod host {
             *n >> 11
         }
         pub fn fill_bytes(buf: &mut [u8]) {
-            for chunk in buf.chunks_mut(8) {
-                let v = random_u64().to_be_bytes();
-                chunk.copy_from_slice(&v[..chunk.len()]);
+            // Round 25: counted bytes, same values and
+            // random_u64 call order as the chunked
+            // version (one call per 8-byte group,
+            // big-endian); the chunk slice length was
+            // not provably within the 8-byte array.
+            let mut v = 0u64;
+            for i in 0..buf.len() {
+                if i % 8 == 0 {
+                    v = random_u64();
+                }
+                buf[i] = ((v >> (56 - (i % 8) * 8) as u32) & 0xff) as u8;
             }
         }
         pub fn script(vals: &[u64]) { *SEQ.lock() = vals.to_vec(); }
@@ -670,7 +848,7 @@ pub mod host {
             pub fn as_u16(&self) -> u16 { self.0 }
         }
         static POLLS: Mutex<u64> = Mutex::new(0);
-        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        pub fn poll() -> usize { let mut n = POLLS.lock(); *n = n.saturating_add(1); 0 }
         pub mod tcp {
             use std::sync::Mutex;
             use super::super::super::WsConnId as ConnectionId;
@@ -706,7 +884,7 @@ pub mod host {
             static CLOSED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
             pub fn socket(_d: SocketDomain, _t: SocketType, _p: SocketProtocol) -> Result<usize, ()> {
                 let mut n = NEXT_FD.lock();
-                let fd = *n; *n += 1; Ok(fd)
+                let fd = *n; *n = n.saturating_add(1); Ok(fd)
             }
             pub fn connect(fd: usize, ip: Ipv4Address, port: Port) -> Result<(), ()> {
                 CONNECTED.lock().push((fd, ip, port));

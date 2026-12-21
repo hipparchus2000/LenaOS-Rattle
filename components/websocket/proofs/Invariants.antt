@@ -1,0 +1,69 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.websocket.crate.given use
+  base64_encode-given,
+  impl-WsStream-read_head-given,
+  impl-WsStream-write_raw-given,
+  impl-WsStream-read_available-given,
+  impl-WsStream-send_frame-given,
+  impl-WsStream-poll_message-given,
+  find_subslice-given,
+  host-crypto_rng-fill_bytes-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 25: four ASCII pushes per group through
+-- b64_byte (ensures < 128), bundle2 idiom.
+abbrev pub base64_encode {𝓁} : base64_encode-given {𝓁, _}
+base64_encode = record {
+  loop-g = λ now.
+    (length now.out ≡ now.g * 4)
+    × (now.g ≤ now.g-end);
+}
+
+abbrev pub impl-WsStream-read_head {𝓁} :
+  impl-WsStream-read_head-given {𝓁, _}
+impl-WsStream-read_head = record {
+  loop-attempt = λ now. 0 ≤ length now.self.old.rx;
+}
+
+abbrev pub impl-WsStream-write_raw {𝓁} :
+  impl-WsStream-write_raw-given {𝓁, _}
+impl-WsStream-write_raw = record {
+  loop-_step = λ now. now.sent ≤ length now.data.now;
+}
+
+abbrev pub impl-WsStream-read_available {𝓁} :
+  impl-WsStream-read_available-given {𝓁, _}
+impl-WsStream-read_available = record {
+  loop-page = λ now. 0 ≤ length now.self.old.rx;
+}
+
+abbrev pub impl-WsStream-send_frame {𝓁} :
+  impl-WsStream-send_frame-given {𝓁, _}
+impl-WsStream-send_frame = record {
+  loop-i = λ now. now.i ≤ length now.payload.now;
+}
+
+abbrev pub impl-WsStream-poll_message {𝓁} :
+  impl-WsStream-poll_message-given {𝓁, _}
+impl-WsStream-poll_message = record {
+  loop-step = λ now. 0 ≤ length now.self.old.rx;
+}
+
+-- At the loop head i may have advanced one past the
+-- last start position, hence the + 1; the return
+-- inside the loop has i < bound in context.
+abbrev pub find_subslice {𝓁} : find_subslice-given {𝓁, _}
+find_subslice = record {
+  loop-i = λ now.
+    now.i + length now.needle.now
+      ≤ length now.haystack.now + 1;
+}
+
+abbrev pub host-crypto_rng-fill_bytes {𝓁} :
+  host-crypto_rng-fill_bytes-given {𝓁, _}
+host-crypto_rng-fill_bytes = record {
+  loop-i = λ now. now.i ≤ length now.buf.old;
+}
