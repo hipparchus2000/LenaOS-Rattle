@@ -1,3 +1,42 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from RattleSep.Proofs.Ieee.Class use fits
+
+-- Round 24: the six round-23 goals were cast-
+-- Defined / NotNan goals. Three were false
+-- abstractly as stated: `q as i64` and
+-- `c as f32` / `s as f32` are exact conversions,
+-- needing a whole / f32-representable operand
+-- (counterexamples in the round-24 log), so
+-- src/lib.rt now reads the integer part by bits
+-- (f64_trunc_i64; trunc's spec does not state
+-- wholeness in reach) and
+-- rounds to f32 by bits (f64_to_f32_2), both
+-- bit-identical on the guarded ranges. The
+-- Taylor NotNan adds sat past grind's case-split
+-- depth behind nested guard branches, so the
+-- loops min/max-cap instead (identity reachable;
+-- clamp(NaN) is NaN, min/max are not).
+-- The remaining sin_cos_f64 goals are answered
+-- with `grind only` the guard/clamp hypotheses
+-- bounding their operands (plain grind and the
+-- default tactic hit depth limits in the full
+-- context). No clause weakened.
+from Rattle.imdct_fft.crate.needs use
+  sin_cos_f64-not_nan_sub-r-goal,
+  sin_cos_f64-not_nan_add-s-goal
+
+pub sin_cos_f64-not_nan_sub-r {𝓁}
+  : sin_cos_f64-not_nan_sub-r-goal {𝓁}
+unfolding fits
+sin_cos_f64-not_nan_sub-r known =
+  grind only (known.if-x-ge, known.if-x-le,
+    known.t2, known.if-t2-ge, known.if-t2-le)
+
+
+pub sin_cos_f64-not_nan_add-s {𝓁}
+  : sin_cos_f64-not_nan_add-s-goal {𝓁}
+unfolding fits
+sin_cos_f64-not_nan_add-s known =
+  grind only (known.max-s, known.max-term-2)

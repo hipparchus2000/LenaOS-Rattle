@@ -154,3 +154,24 @@ sin_cos signed range and +-1e15 guard, seeded
 twiddle magnitude): 56/56. Preflight clean.
 Risks: explicit panic! goal form, Taylor guard
 join facts.
+
+## Round 24 (21 Dec 2026, proved-log fix)
+sin_cos_f64 / FftPlan::new cast + NotNan goals.
+Three were false abstractly: `q as i64` and
+`c/s as f32` are exact conversions (need whole /
+f32-representable operands; counterexamples in
+the log), and trunc's spec does not state
+wholeness in reach. Integer part and f32
+rounding are now read from the bits
+(f64_trunc_i64, #[total]; f64_to_f32_2,
+round-to-nearest-even incl. f32 subnormals),
+bit-identical to the casts on the guarded
+ranges (standalone-checked vs the casts on
+~600k seeded/boundary values each). Taylor
+loops min/max-cap instead of guard-reset
+branches (identity reachable; clamp(NaN) is
+NaN so clamp does not bound, min/max do).
+Remaining NotNan sub/add goals answered
+`grind only` their guard/cap hypotheses.
+No clause weakened. Proved build exit 0 on
+the VM. Differential 56/56. Preflight clean.

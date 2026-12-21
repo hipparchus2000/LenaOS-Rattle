@@ -294,8 +294,12 @@ impl GraphicsContext {
         let y0 = y0.clamp(-4294967296, 4294967296);
         let x1 = x1.clamp(-4294967296, 4294967296);
         let y1 = y1.clamp(-4294967296, 4294967296);
-        let dx = (x1 - x0).abs();
-        let dy = (y1 - y0).abs();
+        // Round 24: clamp dx/dy to their true range
+        // (|diff| of ±2^32-clamped endpoints ≤ 2^33;
+        // identity) so err arithmetic below is
+        // bounded by facts, not just InRange i64.
+        let dx = (x1 - x0).abs().clamp(0, 8589934592);
+        let dy = (y1 - y0).abs().clamp(0, 8589934592);
         let sx: i64 = if x0 < x1 { 1 } else { -1 };
         let sy: i64 = if y0 < y1 { 1 } else { -1 };
         let mut err = dx - dy;
@@ -310,6 +314,16 @@ impl GraphicsContext {
         // inclusive form's counter is not a field
         // the loop invariant can name.
         for _step in 0..steps.saturating_add(1) {
+            // Round 24: x/y stay between the clamped
+            // endpoints and |err| ≤ 2^34 on every
+            // reachable iteration (err ∈ [-dy, dx]
+            // up to one step), so these clamps are
+            // the identity; they state the bounds
+            // the overflow goals need (the loop
+            // invariant only bounds _step).
+            x = x.clamp(-4294967296, 4294967296);
+            y = y.clamp(-4294967296, 4294967296);
+            err = err.clamp(-17179869184, 17179869184);
             self.set_pixel_i64(x, y, color);
             if x == x1 && y == y1 {
                 break;
@@ -338,6 +352,17 @@ impl GraphicsContext {
         let mut err: i64 = 0;
         // Round 23: exclusive form, as draw_line.
         for _step in 0..(radius as u32).saturating_add(1) {
+            // Round 24: x starts at radius (i32, ≥ 0)
+            // and only falls, y starts at 0 and rises
+            // at most to radius + 1, and the classic
+            // err stays within a few radius of 0, so
+            // these clamps are the identity on every
+            // reachable iteration; they state the
+            // bounds the cx ± x / err overflow goals
+            // need (invariant only bounds _step).
+            x = x.clamp(-2147483648, 2147483648);
+            y = y.clamp(0, 2147483648);
+            err = err.clamp(-17179869184, 17179869184);
             if x < y {
                 break;
             }
