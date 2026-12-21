@@ -1,6 +1,6 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: component globals are shared.
-//   { echo 'pub mod net_ip {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+//   { echo 'pub mod net_ip {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/, Drop\)/)/g; s/derive\(Drop\)/derive()/g; s/ \+ Drop//g; s/ \+ Unconditional//g; s/where fn\(\) -> T: Unconditional//g; s/\.lock\(\)/.lock().unwrap()/g; s/PING_REPLY\.lock\(\)\.unwrap\(\)/PING_REPLY.lock()/g; s/\)\)\.lock\(\)\.unwrap\(\)/)).lock()/g'; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-net-ip && timeout 60 /tmp/diff-net-ip
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
@@ -114,6 +114,110 @@ fn main() {
     let results = ping_host(b, 2, 50);
     check!("ping timeouts none", results.len() == 2 && results.iter().all(|r| r.rtt_ms.is_none()));
     check!("ping fire forget ok", ping(b).is_ok());
+
+    // Round 19 boundaries: header total_len saturation
+    // 65515/65516/65535, total_len vs header_len 19/20/21,
+    // send payload 1479/1480/1481, ping count 0, timeout 0.
+    for (pl, want) in [(65515u16,65535u16),(65516,65535),(65535,65535)] {
+        check!("r19 header total saturates",
+            Ipv4Header::new(IpProtocol::Tcp, a, b, pl).total_len == want);
+    }
+    host::parent::tcp::reset();
+    for (tl, dlen, want) in [(19u16,20usize,0usize),(20,20,1),(21,20,1),(21,21,2)] {
+        let mut p = packet(6, [192,168,1,20], [192,168,1,10], &vec![7u8; dlen-20]);
+        p[2..4].copy_from_slice(&tl.to_be_bytes());
+        process_ipv4_packet(&p);
+        check!("r19 total_len boundary", host::parent::tcp::got().len() == want);
+    }
+    for (n, ok) in [(1479usize,true),(1480,true),(1481,false),(65520,false)] {
+        check!("r19 send payload boundary",
+            send_ipv4_packet(IpProtocol::Udp, b, &vec![0u8; n]).is_ok() == ok);
+    }
+    check!("r19 ping count zero", ping_host(b, 0, 1000).is_empty());
+    let r = ping_host(b, 1, 0);
+    check!("r19 ping timeout zero", r.len() == 1 && r[0].rtt_ms.is_none());
+    check!("r19 payload_len bound", Ipv4Header::new(IpProtocol::Tcp, a, b, 65535).payload_len() == 65515);
+
+    // Round 22 (Jeff, 21 Dec): seeded deterministic samples --
+    // ~3 in-range, 2 above, 2 below where representable, plus
+    // storage-type boundaries and midpoints. Fixed seed
+    // (xorshift64*), so any failure reproduces exactly.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545F4914F6CDD1D)
+        }
+        fn range(&mut self, lo: u64, hi: u64) -> u64 { lo + self.next() % (hi - lo + 1) }
+    }
+    let mut rng = Rng(0x9E3779B97F4A7C15);
+
+    // Header payload_len (u16): no-saturation range 0..=65515.
+    // Below 0 is not representable in u16; 0 is the boundary.
+    for _ in 0..3 {
+        let pl = rng.range(0, 65515) as u16;
+        let h = Ipv4Header::new(IpProtocol::Tcp, a, b, pl);
+        check!("r22 seeded header in-range", h.total_len == 20 + pl && h.payload_len() == pl as usize);
+    }
+    for _ in 0..2 {
+        let pl = rng.range(65516, 65535) as u16;
+        let h = Ipv4Header::new(IpProtocol::Tcp, a, b, pl);
+        check!("r22 seeded header above saturates", h.total_len == 65535 && h.payload_len() == 65515);
+    }
+    // Type boundaries 0/65535, valid midpoint 32757, type
+    // midpoint 32768, above-gap midpoint 65525.
+    for pl in [0u16, 32757, 32768, 65515, 65525, 65535] {
+        let h = Ipv4Header::new(IpProtocol::Udp, a, b, pl);
+        check!("r22 header boundary/midpoint",
+            h.total_len == 20u16.saturating_add(pl));
+    }
+    // from_bytes length: valid >= 20, below 0..=19 -> None.
+    // (usize::MAX length is not allocatable; not sampled.)
+    for _ in 0..3 {
+        let n = rng.range(20, 80) as usize;
+        check!("r22 seeded from_bytes in-range", Ipv4Header::from_bytes(&vec![0x45u8; n]).is_some());
+    }
+    for _ in 0..2 {
+        let n = rng.range(0, 19) as usize;
+        check!("r22 seeded from_bytes below", Ipv4Header::from_bytes(&vec![0x45u8; n]).is_none());
+    }
+    // Send payload: valid 0..=1480, above rejects.
+    for _ in 0..3 {
+        let n = rng.range(0, 1480) as usize;
+        check!("r22 seeded send in-range",
+            send_ipv4_packet(IpProtocol::Udp, b, &vec![7u8; n]) == Ok(20 + n));
+    }
+    for _ in 0..2 {
+        let n = rng.range(1481, 4000) as usize;
+        check!("r22 seeded send above", send_ipv4_packet(IpProtocol::Udp, b, &vec![7u8; n]).is_err());
+    }
+    // Seeded addresses/lengths: checksum verifies, flipped bit fails.
+    for _ in 0..3 {
+        let src = Ipv4Address::from_octets(rng.next() as u8, rng.next() as u8, rng.next() as u8, rng.next() as u8);
+        let dst = Ipv4Address::from_octets(rng.next() as u8, rng.next() as u8, rng.next() as u8, rng.next() as u8);
+        let mut h = Ipv4Header::new(IpProtocol::Tcp, src, dst, rng.range(0, 65515) as u16);
+        h.checksum = h.calculate_checksum();
+        check!("r22 seeded checksum verifies", h.verify_checksum());
+        h.checksum ^= 1;
+        check!("r22 seeded checksum flip fails", !h.verify_checksum());
+    }
+    // Round 23: ping seq mask -- seeded small counts give
+    // seq = attempt; boundary count crossing u16 wrap
+    // (attempt 65535/65536/65537 -> seq 65535/0/1, the
+    // truncation the mask preserves). Timeout 0, fake clock.
+    for _ in 0..3 {
+        let n = rng.range(1, 12) as u32;
+        let r = ping_host(b, n, 0);
+        check!("r23 seeded ping seq",
+            r.len() == n as usize
+            && r.iter().enumerate().all(|(i, x)| x.seq == (i + 1) as u16));
+    }
+    let r = ping_host(b, 65537, 0);
+    check!("r23 ping seq wrap boundary",
+        r.len() == 65537
+        && r[65534].seq == 65535 && r[65535].seq == 0 && r[65536].seq == 1);
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

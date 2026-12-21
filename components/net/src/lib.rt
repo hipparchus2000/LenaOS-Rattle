@@ -90,7 +90,13 @@ impl MacAddress {
     }
 }
 
-fn hex_nibble(n: u8) -> u8 {
+fn hex_nibble(n: u8) -> u8
+    ensures { 48 ≤ result }
+    ensures { result ≤ 70 }
+{
+    // Round 19: mask to a nibble (n > 15 used to overflow
+    // b'A' + (n - 10); callers pass nibbles, now total).
+    let n = n & 0xF;
     if n < 10 {
         b'0' + n
     } else {
@@ -428,7 +434,12 @@ pub fn default_mac() -> Option<MacAddress> {
 /// forever. Every wait loop in the stack (DNS lookup, ARP resolve, TCP
 /// connect, HTTP receive) and the main event loop must call `poll()`
 /// while waiting. Returns the number of packets processed.
-pub fn poll() -> usize {
+// Round 22: IO caller (host dhcp::tick is #[unconfined]);
+// ensures kept as stated.
+#[unconfined]
+pub fn poll() -> usize
+    ensures { 0 ≤ result }
+{
     // Stage 75: claim the Pi 3 SMSC95xx USB-Ethernet once USB
     // enumeration has discovered it (enumeration happens after
     // net::init, in the shell/desktop poll loops).
@@ -436,18 +447,22 @@ pub fn poll() -> usize {
     drivers::cdc_ecm::try_register();
     dhcp::tick();
     let count = interface_count();
-    let mut processed = 0;
+    let mut processed: usize = 0;
     let mut buf = [0u8; 2048];
     for idx in 0..count {
         // Drain up to 32 packets per interface per call.
-        for _ in 0..32 {
+        for _pkt in 0usize..32 {
             match receive_packet(idx, &mut buf) {
                 Ok(n) if n > 0 => {
+                    // Round 19 bug fix: a driver returning
+                    // n > buf.len() panicked the slice; clamp
+                    // to what the buffer can actually hold.
+                    let n = n.min(buf.len());
                     let frame = buf[..n].to_vec();
                     // Lock is released inside receive_packet, so
                     // process_packet may send replies safely.
                     process_packet(&frame);
-                    processed += 1;
+                    processed = processed.saturating_add(1);
                 }
                 _ => break,
             }
@@ -641,7 +656,8 @@ pub mod host {
     pub mod drivers {
         use std::sync::Mutex;
         static INITS: Mutex<u32> = Mutex::new(0);
-        pub fn init() { *INITS.lock() += 1; }
+        #[unconfined]
+        pub fn init() { let mut n = INITS.lock(); *n = n.saturating_add(1); }
         pub fn inits() -> u32 { *INITS.lock() }
         pub fn reset() { *INITS.lock() = 0; }
         pub mod smsc95xx { pub fn try_register() {} }
@@ -650,7 +666,8 @@ pub mod host {
     pub mod dhcp {
         use std::sync::Mutex;
         static TICKS: Mutex<u32> = Mutex::new(0);
-        pub fn tick() { *TICKS.lock() += 1; }
+        #[unconfined]
+        pub fn tick() { let mut n = TICKS.lock(); *n = n.saturating_add(1); }
         pub fn ticks() -> u32 { *TICKS.lock() }
         pub fn reset() { *TICKS.lock() = 0; }
     }
@@ -676,14 +693,16 @@ pub mod host {
     pub mod tcp {
         use std::sync::Mutex;
         static PRINTS: Mutex<u32> = Mutex::new(0);
-        pub fn print_stats() { *PRINTS.lock() += 1; }
+        #[unconfined]
+        pub fn print_stats() { let mut n = PRINTS.lock(); *n = n.saturating_add(1); }
         pub fn prints() -> u32 { *PRINTS.lock() }
         pub fn reset() { *PRINTS.lock() = 0; }
     }
     pub mod udp {
         use std::sync::Mutex;
         static PRINTS: Mutex<u32> = Mutex::new(0);
-        pub fn print_stats() { *PRINTS.lock() += 1; }
+        #[unconfined]
+        pub fn print_stats() { let mut n = PRINTS.lock(); *n = n.saturating_add(1); }
         pub fn prints() -> u32 { *PRINTS.lock() }
         pub fn reset() { *PRINTS.lock() = 0; }
     }

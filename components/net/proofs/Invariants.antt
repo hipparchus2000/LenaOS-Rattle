@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.net.crate.given use
+  impl-MacAddress-format-given,
+  impl-Ipv4Address-format-given, poll-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub impl-MacAddress-format {𝓁} :
+  impl-MacAddress-format-given {𝓁, _}
+impl-MacAddress-format = record {
+  loop-i = λ now. now.i ≤ 6;
+}
+
+abbrev pub impl-Ipv4Address-format {𝓁} :
+  impl-Ipv4Address-format-given {𝓁, _}
+impl-Ipv4Address-format = record {
+  loop-i = λ now.
+    (now.i ≤ 4) × (now.pos ≤ now.i * 4);
+}
+
+abbrev pub poll {𝓁} : poll-given {𝓁, _}
+poll = record {
+  loop-idx = λ now. now.processed ≤ now.idx * 32;
+  -- Inner head: at most one packet per completed _pkt
+  -- step on top of the outer bound. The old
+  -- processed ≤ (idx + 1) * 32 was not preserved: at the
+  -- bound, one more packet broke it in the abstraction.
+  loop-_pkt = λ now.
+    now.processed ≤ now.idx * 32 + now._pkt;
+}

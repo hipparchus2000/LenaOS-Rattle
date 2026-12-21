@@ -45,3 +45,28 @@ translation is verbatim.
 ## Files
 - `src/lib.rt` — translation.
 - `tests/differential.rs` — 33 checks, strip recipe in header.
+
+## Round 20 proved-log fixes (21 Dec 2026, local only)
+
+First proved build: 5 errors. Fixes, behaviour identical
+(differential **37/37** rerun): poll inner loop typed
+`0usize..32` and invariant strengthened to
+`processed ≤ idx*32 + _pkt` (the old
+`processed ≤ (idx+1)*32` was not preserved -- at the bound
+one more packet broke it in the abstraction); host stub
+init/tick/print_stats (tcp+udp) `#[unconfined]` plus
+saturating counter adds (either alone discharges the
+u32 overflow goals; saturating keeps the bodies provable
+if unconfined callers cascade into poll). No contract
+weakened.
+
+## Round 22 proved-log fixes (21 Dec 2026, local only)
+
+Round 21 log: 1 error -- poll calls host dhcp::tick, which
+may do any IO. Fix: `#[unconfined]` on poll, ensures kept
+as stated; no in-component caller, cascade stops there
+(other components call their own host poll stubs). No
+contract weakened. Jeff seeded samples added (fixed seed:
+EtherType/IpProtocol full-type vs reference + boundaries/
+midpoints, seeded subnet/Port, poll drain cap in/above):
+differential **88/88**. Preflight PASS.

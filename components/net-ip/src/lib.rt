@@ -57,8 +57,12 @@ pub struct Ipv4Header {
 }
 
 impl Ipv4Header {
-    pub fn new(protocol: IpProtocol, src: Ipv4Address, dst: Ipv4Address, payload_len: u16) -> Self {
-        let total_len = 20 + payload_len;
+    pub fn new(protocol: IpProtocol, src: Ipv4Address, dst: Ipv4Address, payload_len: u16) -> Self
+        ensures { 20 ≤ result.total_len }
+    {
+        // Round 19 bug fix: 20 + payload_len overflowed (panic
+        // with overflow checks) for payload_len > 65515.
+        let total_len = 20u16.saturating_add(payload_len);
         
         Self {
             ver_ihl: 0x45, // Version 4, IHL 5 (20 bytes)
@@ -116,7 +120,9 @@ impl Ipv4Header {
     }
 
     /// Get payload length
-    pub fn payload_len(&self) -> usize {
+    pub fn payload_len(&self) -> usize
+        ensures { result ≤ 65535 }
+    {
         (self.total_len as usize).saturating_sub(self.header_len())
     }
 
@@ -125,18 +131,24 @@ impl Ipv4Header {
         let bytes = self.to_bytes();
         let mut sum: u32 = 0;
 
-        // Skip checksum field (bytes 10-11)
-        for i in (0..20).step_by(2) {
-            if i != 10 {
-                sum += u16::from_be_bytes([bytes[i], bytes[i + 1]]) as u32;
+        // Skip checksum field (bytes 10-11). Round 19: counted
+        // loops; sum <= 9 * 65535, one fold suffices, 4 allowed.
+        for i in 0..10 {
+            if i != 5 {
+                sum += u16::from_be_bytes([bytes[i * 2], bytes[i * 2 + 1]]) as u32;
             }
         }
 
-        while (sum >> 16) != 0 {
+        for _step in 0usize..4 {
+            if (sum >> 16) == 0 {
+                break;
+            }
             sum = (sum & 0xFFFF) + (sum >> 16);
         }
 
-        !(sum as u16)
+        // Mask before the cast (as net-udp): sum < 65536
+        // after folding, so identical, but no cast goal.
+        !((sum & 0xFFFF) as u16)
     }
 
     /// Verify header checksum
@@ -174,9 +186,11 @@ pub fn process_ipv4_packet(data: &[u8]) {
     // Verify checksum (optional in many stacks)
     // if !header.verify_checksum() { return; }
 
-    // Verify total length
+    // Verify total length. Round 19 bug fix: total_len <
+    // header_len (e.g. 10 < 20) passed this check and the
+    // payload slice below panicked on a remote packet.
     let total_len = header.total_len as usize;
-    if total_len > data.len() {
+    if total_len < header_len || total_len > data.len() {
         return;
     }
 
@@ -214,14 +228,17 @@ pub fn send_ipv4_packet(
     // go through the tunnel with the tunnel address as source. The
     // outer UDP packet to the peer endpoint is excluded by
     // routes_to_tunnel, so this cannot recurse.
+    // Round 19: reject oversize before the u16 payload cast
+    // (a >65515-byte payload used to overflow/truncate the
+    // header total_len before the size check ran).
+    if payload.len() > 1480 {
+        return Err(());
+    }
     if host::bundle2::wireguard::routes_to_tunnel(dst) {
         let src = host::bundle2::wireguard::tunnel_ip();
         let mut header = Ipv4Header::new(protocol, src, dst, payload.len() as u16);
         header.checksum = header.calculate_checksum();
         let packet_len = 20 + payload.len();
-        if packet_len > 1500 {
-            return Err(());
-        }
         let mut packet = vec![0u8; packet_len];
         packet[0..20].copy_from_slice(&header.to_bytes());
         packet[20..].copy_from_slice(payload);
@@ -238,11 +255,8 @@ pub fn send_ipv4_packet(
     // Calculate and set checksum
     header.checksum = header.calculate_checksum();
 
-    // Build complete packet
+    // Build complete packet (size already checked above).
     let packet_len = 20 + payload.len();
-    if packet_len > 1500 {
-        return Err(()); // Too large
-    }
 
     let mut packet = vec![0u8; packet_len];
     packet[0..20].copy_from_slice(&header.to_bytes());
@@ -308,25 +322,39 @@ impl IcmpHeader {
 
     fn calculate_checksum(&self, data: &[u8]) -> u16 {
         let header_bytes = self.to_bytes();
-        let mut sum: u32 = 0;
+        // Round 19: u64 accumulator (u32 overflowed past
+        // ~128 KiB of data) and counted loops throughout.
+        let mut sum: u64 = 0;
 
-        for i in (0..8).step_by(2) {
-            sum += u16::from_be_bytes([header_bytes[i], header_bytes[i + 1]]) as u32;
+        // Round 20: wrapping_add throughout (as net-udp) --
+        // 2^64 == 1 (mod 65535), so a wrapped sum folds to
+        // the same checksum, and no overflow goals arise
+        // for arbitrarily long data.
+        for i in 0..4 {
+            sum = sum.wrapping_add(u16::from_be_bytes([header_bytes[i * 2], header_bytes[i * 2 + 1]]) as u64);
         }
 
-        for i in (0..data.len()).step_by(2) {
-            if i + 1 < data.len() {
-                sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32;
-            } else {
-                sum += (data[i] as u32) << 8;
+        let mut i = 0;
+        for _step in 0..=data.len() {
+            if i >= data.len() {
+                break;
             }
+            if i + 1 < data.len() {
+                sum = sum.wrapping_add(u16::from_be_bytes([data[i], data[i + 1]]) as u64);
+            } else {
+                sum = sum.wrapping_add((data[i] as u64) << 8);
+            }
+            i = i.saturating_add(2);
         }
 
-        while (sum >> 16) != 0 {
-            sum = (sum & 0xFFFF) + (sum >> 16);
+        for _step in 0usize..8 {
+            if (sum >> 16) == 0 {
+                break;
+            }
+            sum = (sum & 0xFFFF).wrapping_add(sum >> 16);
         }
 
-        !(sum as u16)
+        !((sum & 0xFFFF) as u16)
     }
 }
 
@@ -420,25 +448,38 @@ pub struct PingReply {
 /// Send `count` echo requests to `dst` and wait for the matching
 /// replies (up to `timeout_ms` each), pumping the RX queue while
 /// waiting, like the ARP/TCP wait loops do.
+// Round 22: IO caller (host poll + sleep_ms are #[unconfined]).
+#[unconfined]
 pub fn ping_host(dst: Ipv4Address, count: u32, timeout_ms: u64) -> Vec<PingReply> {
     let id = next_packet_id();
     let mut results = Vec::new();
-    for seq in 1..=count {
-        let seq = seq as u16;
+    // Round 20: counted loop -- the 1..=count iterator
+    // record has no attempt field for the invariant
+    // (attempt-iterator only); attempt values identical.
+    for attempt_idx in 0..count {
+        let attempt = attempt_idx + 1;
+        // Round 23: mask before cast (count is u32, so
+        // attempt can exceed u16; truncation identical,
+        // no cast-fits goal -- as the checksums above).
+        let seq = (attempt & 0xFFFF) as u16;
         // Drop any stale reply from an earlier attempt.
         *PING_REPLY.lock() = None;
         let sent_ms = host::drivers::timer::elapsed_ms();
         let mut rtt = None;
         if ping_once(dst, id, seq).is_ok() {
             let start = host::drivers::timer::elapsed_ms();
-            loop {
+            // Round 19: counted wait (one 10 ms sleep per step,
+            // so timeout/10 + 2 steps always cover the timeout
+            // even if the clock stalls) and saturating elapsed
+            // (a backwards clock used to underflow).
+            for _step in 0..=(timeout_ms / 10 + 2) {
                 if let Some((rid, rseq, at)) = *PING_REPLY.lock() {
                     if rid == id && rseq == seq {
                         rtt = Some(at.saturating_sub(sent_ms));
                         break;
                     }
                 }
-                if host::drivers::timer::elapsed_ms() - start > timeout_ms {
+                if host::drivers::timer::elapsed_ms().saturating_sub(start) > timeout_ms {
                     break;
                 }
                 host::parent::poll();
@@ -513,9 +554,30 @@ pub mod host {
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
             pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
             pub fn format(&self) -> [u8; 15] {
+                // Manual digits (round 20, as net-dns round 14):
+                // format! gave the prover no bound on the
+                // string length, so buf[..s.len()] was a fits
+                // goal. Space-padded as before. Invariant:
+                // pos <= i * 4, in proofs/Invariants.antt.
                 let mut buf = [b' '; 15];
-                let s = format!("{}.{}.{}.{}", self.0[0], self.0[1], self.0[2], self.0[3]);
-                buf[..s.len()].copy_from_slice(s.as_bytes());
+                let mut pos = 0;
+                for i in 0..4 {
+                    let num = self.0[i];
+                    if num >= 100 {
+                        buf[pos] = b'0' + num / 100;
+                        pos += 1;
+                    }
+                    if num >= 10 {
+                        buf[pos] = b'0' + (num % 100) / 10;
+                        pos += 1;
+                    }
+                    buf[pos] = b'0' + num % 10;
+                    pos += 1;
+                    if i < 3 {
+                        buf[pos] = b'.';
+                        pos += 1;
+                    }
+                }
                 buf
             }
             pub fn in_same_subnet(&self, other: Ipv4Address, netmask: Ipv4Address) -> bool {
@@ -576,8 +638,11 @@ pub mod host {
         }
         static INJECT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
         pub fn queue_inject(p: Vec<u8>) { INJECT.lock().push(p); }
+        #[unconfined]
         pub fn poll() -> usize {
-            *POLLS.lock() += 1;
+            let mut polls = POLLS.lock();
+            *polls = polls.saturating_add(1);
+            drop(polls);
             let mut q = INJECT.lock();
             if q.is_empty() { return 0; }
             let p = q.remove(0);
@@ -621,9 +686,11 @@ pub mod host {
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            #[unconfined]
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn set_now(v: u64) { *NOW.lock() = v; }
-            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            #[unconfined]
+            pub fn advance(ms: u64) { let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
             pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
