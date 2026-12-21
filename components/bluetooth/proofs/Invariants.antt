@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bluetooth.crate.given use
+  fmt_addr-given, elem_children-given,
+  avdtp_parse_discover-given,
+  avdtp_parse_sbc_caps-given, sin_approx-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub fmt_addr {𝓁} : fmt_addr-given {𝓁, _}
+fmt_addr = record {
+  -- i bytes written: 2 hex digits each plus a colon
+  -- before every byte after the first, so length is
+  -- 0 at i = 0 and 3i - 1 afterwards (17 at i = 6).
+  loop-i = λ now.
+    (now.i ≤ 6)
+    × (now.i ≡ 0 → length now.s ≡ 0)
+    × (1 ≤ now.i → length now.s ≡ now.i * 3 - 1);
+}
+
+abbrev pub elem_children {𝓁} : elem_children-given {𝓁, _}
+elem_children = record {
+  loop-pos = λ now. now.pos ≤ length now.data.now;
+}
+
+
+abbrev pub avdtp_parse_discover {𝓁} :
+  avdtp_parse_discover-given {𝓁, _}
+avdtp_parse_discover = record {
+  loop-i = λ now. now.i ≤ length now.body.now;
+}
+
+abbrev pub avdtp_parse_sbc_caps {𝓁} :
+  avdtp_parse_sbc_caps-given {𝓁, _}
+avdtp_parse_sbc_caps = record {
+  loop-pos = λ now. now.pos ≤ length now.body.now;
+}
+
+abbrev pub sin_approx {𝓁} : sin_approx-given {𝓁, _}
+sin_approx = record {
+  loop-_step = λ now. now._step ≤ 64;
+}
+
+
+

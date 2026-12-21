@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.permissions.crate.given use
+  hex-given, normalize_capabilities-given,
+  host-crypto-rng-fill_bytes-given
+from Prim.Native.Nat use ◌*◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub hex {𝓁} : hex-given {𝓁, _}
+hex = record {
+  -- Two ASCII pushes per input byte (users
+  -- hex_encode shape); that is what the ensures
+  -- length bound needs at loop exit.
+  loop-i = λ now.
+    (now.i ≤ length now.bytes.now)
+    × (length now.out ≡ now.i * 2);
+}
+
+abbrev pub normalize_capabilities {𝓁} :
+  normalize_capabilities-given {𝓁, _}
+normalize_capabilities = record {
+  -- Pushes happen only below 64, so the loop never
+  -- grows out past 64; the single storage.private
+  -- push after the loop is the ensures 65 bound.
+  loop-part = λ now. length now.out ≤ 64;
+}
+
+abbrev pub host-crypto-rng-fill_bytes {𝓁} :
+  host-crypto-rng-fill_bytes-given {𝓁, _}
+host-crypto-rng-fill_bytes = record {
+  loop-i = λ now. now.i ≤ length now.buf.old;
+}

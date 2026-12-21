@@ -1,7 +1,9 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
-//   { echo 'pub mod bluetooth {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-bluetooth && timeout 60 /tmp/diff-bluetooth
-// Delete tests/lib.rs afterwards.
+//   { echo 'pub mod bluetooth {'; sed -E -e '/^#!\[targets/d' -e '/^\s*(ensures|requires) \{/d' -e '/^\s*#\[(total|derive\(Drop\)|unconfined)\]/d' -e 's/, Drop\)/)/g' -e 's/ \+ Drop//g' -e 's/ \+ Unconditional//g' -e 's/self\.0\.lock\(\)/self.0.lock().unwrap()/g' -e 's/TICKS\.lock\(\)/TICKS.lock().unwrap()/g' -e '/^\/\//!/d' src/lib.rt; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on tests/differential.rs -o /tmp/diff-bluetooth && timeout 60 /tmp/diff-bluetooth
+// Delete tests/lib.rs afterwards. Boundary method (Jeff):
+// limit-1/limit/limit+1, seeded random, type extremes,
+// halfway values.
 #[path = "lib.rs"]
 mod lib;
 pub use lib::bluetooth;
@@ -17,7 +19,7 @@ fn main() {
     check!("addr lowercase ok", parse_addr("aa:bb:cc:dd:ee:ff").is_some());
     check!("addr short refused", parse_addr("11:22:33").is_none());
     check!("addr junk refused", parse_addr("zz:22:33:44:55:66").is_none());
-    check!("addr 1-digit accepted (finding)", parse_addr("1:2:3:4:5:6").is_some());
+    check!("addr 1-digit refused", parse_addr("1:2:3:4:5:6").is_none());
 
     // HCI event parsing.
     check!("event not h4", parse_event(&[0x01, 0x0E, 0]).is_err());
@@ -105,7 +107,7 @@ fn main() {
     check!("media packet header", pkt[0] == 0x80 && pkt[1] == 0x60 && pkt[12] == 1 && pkt[13] == 0x9C);
     let cmd = avrcp_passthrough(3, AVRCP_PLAY, true);
     let mut resp = cmd.clone();
-    resp[0] |= 0x01; resp[3] = 0x09;
+    resp[0] |= 0x02; resp[3] = 0x09;
     check!("avrcp parse", matches!(avrcp_parse_response(&resp), Ok(r) if r.op == AVRCP_PLAY && r.pressed && r.ctype == 0x09));
     check!("avrcp release bit", avrcp_passthrough(3, AVRCP_PLAY, false)[6] == AVRCP_PLAY | 0x80);
     check!("avrcp junk refused", avrcp_parse_response(&[0u8; 8]).is_err());
@@ -144,6 +146,120 @@ fn main() {
     check!("action unknown", action("bogus", None).contains("unknown action"));
     let (present, _line, _devs) = snapshot();
     check!("snapshot absent", !present);
+
+    // ---- round 35: boundary / parser-injection / gates ----
+    check!("addr +sign/space refused", parse_addr("+1:22:33:44:55:66").is_none()
+        && parse_addr("11:22:33:44:55:6 ").is_none());
+    check!("addr extremes", parse_addr("00:00:00:00:00:00") == Some([0; 6])
+        && parse_addr("FF:FF:FF:FF:FF:FF") == Some([0xFF; 6])
+        && parse_addr("7F:80:7F:80:7F:80").is_some());
+    // Seeded random round-trip + parser fuzz (no panics).
+    let mut rng: u64 = 0x12345678;
+    let mut next = move || { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; rng };
+    let mut rt_ok = true;
+    for _ in 0..512 {
+        let a: BdAddr = [(next() >> 32) as u8, (next() >> 32) as u8, (next() >> 32) as u8,
+            (next() >> 32) as u8, (next() >> 32) as u8, (next() >> 32) as u8];
+        if parse_addr(&fmt_addr(&a)) != Some(a) { rt_ok = false; }
+    }
+    check!("addr random roundtrip x512", rt_ok);
+    let mut fuzz_ok = true;
+    for _ in 0..4000 {
+        let n = (next() % 80) as usize;
+        let buf: Vec<u8> = (0..n).map(|_| (next() >> 32) as u8).collect();
+        let _ = parse_event(&buf); let _ = parse_inquiry_results(&buf);
+        let _ = sig_parse(&buf); let _ = sdp_parse_response(&buf);
+        let _ = avdtp_parse(&buf); let _ = avdtp_parse_discover(&buf);
+        let _ = avdtp_parse_sbc_caps(&buf); let _ = avrcp_parse_response(&buf);
+    }
+    check!("parsers random no-panic x4000", fuzz_ok);
+    check!("event trailing refused", parse_event(&[0x04, 0x01, 1, 0, 0xFF]).is_err());
+    check!("event fixed extra refused", parse_event(&[0x04, 0x01, 2, 0, 0]).is_err());
+    check!("inquiry num mismatch refused", { let mut p = vec![0x04, 0x02, 15, 2];
+        p.extend_from_slice(&[1; 14]); parse_event(&p).is_err() && parse_inquiry_results(&p).is_empty() });
+    check!("extended inquiry class offset", {
+        let mut p = vec![0x04, 0x2F, 0, 1]; p.extend_from_slice(&[6, 5, 4, 3, 2, 1]);
+        p.extend_from_slice(&[1, 0, 0x14, 0x04, 0x24, 0x34, 0x12, 0xC0]);
+        p.extend_from_slice(&[0u8; 240]); p[2] = (p.len() - 3) as u8;
+        matches!(parse_event(&p), Ok(BtEvent::InquiryResult { class: 0x240414, clock_offset: 0x1234, .. }))
+            && parse_inquiry_results(&p).len() == 1 });
+    check!("remote name control sanitised", {
+        let mut p = vec![0x04, 0x07, 0, 0]; p.extend_from_slice(&[1; 6]);
+        p.extend_from_slice(b"Evil\n\x1b[31mName\0"); p[2] = (p.len() - 3) as u8;
+        matches!(parse_event(&p), Ok(BtEvent::RemoteName { name, .. })
+            if !name.contains('\n') && !name.contains('\x1b')) });
+    check!("h4 many packets one feed", { let mut h = H4Parser::new();
+        h.feed(&vec![0x04, 0x01, 1, 0].repeat(3000)).len() == 3000 });
+    check!("sig trailing refused", { let mut v = sig_encode(L2CAP_CONN_REQ, 7, &[0x19, 0, 0x40, 0]);
+        v.push(0); sig_parse(&v).is_err() });
+    check!("sig reserved cid/even psm refused",
+        sig_parse(&sig_encode(L2CAP_CONN_REQ, 1, &[0x19, 0, 2, 0])).is_err()
+        && sig_parse(&sig_encode(L2CAP_CONN_REQ, 1, &[0x18, 0, 0x40, 0])).is_err());
+    check!("sig config mtu0/dup/malformed refused",
+        sig_parse(&sig_encode(L2CAP_CONFIG_REQ, 3, &config_req_body(0x50, 0))).is_err()
+        && { let mut b = config_req_body(0x50, 672); b.extend_from_slice(&[1, 2, 0x40, 0]);
+             sig_parse(&sig_encode(L2CAP_CONFIG_REQ, 3, &b)).is_err() }
+        && { let mut b = config_req_body(0x50, 672); b.extend_from_slice(&[2, 9, 1]);
+             sig_parse(&sig_encode(L2CAP_CONFIG_REQ, 3, &b)).is_err() });
+    check!("sig encode oversize clean", { let v = sig_encode(2, 1, &vec![0u8; 70000]);
+        v.len() == 4 + 65535 && u16::from_le_bytes([v[2], v[3]]) == 65535 });
+    // SDP: UUID outside the class list must not count.
+    fn seq_e(i: &[u8]) -> Vec<u8> { let mut v = vec![0x35, i.len() as u8]; v.extend_from_slice(i); v }
+    fn uuid_e(u: u16) -> Vec<u8> { let mut v = vec![0x19]; v.extend_from_slice(&u.to_be_bytes()); v }
+    fn u16_e(u: u16) -> Vec<u8> { let mut v = vec![0x09]; v.extend_from_slice(&u.to_be_bytes()); v }
+    fn sdp_resp(attrs: &[u8], cont: u8) -> Vec<u8> {
+        let list = seq_e(attrs);
+        let mut resp = vec![0x07, 0x01, 0x00];
+        let mut params = Vec::new();
+        params.extend_from_slice(&(list.len() as u16).to_be_bytes());
+        params.extend_from_slice(&list); params.push(cont);
+        resp.extend_from_slice(&(params.len() as u16).to_be_bytes());
+        resp.extend_from_slice(&params); resp
+    }
+    check!("sdp uuid outside class list ignored", {
+        let mut attrs = u16_e(0x9999); attrs.extend_from_slice(&seq_e(&uuid_e(UUID_AUDIO_SINK)));
+        matches!(sdp_parse_response(&sdp_resp(&attrs, 0)), Ok(i) if !i.has_audio_sink) });
+    check!("sdp continuation/trailing refused", {
+        let mut attrs = u16_e(1); attrs.extend_from_slice(&seq_e(&uuid_e(UUID_AUDIO_SINK)));
+        sdp_parse_response(&sdp_resp(&attrs, 1)).is_err()
+            && sdp_parse_response(&[sdp_resp(&attrs, 0), vec![0]].concat()).is_err() });
+    // SDP attribute-pair loop boundaries (attempt 3):
+    // empty list parses, id without value refused.
+    check!("sdp empty attrs parse", matches!(sdp_parse_response(&sdp_resp(&[], 0)),
+        Ok(i) if !i.has_audio_sink && i.psms.is_empty()));
+    check!("sdp attr id without value refused",
+        sdp_parse_response(&sdp_resp(&u16_e(1), 0)).is_err());
+    check!("negotiate min>max none", SbcCaps { min_bitpool: 60, max_bitpool: 53, ..caps }.negotiate().is_none());
+    check!("negotiate range outside ours none",
+        SbcCaps { min_bitpool: 54, max_bitpool: 60, ..caps }.negotiate().is_none()
+        && SbcCaps { min_bitpool: 0, max_bitpool: 1, ..caps }.negotiate().is_none());
+    check!("negotiate clamp boundaries",
+        SbcCaps { min_bitpool: 50, max_bitpool: 53, ..caps }.negotiate().unwrap().bitpool == 50
+        && SbcCaps { min_bitpool: 2, max_bitpool: 48, ..caps }.negotiate().unwrap().bitpool == 48);
+    check!("avdtp general reject/fragmented",
+        avdtp_parse(&[0x51, AVDTP_DISCOVER, 0x31]).map(|m| m.is_reject) == Ok(true)
+        && avdtp_parse(&[0x54, AVDTP_DISCOVER]).is_err()
+        && avdtp_parse(&[0x50, 0]).is_err());
+    check!("discover invalid seid filtered",
+        avdtp_parse_discover(&[0x00, 0x08, 0x04, 0x08, 0xFC, 0x08]) == vec![(1, true, 0)]);
+    check!("avrcp command not response",
+        avrcp_parse_response(&avrcp_passthrough(3, AVRCP_PLAY, true)).is_err());
+    // Pairing gates with the fake peer as command recorder:
+    // unsolicited requests must not be auto-confirmed.
+    check!("pin/confirm/incoming unknown declined", {
+        let mut st = BtStack::new(); let mut peer = FakePeer::new();
+        st.handle_event(&mut peer, BtEvent::PinCodeRequest { addr: [9; 6] });
+        st.handle_event(&mut peer, BtEvent::UserConfirmationRequest { addr: [9; 6], value: 1 });
+        st.handle_event(&mut peer, BtEvent::ConnectionRequest { addr: [9; 6], class: 0, link_type: 1 });
+        st.handle_event(&mut peer, BtEvent::LinkKeyNotification { addr: [9; 6], key: [1; 16], key_type: 4 });
+        st.devices.is_empty() });
+    check!("devices bounded flood", {
+        let mut st = BtStack::new(); let mut peer = FakePeer::new();
+        for i in 0..5000u32 {
+            st.handle_event(&mut peer, BtEvent::InquiryResult {
+                addr: [(i & 0xFF) as u8, (i >> 8) as u8, 1, 2, 3, 4], class: 0, clock_offset: 0 });
+        }
+        st.devices.len() <= 64 });
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

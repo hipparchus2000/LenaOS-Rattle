@@ -3,17 +3,28 @@
 // the source's stated rules (tokenizer -> DomBuilder ->
 // normalize_head_body to html>head+body; serialize_element
 // always quotes attrs, escapes &<> and " in attrs only).
-// They encode as-is behaviour, findings included: parse
-// never errors, unterminated start tag hangs (one case
-// executed on a timed thread; "<", "<div a", "<div a=",
-// "<div a=\"x" share the same loop and are NOT executed),
-// selector unterminated-quote panic, stray '<' swallowing
-// text, foreignObject namespace never switching, space
-// before '=' in attributes, entity limits, raw-text
-// prefix end, script/style capture misses. NOT run
-// against Rattle.
-//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//     src/lib.rt > tests/lib.rs
+// Round 35 inverted the old finding pins: unterminated
+// start tags return (token discarded), stray '<' is text,
+// foreignObject/viewBox keep their case and the namespace
+// switch works, attribute whitespace/duplicates/nameless
+// follow WHATWG, numeric entities to NUL/surrogates/
+// out-of-range become U+FFFD, raw text needs a delimiter
+// after </script, unclosed script/style are captured,
+// rel/type are case-insensitive, invalid selectors match
+// nothing (no panic), nth coefficients saturate, crafted
+// serialize names/comments cannot inject, and DOM depth is
+// capped at 512 open elements (excess flattened) -- the
+// old 1,000-deep pin now expects 512 kept divs, justified
+// in src/lib.rt at MAX_DOM_DEPTH. NOT run against Rattle.
+//   python3 - <<'EOF'
+//   import pathlib, re
+//   s = pathlib.Path('src/lib.rt').read_text()
+//   s = re.sub(r'(?m)^\s*(ensures|requires) \{.*$', '', s)
+//   s = re.sub(r'(?m)^\s*#\[(total|unconfined)\]\s*$', '', s)
+//   s = s.replace('#![targets("x86_64-linux")]', '')
+//   s = s.replace(', Drop)', ')').replace('#[derive(Drop)]', '')
+//   pathlib.Path('tests/lib.rs').write_text(s)
+//   EOF
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     tests/differential.rs -o /tmp/diff-html \
 //     && timeout 60 /tmp/diff-html
@@ -111,7 +122,7 @@ fn main() {
     check!("comment-unterminated", body_html("<div><!-- abc") == "<div><!-- abc--></div>");
     check!("comment-nul-fffd", body_html("<div><!--a\0b--></div>")
         .contains("\u{fffd}"));
-    check!("text-nul-kept", body_text("<p>a\0b</p>") == "a\0b");
+    check!("text-nul-fffd", body_text("<p>a\0b</p>") == "a\u{fffd}b");
     check!("pi-kept", body_html("<div><?php echo 1; ?></div>")
         == "<div><?php echo 1; ?></div>");
     check!("pi-xml-dropped", body_html("<?xml version=\"1.0\"?><p>x") == "<p>x</p>");
@@ -131,19 +142,22 @@ fn main() {
     check!("attr-quoting", body_html("<a href=\"d q\" title='s q' rel=bare>x</a>")
         == "<a href=\"d q\" title=\"s q\" rel=\"bare\">x</a>");
     check!("attr-no-value", body_html("<input checked>") == "<input checked=\"\">");
-    check!("attr-duplicate-first-wins",
+    check!("attr-duplicate-first-wins-dropped",
         doc("<p id=a id=b>x").root.children.len() == 2
-        && body_html("<p id=a id=b>x") == "<p id=\"a\" id=\"b\">x</p>"
+        && body_html("<p id=a id=b>x") == "<p id=\"a\">x</p>"
         && find_by_id(&doc("<p id=a id=b>x"), "a").is_some()
         && find_by_id(&doc("<p id=a id=b>x"), "b").is_none());
-    check!("attr-space-before-eq-broken",
-        body_html("<p class = \"x\">y") == "<p class=\"\" =\"x\">y</p>");
+    check!("attr-space-around-eq-ok",
+        body_html("<p class = \"x\">y") == "<p class=\"x\">y</p>"
+        && body_html("<p class =x>y") == "<p class=\"x\">y</p>");
     check!("attr-space-after-eq-ok", body_html("<p class= \"x\">y")
         == "<p class=\"x\">y</p>");
-    check!("attr-nameless-eq", body_html("<p =x>y") == "<p =\"x\">y</p>");
-    check!("attr-dot-splits", body_html("<p data.x=1>y")
-        == "<p data=\"\" x=\"1\">y</p>");
-    check!("attr-at-sign", body_html("<p @click=go>y") == "<p click=\"go\">y</p>");
+    check!("attr-nameless-dropped", body_html("<p =x>y") == "<p>y</p>"
+        && body_html("<p =\"x\" id=a>y") == "<p id=\"a\">y</p>");
+    check!("attr-dot-name", body_html("<p data.x=1>y")
+        == "<p data.x=\"1\">y</p>");
+    check!("attr-at-sign", body_html("<p @click=go>y")
+        == "<p @click=\"go\">y</p>");
     check!("attr-colon-underscore", body_html("<p xml:lang=en data_x=1>y")
         == "<p xml:lang=\"en\" data_x=\"1\">y</p>");
     check!("attr-unquoted-slash-path", body_html("<a href=/x/y>z</a>")
@@ -155,18 +169,22 @@ fn main() {
     check!("attr-entity", body_html("<p title=\"a &amp; &quot;b&quot;\">x</p>")
         == "<p title=\"a &amp; &quot;b&quot;\">x</p>");
     check!("custom-element-underscore", body_html("<my_el>x</my_el>")
-        == "<my _el=\"\">x</my>");
+        == "<my_el>x</my_el>");
     check!("namespaced-tag-colon", body_html("<svg:rect>x</svg:rect>")
-        == "<svg :rect=\"\">x</svg>");
-    check!("stray-lt-space-makes-tag", body_html("a < b>c") == "a <b>c</b>");
-    check!("stray-lt-digit-tag", body_html("a <3> b") .contains("<3"));
+        == "<svg:rect>x</svg:rect>");
+    check!("stray-lt-space-is-text", body_html("a < b>c")
+        == "a &lt; b&gt;c");
+    check!("stray-lt-digit-is-text", body_html("a <3> b")
+        == "a &lt;3&gt; b");
     check!("end-tag-spaces", body_html("<div>x</ div >y") == "<div>x</div>y");
     check!("end-tag-attrs-ignored", body_html("<div>x</div class=q>y")
         == "<div>x</div>y");
     check!("stray-end-tag-ignored", body_html("</p>hi</div>") == "hi");
     check!("selfclosing-nonvoid-closes", body_html("<div/>after")
         == "<div></div>after");
-    check!("selfclosing-space-slash", body_html("<div / >x") == "<div></div> &gt;x");
+    check!("stray-slash-not-selfclosing", body_html("<div / >x")
+        == "<div>x</div>" && body_html("<div /x>after")
+        == "<div x=\"\">after</div>");
     // <hr> is a p-closer, so it and the img leave the p
     check!("void-elements", body_html("<p>a<br>b<hr><img src=i.png></p>")
         == "<p>a<br>b</p><hr><img src=\"i.png\">");
@@ -207,13 +225,20 @@ fn main() {
     check!("entity-no-semi-literal", decode_entities("&amp x") == "&amp x");
     check!("entity-unknown-literal", decode_entities("&nosuch;") == "&nosuch;");
     check!("entity-case-sensitive", decode_entities("&AMP;") == "&AMP;");
-    check!("entity-nul-inserted", decode_entities("a&#0;b") == "a\0b");
-    check!("entity-surrogate-literal", decode_entities("&#xD800;") == "&#xD800;");
-    check!("entity-out-of-range-literal",
-        decode_entities("&#x110000;") == "&#x110000;");
-    check!("entity-huge-literal", decode_entities("&#99999999;") == "&#99999999;");
-    check!("entity-zero-padded-too-long",
-        decode_entities("&#00000000065;") == "&#00000000065;");
+    check!("entity-nul-fffd", decode_entities("a&#0;b") == "a\u{fffd}b");
+    check!("entity-surrogate-fffd",
+        decode_entities("&#xD800;") == "\u{fffd}"
+        && decode_entities("&#xDFFF;") == "\u{fffd}");
+    check!("entity-out-of-range-fffd",
+        decode_entities("&#x110000;") == "\u{fffd}");
+    check!("entity-huge-fffd", decode_entities("&#99999999;")
+        == "\u{fffd}");
+    check!("entity-zero-padded", decode_entities("&#00000000065;")
+        == "A");
+    check!("entity-boundaries",
+        decode_entities("&#xD7FF;&#xE000;&#x10FFFF;")
+            == "\u{d7ff}\u{e000}\u{10ffff}"
+        && decode_entities("&#;&#x;&#xZZ;") == "&#;&#x;&#xZZ;");
     check!("entity-in-text", body_text("<p>fish &amp; chips &pound;5</p>")
         == "fish & chips \u{a3}5");
     check!("entity-bare-amp", body_text("<p>a & b &amp c</p>") == "a & b &amp c");
@@ -236,26 +261,31 @@ fn main() {
     check!("pre-newline-stripped", body_text("<pre>\nline1\nline2</pre>")
         == "line1\nline2");
     check!("pre-crlf-stripped", body_text("<pre>\r\nx</pre>") == "x");
-    check!("script-end-prefix",
+    check!("script-end-needs-delimiter",
         body_html("<div><script>code</scriptx>after</script>tail</div>")
-            == "<div><script>codeafter</script>tail</div>");
+            == "<div><script>code&lt;/scriptx&gt;after</script>tail</div>"
+        && doc("<script>a</script >").scripts[0].content
+            == b"a".to_vec()
+        && doc("<script>a</script/>").scripts[0].content
+            == b"a".to_vec());
     check!("script-capture-normal",
         doc("<body><script>var x=1;</script></body>").scripts.len() == 1
         && doc("<body><script>var x=1;</script></body>").scripts[0].content
             == b"var x=1;".to_vec());
-    check!("script-sole-unclosed-not-captured",
+    check!("script-sole-unclosed-captured",
         doc("<script>code").scripts.len() == 1
-        && doc("<script>code").scripts[0].content.is_empty()
+        && doc("<script>code").scripts[0].content == b"code".to_vec()
         && text_content(head(&doc("<script>code"))) == "code");
-    // ancestor close (via the </scriptx> raw-end trick) also
-    // misses capture; a plain </div> would be raw script text
-    check!("script-ancestor-close-not-captured",
-        doc("<div><script>code</scriptx></div>").scripts[0].content.is_empty()
+    // </scriptx> and </div> are raw script text; EOF capture
+    // takes the whole raw run and DOM/script list agree.
+    check!("script-unclosed-raw-run-captured",
+        doc("<div><script>code</scriptx></div>").scripts[0].content
+            == b"code</scriptx></div>".to_vec()
         && doc("<div><script>code</div>").scripts[0].content
             == b"code</div>".to_vec());
-    check!("style-sole-unclosed-not-captured",
+    check!("style-sole-unclosed-captured",
         doc("<style>css").stylesheets.len() == 1
-        && doc("<style>css").stylesheets[0].content.is_empty());
+        && doc("<style>css").stylesheets[0].content == "css");
     // raw text: an inner <style> is just text, one entry
     check!("nested-style-is-raw-text",
         doc("<body><style>outer<style>inner</style>tail</body>")
@@ -270,11 +300,13 @@ fn main() {
         let d = doc("<script async=\"false\" defer type=module src=m.js></script>");
         d.scripts[0].async_ && d.scripts[0].defer && d.scripts[0].is_module
     });
-    check!("script-type-case", !doc("<script type=Module>x</script>")
-        .scripts[0].is_module);
-    check!("link-stylesheet-exact",
+    check!("script-type-case", doc("<script type=Module>x</script>")
+        .scripts[0].is_module
+        && doc("<script type=\" MODULE \">x</script>").scripts[0]
+            .is_module);
+    check!("link-stylesheet-rel-tokens",
         doc("<link rel=stylesheet href=a.css>").stylesheets.len() == 1
-        && doc("<link rel=Stylesheet href=a.css>").stylesheets.is_empty()
+        && doc("<link rel=Stylesheet href=a.css>").stylesheets.len() == 1
         && doc("<link rel=\"alternate stylesheet\" href=a.css>")
             .stylesheets.is_empty());
 
@@ -287,15 +319,22 @@ fn main() {
                 e.namespace.as_deref() == Some("http://www.w3.org/2000/svg"),
                 _ => false }
     });
-    check!("foreignobject-never-switches", {
-        let d = doc("<svg><foreignObject><div>x</div></foreignObject></svg>");
+    check!("foreignobject-case-switches", {
+        let d = doc("<svg viewBox=\"0 0 9 9\"><foreignObject><div>x</div></foreignObject></svg>");
         let svg = match &body(&d).children[0] { Node::Element(e) => e, _ => panic!() };
         let fo = match &svg.children[0] { Node::Element(e) => e, _ => panic!() };
-        fo.tag == "foreignobject"
+        svg.get_attr("viewBox") == Some("0 0 9 9")
+            && fo.tag == "foreignObject"
+            && fo.namespace.as_deref()
+                == Some("http://www.w3.org/2000/svg")
             && match &fo.children[0] { Node::Element(e) =>
-                e.namespace.as_deref() == Some("http://www.w3.org/2000/svg"),
-                _ => false }
+                e.namespace.is_none(), _ => false }
+            && query_all(&d, "foreignObject").len() == 1
+            && query_all(&d, "[viewbox]").len() == 1
     });
+    check!("foreignobject-outside-svg-lower",
+        body_html("<foreignObject>x</foreignObject>")
+            == "<foreignobject>x</foreignobject>");
     check!("math-namespace", {
         let d = doc("<math><mi>x</mi></math>");
         match &body(&d).children[0] { Node::Element(e) =>
@@ -345,6 +384,19 @@ fn main() {
         let mut e = Element::new("br");
         e.children.push(Node::Text("x".into()));
         serialize_element(&e) == "<br>x"
+    });
+    check!("serialize-crafted-injection", {
+        let mut e = Element::new("p><script>alert(1)</script");
+        e.attributes.push(("x\" onclick=\"evil".into(), "1".into()));
+        e.attributes.push(("".into(), "dropped".into()));
+        e.children.push(Node::Comment("--><script>x</script><!--".into()));
+        let s = serialize_element(&e);
+        !s.contains("--><script>") && !s.contains("onclick=\"evil\"")
+            && !s.contains("dropped")
+            && s.matches("<!--").count() == 1
+            && s.matches("-->").count() == 1
+            && serialize_element(&Element::new("")) == "<div></div>"
+            && serialize_element(&Element::new("3")) == "<x-3></x-3>"
     });
     check!("parse-fragment", {
         let nodes = parse_fragment("<p>a</p>text<b>c</b>");
@@ -445,22 +497,67 @@ fn main() {
         let d2 = doc("<p id=\"a:b\">x</p>");
         query_all(&d2, "#a\\:b").len() == 1
     });
-    check!("sel-unterminated-quote-panics", {
-        std::panic::catch_unwind(|| { let _ = query_all(&d, "[href=\"x]"); })
-            .is_err()
+    check!("sel-unterminated-quote-invalid",
+        query_all(&d, "[href=\"x]").is_empty()
+        && query_all(&d, "[href='x]").is_empty());
+    check!("sel-invalid-match-nothing", {
+        ["", ",", "p,", ",p", "p,,div", ">p", "p>", "p>>div",
+         "+p", "p+", "#", ".", "p#", "p.", "p:", "p::",
+         ":not()", ":is()", ":has()", ":has(>)", ":not",
+         ":nth-child()", ":nth-child(foo)", ":nth-child(n+)",
+         ":first-child(1)", "p:hover", ":not(:hover)",
+         ":not(>p)", ":not(#)", ":not(p:not())", "[href",
+         "[href=]", "[=x]", "[href=\"x\" junk]", "p!", "!",
+         "p|div", "*p", "span, >p"]
+            .iter()
+            .all(|sel| query_all(&d, sel).is_empty())
+    });
+    check!("sel-nth-extremes", {
+        // Saturating coefficients, i128 matching: no overflow
+        // panic in debug or release, sane semantics.
+        query_all(&d, "li:nth-child(99999999999999999999n+1)").len() == 1
+            && query_all(&d, "li:nth-child(-99999999999999999999n+3)")
+                .len() == 1
+            && query_all(&d, "li:nth-child(99999999999999999999)")
+                .is_empty()
+            && query_all(&d, "li:nth-child(n-9223372036854775808)")
+                .len() == 3
+    });
+    check!("sel-has-sibling", {
+        let d2 = doc("<div><p>a</p><span>b</span><em>c</em></div>");
+        query_all(&d2, "p:has(+ span)").len() == 1
+            && query_all(&d2, "p:has(+ em)").is_empty()
+            && query_all(&d2, "p:has(~ em)").len() == 1
     });
     check!("get-by-tag-case", get_by_tag(&d, "P").len() == 3
-        && find_first_tag(&d, "P").is_none()
+        && find_first_tag(&d, "P").is_some()
         && find_first_tag(&d, "p").is_some());
     check!("get-by-class-id", get_by_class(&d, "sel").len() == 1
         && find_by_id(&d, "foot").is_some()
         && find_by_id(&d, "nope").is_none());
 
     // ---- scale / depth (bounded) ----
-    check!("deep-nesting-1000", {
+    // Depth cap (round 35): 512 open elements kept, excess
+    // flattened with text preserved. The old pin expected
+    // all 1,000 divs; that unbounded nesting is exactly the
+    // stack-overflow risk being fixed, so 512 + html/head/
+    // body = 515 is the justified new expectation.
+    check!("deep-nesting-1000-capped-512", {
         let s = "<div>".repeat(1000) + "x" + &"</div>".repeat(1000);
         let d = doc(&s);
-        d.element_count() == 1003 && body_text(&s) == "x"
+        d.element_count() == 515 && body_text(&s) == "x"
+    });
+    check!("depth-boundary-511-512-513", {
+        [511usize, 512, 513].iter().all(|&n| {
+            let s = "<div>".repeat(n) + "x" + &"</div>".repeat(n);
+            doc(&s).element_count() == 3 + n.min(512)
+                && body_text(&s) == "x"
+        })
+    });
+    check!("depth-cap-siblings-after", {
+        let s = "<div>".repeat(600) + "x" + &"</div>".repeat(600)
+            + "<p>after</p>";
+        body_text(&s) == "xafter" && query_all(&doc(&s), "p").len() == 1
     });
     check!("many-siblings", {
         let s = "<p>x</p>".repeat(5000);
@@ -480,15 +577,64 @@ fn main() {
         // even number of negations of p, applied to p elements
         query_all(&d, &sel).len() == 3
     });
+    check!("selector-nesting-cap", {
+        // 64 deep still parses; 65+ is invalid, matching
+        // nothing instead of recursing without bound.
+        let mk = |n: usize| {
+            let mut sel = String::from("p");
+            for _ in 0..n { sel = format!(":not({})", sel); }
+            query_all(&d, &sel).len()
+        };
+        mk(64) == 3 && mk(65) == 0 && mk(200) == 0
+    });
 
-    // ---- hang pin (executed once, timed thread) ----
-    check!("unterminated-start-tag-hangs", {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = parse(b"<div");
-            let _ = tx.send(());
-        });
-        rx.recv_timeout(std::time::Duration::from_millis(300)).is_err()
+    // ---- EOF in tag returns (was: hang) ----
+    check!("unterminated-start-tag-returns", {
+        ["<div", "<", "<div a", "<div a=", "<div a=\"x",
+         "<div a='x", "<div/", "<p>hi<div"]
+            .iter()
+            .all(|s| parse(s.as_bytes()).is_ok())
+            && body_html("<div") == ""
+            && body_html("<p>hi<div") == "<p>hi</p>"
+            && body_html("<") == "&lt;"
+    });
+    check!("every-prefix-parses", {
+        let sample = "<!DOCTYPE html><html><head><title>t</title>            <style>a>b{}</style></head><body><div class = \"x\">            <p>one &copy;</div><script>if(a<b){}</script>            <!-- c --><svg viewBox=\"0 0 1 1\"><foreignObject>            <p>hi</p></foreignObject></svg></body></html>";
+        (0..=sample.len())
+            .all(|i| parse(&sample.as_bytes()[..i]).is_ok())
+    });
+    check!("seeded-extremes", {
+        // Deterministic xorshift corpus: random bytes and
+        // selectors must parse/query/serialize without panic
+        // or hang, always yielding html>head+body.
+        let mut state: u64 = 0x641b_b45d_3f5d_5b0c;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let alphabet: &[u8] = b"<>/=\\\"'&;#-abdivscriptstyle p\x00\xff";
+        let sel_alpha: &[u8] = b"pdiv#.:>+~,*()[]=\"'nth-0123456789 ";
+        let mut ok = true;
+        for _ in 0..200 {
+            let len = (next() % 1500) as usize;
+            let input: Vec<u8> = (0..len)
+                .map(|_| alphabet[(next() as usize) % alphabet.len()])
+                .collect();
+            let parsed = parse(&input).unwrap();
+            if parsed.root.children.len() != 2 {
+                ok = false;
+            }
+            let _ = serialize_element(&parsed.root);
+            let _ = text_content(&parsed.root);
+            let slen = (next() % 100) as usize;
+            let sel: String = (0..slen)
+                .map(|_| sel_alpha[(next() as usize) % sel_alpha.len()] as char)
+                .collect();
+            let _ = query_all(&parsed, &sel);
+        }
+        ok
     });
     // EOF cases that DO finish (contrast):
     check!("eof-end-tag-finishes", body_html("<div>x</div") == "<div>x</div>");
@@ -500,7 +646,7 @@ fn main() {
         unsafe { std::ptr::addr_of!(PASS).read() },
         unsafe { std::ptr::addr_of!(PASS).read()
             + std::ptr::addr_of!(FAIL).read() });
-    // process::exit also kills the spinning hang-pin thread.
+    // (No hang-pin thread any more: EOF in tag returns.)
     if unsafe { std::ptr::addr_of!(FAIL).read() } > 0 {
         std::process::exit(1);
     }
