@@ -1,8 +1,15 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
-// Sequential main: component globals are shared.
-//   { echo 'pub mod install {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-install && timeout 60 /tmp/diff-install
-// Delete tests/lib.rs afterwards.
+// Differential vectors for src/lib.rt. Proved as
+// Rattle round 27; run against contract-stripped Rust
+// with overflow-checks on. Sequential main: component
+// globals are shared.
+//   { echo 'pub mod install {'; grep -v -E '^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/^\s*ensures \{.*\};/;/; /^\s*(ensures|requires) \{/d; s/, Drop\)/)/g; s/#\[derive\(Drop\)\]//g; s/ \+ Drop//g; s/\.lock\(\)/.lock().unwrap()/g'; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on tests/differential.rs -o /tmp/diff-install && timeout 120 /tmp/diff-install
+// Delete tests/lib.rs afterwards; it is generated.
+// Round 27: Jeff boundary limit-1/limit/limit+1,
+// seeded-random 3 good / 2 below, storage-type
+// boundaries + halfway points (u64/usize MAX, MAX/2),
+// GPT/exFAT/FAT32-spc minima, IndexedDisk offset
+// overflow regression, up-case table decompression.
 #[path = "lib.rs"]
 mod lib;
 pub use lib::install;
@@ -115,6 +122,138 @@ fn main() {
     payload();
     handle_command("1 confirm exfat junk");
     check!("fourth word ignored finding", host::fs::fat32::files().contains_key("/KERNEL.ELF"));
+
+    // ---- Round 27 Jeff method ----
+    fn lcg(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+    // IndexedDisk offset overflow: MAX-1/MAX/over,
+    // halfway points; saturating, storage rejects.
+    reset_all();
+    host::storage::set_device(1, 131072);
+    payload();
+    check!("r27 setup install", install(1, false).is_ok());
+    for (start_lba, start) in [
+        (u64::MAX - 11, 10u64), (u64::MAX - 10, 10),
+        (u64::MAX - 5, 10), (u64::MAX, 1),
+        (u64::MAX / 2, 10), (u64::MAX / 2 + u64::MAX / 4, 10),
+    ] {
+        let d = IndexedDisk { idx: 1, start_lba, sector_count: 100 };
+        let mut b = [0u8; 512];
+        check!("r27 offset read err", d.read_blocks(start, 1, &mut b).is_err());
+        check!("r27 offset write err", d.write_blocks(start, 1, &[0u8; 512]).is_err());
+    }
+    let d = IndexedDisk { idx: 1, start_lba: 2048, sector_count: 10 };
+    let mut b = [0u8; 512];
+    check!("r27 count MAX err", d.read_blocks(0, usize::MAX, &mut b).is_err());
+    check!("r27 count MAX/2 err", d.read_blocks(0, usize::MAX / 2, &mut b).is_err());
+    check!("r27 start MAX err", d.read_blocks(u64::MAX, 1, &mut b).is_err());
+    // Host storage extremes: checked, no panic.
+    check!("r27 host read lba MAX", host::storage::read(1, u64::MAX, 1, &mut b).is_err());
+    check!("r27 host write count MAX", host::storage::write(1, 0, usize::MAX, &b).is_err());
+    check!("r27 host disk_bytes oob", host::storage::disk_bytes(1, usize::MAX - 10, 100).is_empty());
+    // GPT minimum 34849: -2/-1/limit/+1, 2 below.
+    for (sectors, ok) in [(34847usize, false), (34848, false),
+        (34849, true), (34850, true), (1000, false), (20000, false)] {
+        reset_all();
+        host::storage::set_device(1, sectors);
+        payload();
+        check!("r27 gpt min boundary", install(1, false).is_ok() == ok);
+        if ok {
+            let e = host::storage::disk_bytes(1, 1024, 512);
+            check!("r27 esp name utf16", e[56] == b'L' && e[66] == b'S' && e[67] == 0);
+        } else {
+            check!("r27 too small no writes", host::storage::writes().is_empty());
+        }
+    }
+    // exFAT minimum total 165921 (esp floor + 32768).
+    for (sectors, ok) in [(165919usize, false), (165920, false),
+        (165921, true), (165922, true)] {
+        reset_all();
+        host::storage::set_device(2, sectors);
+        payload();
+        check!("r27 exfat min boundary", install(2, true).is_ok() == ok);
+        if ok {
+            let e = host::storage::disk_bytes(2, 1024, 1024);
+            check!("r27 data name utf16", e[128 + 56] == b'L' && e[128 + 56 + 20] == b'A');
+        }
+    }
+    // FAT32 spc transition at esp 250000/250001.
+    for (sectors, spc) in [(252081usize, 1u8), (252082, 2)] {
+        reset_all();
+        host::storage::set_device(1, sectors);
+        payload();
+        check!("r27 spc install", install(1, false).is_ok());
+        check!("r27 spc value", host::storage::disk_bytes(1, 2048 * 512, 512)[13] == spc);
+    }
+    // Seeded random good sizes + payloads (3 + 3).
+    let mut seed = 0x27_1A_57_A11u64;
+    for _ in 0..3 {
+        let sectors = 40000 + (lcg(&mut seed) % 160000) as usize;
+        reset_all();
+        host::storage::set_device(1, sectors);
+        payload();
+        let klen = 1 + (lcg(&mut seed) % 5000) as usize;
+        let kernel: Vec<u8> = (0..klen).map(|_| (lcg(&mut seed) & 0xFF) as u8).collect();
+        host::fs::boot_disk::set_file("/KERNEL.ELF", kernel.clone());
+        check!("r27 random install", install(1, false).is_ok());
+        check!("r27 random kernel", host::fs::fat32::files().get("/KERNEL.ELF") == Some(&kernel));
+        check!("r27 random backup gpt",
+            &host::storage::disk_bytes(1, (sectors - 1) * 512, 512)[0..8] == b"EFI PART");
+    }
+    for _ in 0..3 {
+        let sectors = 170000 + (lcg(&mut seed) % 120000) as usize;
+        reset_all();
+        host::storage::set_device(3, sectors);
+        payload();
+        check!("r27 random exfat install", install(3, true).is_ok());
+    }
+    // Up-case table: decompress from the formatted
+    // volume (root dir entry 0x82 -> first cluster/len)
+    // and check identity + a-z / Latin-1 mappings.
+    reset_all();
+    host::storage::set_device(2, 409600);
+    payload();
+    check!("r27 upcase install", install(2, true).is_ok());
+    {
+        let e = host::storage::disk_bytes(2, 1024, 1024);
+        let data_first = u64::from_le_bytes(e[128 + 32..128 + 40].try_into().unwrap()) as usize;
+        let boot = host::storage::disk_bytes(2, data_first * 512, 512);
+        let heap = u32::from_le_bytes(boot[88..92].try_into().unwrap()) as usize;
+        let root_cluster = u32::from_le_bytes(boot[96..100].try_into().unwrap()) as usize;
+        let spc = 1usize << boot[109];
+        let root_off = (data_first + heap + (root_cluster - 2) * spc) * 512;
+        let root = host::storage::disk_bytes(2, root_off, 512);
+        check!("r27 root label entry", root[0] == 0x83 && root[32] == 0x81 && root[64] == 0x82);
+        let up_first = u32::from_le_bytes(root[64 + 20..64 + 24].try_into().unwrap()) as usize;
+        let up_len = u64::from_le_bytes(root[64 + 24..64 + 32].try_into().unwrap()) as usize;
+        let up_off = (data_first + heap + (up_first - 2) * spc) * 512;
+        let raw = host::storage::disk_bytes(2, up_off, up_len);
+        let mut table: Vec<u16> = Vec::new();
+        let mut j = 0usize;
+        while j + 4 <= raw.len() && table.len() < 65536 {
+            let v = u16::from_le_bytes(raw[j..j + 2].try_into().unwrap());
+            if v == 0xFFFF {
+                let run = u16::from_le_bytes(raw[j + 2..j + 4].try_into().unwrap()) as usize;
+                for _ in 0..run { let n = table.len() as u16; table.push(n); }
+                j += 4;
+            } else {
+                table.push(v);
+                j += 2;
+            }
+        }
+        check!("r27 upcase full", table.len() == 65536);
+        check!("r27 upcase a-z", table[0x61] == 0x41 && table[0x7A] == 0x5A && table[0x41] == 0x41);
+        check!("r27 upcase latin1", table[0xE0] == 0xC0 && table[0xFE] == 0xDE && table[0xF7] == 0xF7);
+        check!("r27 upcase identity ends", table[0] == 0 && table[0xFFFF] == 0xFFFF);
+    }
+    // idx type extremes via command + direct.
+    check!("r27 idx MAX err", install(usize::MAX, false).is_err());
+    check!("r27 idx MAX/2 err", install(usize::MAX / 2, false).is_err());
+    handle_command("18446744073709551615 confirm");
+    handle_command("18446744073709551616 confirm");
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

@@ -1,0 +1,73 @@
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.install.crate.given use
+  write_gpt-given, format_fat32-given,
+  build_upcase_table-given, format_exfat-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌*◌
+from native.List use length
+
+-- Round 27: counted loops with the bounds the goals need.
+-- spc/spc_shift caps, chunk length + done bound for the
+-- FAT-writing loops, up-case scan bounds.
+
+abbrev pub write_gpt {𝓁} : write_gpt-given {𝓁, _}
+write_gpt = record {
+  loop-i = λ now.
+    (length now.entries ≡ 16384)
+    × (now.i ≤ 6);
+  loop-i-in-Some = λ now.
+    (length now.entries ≡ 16384)
+    × (now.i ≤ 11);
+}
+
+abbrev pub format_fat32 {𝓁} : format_fat32-given {𝓁, _}
+format_fat32 = record {
+  loop-_step = λ now.
+    (1 ≤ now.spc)
+    × (now.spc ≤ 128);
+  loop-done = λ now.
+    (now.done ≤ now.fat_bytes)
+    × (length now.chunk ≡ 131072);
+  loop-fat = λ now.
+    (now.fat ≤ 2)
+    × (length now.chunk ≡ 131072);
+  loop-b = λ now. length now.chunk ≡ 131072;
+}
+
+abbrev pub build_upcase_table {𝓁} :
+  build_upcase_table-given {𝓁, _}
+build_upcase_table = record {
+  loop-i = λ now. now.i ≤ 65536;
+  loop-k = λ now. now.k ≤ 26;
+  loop-k-2 = λ now. now.k ≤ 31;
+  loop-_step = λ now. now.i ≤ 65536;
+  loop-_run_step = λ now.
+    (now.i ≤ 65536)
+    × (now.run ≤ 65535)
+    × (now.i + now.run ≤ 65536);
+}
+
+abbrev pub format_exfat {𝓁} : format_exfat-given {𝓁, _}
+format_exfat = record {
+  loop-_step = λ now. now.spc_shift ≤ 16;
+  loop-done = λ now.
+    (now.done ≤ now.fat_bytes)
+    × (length now.chunk ≡ 131072);
+  loop-_geo = λ now. 0 ≤ now.fat_length;
+  loop-b = λ now. 0 ≤ length now.upcase;
+  loop-b-2 = λ now. length now.chunk ≡ 131072;
+  loop-k = λ now.
+    (now.k ≤ 8)
+    × (length now.region ≡ 6144);
+  loop-k-2 = λ now.
+    (now.k ≤ now.entries_here)
+    × (length now.chunk ≡ 131072);
+  loop-i = λ now.
+    (now.i ≤ 128)
+    × (length now.region ≡ 6144);
+  loop-bit = λ now. now.bit ≤ now.used_clusters;
+  loop-bit-2 = λ now. now.bit ≤ now.bitmap_len * 8;
+  loop-i-2 = λ now.
+    (now.i ≤ 11)
+    × (512 ≤ length now.root);
+}
