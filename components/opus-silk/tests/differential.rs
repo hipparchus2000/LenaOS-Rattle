@@ -9,8 +9,8 @@
 // decode on with tell far past the frame end and no error
 // flag, gain_q16 does not clamp its domain and wraps at the
 // i32 extremes, log2lin saturates, and the pub packet/frame
-// fields are trusted (frame_count > 12 and a crafted LBRR
-// subframes == 0 panic). NOT run against Rattle.
+// fields are trusted (frame_count > 12 / crafted LBRR subframes == 0
+// panics -- fixed round 30, clamped both sides).
 //   { for m in opus:opus opus-range:opus_range; do \
 //       echo "pub mod ${m#*:} {"; \
 //       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
@@ -192,13 +192,22 @@ fn main() {
         let p = decode(&info(Mode::SilkOnly, Bandwidth::Wide, false, 960), &[0u8; 100]);
         p.regular(5, 9).is_none() && p.lbrr(0, 0).is_none() && !p.has_lbrr()
     });
-    check!("FINDING pub fields trusted: frame_count/subframes panics", {
-        let mut p = decode(&info(Mode::SilkOnly, Bandwidth::Wide, false, 960), &[0xffu8; 100]);
-        let mut q = p.clone();
-        if let Some(f) = q.frames[0].as_mut() { f.lbrr = true; f.subframes = 0; }
-        p.frame_count = 13;
-        panics(|| { p.regular(0, 0); })
-            && panics(|| { SilkDecoder::new().note_fec_recovery(&q); })
+    check!("round30 crafted pub fields clamped, no panics (Jeff boundaries)", {
+        // limit-1/limit/limit+1 + type extreme on both
+        // formerly-panicking fields; seeded random fills
+        // are in the sweep below.
+        let mut ok = true;
+        for fc in [11usize, 12, 13, usize::MAX] {
+            let mut p = decode(&info(Mode::SilkOnly, Bandwidth::Wide, false, 960), &[0xffu8; 100]);
+            p.frame_count = fc;
+            ok &= !panics(|| { p.regular(0, 0); p.lbrr(0, 0); p.has_lbrr(); });
+        }
+        for sf in [0usize, 1, 4, 5, usize::MAX] {
+            let mut q = decode(&info(Mode::SilkOnly, Bandwidth::Wide, false, 960), &[0xffu8; 100]);
+            if let Some(f) = q.frames[0].as_mut() { f.lbrr = true; f.subframes = sf; }
+            ok &= !panics(|| { SilkDecoder::new().note_fec_recovery(&q); });
+        }
+        ok
     });
     check!("invariant sweep over fills/bandwidths/durations/stereo", {
         let mut ok = true;

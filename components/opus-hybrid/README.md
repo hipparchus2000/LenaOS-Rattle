@@ -1,5 +1,14 @@
 # opus-hybrid — unified Opus PCM decoder (RFC 6716 §4.5)
 
+**Round 30 (21 Dec 2026): NOT yet proved.**
+opus-silk (the ℕ/ℤ clause blocker) is proved, and
+this component compiles unproved exit 0; differential
+25/25. Proved build is blocked by two dependencies:
+opus-silk-synth (18 functions with open goals, first
+census opus-silk-synth-r30.log) and the
+opus-celt-energy/synth shims over opus-celt-merged
+(hard tail). No clause weakened.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle yet.**
 Round 29 local prove-prep (21 Dec 2026): saturating
 counters/capacities, guarded PCM/history indexing,

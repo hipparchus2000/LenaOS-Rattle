@@ -1,5 +1,12 @@
 # opus-silk-synth — SILK reconstruction to PCM (RFC 6716 §4.2.7.5.2–§4.2.9)
 
+**Round 30 (21 Dec 2026): not proved.** First proved
+census: 18 functions with open goals
+(opus-silk-synth-r30.log on VM). The ∨ order clause
+and stage1 ≤ 31 requires are replaced by clamps
+(order 16 else 10; stage1.min(31)), fixed both
+sides; crafted values no longer panic.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the

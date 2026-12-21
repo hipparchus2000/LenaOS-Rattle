@@ -1,0 +1,20 @@
+-- specs/Lib.antt — signed contract vocabulary
+-- (round 30, 21 Dec 2026).
+--
+-- <=/>= in a clause resolve to the Prim.Native.Nat
+-- operators, so an i32 argument (modelled in Z)
+-- cannot be bounded as `x >= pos 0`: the round-29
+-- form drew "expected type N, but this has type Z"
+-- on both gain_q16 and log2lin (opus-hybrid r29h
+-- log). z_in x n states the same domain -- x is a
+-- non-negative integer no larger than n -- as an
+-- existential natural witness, which types in Z
+-- on the left and N on the right. It is exactly
+-- 0 <= x <= n, not a weaker statement.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Path use ◌≡◌
+from RattleIntegers.Integer use pos, ℤ
+
+abbrev pub z_in : ℤ → ℕ → Type 0
+z_in x n = (k : ℕ) × (x ≡ pos k) × (k ≤ n)

@@ -1,5 +1,20 @@
 # opus-silk — SILK layer decoding (RFC 6716 §4.2)
 
+**PROVED round 30 (21 Dec 2026):**
+`//opus-silk/proved:opus_silk` exit 0 on the VM
+(log opus-silk-r30d.log). The round-29 `pos`-literal
+requires still typed the comparison in ℕ against the
+ℤ argument (2 errors); the same domains are now
+`specs.z_in x n` (specs/Lib.antt, existential natural
+witness, exactly 0 ≤ x ≤ n — not weakened). Proving
+then exposed 13 functions with open goals; fixed with
+sym ensures (result < pdf length), counted loops,
+clamps/saturating arithmetic identity on reachable
+state, and real-bug fixes both sides: crafted
+`frame_count > 12` and LBRR `subframes == 0` no longer
+panic (clamped). Differential 21/21, LenaOS host
+regression tests/rattle_round30_opus_host_test.rs 8/8.
+
 **Round 29 fifth fix (21 Dec 2026, local only).**
 gain_q16/log2lin requires literals are `pos`
 literals now (`(a ≥ pos 0) × (a ≤ pos N)`, the
@@ -42,10 +57,10 @@ the all-0xff LBRR frame saturates (log-gains 63, NLSF stage-2
 outside the coded 0..=63 range, `log2lin` saturates to
 `i32::MAX` at 3967 and to 0 below 0, and at the i32 extremes
 `gain_q16` wraps (`i32::MAX` → 0, `i32::MIN` → `i32::MAX`).
-The pub `SilkPacket`/`SilkFrame` fields are trusted:
-`frame_count` above 12 panics in `regular()`/`lbrr()`, and
-`note_fec_recovery` panics on a crafted LBRR frame with
-`subframes == 0`; genuine decode output never does either.
+Crafted pub fields are clamped (round 30):
+`frame_count` above 12 and LBRR `subframes == 0`
+no longer panic in `regular()`/`lbrr()` /
+`note_fec_recovery`.
 Empty (DTX), CELT-only, SILK super-wide/full, hybrid over
 20 ms and non-SILK durations error by name, not panics.
 Fixing any of this is a LenaOS source change for Jeff to
