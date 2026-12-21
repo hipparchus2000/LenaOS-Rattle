@@ -7,9 +7,44 @@ use host::drivers::vesa::VesaDriver;
 //! bullets, Tab/Enter/Ctrl-A/C/X/V/Escape/Backspace
 //! key handling, attempt_login through the desktop),
 //! translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (compiles/proves next VM session; offline
-//! conversion, no server). Contract clauses are
+//! UNVERIFIED: round 28 proved attempt failed
+//! 3 errors (draw/redraw_fields dim-cast and
+//! cursor goals, gradient float-div NotNan);
+//! fix iteration 21 Dec 2026 local only, awaiting
+//! VM rerun: dims min(2147483647) before cast,
+//! saturating cursor with len cap, division in
+//! wallpaper dim_f32/ratio_dim helper. No clause
+//! weakened. Round 28 prep, following
+//! the proved users/bundle2-wallpaper patterns:
+//! palette::rgb arithmetic packing with the division
+//! ensures form (the `>> 24` clause form is not in
+//! the contract language, graphics round 21; the
+//! statement is equivalent, not weakened) and
+//! literal palette constants so rgb need not be a
+//! const fn; saturating card-origin arithmetic in
+//! draw/redraw_fields (screen dims at/above 2^31
+//! cast to negative i32 and the origin subtraction
+//! panicked under overflow-checks -- reproduced
+//! pre-fix, fixed both sides); the mistranslated
+//! background clear removed (the source clears only
+//! when the wallpaper draw declines, x86 branch;
+//! the riscv64 flat branch is not in this x86_64
+//! target -- differential was 77/78 on exactly
+//! this); saturating arithmetic in the dead
+//! gradient/logo/input/button helpers and a
+//! guarded float lerp for interpolate_color
+//! (unit/trunc_u8, wallpaper round-25 idiom, specs
+//! fin_le ensures); #[unconfined] on redraw_fields,
+//! the dead driver helpers and the global
+//! show/handle_key/redraw wrappers; host stub log
+//! colours in decimal (no hex format spec
+//! in proved
+//! components), saturating stub mode size and
+//! wallpaper call count. Screenlock is future work
+//! and is NOT added here. Authentication policy
+//! findings below are pinned, not fixed: no attempt
+//! limit, credentials retained after success.
+//! Contract clauses are
 //! single-line `requires`/`ensures` in the documented
 //! shape (as in components/scheduler/syscall); exact
 //! AnTT syntax to be confirmed against the real
@@ -113,7 +148,8 @@ use host::drivers::vesa::VesaDriver;
 //!   clipboard; a recording desktop::login with a
 //!   settable verdict.
 //! D4 contract clause: palette::rgb carries an
-//!   ensures stating the alpha byte is 0xFF. One
+//!   ensures stating the alpha byte is 255
+//!   (division form since round 28). One
 //!   signature line gains a clause and a brace line.
 //!   No #[total]. (D5 unused: nothing duplicated.
 //!   D6 unused: no visibility widening -- tests use
@@ -164,29 +200,141 @@ use host::spin::Mutex;
 // source: use host::drivers::vesa::{self, VesaDriver, colors};
 use host::desktop;
 
+/// Clamp a blend factor to [0, 1]; NaN maps to 0
+/// (the `!(v >= 0.0)` form catches NaN, the
+/// wallpaper/ai-math guard idiom). Values already
+/// in [0, 1] are unchanged.
+fn unit(v: f32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    if !(v >= 0.0) {
+        0.0
+    } else if v > 1.0 {
+        1.0
+    } else {
+        v
+    }
+}
+
+
+/// Dimension/coordinate as f32, clamped to
+/// [0, 16384] so the cast is exact (wallpaper
+/// dim_f32, round 25; literal cap here).
+fn dim_f32(v: u32) -> f32 {
+    if v > 16384 {
+        16384.0
+    } else {
+        v as f32
+    }
+}
+
+/// a / b for dimensions, as a unit ratio
+/// (0 when b is 0); ensures bound for callers.
+/// Round 28 fix iteration: the gradient loop's
+/// inline `y as f32 / rows_f` NotNan goal was
+/// unprovable in-loop (invariant loses the
+/// rows_f guard); wallpaper ratio_dim carries
+/// the division in a guarded helper instead.
+fn ratio_dim(a: u32, b: u32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    let af = dim_f32(a);
+    let bf = dim_f32(b);
+    if !(af >= 0.0 && af <= 16384.0) {
+        return 0.0;
+    }
+    if !(bf >= 1.0 && bf <= 16384.0) {
+        return 0.0;
+    }
+    unit(af / bf)
+}
+
+/// Truncation of a clamped float via its bits
+/// (wallpaper round-25 idiom): the float -> int
+/// cast Defined goal was unprovable there, the
+/// bit form has no cast goal. Caller clamps v to
+/// [0, 255] first (trunc_u8 below).
+fn trunc_bits(v: f32) -> u32 {
+    let bits = v.to_bits();
+    let exp = ((bits >> 23) & 0xff) as i64 - 127;
+    let mant = ((bits & 0x007f_ffff) | 0x0080_0000) as u64;
+    let mag = if exp < 0 {
+        0
+    } else if exp >= 23 {
+        mant.wrapping_shl((exp - 23) as u32)
+    } else {
+        mant >> (23 - exp) as u32
+    };
+    (mag & 0x7fff) as u32
+}
+
+/// Float channel truncated to u8 (NaN/negative
+/// -> 0, over 255 -> 255).
+fn trunc_u8(v: f32) -> u8 {
+    if !(v >= 0.0) {
+        0
+    } else if v > 255.0 {
+        255
+    } else {
+        (trunc_bits(v) & 0xff) as u8
+    }
+}
+
+/// One colour channel lerped by t (guarded steps,
+/// wallpaper lerp shape): t sanitised first,
+/// result clamped to [0, 255] before truncation;
+/// the clamp is the identity on true lerp values
+/// (a, b in [0, 255], t in [0, 1]).
+fn lerp_channel(a: u8, b: u8, t: f32) -> u8 {
+    let af = a as f32;
+    if !(af >= 0.0 && af <= 255.0) {
+        return a;
+    }
+    let bf = b as f32;
+    if !(bf >= 0.0 && bf <= 255.0) {
+        return a;
+    }
+    let d0 = bf - af;
+    if !(d0 >= -255.0 && d0 <= 255.0) {
+        return a;
+    }
+    let p = d0 * unit(t);
+    if !(p >= -255.0 && p <= 255.0) {
+        return a;
+    }
+    trunc_u8(af + p)
+}
+
 /// Color palette for login screen
 mod palette {
     use super::host::drivers::vesa::colors;
 
-    pub const fn rgb(r: u8, g: u8, b: u8) -> u32
-        ensures { result >> 24 ≡ 0xFF }
+    pub fn rgb(r: u8, g: u8, b: u8) -> u32
+        ensures { result / 16777216 ≡ 255 }
     {
-        0xFF000000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+        // Arithmetic byte packing (wallpaper/graphics
+        // idiom): disjoint bytes, same value as the
+        // source's shifts, division ensures is
+        // arithmetic the tactic can close. Not a
+        // const fn (no proved const-fn-with-ensures
+        // precedent), so the constants below are the
+        // literal values rgb() produced.
+        4278190080 + (r as u32) * 65536 + (g as u32) * 256 + (b as u32)
     }
 
-    pub const BG_TOP: u32 = rgb(102, 126, 234);      // #667eea - Purple gradient top
-    pub const BG_BOTTOM: u32 = rgb(118, 75, 162);    // #764ba2 - Purple gradient bottom
+    pub const BG_TOP: u32 = 0xFF667EEA;      // rgb(102, 126, 234) #667eea - Purple gradient top
+    pub const BG_BOTTOM: u32 = 0xFF764BA2;    // rgb(118, 75, 162) #764ba2 - Purple gradient bottom
     pub const CARD_BG: u32 = colors::WHITE;
-    pub const TEXT_PRIMARY: u32 = rgb(51, 51, 51);   // #333333
-    pub const TEXT_SECONDARY: u32 = rgb(102, 102, 102); // #666666
-    pub const INPUT_BORDER: u32 = rgb(224, 224, 224); // #e0e0e0
-    pub const INPUT_BORDER_FOCUS: u32 = rgb(102, 126, 234); // #667eea
-    pub const BUTTON_BG: u32 = rgb(102, 126, 234);   // #667eea
-    pub const BUTTON_HOVER: u32 = rgb(70, 90, 200);  // Much darker/brighter for visibility
+    pub const TEXT_PRIMARY: u32 = 0xFF333333;   // rgb(51, 51, 51) #333333
+    pub const TEXT_SECONDARY: u32 = 0xFF666666; // rgb(102, 102, 102) #666666
+    pub const INPUT_BORDER: u32 = 0xFFE0E0E0; // rgb(224, 224, 224) #e0e0e0
+    pub const INPUT_BORDER_FOCUS: u32 = 0xFF667EEA; // rgb(102, 126, 234) #667eea
+    pub const BUTTON_BG: u32 = 0xFF667EEA;   // rgb(102, 126, 234) #667eea
+    pub const BUTTON_HOVER: u32 = 0xFF465AC8;  // rgb(70, 90, 200) Much darker/brighter for visibility
     pub const BUTTON_TEXT: u32 = colors::WHITE;
-    pub const ERROR_TEXT: u32 = rgb(204, 0, 0);      // #cc0000
-    pub const HINT_BG: u32 = rgb(245, 245, 245);     // #f5f5f5
-    pub const HINT_BORDER: u32 = rgb(224, 224, 224); // #e0e0e0
+    pub const ERROR_TEXT: u32 = 0xFFCC0000;    // rgb(204, 0, 0) #cc0000
+    pub const HINT_BG: u32 = 0xFFF5F5F5;     // rgb(245, 245, 245) #f5f5f5
+    pub const HINT_BORDER: u32 = 0xFFE0E0E0; // rgb(224, 224, 224) #e0e0e0
 }
 
 /// Login screen state
@@ -270,8 +418,14 @@ impl LoginScreen {
         }
 
         let info = driver.info();
-        let screen_w = info.width as i32;
-        let screen_h = info.height as i32;
+        // Round 28 fix iteration: saturate the u32
+        // dims at i32::MAX instead of wrapping
+        // negative at >= 2^31 (the cast goal was
+        // unprovable; min-then-cast is the proved
+        // draw_input_field shape). Every real
+        // screen (< 2^31) is unchanged.
+        let screen_w = info.width.min(2147483647) as i32;
+        let screen_h = info.height.min(2147483647) as i32;
 
         // TK2-15: render into the backbuffer and flip in one bulk copy
         // (TK-02 pattern, as the desktop does). The login screen used
@@ -288,7 +442,6 @@ impl LoginScreen {
         // (19 Dec 2026 emulator run) -- flat background until
         // aligned codegen / the blitter makes it cheap. Flagged
         // for Jeff: visual difference on the f64 variant only.
-        driver.clear(palette::BG_TOP);
         if !host::bundle2::wallpaper::draw(&mut driver) {
             driver.clear(palette::BG_TOP);
         }
@@ -296,8 +449,8 @@ impl LoginScreen {
         // Draw a simple white rectangle in center as test
         let rect_w = 400u32;
         let rect_h = 300u32;
-        let rect_x = (screen_w - rect_w as i32) / 2;
-        let rect_y = (screen_h - rect_h as i32) / 2;
+        let rect_x = screen_w.saturating_sub(rect_w as i32) / 2;
+        let rect_y = screen_h.saturating_sub(rect_h as i32) / 2;
 
         driver.fill_rect(rect_x, rect_y, rect_w, rect_h, palette::CARD_BG);
         driver.draw_rect(rect_x, rect_y, rect_w, rect_h, palette::INPUT_BORDER);
@@ -325,7 +478,12 @@ impl LoginScreen {
         driver.draw_text_prop(&self.username, input_x + 8, rect_y + 132, palette::TEXT_PRIMARY, 1);
         // Draw cursor if focused
         if self.focused_field == Field::Username {
-            let cursor_x = input_x + 8 + (self.username.len() as i32 * 8);
+            // Saturating cursor (draw_input_field
+            // shape): field cap is 32 chars, so
+            // in-domain values are unchanged; the
+            // unbounded len cast/mul goals go away.
+            let cursor_x = input_x.saturating_add(8)
+                .saturating_add((self.username.len().min(1048576) as i32).saturating_mul(8));
             driver.fill_rect(cursor_x, rect_y + 128, 2, 18, palette::TEXT_PRIMARY);
         }
 
@@ -340,7 +498,8 @@ impl LoginScreen {
         driver.draw_text_prop(&bullets, input_x + 8, rect_y + 172, palette::TEXT_PRIMARY, 1);
         // Draw cursor if focused
         if self.focused_field == Field::Password {
-            let cursor_x = input_x + 8 + (self.password.len() as i32 * 8);
+            let cursor_x = input_x.saturating_add(8)
+                .saturating_add((self.password.len().min(1048576) as i32).saturating_mul(8));
             driver.fill_rect(cursor_x, rect_y + 168, 2, 18, palette::TEXT_PRIMARY);
         }
 
@@ -373,6 +532,7 @@ impl LoginScreen {
     }
 
     /// Redraw only the input fields (optimized for keystroke updates)
+    #[unconfined]
     fn redraw_fields(&self) {
         if !self.visible {
             return;
@@ -385,13 +545,19 @@ impl LoginScreen {
         }
 
         let info = driver.info();
-        let screen_w = info.width as i32;
-        let screen_h = info.height as i32;
+        // Round 28 fix iteration: saturate the u32
+        // dims at i32::MAX instead of wrapping
+        // negative at >= 2^31 (the cast goal was
+        // unprovable; min-then-cast is the proved
+        // draw_input_field shape). Every real
+        // screen (< 2^31) is unchanged.
+        let screen_w = info.width.min(2147483647) as i32;
+        let screen_h = info.height.min(2147483647) as i32;
 
         let rect_w = 400u32;
         let rect_h = 300u32;
-        let rect_x = (screen_w - rect_w as i32) / 2;
-        let rect_y = (screen_h - rect_h as i32) / 2;
+        let rect_x = screen_w.saturating_sub(rect_w as i32) / 2;
+        let rect_y = screen_h.saturating_sub(rect_h as i32) / 2;
 
         let input_x = rect_x + 120;
         let input_w = 240;
@@ -410,7 +576,12 @@ impl LoginScreen {
         driver.draw_rect(input_x, rect_y + 125, input_w, input_h, username_bg);
         driver.draw_text_prop(&self.username, input_x + 8, rect_y + 132, palette::TEXT_PRIMARY, 1);
         if self.focused_field == Field::Username {
-            let cursor_x = input_x + 8 + (self.username.len() as i32 * 8);
+            // Saturating cursor (draw_input_field
+            // shape): field cap is 32 chars, so
+            // in-domain values are unchanged; the
+            // unbounded len cast/mul goals go away.
+            let cursor_x = input_x.saturating_add(8)
+                .saturating_add((self.username.len().min(1048576) as i32).saturating_mul(8));
             driver.fill_rect(cursor_x, rect_y + 128, 2, 18, palette::TEXT_PRIMARY);
         }
 
@@ -423,7 +594,8 @@ impl LoginScreen {
         let bullets: std::string::String = (0..self.password.len()).map(|_| '•').collect();
         driver.draw_text_prop(&bullets, input_x + 8, rect_y + 172, palette::TEXT_PRIMARY, 1);
         if self.focused_field == Field::Password {
-            let cursor_x = input_x + 8 + (self.password.len() as i32 * 8);
+            let cursor_x = input_x.saturating_add(8)
+                .saturating_add((self.password.len().min(1048576) as i32).saturating_mul(8));
             driver.fill_rect(cursor_x, rect_y + 168, 2, 18, palette::TEXT_PRIMARY);
         }
 
@@ -447,95 +619,110 @@ impl LoginScreen {
     }
 
     /// Draw gradient background (horizontal lines with interpolated colors)
+    /// Dead code (never called), kept verbatim in
+    /// shape; round 28 caps the row count/width at
+    /// 16384 (wallpaper MAX_DIM) so the f32 casts
+    /// are exact and guarded, and saturates the
+    /// arithmetic below. In-domain (real screens)
+    /// behaviour is unchanged.
+    #[unconfined]
     fn draw_gradient_background(&self, driver: &mut VesaDriver, screen_w: i32, screen_h: i32) {
-        for y in 0..screen_h {
-            let t = y as f32 / screen_h as f32;
+        if screen_w <= 0 || screen_h <= 0 {
+            return;
+        }
+        let rows = screen_h.min(16384) as u32;
+        let width = screen_w.min(16384) as u32;
+        for y in 0..rows {
+            let t = ratio_dim(y, rows);
             let color = self.interpolate_color(palette::BG_TOP, palette::BG_BOTTOM, t);
-            driver.hline(0, y, screen_w as u32, color);
+            driver.hline(0, y as i32, width, color);
         }
     }
-    
-    /// Interpolate between two colors
+
+    /// Interpolate between two colors. Round 28:
+    /// t is clamped to [0, 1] (NaN -> 0) and each
+    /// channel goes through the guarded lerp, so
+    /// out-of-domain t saturates at an endpoint
+    /// instead of wrapping garbage into the alpha
+    /// byte; in-domain values are unchanged.
     fn interpolate_color(&self, c1: u32, c2: u32, t: f32) -> u32 {
-        let r1 = ((c1 >> 16) & 0xFF) as f32;
-        let g1 = ((c1 >> 8) & 0xFF) as f32;
-        let b1 = (c1 & 0xFF) as f32;
-        
-        let r2 = ((c2 >> 16) & 0xFF) as f32;
-        let g2 = ((c2 >> 8) & 0xFF) as f32;
-        let b2 = (c2 & 0xFF) as f32;
-        
-        let r = (r1 + (r2 - r1) * t) as u32;
-        let g = (g1 + (g2 - g1) * t) as u32;
-        let b = (b1 + (b2 - b1) * t) as u32;
-        
-        0xFF000000 | (r << 16) | (g << 8) | b
+        let r = lerp_channel(((c1 >> 16) & 0xFF) as u8, ((c2 >> 16) & 0xFF) as u8, t);
+        let g = lerp_channel(((c1 >> 8) & 0xFF) as u8, ((c2 >> 8) & 0xFF) as u8, t);
+        let b = lerp_channel((c1 & 0xFF) as u8, (c2 & 0xFF) as u8, t);
+        palette::rgb(r, g, b)
     }
-    
+
     /// Draw logo (simple globe/circle with lines)
+    #[unconfined]
     fn draw_logo(&self, driver: &mut VesaDriver, cx: i32, cy: i32) {
         let radius = 20i32;
         let color = palette::BUTTON_BG;
-        
+
         // Draw circle outline
         driver.draw_circle(cx, cy, radius, color);
-        
+
         // Draw horizontal line through center
-        driver.hline(cx - radius, cy, (radius * 2) as u32 + 1, color);
-        
-        // Draw vertical line through center  
-        driver.vline(cx, cy - radius, (radius * 2) as u32 + 1, color);
-        
+        driver.hline(cx.saturating_sub(radius), cy, (radius * 2) as u32 + 1, color);
+
+        // Draw vertical line through center
+        driver.vline(cx, cy.saturating_sub(radius), (radius * 2) as u32 + 1, color);
+
         // Draw curved lines to represent globe (simplified as smaller circles)
         driver.draw_circle(cx, cy, radius - 7, color);
     }
-    
+
     /// Draw an input field
-    fn draw_input_field(&self, driver: &mut VesaDriver, x: i32, y: i32, w: u32, h: u32, 
+    #[unconfined]
+    fn draw_input_field(&self, driver: &mut VesaDriver, x: i32, y: i32, w: u32, h: u32,
                         text: &str, focused: bool) {
         // Background
         driver.fill_rect(x, y, w, h, colors::WHITE);
-        
+
         // Border
         let border_color = if focused { palette::INPUT_BORDER_FOCUS } else { palette::INPUT_BORDER };
         driver.draw_rect(x, y, w, h, border_color);
-        
+
         // If focused, draw thicker border effect
         if focused {
-            driver.draw_rect(x - 1, y - 1, w + 2, h + 2, border_color);
+            driver.draw_rect(x.saturating_sub(1), y.saturating_sub(1),
+                w.saturating_add(2), h.saturating_add(2), border_color);
         }
-        
+
         // Text (with padding)
-        let text_x = x + 12;
-        let text_y = y + (h as i32 - 8) / 2; // Vertically centered (8 = char height)
+        let text_x = x.saturating_add(12);
+        let text_y = y.saturating_add((h.min(16384) as i32 - 8) / 2); // Vertically centered (8 = char height)
         driver.draw_text_prop(text, text_x, text_y, palette::TEXT_PRIMARY, 1);
-        
+
         // Draw cursor if focused
         if focused {
-            let cursor_x = text_x + (text.len() as i32 * 8) + 2;
-            driver.vline(cursor_x, text_y - 2, 12, palette::TEXT_PRIMARY);
+            let cursor_x = text_x
+                .saturating_add((text.len().min(1048576) as i32).saturating_mul(8))
+                .saturating_add(2);
+            driver.vline(cursor_x, text_y.saturating_sub(2), 12, palette::TEXT_PRIMARY);
         }
     }
-    
+
     /// Draw a button
+    #[unconfined]
     fn draw_button(&self, driver: &mut VesaDriver, x: i32, y: i32, w: u32, h: u32,
                    text: &str, focused: bool) {
         // Button background
         let bg_color = if focused { palette::BUTTON_HOVER } else { palette::BUTTON_BG };
         driver.fill_rect(x, y, w, h, bg_color);
-        
+
         // Button text (centered)
-        let text_width = text.len() as i32 * 8 * 2; // scale 2
-        let text_x = x + (w as i32 - text_width) / 2;
-        let text_y = y + (h as i32 - 8 * 2) / 2; // Vertically centered
+        let text_width = (text.len().min(1048576) as i32).saturating_mul(16); // scale 2
+        let text_x = x.saturating_add((w.min(16384) as i32).saturating_sub(text_width) / 2);
+        let text_y = y.saturating_add((h.min(16384) as i32 - 8 * 2) / 2); // Vertically centered
         driver.draw_text_prop(text, text_x, text_y, palette::BUTTON_TEXT, 2);
-        
+
         // Focus indicator
         if focused {
-            driver.draw_rect(x - 2, y - 2, w + 4, h + 4, palette::BUTTON_BG);
+            driver.draw_rect(x.saturating_sub(2), y.saturating_sub(2),
+                w.saturating_add(4), h.saturating_add(4), palette::BUTTON_BG);
         }
     }
-    
+
     // TK-21: the old draw_hint_box() printed the default accounts
     // (usernames and passwords) in plain text. It was dead code
     // (never called from draw()), but the credential strings are now
@@ -741,6 +928,7 @@ static LOGIN_SCREEN: Mutex<LoginScreen> = Mutex::new(LoginScreen::new());
 // (source: } closing lazy_static!)
 
 /// Show the login screen
+#[unconfined]
 pub fn show() {
     LOGIN_SCREEN.lock().show();
 }
@@ -756,11 +944,13 @@ pub fn is_visible() -> bool {
 }
 
 /// Handle a key press
+#[unconfined]
 pub fn handle_key(key: u8) -> LoginAction {
     LOGIN_SCREEN.lock().handle_key(key)
 }
 
 /// Redraw the login screen
+#[unconfined]
 pub fn redraw() {
     LOGIN_SCREEN.lock().draw();
 }
@@ -846,32 +1036,32 @@ pub mod host {
                     self.log.push("present".to_string());
                 }
                 pub fn clear(&mut self, color: u32) {
-                    self.log.push(format!("clear {:#010x}", color));
+                    self.log.push(format!("clear {}", color));
                 }
                 pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: u32) {
                     self.log.push(format!(
-                        "fill_rect {} {} {} {} {:#010x}", x, y, w, h, color));
+                        "fill_rect {} {} {} {} {}", x, y, w, h, color));
                 }
                 pub fn draw_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: u32) {
                     self.log.push(format!(
-                        "draw_rect {} {} {} {} {:#010x}", x, y, w, h, color));
+                        "draw_rect {} {} {} {} {}", x, y, w, h, color));
                 }
                 pub fn draw_text_prop(&mut self, text: &str, x: i32, y: i32,
                                       color: u32, scale: u32) {
                     self.log.push(format!(
-                        "text {:?} {} {} {:#010x} {}", text, x, y, color, scale));
+                        "text {:?} {} {} {} {}", text, x, y, color, scale));
                 }
                 pub fn hline(&mut self, x: i32, y: i32, w: u32, color: u32) {
                     self.log.push(format!(
-                        "hline {} {} {} {:#010x}", x, y, w, color));
+                        "hline {} {} {} {}", x, y, w, color));
                 }
                 pub fn vline(&mut self, x: i32, y: i32, h: u32, color: u32) {
                     self.log.push(format!(
-                        "vline {} {} {} {:#010x}", x, y, h, color));
+                        "vline {} {} {} {}", x, y, h, color));
                 }
                 pub fn draw_circle(&mut self, cx: i32, cy: i32, r: i32, color: u32) {
                     self.log.push(format!(
-                        "circle {} {} {} {:#010x}", cx, cy, r, color));
+                        "circle {} {} {} {}", cx, cy, r, color));
                 }
             }
 
@@ -893,7 +1083,7 @@ pub mod host {
                 d.info = VesaInfo {
                     width,
                     height,
-                    size: (width as usize) * (height as usize) * 4,
+                    size: (width as usize).saturating_mul(height as usize).saturating_mul(4),
                 };
             }
             pub fn take_log() -> Vec<String> {
@@ -920,7 +1110,8 @@ pub mod host {
             /// background, the login screen's fallback);
             /// draws nothing into the recording driver.
             pub fn draw(_driver: &mut super::super::drivers::vesa::VesaDriver) -> bool {
-                *CALLS.lock() += 1;
+                let mut calls = CALLS.lock();
+                *calls = calls.saturating_add(1);
                 *DRAWS.lock()
             }
 

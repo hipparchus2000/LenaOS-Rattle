@@ -1,24 +1,68 @@
 # login-screen — pixel login card, key handling, login attempt
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used.
-The differential tests *have* been run against the
-contract-stripped Rust (recipe in the test header): 78/78
-passed 20 Dec 2026 with `~/.cargo/bin/rustc --edition 2021 -O`,
-as one sequential main (the global login screen is shared, as
-in the source; `show()` re-seeds it between phases; the
-x86_64 test host takes the wallpaper branch of `draw()` —
-the `#[cfg(target_arch = "riscv64")]` flat branch is carried
-verbatim, not exercised; generated tests/lib.rs deleted,
-none remain). The preflight checker
-(`tools/preflight/preflight.py login-screen`) passes clean
-for this component (1 clause, 0 errors/warnings) — a
-contract-layer lint, not proof. That proves the translated
-bodies behave as the vectors expect — including the finding
-pins below; it proves nothing about the Rattle contracts.
+**UNVERIFIED — round 28 proved attempt failed with
+3 errors (21 Dec 2026); fix iteration done locally,
+awaiting VM rerun.** The tactic goals were: draw/
+redraw_fields cast of u32 screen dims to i32 and
+unbounded field-length cursor arithmetic, and the
+gradient loop's inline float-division NotNan.
+Fixes (both sides, proved patterns, no clause
+weakened): dims saturate via
+`info.width.min(2147483647) as i32` (identity below
+2^31; previously wrapped negative), cursor via
+saturating_add/saturating_mul with len capped at
+1048576 (draw_input_field shape; fields cap at 32
+chars), gradient division moved into wallpaper's
+guarded dim_f32/ratio_dim helper (fin_le ensures).
+Extreme-dims test expectations updated to the
+saturating origins. Auth policy pinned untouched;
+no screenlock. Ready to re-attempt
+`bazel build //login-screen/proved:login_screen`. Differential tests against contract-stripped Rust
+(overflow-checks on, recipe in the test header):
+**112/112 passed** (78 original + Jeff boundary dims
+399/400/401 x 299/300/301, field lengths 31/32/33 typing
+and paste, key codes 31/32/126/127/128/255 and ignored
+control codes, seeded-random lengths 3 good / 2 above
+cap, a 400-key seeded-random sequence against a model,
+storage-type extremes for screen dims and stub mode
+size). Preflight (`tools/preflight/preflight.py
+login-screen`): **PASS, 3 clauses, 0 errors/warnings** —
+contract lint only, not proof. LenaOS regression:
+`tests/rattle_round28_login_host_test.rs` **30/30**, and
+`cargo check -p kernel` (x86_64-unknown-none) clean.
+Screenlock is future work and was NOT added.
+
+Round-28 preparation (proved users/bundle2-wallpaper
+patterns): palette::rgb arithmetic packing with the
+division ensures form (`result / 16777216 ≡ 255`; the
+original `result >> 24 ≡ 0xFF` clause form is not in the
+contract language, graphics round 21 — equivalent
+statement, not weakened; no clause corrected as false)
+and literal palette constants so rgb need not be a const
+fn; guarded float lerp for the dead interpolate_color
+(unit/trunc_u8, `specs/Lib.antt` fin_le ensures);
+saturating arithmetic in the dead gradient/logo/input/
+button helpers; `#[unconfined]` on redraw_fields, the
+dead driver helpers and the global show/handle_key/
+redraw wrappers; host stub log colours in decimal (no
+hex format spec in proved components), saturating stub
+mode size and wallpaper call count.
+
+Real bugs verified by reproduction before fixing
+(overflow-checks stripped Rust): (1) card-origin
+subtraction panicked when screen dims were >= 2^31
+(cast to negative i32) in draw/redraw_fields —
+saturating now, **both sides**; (2) the background
+clear was mistranslated: lib.rt cleared unconditionally
+then again if the wallpaper declined, where the source
+(x86 branch) clears only when the wallpaper declines —
+differential was 77/78 on exactly this; fixed in lib.rt
+only, LenaOS was already correct (the riscv64 flat
+branch is not in this x86_64 target); (3) host stub
+mode-size multiplication overflowed at u32::MAX dims —
+saturating, stub only. Dead-helper overflow hardening
+is both sides, in-domain behaviour unchanged, private
+and unexercised.
 
 **Headline findings: no attempt limit in this file, and a
 successful login leaves the password in the global.** Nothing
@@ -121,7 +165,8 @@ check are boundaries, not I/O performed here.
   documented stub difference); a settable clipboard; a
   recording `desktop::login` with settable verdict and no
   throttling modelled.
-  D4 an `ensures` on `palette::rgb` (alpha byte is 0xFF);
+  D4 an `ensures` on `palette::rgb` (alpha byte is 255,
+  division form since round 28);
   no `#[total]` — it allocates, locks and calls host edges.
   (D5 unused: nothing duplicated. D6 unused: no visibility
   widening — fields, `Field` and the dead helpers stay
@@ -147,6 +192,8 @@ check are boundaries, not I/O performed here.
 
 ## Files
 
-- `src/lib.rt` — the translation (1,001 lines).
-- `tests/differential.rs` — 78 checks; strip recipe in its
+- `src/lib.rt` — the translation (1143 lines).
+- `tests/differential.rs` — 112 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.
+- `specs/Lib.antt` — fin_le float contract vocabulary (round 28).
+- `proofs/Lib.antt` — auto tactic.
