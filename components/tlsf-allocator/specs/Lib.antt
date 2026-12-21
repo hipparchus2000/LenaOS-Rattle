@@ -49,6 +49,24 @@
 -- No points-to vocabulary is invented here; see the
 -- separation-frame section for why.
 --
+-- Round 17 (21 Dec 2026), ∀-ghost audit: every predicate
+-- below that quantified over *every* ghost (mem, live)
+-- with ListCoherence/GhostValid was false as stated --
+-- Heap fields do not determine the ghost (a coherent mem'
+-- can resize a listed block inside its class; a ghost-
+-- valid (mem', live') can shift block boundaries by 16
+-- inside classes or move a live user pointer). Concrete
+-- counterexamples are modelled in OWNERSHIP-REDESIGN.md.
+-- Those predicates now carry a single existential ghost
+-- witness, which is the intended meaning in the prose at
+-- the end of this file; no intended clause was weakened.
+-- GhostValid also gained FreeListExact (free tiling
+-- blocks are exactly the list members), which the count
+-- clause alone did not imply. Ownership vocabulary
+-- (Span/BytesAtGhost) is ghost-layer groundwork for the
+-- starred bytes_at / impl Owns redesign; it invents no
+-- Rattle syntax and changes no behaviour.
+--
 -- Models: integers and raw pointers are ℕ; arrays are List;
 -- (usize, usize) is ℕ × ℕ; Option/Result as usual.
 
@@ -535,10 +553,33 @@ OwnedSeparation h mem live =
       × (e.user - 8 < x.user
          ⊎ x.user + x.req_size ≤ e.user - 8))
 
+-- Round 17: free tiling blocks are exactly the free-list
+-- members. Structural's count clause does not imply this:
+-- a fabricated chain member inside an allocated block's
+-- slack (header/footer/next/prev words in interior words,
+-- span disjoint from the user region) satisfies coherence
+-- and the count while the real free block is unlisted.
+-- The prose ("free blocks are exactly the members of the
+-- free lists") always intended both directions; stating
+-- them completes GhostValid rather than strengthening the
+-- intended contract. Dealloc's coalescing neighbours and
+-- alloc's fallback choice consume the forward direction.
+abbrev pub FreeListExact : Heap → (ℕ → ℕ) → Type 0
+FreeListExact h mem =
+  ((a : ℕ) → IsFreeBlockAt h mem a →
+    (head : ℕ) × HeadAt h (mappingInsert (blockSize mem a)).0
+        (mappingInsert (blockSize mem a)).1 head
+      × ChainContains mem head a (h.total / 32 + 1))
+  × ((fl sl head b : ℕ) → HeadAt h fl sl head →
+      ChainContains mem head b (h.total / 32 + 1) →
+      IsFreeBlockAt h mem b
+      × mappingInsert (blockSize mem b) ≡ (fl, sl))
+
 abbrev pub GhostValid : Heap → (ℕ → ℕ) → List LiveEntry → Type 0
 GhostValid h mem live =
   Structural h mem × LiveCorrespondence h mem live
   × ChurnConsistent h live × OwnedSeparation h mem live
+  × FreeListExact h mem
 
 abbrev pub ValidHeap : Heap → Type 0
 ValidHeap h = (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
@@ -546,6 +587,89 @@ ValidHeap h = (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem
 abbrev pub ListInvariant : Heap → Type 0
 ListInvariant h =
   WindowCoherent h × (mem : ℕ → ℕ) × ListCoherence h mem
+
+-- ------------------------------------------------------------------
+-- Ownership vocabulary, ghost layer (round 17 groundwork).
+--
+-- This names, over the ghost mem, the exact spans the
+-- starred bytes_at / impl Owns redesign must own at each
+-- of the 28 raw-pointer sites (census and migration order
+-- in OWNERSHIP-REDESIGN.md). It deliberately invents no
+-- Rattle surface syntax: BytesAtGhost is the ghost content
+-- a future bytes_at clause must agree with, and
+-- SpanDisjoint/SpanInsideWindow are the separation facts
+-- its starred decomposition must establish. When the
+-- BY_HAND vocabulary is confirmed on the VM, each span
+-- below maps to one starred clause; until then these
+-- definitions let proof lemmas state frame/ownership
+-- content without claiming raw_bytes ownership.
+-- A Span is (lo, len) in bytes, word-granular like mem.
+-- ------------------------------------------------------------------
+
+abbrev pub Span : Type 0
+Span = ℕ × ℕ
+
+abbrev pub SpanDisjoint : Span → Span → Type 0
+SpanDisjoint a b =
+  a.0 + a.1 ≤ b.0 ⊎ b.0 + b.1 ≤ a.0
+
+abbrev pub SpanInsideWindow : Heap → Span → Type 0
+SpanInsideWindow h s =
+  h.start ≤ s.0 × s.0 + s.1 ≤ h.end
+
+-- Ghost word content of a span, low address first: the
+-- model a bytes_at clause's bytes must refine. Byte-level
+-- refinement is a VM-confirmed-vocabulary question, not
+-- assumed here.
+abbrev pub wordList : (ℕ → ℕ) → ℕ → ℕ → List ℕ
+wordList mem lo zero = []
+wordList mem lo (suc n) = mem lo ∷ wordList mem (lo + 1) n
+
+abbrev pub BytesAtGhost : (ℕ → ℕ) → Span → List ℕ → Type 0
+BytesAtGhost mem s bytes = bytes ≡ wordList mem s.0 s.1
+
+-- The spans each dereference site touches. Header/footer/
+-- link/base words are allocator-owned; the user span is
+-- the only span handed out (alloc) and taken back
+-- (dealloc); a free block's whole span is allocator-owned
+-- while listed, which insert_free/remove_free splice
+-- under.
+abbrev pub headerSpan : ℕ → Span
+headerSpan base = (base, 8)
+
+abbrev pub footerSpan : ℕ → ℕ → Span
+footerSpan base size = (base + size - 8, 8)
+
+abbrev pub linkSpans : ℕ → Span × Span
+linkSpans base = ((base + 8, 8), (base + 16, 8))
+
+abbrev pub baseWordSpan : ℕ → Span
+baseWordSpan user = (user - 8, 8)
+
+abbrev pub blockSpan : ℕ → ℕ → Span
+blockSpan base size = (base, size)
+
+abbrev pub userSpan : LiveEntry → Span
+userSpan e = (e.user, e.req_size)
+
+-- Allocator ownership of the whole window, ghost form:
+-- a valid ghost plus every live user span inside the
+-- window and disjoint from every free block span. This
+-- is the invariant an impl Owns Heap (or starred
+-- bytes_at origin total threaded through methods) must
+-- carry as real ownership; here it is a predicate over
+-- the ghost, implied by GhostValid's OwnedSeparation
+-- and LiveEntryOk bounds, stated in span form so the
+-- migration can replace it clause by clause.
+abbrev pub OwnsWindowGhost :
+  Heap → (ℕ → ℕ) → List LiveEntry → Type 0
+OwnsWindowGhost h mem live =
+  GhostValid h mem live
+  × ((e : LiveEntry) → InLive e live →
+      SpanInsideWindow h (userSpan e)
+      × ((b : ℕ) → IsFreeBlockAt h mem b →
+          SpanDisjoint (blockSpan b (blockSize mem b))
+            (userSpan e)))
 
 -- ------------------------------------------------------------------
 -- Simple projections
@@ -569,10 +693,13 @@ churnCounters h = (h.alloc_count, h.alloc_bytes, h.free_count)
 
 -- Relational form of the prose's largestFreeBlock: n is the
 -- largest free-block size (0 when none). Not total - used.
+-- Round 17: ∃ ghost, not ∀ ghost (see header). The ∀ form
+-- was false: boundary-shifted ghost-valid mem' has a
+-- different largest free block for the same fields.
 abbrev pub LargestFreeBlock : Heap → ℕ → Type 0
 LargestFreeBlock h n =
-  (mem : ℕ → ℕ) → (live : List LiveEntry) → GhostValid h mem live →
-  (n ≡ 0 ⊎ (a : ℕ) × IsFreeBlockAt h mem a × blockSize mem a ≡ n)
+  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
+  × (n ≡ 0 ⊎ (a : ℕ) × IsFreeBlockAt h mem a × blockSize mem a ≡ n)
   × ((a : ℕ) → IsFreeBlockAt h mem a → blockSize mem a ≤ n)
 
 -- ------------------------------------------------------------------
@@ -623,14 +750,36 @@ ClassHead h size head =
 -- and the splice would corrupt that block. Callers establish
 -- disjointness from tiling (split remainder, coalesced span)
 -- or vacuity (init, empty lists).
+-- Round 17: the disjointness/membership content is stated
+-- over one named mem (InsertableIn/ListedIn), and the
+-- contract predicates carry that mem existentially. The
+-- previous ∀ mem form was false as stated (OWNERSHIP-
+-- REDESIGN.md: a fabricated coherent mem' chains a member
+-- overlapping the insert span, or resizes the listed
+-- block inside its class), so alloc's insert/remove
+-- requires goals were unprovable, not merely hard. The
+-- existential form is the prose meaning ("not currently
+-- in any list" / "member of list mappingInsert(size)")
+-- for the heap's actual memory; the caller supplies the
+-- ghost mem from ValidHeap, and InsertFreePre/
+-- RemoveFreePre below keep it the *same* mem as the list
+-- invariant, which two separate existentials would not.
+abbrev pub InsertableIn : Heap → (ℕ → ℕ) → ℕ → ℕ → Type 0
+InsertableIn h mem base size =
+  (fl sl head b : ℕ) → HeadAt h fl sl head →
+  ChainContains mem head b (h.total / 32 + 1) →
+  b + blockSize mem b ≤ base ⊎ base + size ≤ b
+
 abbrev pub InsertableFreeBlock : Heap → ℕ → ℕ → Type 0
 InsertableFreeBlock h base size =
   InsertableSize size × base % 16 ≡ 0
   × h.start ≤ base × base + size ≤ h.end
-  × ((mem : ℕ → ℕ) → ListCoherence h mem →
-      (fl sl head b : ℕ) → HeadAt h fl sl head →
-      ChainContains mem head b (h.total / 32 + 1) →
-      b + blockSize mem b ≤ base ⊎ base + size ≤ b)
+  × (mem : ℕ → ℕ) × ListCoherence h mem
+    × InsertableIn h mem base size
+
+abbrev pub InsertFreePre : Heap → ℕ → ℕ → Type 0
+InsertFreePre h base size =
+  WindowCoherent h × InsertableFreeBlock h base size
 
 -- Round 14: explicit bounds, derivable at every call site
 -- from ValidHeap's tiling (chosen block in alloc, coalescing
@@ -640,14 +789,22 @@ InsertableFreeBlock h base size =
 -- mapping_insert's 32 ≤ size precondition had nothing to
 -- consume. InsertableSize's size < 2^31 follows from
 -- base + size ≤ end, start ≤ base and total ≤ 2^31 - 16.
+abbrev pub ListedIn : Heap → (ℕ → ℕ) → ℕ → ℕ → Type 0
+ListedIn h mem base size =
+  (head : ℕ) × ClassHead h size head
+  × ChainContains mem head base (h.total / 32 + 1)
+  × blockSize mem base ≡ size × mem base % 2 ≡ 0
+
 abbrev pub ListedFreeBlock : Heap → ℕ → ℕ → Type 0
 ListedFreeBlock h base size =
   InsertableSize size × base % 16 ≡ 0
   × h.start ≤ base × base + size ≤ h.end
-  × ((mem : ℕ → ℕ) → ListCoherence h mem →
-    (head : ℕ) × ClassHead h size head
-    × ChainContains mem head base (h.total / 32 + 1)
-    × blockSize mem base ≡ size × mem base % 2 ≡ 0)
+  × (mem : ℕ → ℕ) × ListCoherence h mem
+    × ListedIn h mem base size
+
+abbrev pub RemoveFreePre : Heap → ℕ → ℕ → Type 0
+RemoveFreePre h base size =
+  WindowCoherent h × ListedFreeBlock h base size
 
 abbrev pub FieldsUnchangedExceptLists : Heap → Heap → Type 0
 FieldsUnchangedExceptLists h h' =
@@ -661,6 +818,7 @@ abbrev pub FreeBlockInserted :
 FreeBlockInserted h h' base size =
   FieldsUnchangedExceptLists h h'
   × ((mem : ℕ → ℕ) → ListCoherence h mem →
+    InsertableIn h mem base size →
     (mem' : ℕ → ℕ) × (oldHead : ℕ)
     × ClassHead h size oldHead × ClassHead h' size base
     × ListCoherence h' mem'
@@ -677,6 +835,7 @@ abbrev pub FreeBlockRemoved :
 FreeBlockRemoved h h' base size =
   FieldsUnchangedExceptLists h h'
   × ((mem : ℕ → ℕ) → ListCoherence h mem →
+    ListedIn h mem base size →
     (mem' : ℕ → ℕ) × (head : ℕ)
     × ClassHead h size head
     × ChainContains mem head base (h.total / 32 + 1)
@@ -705,13 +864,18 @@ abbrev pub ClassAtOrAbove : ℕ → ℕ → ℕ → ℕ → Type 0
 ClassAtOrAbove fl sl fl0 sl0 =
   fl0 < fl ⊎ (fl ≡ fl0 × sl0 ≤ sl)
 
+-- Round 17: ∃ ghost (see header); the ∀ form was false
+-- under a boundary-shifted ghost. The Some branch also
+-- carries ListedIn (head is base itself) so alloc's
+-- remove_free precondition consumes it directly.
 abbrev pub FindBlockResult :
   Heap → ℕ → Option (ℕ × ℕ) → Type 0
 FindBlockResult h need r =
-  (mem : ℕ → ℕ) → (live : List LiveEntry) → GhostValid h mem live →
-  ((base size : ℕ) → r ≡ Some (base, size) →
+  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
+  × ((base size : ℕ) → r ≡ Some (base, size) →
     IsFreeBlockAt h mem base × blockSize mem base ≡ size
     × need ≤ size × ClassHead h size base
+    × ListedIn h mem base size
     × ((fl sl : ℕ) → ClassAtOrAbove fl sl
           (mappingSearch need).0 (mappingSearch need).1
         → NonEmptyClass h fl sl
@@ -722,13 +886,18 @@ FindBlockResult h need r =
           (mappingSearch need).0 (mappingSearch need).1
         → NonEmptyClass h fl sl → ⊥)
 
+-- Round 17: ∃ ghost, and ListedIn in the Some branch --
+-- the fallback scan walks the lists, so its choice is a
+-- list member by construction; alloc's remove_free
+-- precondition needs exactly that, and BestFitResult
+-- previously did not state it.
 abbrev pub BestFitResult :
   Heap → ℕ → Option (ℕ × ℕ) → Type 0
 BestFitResult h need r =
-  (mem : ℕ → ℕ) → (live : List LiveEntry) → GhostValid h mem live →
-  ((base size : ℕ) → r ≡ Some (base, size) →
+  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
+  × ((base size : ℕ) → r ≡ Some (base, size) →
     IsFreeBlockAt h mem base × blockSize mem base ≡ size
-    × need ≤ size
+    × need ≤ size × ListedIn h mem base size
     × ((a : ℕ) → IsFreeBlockAt h mem a → need ≤ blockSize mem a
         → size ≤ blockSize mem a))
   × (r ≡ None →
@@ -745,8 +914,8 @@ NoFittingBlock h mem need =
 abbrev pub AllocResult :
   Heap → Heap → ℕ → ℕ → ℕ → Type 0
 AllocResult h h' size align result =
-  (mem : ℕ → ℕ) → (live : List LiveEntry) → GhostValid h mem live →
-  (mem' : ℕ → ℕ) × (live' : List LiveEntry)
+  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
+  × (mem' : ℕ → ℕ) × (live' : List LiveEntry)
   × GhostValid h' mem' live'
   × (((needFor size align ≡ None
        ⊎ (need : ℕ) × needFor size align ≡ Some need
@@ -799,16 +968,16 @@ DoubleFreeCase h mem ptr =
 abbrev pub FreeablePointer : Heap → ℕ → Type 0
 FreeablePointer h ptr =
   ptr ≡ 0 ⊎ h.total ≡ 0
-  ⊎ ((mem : ℕ → ℕ) → (live : List LiveEntry) →
-      GhostValid h mem live →
-      ((e : LiveEntry) × InLive e live × e.user ≡ ptr)
-      ⊎ DoubleFreeCase h mem ptr)
+  ⊎ ((mem : ℕ → ℕ) × (live : List LiveEntry)
+      × GhostValid h mem live
+      × (((e : LiveEntry) × InLive e live × e.user ≡ ptr)
+         ⊎ DoubleFreeCase h mem ptr))
 
 abbrev pub DeallocResult :
   Heap → Heap → ℕ → Type 0
 DeallocResult h h' ptr =
-  (mem : ℕ → ℕ) → (live : List LiveEntry) → GhostValid h mem live →
-  (mem' : ℕ → ℕ) × (live' : List LiveEntry)
+  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
+  × (mem' : ℕ → ℕ) × (live' : List LiveEntry)
   × GhostValid h' mem' live'
   × (((ptr ≡ 0 ⊎ h.total ≡ 0 ⊎ DoubleFreeCase h mem ptr)
       × h' ≡ h × mem' ≡ mem × live' ≡ live)
@@ -869,8 +1038,8 @@ zeroBuckets (suc n) = (0, 0) ∷ zeroBuckets n
 
 abbrev pub LiveHistogram : Heap → List (ℕ × ℕ) → Type 0
 LiveHistogram h result =
-  (mem : ℕ → ℕ) → (live : List LiveEntry) → GhostValid h mem live →
-  result ≡ HistogramWalk h mem h.start (h.total / 32 + 1)
+  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
+  × result ≡ HistogramWalk h mem h.start (h.total / 32 + 1)
     (zeroBuckets 26)
 
 -- ------------------------------------------------------------------
