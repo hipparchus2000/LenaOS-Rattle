@@ -213,10 +213,104 @@ fn load_cases() -> Vec<Case> {
 fn ratio(num: usize, den: usize) -> f32
         ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
 {
-    (num.min(1_000_000) as f32
-        / den.min(1_000_000).max(1) as f32)
-        .min(1.0)
-        .max(0.0)
+    // Round 24: guarded lets for the casts. The
+    // div NotNan goal abstracted min/max results
+    // (known.min.result / known.max.result) with
+    // no usable bounds; literal branch facts on
+    // the cast values are what grind can use.
+    // Guards never fire: capped casts are exact
+    // and in range by construction.
+    let a = num.min(1_000_000) as f32;
+    if !(a >= 0.0 && a <= 1_000_000.0) {
+        return 0.0;
+    }
+    let b = den.min(1_000_000).max(1) as f32;
+    if !(b >= 1.0 && b <= 1_000_000.0) {
+        return 0.0;
+    }
+    (a / b).min(1.0).max(0.0)
+}
+
+/// a / den clamped to [0, 1], den capped like
+/// ratio's. Round 24: extracted from cmd_eval so
+/// the div goal sits in a small context with
+/// literal bounds on both operands (in cmd_eval
+/// it hit grind's lemma-instance limit); the
+/// guard is the identity on reachable inputs
+/// (grounding_sum in [0, 1e6] by the loop-ci
+/// invariant).
+fn capped_div(a: f32, den: usize) -> f32
+        ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    if !(a >= 0.0 && a <= 1_000_000.0) {
+        return 0.0;
+    }
+    let b = den.min(1_000_000).max(1) as f32;
+    if !(b >= 1.0 && b <= 1_000_000.0) {
+        return 0.0;
+    }
+    (a / b).min(1.0).max(0.0)
+}
+
+/// Harmonic mean of prec/rec, clamped to [0, 1].
+/// Round 24: extracted from cmd_eval (mul/div
+/// NotNan goals hit grind's limits in that
+/// context) with decomposed guarded lets; the
+/// entry guard is the identity on reachable
+/// inputs (prec/rec are ratio() results or 1.0).
+fn f1_score(prec: f32, rec: f32) -> f32
+        ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    if !(prec >= 0.0 && prec <= 1.0
+        && rec >= 0.0 && rec <= 1.0)
+    {
+        return 0.0;
+    }
+    let s = prec + rec;
+    if !(s >= 0.0 && s <= 2.0) {
+        return 0.0;
+    }
+    let p = prec * rec;
+    if !(p >= 0.0 && p <= 1.0) {
+        return 0.0;
+    }
+    if s > 0.0 {
+        (2.0 * p / s).min(1.0).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Calibration sweep update test. Round 24:
+/// extracted from cmd_eval so the subtraction
+/// NotNan goals sit under literal bounds in a
+/// small context; the entry guard is the identity
+/// on reachable inputs (f1 clamped, best_f1 /
+/// best_th by the loop-i invariant, th in
+/// [0, 3], threshold_cmp clamped); outside them
+/// it never updates (unreachable).
+fn sweep_better(
+    f1: f32,
+    best_f1: f32,
+    th: f32,
+    best_th: f32,
+    threshold_cmp: f32,
+    threshold_finite: bool,
+) -> bool {
+    if !(f1 >= 0.0 && f1 <= 1.0
+        && best_f1 >= -1.0 && best_f1 <= 1.0
+        && th >= 0.0 && th <= 3.0
+        && best_th >= 0.0 && best_th <= 3.0
+        && threshold_cmp >= 0.0
+        && threshold_cmp <= 3.0)
+    {
+        return false;
+    }
+    f1 > best_f1 + 0.0001
+        || ((f1 - best_f1).abs() <= 0.0001
+            && threshold_finite
+            && (th - threshold_cmp).abs()
+                < (best_th - threshold_cmp).abs())
 }
 
 /// Fraction of answer content terms present in the passage.
@@ -381,10 +475,8 @@ pub fn cmd_eval() {
     let answer_acc = ratio(answer_ok, answer_n);
     let halluc = ratio(probe_flagged, probe_n);
     let citation = ratio(cite_ok, local_n);
-    let grounding_mean = (grounding_sum
-        / local_n.min(1_000_000).max(1) as f32)
-        .min(1.0)
-        .max(0.0);
+    let grounding_mean =
+        capped_div(grounding_sum, local_n);
 
     // Calibration sweep: trigger when entropy > threshold.
     // Round 23: tie-break distances are measured to
@@ -440,22 +532,27 @@ pub fn cmd_eval() {
         } else {
             1.0
         };
-        let f1 = if prec + rec > 0.0 {
-            (2.0 * prec * rec / (prec + rec))
-                .min(1.0)
-                .max(0.0)
-        } else {
-            0.0
-        };
+        let f1 = f1_score(prec, rec);
         println!(
             "[ai] eval sweep {:.2} nats: precision {:.3} recall {:.3} F1 {:.3}",
             th, prec, rec, f1
         );
-        if f1 > best_f1 + 0.0001
-            || ((f1 - best_f1).abs() <= 0.0001
-                && threshold.is_finite()
-                && (th - threshold_cmp).abs()
-                    < (best_th - threshold_cmp).abs())
+        // Literal bounds on f1/th at the assignment
+        // site (round 24): the loop-i preserved
+        // goal needs them as branch facts, not
+        // through f1_score's ensures / the cast.
+        // Never fires: f1 is clamped to [0, 1] and
+        // th = i * 0.25 with i <= 12.
+        if f1 >= 0.0 && f1 <= 1.0
+            && th >= 0.0 && th <= 3.0
+            && sweep_better(
+                f1,
+                best_f1,
+                th,
+                best_th,
+                threshold_cmp,
+                threshold.is_finite(),
+            )
         {
             best_f1 = f1;
             best_th = th;

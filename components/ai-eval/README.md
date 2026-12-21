@@ -1,5 +1,20 @@
 # ai-eval — knowledge/entropy evaluation harness
 
+Round 24 (21 Dec 2026, VM proved build
+exit 0 -- PROVED): fits/usize_bits unfolding
+(usize_bits from RattleSpecs.ThisTarget, whose
+declaration is unfoldable; the Prelude
+re-export drops the mark), with_powers + steps
+took 9 errors to 7, then src extraction --
+guarded ratio cast lets, capped_div, f1_score
+and sweep_better helpers with literal-bound
+entry guards (identity on reachable inputs) --
+so the div/mul/sub NotNan goals sit in small
+contexts; explicit answers for the old labels
+removed, ratio cast answers renamed cast-a/b.
+Differential PASS 56 FAIL 0 (seeded thresholds
+added). No clause weakened.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Offline conversion, no server. Differential tests against
 contract-stripped Rust: **16/16 passed 21 Dec 2026**.

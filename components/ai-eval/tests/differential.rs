@@ -120,6 +120,22 @@ fn main() {
             check!("threshold clamp boundary still 37", host::knowledge::calls().len() == 37);
         }
     }
+    // Round 24: seeded thresholds across the sweep
+    // range (f1_score/sweep_better extraction);
+    // lookup count stays 37 and the sweep runs.
+    {
+        let mut seed: u32 = 0x5eed_0024;
+        for _ in 0..8 {
+            seed = seed.wrapping_mul(1664525)
+                .wrapping_add(1013904223);
+            let th = (seed >> 8) as f32 / 16777216.0 * 3.0;
+            host::knowledge::reset();
+            host::knowledge::set_threshold(th);
+            cmd_eval();
+            check!("seeded threshold still 37",
+                host::knowledge::calls().len() == 37);
+        }
+    }
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

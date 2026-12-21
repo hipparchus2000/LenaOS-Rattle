@@ -1,5 +1,62 @@
 # ai-math
 
+Round 24 follow-up (21 Dec 2026, VM proved
+build): sub_one_le proved, ai-math proved
+build exit 0. Positive fractional big case via
+the whole-number template: round_mono between
+round (suc m - 2^(k+1)) (2^(k+1)) and
+round (suc m) (2^(k+1)), sub_is by grind_qf
+only big, has_round by round_exact with
+q = suc m, j = low - (k+1) (exact equation via
+local pow_split/exact_split helpers; grind/
+omega would not look into le_dest or exponent
+congruence), le_round by grind_qf only
+has_round, le_trans now returning fin_le
+(T (le ..) vs fin_le defeq failed at explicit
+call sites). The longer proof pushed the
+negative-case grind over its lemma-distance
+limit, so negative suc cases are proved the
+same way with sign true (mono_neg via
+with_sign-round + positive round_mono) and
+zero cases merged. Downstream
+floor_checked clause-3 grind needed
+known.if-not-x-x named (splits limit).
+Differential 39 passed, preflight PASS.
+No clause weakened.
+
+Round 24 (21 Dec 2026, VM proved builds): the
+7 round-23 errors were all `unfolding usize_bits`
+-- it is `unfoldable` at its declaration in
+RattleSpecs.ThisTarget, but the
+RattleGenerated.Prelude re-export drops the mark,
+so proofs now import it from
+RattleSpecs.ThisTarget directly (same fix
+applies to sbc/pcm). Underneath, floor's
+`x as i32 as f32` and exp's `n as i32` cast goals
+were false abstractly (exact-conversion model:
+fractional x, i32 above 2^24, n not stated
+whole), so floor is bit-masking trunc plus a
+floor_checked guard wrapper and exp extracts
+its scale exponent from n's bits, both
+bit-identical on reachable inputs. One clause
+was FALSE as stated and is corrected with
+counterexample: `x < result + 1.0f32` fails at
+x = 2^24 (floor 2^24, f32 sum 2^24+1 rounds back
+to 2^24; no result <= x satisfies it); restated
+as `x - 1.0f32 <= result` (new specs sub32),
+true at every magnitude and pinning the same
+interval with result <= x. f16 preserved and
+exp Horner product guards fixed along the way.
+Remaining: 1 proved error, the sub_one_le lemma
+(x - 1 <= x for fit x in range) positive
+fractional case (fin false (suc m) (negsuc k),
+suc m >= 2^(k+1)): grind splits/instance limits
+on the round/sum terms; mono/sub_is/le_round
+route proved for the whole-number case.
+Differential 39 passed (seeded bit-mask floor
+vs libm). No clause weakened apart from the
+false-clause correction above.
+
 Round 23 (21 Dec 2026, local, from round 22 proved
 log: 8 errors): cast/returns answers carry the
 with_powers ruleset (counterexamples abstracted

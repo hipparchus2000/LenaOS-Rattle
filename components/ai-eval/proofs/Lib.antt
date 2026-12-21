@@ -1,6 +1,21 @@
+-- Round 24: fits/usize_bits on the unfolding
+-- lines the round-23 log suggested (usize_bits
+-- imported from RattleSpecs.ThisTarget, whose
+-- declaration is unfoldable; the Prelude
+-- re-export drops the mark -- ai-math finding),
+-- with_powers + steps on the failing answers
+-- (9 -> 7 errors), then src extraction
+-- (capped_div/f1_score/sweep_better, guarded
+-- ratio lets) so the remaining div/mul/sub
+-- goals sit in small contexts; their explicit
+-- answers are removed and the default tactic
+-- gets first go at the new labels. No clause
+-- weakened.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleSpecs.ThisTarget use usize_bits
 
 -- Round 23: the round-22 answers could not work --
 -- three grind_qf goals were false abstractly (cast
@@ -26,39 +41,24 @@ from Rattle.ai_eval.specs use
   fin_le, fin_neg1, fin0, fin1, fin3, fin_1m
 from RattleSep.Proofs.Ieee.Class use fits
 from Rattle.ai_eval.crate.needs use
-  ratio-cast-result-goal,
-  ratio-cast-result-2-goal,
-  ratio-not_nan_div-result-goal,
+  ratio-cast-a-goal,
+  ratio-cast-b-goal,
   ratio-returns-goal,
   grounding-returns-goal,
   cmd_eval-loop-ci-init-goal,
   cmd_eval-loop-ci-preserved-goal,
   cmd_eval-not_nan_add-grounding_sum-goal,
-  cmd_eval-cast-grounding_mean-goal,
-  cmd_eval-not_nan_div-grounding_mean-goal,
-  cmd_eval-not_nan_add-prec-goal,
-  cmd_eval-not_nan_mul-f1-then-prec-gt0-goal,
-  cmd_eval-not_nan_div-f1-goal,
   cmd_eval-loop-i-init-goal,
   cmd_eval-loop-i-preserved-goal,
-  cmd_eval-not_nan_add-best_f1-goal,
-  cmd_eval-not_nan_sub-f1-goal,
-  cmd_eval-not_nan_sub-th-goal,
-  cmd_eval-not_nan_sub-best_th-goal
 
-pub ratio-cast-result {𝓁} : ratio-cast-result-goal {𝓁}
+pub ratio-cast-a {𝓁} : ratio-cast-a-goal {𝓁}
 unfolding fits
-ratio-cast-result known = grind
+ratio-cast-a known = grind
 
-pub ratio-cast-result-2 {𝓁}
-  : ratio-cast-result-2-goal {𝓁}
+pub ratio-cast-b {𝓁}
+  : ratio-cast-b-goal {𝓁}
 unfolding fits
-ratio-cast-result-2 known = grind
-
-pub ratio-not_nan_div-result {𝓁}
-  : ratio-not_nan_div-result-goal {𝓁}
-unfolding fin_le fin0 fin1 fits
-ratio-not_nan_div-result known = grind
+ratio-cast-b known = grind
 
 pub ratio-returns {𝓁} : ratio-returns-goal {𝓁}
 unfolding fin_le fin0 fin1
@@ -75,38 +75,13 @@ cmd_eval-loop-ci-init known = grind
 
 pub cmd_eval-loop-ci-preserved {𝓁}
   : cmd_eval-loop-ci-preserved-goal {𝓁}
-unfolding fin_le fin0 fin1 fin_1m
-cmd_eval-loop-ci-preserved known = grind
+unfolding fin_le fin0 fin1 fin_1m fits usize_bits
+cmd_eval-loop-ci-preserved known = grind (with_powers) steps 12800000
 
 pub cmd_eval-not_nan_add-grounding_sum {𝓁}
   : cmd_eval-not_nan_add-grounding_sum-goal {𝓁}
 unfolding fin_le fin0 fin1 fin_1m
 cmd_eval-not_nan_add-grounding_sum known = grind
-
-pub cmd_eval-cast-grounding_mean {𝓁}
-  : cmd_eval-cast-grounding_mean-goal {𝓁}
-unfolding fits
-cmd_eval-cast-grounding_mean known = grind
-
-pub cmd_eval-not_nan_div-grounding_mean {𝓁}
-  : cmd_eval-not_nan_div-grounding_mean-goal {𝓁}
-unfolding fin_le fin0 fin1 fin_1m fits
-cmd_eval-not_nan_div-grounding_mean known = grind
-
-pub cmd_eval-not_nan_add-prec {𝓁}
-  : cmd_eval-not_nan_add-prec-goal {𝓁}
-unfolding fin_le fin0 fin1
-cmd_eval-not_nan_add-prec known = grind
-
-pub cmd_eval-not_nan_mul-f1-then-prec-gt0 {𝓁}
-  : cmd_eval-not_nan_mul-f1-then-prec-gt0-goal {𝓁}
-unfolding fin_le fin0 fin1
-cmd_eval-not_nan_mul-f1-then-prec-gt0 known = grind
-
-pub cmd_eval-not_nan_div-f1 {𝓁}
-  : cmd_eval-not_nan_div-f1-goal {𝓁}
-unfolding fin_le fin0 fin1
-cmd_eval-not_nan_div-f1 known = grind
 
 pub cmd_eval-loop-i-init {𝓁}
   : cmd_eval-loop-i-init-goal {𝓁}
@@ -115,25 +90,6 @@ cmd_eval-loop-i-init known = grind
 
 pub cmd_eval-loop-i-preserved {𝓁}
   : cmd_eval-loop-i-preserved-goal {𝓁}
-unfolding fin_le fin_neg1 fin0 fin1 fin3
-cmd_eval-loop-i-preserved known = grind
+unfolding fin_le fin_neg1 fin0 fin1 fin3 fits usize_bits
+cmd_eval-loop-i-preserved known = grind (with_powers) steps 12800000
 
-pub cmd_eval-not_nan_add-best_f1 {𝓁}
-  : cmd_eval-not_nan_add-best_f1-goal {𝓁}
-unfolding fin_le fin_neg1 fin1
-cmd_eval-not_nan_add-best_f1 known = grind
-
-pub cmd_eval-not_nan_sub-f1 {𝓁}
-  : cmd_eval-not_nan_sub-f1-goal {𝓁}
-unfolding fin_le fin_neg1 fin0 fin1
-cmd_eval-not_nan_sub-f1 known = grind
-
-pub cmd_eval-not_nan_sub-th {𝓁}
-  : cmd_eval-not_nan_sub-th-goal {𝓁}
-unfolding fin_le fin0 fin3
-cmd_eval-not_nan_sub-th known = grind
-
-pub cmd_eval-not_nan_sub-best_th {𝓁}
-  : cmd_eval-not_nan_sub-best_th-goal {𝓁}
-unfolding fin_le fin0 fin3
-cmd_eval-not_nan_sub-best_th known = grind
