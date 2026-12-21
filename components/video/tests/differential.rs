@@ -1,4 +1,20 @@
-// Differential vectors for src/lib.rt. Round 33 prep
+// Differential vectors for src/lib.rt. Round 36
+// (r36l 1 error): take_audio 6 goals shaped --
+// saturating dropped/adv/avail subtractions and
+// base+c index, fmul_or_zero gain/sample products
+// (exact except NaN -> 0, silence preserved);
+// gain/volume extremes + seeded clamp-oracle +
+// drop/sink boundaries (68 checks). Round 36
+// (r36k 2 errors): ms_to_sample u64 result clamped
+// to i64::MAX, ensures result <= i64::MAX (was
+// `0 ≤ result` on i64, ℕ literal vs ℤ); boundary
+// (T=i64::MAX/48, T±1, MAX-1, seek MAX) + seeded
+// positions exact vs the old i64 saturating_mul
+// oracle via dropped_frames (65 checks then). Round 36
+// (r36i 12 errors): crafted-scale timeline overflow,
+// infinite controls click, huge seek ratio, poll
+// tick extremes, vorbis rate boundaries (63 checks then;
+// new checks failed 3/5 pre-fix, 60/63). Round 33 prep
 // (21 Dec 2026), UNVERIFIED as Rattle; hand-built
 // WebM/EBML fixtures with the vp8 suite's 64x48
 // key+inter frames, synthetic Opus packets and a
@@ -89,6 +105,21 @@ fn make(duration_ms: Option<f64>, tracks: Vec<Vec<u8>>, cluster_ts: u64, blocks:
     let mut tr = Vec::new(); for t in tracks { tr.extend(t); }
     seg.extend(el(&[0x16,0x54,0xAE,0x6B], &tr));
     let mut cl = uint_el(&[0xE7], cluster_ts);
+    for b in blocks { cl.extend(b); }
+    seg.extend(el(&[0x1F,0x43,0xB6,0x75], &cl));
+    f.extend(el(&[0x18,0x53,0x80,0x67], &seg)); f
+}
+
+fn make_scaled(scale: u64, duration_ms: f64, tracks: Vec<Vec<u8>>,
+               blocks: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut f = el(&[0x1A,0x45,0xDF,0xA3], &el(&[0x42,0x82], b"webm"));
+    let mut seg = Vec::new();
+    let mut info = uint_el(&[0x2A,0xD7,0xB1], scale);
+    info.extend(el(&[0x44,0x89], &duration_ms.to_be_bytes()));
+    seg.extend(el(&[0x15,0x49,0xA9,0x66], &info));
+    let mut tr = Vec::new(); for t in tracks { tr.extend(t); }
+    seg.extend(el(&[0x16,0x54,0xAE,0x6B], &tr));
+    let mut cl = uint_el(&[0xE7], 0);
     for b in blocks { cl.extend(b); }
     seg.extend(el(&[0x1F,0x43,0xB6,0x75], &cl));
     f.extend(el(&[0x18,0x53,0x80,0x67], &seg)); f
@@ -516,7 +547,7 @@ fn main() {
         && seek_fraction(-5, 200) == 0.0
         && seek_fraction(300, 200) == 1.0
         && seek_fraction(50, 0) == 0.0
-        && seek_fraction(i64::MAX, u64::MAX) == 0.5);
+        && (seek_fraction(i64::MAX, u64::MAX) - 0.5).abs() < 1.0e-6);
 
     // Opus inventory/head/one-shot.
     let packets = vec![(0, pkt(13, false, 0, 100)),
@@ -902,6 +933,257 @@ fn main() {
         p.position_ms() == i64::MAX && p.state() == PlayState::Ended
     });
 
+
+    // Round 36 probes (r36i log): crafted-scale timeline
+    // overflow, non-finite controls, huge seek ratio.
+    check!("crafted scale negative packet no PLC wrap", {
+        let f = make_scaled(u64::MAX, 2000.0,
+            vec![vtrack(64, 48),
+                 track(2, 2, "A_OPUS",
+                       Some(&opus_head(1, 0, 0)), 0, 0)],
+            vec![block(1, 0, 0x80, FRAME0),
+                 block(2, 0, 0x80, &pkt(13, false, 0, 100)),
+                 block(2, -32768, 0x80, &pkt(13, false, 0, 100))]);
+        let mut p = VideoPlayer::new(f).unwrap();
+        p.play(0);
+        let a = p.take_audio(0);
+        a.len() == 1_920 && p.audio_stats.plc_calls == 0
+            && p.audio_stats.hybrid_packets == 2
+    });
+    check!("controls_hit infinite click is None, NaN pin kept",
+        controls_hit(f32::INFINITY, 100.0, f32::INFINITY, 90.0)
+            == ControlHit::None
+        && controls_hit(200.0, 100.0, f32::INFINITY, 90.0)
+            == ControlHit::None
+        && controls_hit(f32::NAN, 100.0, 10.0, 90.0)
+            == ControlHit::PlayPause);
+    check!("seek_fraction huge ratio below 1, seeded vs f64", {
+        let near = seek_fraction(i64::MAX - 1, i64::MAX as u64);
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut ok = near < 1.0 && near > 0.999_999;
+        for _ in 0..64 {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+            let dur = (seed >> 11) | 1;
+            let pos = ((seed % dur) as i64).max(0);
+            let expect = pos as f64 / dur as f64;
+            let got = seek_fraction(pos, dur) as f64;
+            if (got - expect).abs() > 1.0e-6 { ok = false; }
+        }
+        ok && seek_fraction(16_777_215, 16_777_216) < 1.0
+            && seek_fraction(16_777_216, 16_777_217) < 1.0
+            && seek_fraction(1, u64::MAX) == 0.0
+    });
+    check!("poll tick jump extremes no advance, then credit", {
+        let mut p = VideoPlayer::new(basic()).unwrap();
+        p.play(0);
+        let a = !p.poll(u64::MAX) && p.position_ms() == 0;
+        // Wrapping diff u64::MAX -> 32 is 33 ms: the
+        // inter frame is due (regression credit pin).
+        a && p.poll(32) && p.position_ms() == 33
+    });
+    check!("vorbis resample rate boundaries submit silent", {
+        let mut ok = true;
+        for rate in [4000u32, 47999, 48001, 384_000] {
+            let mut p = VideoPlayer::new(vorbis_file(rate, 40, 1))
+                .unwrap();
+            p.play(0);
+            let a = p.take_audio(0);
+            if a.is_empty() || a.len() % 2 != 0
+                || !a.iter().all(|&x| x == 0)
+                || p.audio_error.is_some() { ok = false; }
+        }
+        ok
+    });
+
+    // Round 36 (r36k log): ms_to_sample returns u64
+    // clamped to i64::MAX (ensures result <= MAX;
+    // `0 ≤ result` on i64 typed ℕ against ℤ). Values
+    // must stay identical to the old i64
+    // saturating_mul. Exact sample value is
+    // observable as dropped_frames: hold the cursor
+    // at 0 (sink-full take), poll to position P
+    // (duration i64::MAX, so P < MAX does not end
+    // playback), then take_audio drops the stale
+    // cursor to ms_to_sample(P). T = i64::MAX / 48
+    // is the last ms whose product fits; T+1..
+    // saturate at i64::MAX (31 past T*48), neither
+    // wrapping (u64 saturate then cast) nor
+    // clamping to T*48.
+    check!("ms_to_sample saturation boundary exact", {
+        let t = i64::MAX / 48;
+        let mut ok = true;
+        for pos in [121i64, 1000, t - 1, t, t + 1, t + 2,
+                    i64::MAX - 1] {
+            let mut p = VideoPlayer::new(opus_file(
+                opus_stream(5, 0),
+                Some(opus_head(1, 0, 0)), 1.0e30)).unwrap();
+            p.play(0);
+            let held = p.take_audio(usize::MAX).is_empty();
+            p.poll(pos as u64);
+            let a = p.take_audio(0);
+            let expect = pos.saturating_mul(48) as u64;
+            if !held || !a.is_empty()
+                || p.position_ms() != pos
+                || p.audio_stats.dropped_frames != expect
+                || !p.audio_status_line().contains(
+                    &format!("cursor_ms={}", expect / 48))
+            { ok = false; }
+        }
+        // Seek path at the extreme itself (poll to
+        // MAX would end playback): cursor saturates
+        // at i64::MAX, cursor_ms = MAX / 48 = T,
+        // nothing submitted, nothing dropped.
+        let mut p = VideoPlayer::new(opus_file(
+            opus_stream(5, 0),
+            Some(opus_head(1, 0, 0)), 1.0e30)).unwrap();
+        p.seek_ms(i64::MAX, 0);
+        p.play(0);
+        ok && p.take_audio(0).is_empty()
+            && p.audio_status_line().contains(
+                &format!("cursor_ms={}", t))
+            && p.audio_stats.dropped_frames == 0
+    });
+    check!("ms_to_sample seeded positions vs i64 oracle", {
+        let mut seed = 0x366b_1921_5358_4101u64;
+        let mut ok = true;
+        for _ in 0..32 {
+            seed ^= seed << 13; seed ^= seed >> 7;
+            seed ^= seed << 17;
+            // 121..i64::MAX-1, spanning the
+            // saturation threshold T above.
+            let pos = 121 + (seed % ((i64::MAX - 121) as u64))
+                as i64;
+            let mut p = VideoPlayer::new(opus_file(
+                opus_stream(5, 0),
+                Some(opus_head(1, 0, 0)), 1.0e30)).unwrap();
+            p.play(0);
+            let held = p.take_audio(usize::MAX).is_empty();
+            p.poll(pos as u64);
+            let a = p.take_audio(0);
+            let expect = pos.saturating_mul(48) as u64;
+            if !held || !a.is_empty()
+                || p.position_ms() != pos
+                || p.audio_stats.dropped_frames != expect
+            { ok = false; }
+        }
+        ok
+    });
+
+    // Round 36 (r36l log): take_audio's 6 tactic
+    // goals -- overflow_sub dropped/adv/avail,
+    // not_nan_mul gain/sample, overflow_add base+c.
+    // Reachable state never overflows (cursor and
+    // queue_start >= 0, gain = exp2 of a bounded
+    // OpusHead dB value), but the tactic sees only
+    // i64/f32 field ranges, over which the old
+    // forms do overflow / make NaN (probe: old
+    // forms panic under overflow-checks at
+    // MAX-MIN etc). Shaping is identity reachable:
+    // saturating timeline subtractions and index,
+    // fmul_or_zero (exact IEEE product except
+    // NaN -> 0, preserving NaN-volume/muted
+    // silence; 500k seeded bit patterns + specials
+    // exact vs the old product downstream).
+    check!("take_audio gain/volume extremes boundary", {
+        let run = |gain_q8: i16, vol: f32, muted: bool| {
+            let mut p = VideoPlayer::new(opus_file(
+                opus_stream(20, 0xff),
+                Some(opus_head(1, 0, gain_q8)), 1000.0)).unwrap();
+            p.volume = vol;
+            p.muted = muted;
+            p.play(0);
+            let a = p.take_audio(0);
+            (a.len(), a.iter().map(|x| x.abs()).max().unwrap_or(0),
+             p.audio_stats.submitted_frames)
+        };
+        let mut ok = true;
+        for gain_q8 in [i16::MIN, -256, -1, 0, 1, 256, i16::MAX] {
+            for vol in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.0] {
+                let (len, peak, sub) = run(gain_q8, vol, false);
+                if len != 23_040 || peak != 0 || sub != 11_520 {
+                    ok = false;
+                }
+            }
+            // Muted silence whatever the volume/gain.
+            let (len, peak, _) = run(gain_q8, f32::INFINITY, true);
+            if len != 23_040 || peak != 0 { ok = false; }
+        }
+        // Max OpusHead gain (~+128 dB) clamps loud;
+        // min gain (~-128 dB) is inaudible; a
+        // subnormal volume times max gain is still
+        // silence (exact product, not bound-clamped).
+        ok && run(i16::MAX, 1.0, false).1 == 32767
+            && run(i16::MAX, f32::INFINITY, false).1 == 32767
+            && run(i16::MAX, 2.0, false).1 == 32767
+            && run(i16::MIN, 1.0, false).1 <= 1
+            && run(i16::MAX, 1.0e-45, false).1 == 0
+            && run(0, 1.0, false).1 == 32767
+    });
+    check!("take_audio seeded volume/gain vs clamp oracle", {
+        let mut seed = 0x7236_6c5f_7461_6b65u64;
+        let mut ok = true;
+        for i in 0..32 {
+            seed ^= seed << 13; seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let gain_q8 = (seed >> 16) as i16;
+            let vol = if i % 8 == 7 {
+                [f32::INFINITY, f32::NEG_INFINITY, f32::NAN,
+                 -0.0][(i / 8) % 4]
+            } else {
+                (seed % 4001) as f32 / 1000.0 - 2.0
+            };
+            let oracle = if vol >= 0.0 && vol <= 1.0 { vol }
+                else if vol > 1.0 { 1.0 } else { 0.0 };
+            let run = |v: f32| {
+                let mut p = VideoPlayer::new(opus_file(
+                    opus_stream(20, 0xff),
+                    Some(opus_head(1, 0, gain_q8)), 1000.0)).unwrap();
+                p.volume = v;
+                p.play(0);
+                (p.take_audio(0), p.audio_stats.submitted_frames,
+                 p.audio_stats.dropped_frames)
+            };
+            if run(vol) != run(oracle) { ok = false; }
+        }
+        ok
+    });
+    check!("take_audio drop/sink boundaries exact", {
+        let mut ok = true;
+        // Drop-late boundary: cursor held at 0;
+        // 119/120 ms late drops nothing, 121 drops
+        // exactly 121*48 (120 ms threshold, strict <).
+        for (pos, expect_drop) in [(119u64, 0u64), (120, 0),
+                                   (121, 5_808)] {
+            let mut p = VideoPlayer::new(opus_file(
+                opus_stream(20, 0),
+                Some(opus_head(1, 0, 0)), 1000.0)).unwrap();
+            p.play(0);
+            let held = p.take_audio(usize::MAX).is_empty();
+            p.poll(pos);
+            let a = p.take_audio(0);
+            if !held || a.len() != 23_040
+                || p.audio_stats.dropped_frames != expect_drop
+                || p.audio_stats.submitted_frames != 11_520
+            { ok = false; }
+        }
+        // Sink boundary around the 240 ms target
+        // (11_520) and 400 ms hold (19_200).
+        for (sink, expect_len, expect_sub, expect_holds) in
+            [(11_519usize, 2usize, 1u64, 0u64),
+             (11_520, 0, 0, 0), (11_521, 0, 0, 0),
+             (19_200, 0, 0, 0), (19_201, 0, 0, 1)] {
+            let mut p = VideoPlayer::new(opus_file(
+                opus_stream(20, 0),
+                Some(opus_head(1, 0, 0)), 1000.0)).unwrap();
+            p.play(0);
+            let a = p.take_audio(sink);
+            if a.len() != expect_len
+                || p.audio_stats.submitted_frames != expect_sub
+                || p.audio_stats.holds != expect_holds
+            { ok = false; }
+        }
+        ok
+    });
     println!("{}/{} passed", unsafe { PASS },
              unsafe { PASS + FAIL });
     if unsafe { FAIL } > 0 { std::process::exit(1); }

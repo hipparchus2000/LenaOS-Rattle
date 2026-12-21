@@ -1,4 +1,7 @@
-// Differential vectors for src/lib.rt. Round 29 prep
+// Differential vectors for src/lib.rt. Round 36:
+// bounded-helper float shaping in plc_tail_rms /
+// plc_pitch_period / plc_conceal / decode_hybrid_frame
+// (r36h 5 errors) + regression checks below; round 29 prep
 // (UNVERIFIED as Rattle until the proved build runs);
 // expected results are exact TOC durations/counters and
 // as-is behaviour on zero/0xff fixture packets through
@@ -225,6 +228,51 @@ fn main() {
             }
             let mut out2 = Vec::new();
             let _ = d.decode_fec_packet(&p, &mut out2);
+        }
+        ok
+    });
+    // Round 36 regression: float ops in plc_tail_rms /
+    // plc_pitch_period / plc_conceal / decode_hybrid_frame
+    // route through bounded helpers (NaN/inf PCM elements
+    // no longer propagate); genuine output stays finite
+    // and bounded on every PLC kind + DTX comfort.
+    check!("r36 plc/dtx after loud hybrid finite bounded", {
+        let mut ok = true;
+        for stereo in [false, true] {
+            let ch = if stereo { 2 } else { 1 };
+            let mut d = OpusPcmDecoder::new();
+            let mut out = Vec::new();
+            let _ = d.decode_packet(&pkt(15, stereo, 0xff, 100), &mut out);
+            if !out.iter().all(|x| x.is_finite()) { ok = false; }
+            for n in [0usize, 1, 119, 120, 121, 959, 960, 961, 2879, 2880, 2881] {
+                out.clear();
+                if d.decode_plc(n, ch, &mut out) != n || out.len() != n * ch
+                    || !out.iter().all(|x| x.is_finite() && x.abs() <= 1.0) { ok = false; }
+            }
+            let mut d = OpusPcmDecoder::new();
+            let mut out = Vec::new();
+            let _ = d.decode_packet(&pkt(15, stereo, 0xff, 100), &mut out);
+            out.clear();
+            if d.decode_plc_dtx(9600, ch, &mut out) != 9600
+                || !out.iter().all(|x| x.is_finite() && x.abs() <= 1.0) { ok = false; }
+        }
+        ok
+    });
+    check!("r36 seeded hybrid+plc finite", {
+        let mut st = 0x9e3779b9u32; let mut ok = true;
+        let mut rnd = move || { st = st.wrapping_mul(1664525).wrapping_add(1013904223); st >> 8 };
+        for _ in 0..100 {
+            let cfg = 12 + (rnd() % 4) as u8;
+            let len = (rnd() % 200) as usize;
+            let fill = (rnd() % 256) as u8;
+            let stereo = rnd() % 2 == 0;
+            let mut d = OpusPcmDecoder::new();
+            let mut out = Vec::new();
+            let _ = d.decode_packet(&pkt(cfg, stereo, fill, len), &mut out);
+            if !out.iter().all(|x| x.is_finite()) { ok = false; }
+            out.clear();
+            let _ = d.decode_plc(960, if stereo { 2 } else { 1 }, &mut out);
+            if !out.iter().all(|x| x.is_finite() && x.abs() <= 1.0) { ok = false; }
         }
         ok
     });

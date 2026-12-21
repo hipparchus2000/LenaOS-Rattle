@@ -1,0 +1,182 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.wasm.crate.given use
+  impl-Parser-a-parse-given,
+  impl-Parser-a-parse_instrs_until_end-given,
+  impl-Parser-a-parse_instr-given,
+  impl-Runtime-exec-given,
+  impl-Module-import_count-given,
+  vts-given,
+  isqrt_u128-given,
+  sqrt_f64-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 36 (21 Dec 2026): every while/loop in the component
+-- is now a counted range loop with a unique counter (the
+-- pdf round-35 pattern); the invariants are the counter
+-- bounds those ranges plainly maintain. All other loops are
+-- for-each or plain ranges over a count/length, closed by
+-- the range itself with the loop invariant top (the
+-- bluetooth pattern). Recursion is bounded separately and
+-- is NOT discharged by these records: parser/checker/exec
+-- instruction-tree recursion by MAX_NESTING (256, enforced
+-- in parse_nested and the If arm), call recursion by
+-- MAX_DEPTH (512) and fuel -- whether the proved build
+-- accepts those measures is what the next VM session must
+-- confirm; nothing here weakens them into a claim.
+--
+-- Attempt 3 (round-36 log, 63 errors): Parser is generic
+-- over the lifetime, so the given names carry the -a-
+-- segment (did-you-mean in the log). Runtime::exec hides
+-- String and BTreeMap read types; the definition takes
+-- them too, as the log directs (gguf shape). The
+-- isqrt/sqrt counters are usize ranges now, so their
+-- bounds are ℕ literals, not ℤ (the log's type errors).
+-- import_count and vts are counted loops with the
+-- count/length invariants their ensures rest on (ota
+-- shape); filter().count() and collect() were opaque.
+--
+-- Attempt 4 (14 errors): a record must list EVERY loop
+-- in its function, not just the counted one, and the
+-- counted loops were inclusive ranges (0..=len), i.e.
+-- RangeInclusive iterators whose loop record carries
+-- `<var>-iterator`, no counter field. The counted loops
+-- are plain ranges now (0..len + 1; exec 0..fuel_budget,
+-- which suffices -- see lib.rt), so their counter
+-- fields exist as named below. Every other loop in
+-- parse/parse_instr/exec gets the top invariant stated
+-- as 0 <= 0: their goals closed in attempt 4 with no
+-- invariant help, so top is honest, not a weakening of
+-- any clause (no clause rests on those loops).
+--
+-- Attempt 6 (4 errors): parse/parse_instrs_until_end/
+-- parse_instr/exec are &mut self, so in their loop
+-- records now.self is a MutValue {old, new} with no
+-- .now field; the current receiver is now.self.old
+-- (blake2s/regex form), and Parser.data is a shared
+-- slice reference, so its list is
+-- now.self.old.data.now (gguf/x509 contract form
+-- self.old.data.now). import_count is &self and vts
+-- takes a shared slice, so their .now forms stand.
+-- Bounds unchanged; nothing weakened.
+--
+-- Attempt 8 (4 errors): impl-Runtime-exec takes only
+-- the BTreeMap hidden read type -- the log says nothing
+-- here can pass string-String-read-Hidden, so that
+-- binder is removed (the BTreeMap binder stays). The
+-- three parser counted-loop bounds were stated against
+-- length of the CURRENT self.old.data, which a &mut
+-- self callee (parse_instr and friends) abstractly
+-- rewrites, so each loop-...-preserved goal was false
+-- as stated. They are stated against the captured loop
+-- end now (now.<counter>-end, which is data.len() + 1
+-- at loop entry; the piper attempt-4 / bundle2 form),
+-- preserved directly from the loop test. The exec
+-- bound had the same flaw against the current
+-- self.old.fuel_budget (the recursive exec call
+-- abstractly rewrites it; its goals were masked by
+-- the binder error), so it too is stated against its
+-- captured end (fuel_budget at loop entry). This is
+-- proof-internal: no contract clause changes, and the
+-- bounds are the same numbers the ranges capture.
+--
+-- Attempt 10 (1 error): the remaining BTreeMap hidden
+-- binder on impl-Runtime-exec is likewise unpassable --
+-- the log says nothing here can pass
+-- collections-btree_map-BTreeMap-read-Hidden -- so that
+-- binder and its import are removed too. The record
+-- fields are unchanged; no body or clause changes, so
+-- nothing to mirror in LenaOS wasm.rs. (Attempt 3 added
+-- both hidden binders on the log's direction then;
+-- attempts 8 and 10 removed them on the log's direction
+-- now -- the checker, not the invariant, decides which
+-- hidden types a definition may take.)
+
+abbrev pub impl-Parser-a-parse {𝓁} :
+  impl-Parser-a-parse-given {𝓁, _}
+impl-Parser-a-parse = record {
+  -- Each section consumes at least its id and size
+  -- bytes; the end captures data.len() + 1 at entry.
+  loop-_step_parse_sections = λ now.
+    now._step_parse_sections ≤ now._step_parse_sections-end;
+  -- The section-body loops: top (see header).
+  loop-self = λ now. 0 ≤ 0;
+  loop-self-in_1 = λ now. 0 ≤ 0;
+  loop-self-in_1-2 = λ now. 0 ≤ 0;
+  loop-self-in_2 = λ now. 0 ≤ 0;
+  loop-self-in_3 = λ now. 0 ≤ 0;
+  loop-self-in_4 = λ now. 0 ≤ 0;
+  loop-self-in_5 = λ now. 0 ≤ 0;
+  loop-self-in_6 = λ now. 0 ≤ 0;
+  loop-self-in_7 = λ now. 0 ≤ 0;
+  loop-self-in_9 = λ now. 0 ≤ 0;
+  loop-self-in_0 = λ now. 0 ≤ 0;
+  loop-self-in_1-3 = λ now. 0 ≤ 0;
+  loop-self-then-flags-eq2 = λ now. 0 ≤ 0;
+  loop-self-else-flags-eq2 = λ now. 0 ≤ 0;
+  loop-self-in_4-2 = λ now. 0 ≤ 0;
+  loop-i = λ now. 0 ≤ 0;
+  loop-self-in_10 = λ now. 0 ≤ 0;
+  loop-locals = λ now. 0 ≤ 0;
+  loop-self-in_11 = λ now. 0 ≤ 0;
+}
+
+abbrev pub impl-Parser-a-parse_instrs_until_end {𝓁} :
+  impl-Parser-a-parse_instrs_until_end-given {𝓁, _}
+impl-Parser-a-parse_instrs_until_end = record {
+  -- Each iteration consumes at least one byte; the
+  -- end captures data.len() + 1 at entry.
+  loop-_step_parse_instrs = λ now.
+    now._step_parse_instrs ≤ now._step_parse_instrs-end;
+}
+
+abbrev pub impl-Parser-a-parse_instr {𝓁} :
+  impl-Parser-a-parse_instr-given {𝓁, _}
+impl-Parser-a-parse_instr = record {
+  -- The If then-branch scan, one byte or more per
+  -- step; the end captures data.len() + 1 at entry.
+  loop-_step_parse_if = λ now.
+    now._step_parse_if ≤ now._step_parse_if-end;
+  -- The br_table target loop: top (see header).
+  loop-self = λ now. 0 ≤ 0;
+}
+
+abbrev pub impl-Runtime-exec {𝓁} :
+  impl-Runtime-exec-given {𝓁, _}
+impl-Runtime-exec = record {
+  -- A wasm Loop iteration that branches back executed at
+  -- least the branch, so it consumed fuel; the range is
+  -- 0..fuel_budget (attempt 4; see lib.rt) and the end
+  -- captures fuel_budget at loop entry (attempt 8).
+  loop-_step_exec_loop = λ now.
+    now._step_exec_loop ≤ now._step_exec_loop-end;
+  -- The instruction-sequence loop: top (see header).
+  loop-instr = λ now. 0 ≤ 0;
+}
+
+abbrev pub impl-Module-import_count {𝓁} :
+  impl-Module-import_count-given {𝓁, _}
+impl-Module-import_count = record {
+  loop-i = λ now.
+    (now.i ≤ length now.self.now.imports)
+    × (now.count ≤ now.i);
+}
+
+abbrev pub vts {𝓁} : vts-given {𝓁, _}
+vts = record {
+  loop-i = λ now.
+    (now.i ≤ length now.types.now)
+    × (length now.out ≡ now.i);
+}
+
+abbrev pub isqrt_u128 {𝓁} : isqrt_u128-given {𝓁, _}
+isqrt_u128 = record {
+  loop-_step_isqrt = λ now. now._step_isqrt ≤ 128;
+}
+
+abbrev pub sqrt_f64 {𝓁} : sqrt_f64-given {𝓁, _}
+sqrt_f64 = record {
+  loop-_step_sqrt_norm = λ now. now._step_sqrt_norm ≤ 64;
+}

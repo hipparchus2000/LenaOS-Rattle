@@ -70,3 +70,24 @@ abbrev pub is_finite : Float → Bool
 is_finite (fin _ _ _) = true
 is_finite (inf _) = false
 is_finite (nan _ _ _) = false
+
+-- Round 36 (r36i): bounds for the bounded-arithmetic
+-- helpers in src/lib.rt (opus-hybrid round 36 pattern).
+-- 2^100 = 1.2676506002282294e30, the fadd/fsub/fmul/
+-- fdiv/dadd/dsub bound; 2^24 = 16777216, the exact-
+-- cast clamp; 2^40 = 1099511627776, the f64_to_f32_big
+-- range. All powers of two, exact in binary32/64.
+abbrev pub fin_2pow100 : Float
+fin_2pow100 = fin false 1 (pos 100)
+
+abbrev pub fin_neg_2pow100 : Float
+fin_neg_2pow100 = fin true 1 (pos 100)
+
+abbrev pub fin16777216 : Float
+fin16777216 = fin false 1 (pos 24)
+
+abbrev pub fin_2pow40 : Float
+fin_2pow40 = fin false 1 (pos 40)
+
+abbrev pub fin_neg_2pow40 : Float
+fin_neg_2pow40 = fin true 1 (pos 40)

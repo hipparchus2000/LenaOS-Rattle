@@ -1,6 +1,102 @@
 # video — <video> playback player (WebM/VP8 + Opus/Vorbis sync)
 
 **UNVERIFIED — not compiled or proved with Rattle yet.**
+Round 36 (21 Dec 2026): NOT yet proved — r36l log
+1 error (`impl-VideoPlayer-take_audio` goals)
+addressed locally, awaiting proved build. The 6
+goals: `overflow_sub-dropped_frames` (pos_sample −
+audio_cursor), `overflow_sub-adv` (cursor −
+queue_start), `overflow_sub-avail` (queue_end −
+cursor), `not_nan_mul-gain` (clamp01(volume) ×
+audio_gain), `overflow_add-s` (base + c),
+`not_nan_mul-s` (sample × gain). Reachable state
+never overflows or makes NaN there (cursor/
+queue_start ≥ 0 by construction — reset from
+ms_to_sample, then saturating_add of non-negative
+takes; audio_gain is exp2 of a bounded OpusHead
+dB value, clamp01 finite), but the tactic sees
+only i64/f32 field ranges, over which the old
+forms do overflow (probe: panic under
+overflow-checks at MAX−MIN / MIN−MAX / MAX+1) and
+make NaN (0×inf, 1×NaN, inf×0, NaN×1). Shaping,
+identity on reachable values, mirrored in LenaOS
+video.rs: the three subtractions and the sample
+index saturate (at saturation get() misses to
+silence instead of wrapping to sample 0); both
+products go through new `fmul_or_zero` — exact
+IEEE product except NaN → 0 (finite operands
+multiply under a literal ±f32::MAX guard so the
+tactic sees finiteness; inf×non-zero keeps its
+sign). fmul was not usable: it maps a NaN operand
+to its bound, turning NaN PCM/gain into loud
+negative audio instead of the pinned silence.
+Bit-identical to the old product whenever that is
+not NaN (500k seeded f32 bit patterns + specials,
+composed gain→sample exact downstream), so i16
+output is unchanged for every input. Boundary
+(OpusHead gain_q8 i16::MIN/−256/−1/0/1/256/MAX ×
+volume NaN/−inf/−1/0/inf/2/subnormal, muted;
+drop-late 119/120/121 ms; sink 11519/11520/11521/
+19200/19201) + 32 seeded volume/gain vs the clamp
+oracle. Differential 68/68 (was 65), LenaOS host
+rattle_round36 16/16 (was 13), round-33 host
+still 7/7, preflight PASS 17 clauses 0/0, no
+clause weakened. Earlier r36k log 2 errors
+addressed locally:
+ms_to_sample ensures `0 ≤ result` on an i64 result
+typed the literal ℕ against ℤ, so (graphics
+integer_sqrt pattern) it now returns u64 clamped
+to i64::MAX with ensures `result ≤ 9223372036854775807`
+— the bound remains, strengthened with the upper
+bound that makes both callers' `as i64` cast back
+to the signed timeline exact; clamping at
+i64::MAX (not u64::MAX) keeps every value
+identical to the old i64 saturating_mul,
+saturation included. Boundary (T = i64::MAX/48,
+T±1/T+2, i64::MAX-1 via poll-drop dropped_frames,
+seek to i64::MAX) + 32 seeded positions exact vs
+the old-formula oracle, differential and host.
+Earlier r36i log 12 errors addressed locally: the
+2 `<=` scope errors were that same ensures
+(`0 <= result` → `0 ≤ result`); the 10
+tactic-goal functions (vorbis_to_stereo48,
+vorbis_ensure_until, audio_plc_stereo,
+audio_ensure_until, keyframe_at_or_before_index,
+decode_frame, show_frame_at, poll, controls_hit,
+seek_fraction) are shaped with bounded float
+helpers (bound_f32/fadd/fsub/fmul/fdiv/bound_f64/
+dadd/dsub/usize_f64/u64_f32_small/i64_f64_small/
+f64_to_f32_big/trunc_i64_f64/frame_at, opus-hybrid
+round-36 pattern, specs fin_2pow100/fin16777216/
+fin_2pow40 in specs/Lib.antt), saturating timeline
+subtractions and FEC/PLC indices, PLC channel
+normalisation to the decoder's 1..=2 stride,
+keyframe/decode/show index guards (get() instead
+of frames[i]), poll tick range-check before the
+i64 cast, and clamp01 #[total] so seek_fraction's
+#[total] discharges. No clause weakened (17
+clauses, preflight PASS 0 errors/warnings).
+Real bugs, verified pre-fix by probe (new checks
+failed 3/5, 60/63) and fixed both sides (GUID
+60a11320-94d2-55df-8254-3f4bed46a428):
+- **Crafted TimestampScale timeline wrap**: scale
+  u64::MAX with a negative block timestamp drove
+  the Opus gap subtraction past i64::MIN; it
+  wrapped to a huge positive gap and PLC-concealed
+  the 480,000-frame cap for a packet in the past.
+  Timeline subtractions now saturate.
+- **Infinite controls click sought to 0**:
+  controls_hit(inf, h, inf, y) returned Seek(0)
+  through inf/inf; bounded fsub/fdiv make it None.
+  The NaN-box PlayPause finding pin is kept.
+- **seek_fraction inexact casts**: both sides now
+  shift below 2^24 before the f32 casts (ratio
+  error under 2^-23 relative; truncation never
+  rounds a before-end position to 1).
+Differential then 65/65 (was 63), LenaOS host regression
+tests/rattle_round36_video_host_test.rs then 13/13 (was 11) and
+the round-33 host test still 7/7. Overflow-checks
+still cannot be used (vp8 sibling, below).
 Round 33 local prep (21 Dec 2026) for a proved attempt;
 never present this slice as verified. Dependencies
 image/vp8 (image-merged), vorbis and opus-hybrid
@@ -172,6 +268,6 @@ has_vorbis_audio, NaN box PlayPause.
 
 ## Files
 
-- `src/lib.rt` — the translation (round 33 prep).
-- `tests/differential.rs` — 58 checks; strip recipe in its
+- `src/lib.rt` — the translation (round 36 shaping).
+- `tests/differential.rs` — 68 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.
