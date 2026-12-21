@@ -1,0 +1,125 @@
+-- specs/Lib.antt — contract vocabulary for the merged
+-- CELT crate (round 36, 21 Dec 2026), following
+-- opus-silk (z_in: signed domains as an existential
+-- natural witness, exactly 0 <= x <= n, because <=
+-- resolves to the Nat operators against a Z
+-- argument) and opus-silk-synth (float bounds as
+-- exact IEEE values in the model's normal form,
+-- fin_le x y is `le x y ≡ true`, false for NaN).
+-- z_pos_in is z_in with the lower bound 1, for the
+-- decode_pulses / laplace_decode domains. z_between
+-- is the same with an arbitrary lower bound (round 36
+-- attempt 2: band_cap result > 0 and boost_quanta
+-- 8 <= result <= 352 stated directly resolved to the
+-- Nat operators against the Z result; restated as
+-- z_pos_in / z_between, exactly the same domains).
+-- All float
+-- bounds are powers of two, exact in binary32/64.
+
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from RattleIeee.Float use Float, binary32, fin, inf, nan
+from RattleIeee.Compare use eq, le, lt
+from RattleIntegers.Integer use negsuc, pos, ℤ
+
+abbrev pub z_in : ℤ → ℕ → Type 0
+z_in x n = (k : ℕ) × (x ≡ pos k) × (k ≤ n)
+
+abbrev pub z_pos_in : ℤ → ℕ → Type 0
+z_pos_in x n = (k : ℕ) × (x ≡ pos k) × (1 ≤ k) × (k ≤ n)
+
+abbrev pub z_between : ℤ → ℕ → ℕ → Type 0
+z_between x lo hi = (k : ℕ) × (x ≡ pos k) × (lo ≤ k) × (k ≤ hi)
+
+-- Attempt 4 (r36c log, 21 errors): clamp_i32's
+-- `lo ≤ hi` / `lo ≤ result × result ≤ hi` resolved
+-- to the Nat operators against the Z (i32) arguments
+-- (16 of the 21, four module copies, both passes).
+-- z_between cannot state it: call sites pass negative
+-- lo (-128, -2048, -60). z_le is exactly x <= y on Z,
+-- by constructor cases (negsuc a is -(a+1)): the
+-- pos/negsuc case is suc a <= 0, false; negsuc/pos
+-- always holds; negsuc/negsuc reverses. Same
+-- proposition as attempt 3, stated in Z form; no
+-- clause weakened (band_cap 9792 unchanged).
+abbrev pub z_le : ℤ → ℤ → Type 0
+z_le (pos a) (pos b) = a ≤ b
+z_le (pos a) (negsuc _) = suc a ≤ 0
+z_le (negsuc _) (pos b) = 0 ≤ b
+z_le (negsuc a) (negsuc b) = b ≤ a
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin1 : Float
+fin1 = fin false 1 (pos 0)
+
+abbrev pub fin_neg1 : Float
+fin_neg1 = fin true 1 (pos 0)
+
+abbrev pub fin2 : Float
+fin2 = fin false 1 (pos 1)
+
+abbrev pub fin_neg2 : Float
+fin_neg2 = fin true 1 (pos 1)
+
+abbrev pub fin8 : Float
+fin8 = fin false 1 (pos 3)
+
+abbrev pub fin_neg8 : Float
+fin_neg8 = fin true 1 (pos 3)
+
+abbrev pub fin32 : Float
+fin32 = fin false 1 (pos 5)
+
+abbrev pub fin_neg32 : Float
+fin_neg32 = fin true 1 (pos 5)
+
+abbrev pub fin256 : Float
+fin256 = fin false 1 (pos 8)
+
+abbrev pub fin_neg256 : Float
+fin_neg256 = fin true 1 (pos 8)
+
+abbrev pub fin1024 : Float
+fin1024 = fin false 1 (pos 10)
+
+abbrev pub fin_neg1024 : Float
+fin_neg1024 = fin true 1 (pos 10)
+
+abbrev pub fin_2pow31 : Float
+fin_2pow31 = fin false 1 (pos 31)
+
+abbrev pub fin_neg_2pow31 : Float
+fin_neg_2pow31 = fin true 1 (pos 31)
+
+abbrev pub fin_2pow60 : Float
+fin_2pow60 = fin false 1 (pos 60)
+
+abbrev pub fin_2pow64 : Float
+fin_2pow64 = fin false 1 (pos 64)
+
+abbrev pub fin_2pow100 : Float
+fin_2pow100 = fin false 1 (pos 100)
+
+abbrev pub fin_neg_2pow100 : Float
+fin_neg_2pow100 = fin true 1 (pos 100)
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true
+
+abbrev pub fin_eq : Float → Float → Type 0
+fin_eq x y = eq x y ≡ true
+
+abbrev pub fin16777216 : Float
+fin16777216 = fin false 1 (pos 24)
+
+abbrev pub fin_2pow40 : Float
+fin_2pow40 = fin false 1 (pos 40)
+
+abbrev pub fin_neg_2pow40 : Float
+fin_neg_2pow40 = fin true 1 (pos 40)

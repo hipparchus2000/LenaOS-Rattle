@@ -1,5 +1,35 @@
 # opus-hybrid — unified Opus PCM decoder (RFC 6716 §4.5)
 
+**Round 36 (21 Dec 2026): NOT yet proved -- r36h
+log 5 errors addressed locally, awaiting proved
+build.** Missing plc_record loop-c/loop-c-2 fields
+plus open NotNan/cast goals in plc_tail_rms,
+plc_pitch_period, plc_conceal and
+decode_hybrid_frame (and a grain-shuffle i+1
+overflow goal): float arithmetic in those four
+functions now routes through bounded helpers
+(finite_clamp/bound_f32/fadd/fsub/fmul/fdiv/
+bound_f64/dadd/dmul/ddiv/usize_f32/usize_f64/
+f64_to_f32_big, opus-celt-merged pattern, specs in
+specs/Lib.antt), inclusive lag ranges and the
+rev() grain shuffle became counted exclusive
+loops, and proofs/Invariants.antt now states
+counter + +/-2^100 accumulator bounds for every
+loop in all five functions. Real bug fixed both
+sides (mirrored in LenaOS opus_hybrid.rs): PCM /
+history elements carry no finiteness contract, so
+a NaN/inf sample propagated through the hybrid
+sum, redundancy cross-fade and PLC extrapolation
+into the output; non-finite operands now map to
+0/the bound, identity on genuine finite values
+(history clamped [-1.5, 1.5] in plc_record, gains
+in [0, 1], comfort RMS capped). No clause
+weakened. Differential 27/27 (25 prior + r36
+finite/bounded PLC/DTX boundaries and seeded
+hybrid+PLC), preflight 17 clauses 0 errors.
+This also unblocks video (dependency) once the
+proved build passes.
+
 **Round 30 (21 Dec 2026): NOT yet proved.**
 opus-silk (the ℕ/ℤ clause blocker) is proved, and
 this component compiles unproved exit 0; differential
@@ -98,7 +128,11 @@ userspace library for LenaOS in userspace within Unix/Linux
 ## Files
 
 - `src/lib.rt` — the translation.
-- `tests/differential.rs` — 25 checks; strip recipe in
+- `tests/differential.rs` — 27 checks; strip recipe in
   its header. Generated `tests/lib.rs` deleted after
   each run.
-- `proofs/Invariants.antt` — plc_record loop invariant.
+- `proofs/Invariants.antt` — loop invariants for
+  plc_record/plc_tail_rms/plc_pitch_period/
+  plc_conceal/decode_hybrid_frame (round 36).
+- `specs/Lib.antt` — float bound vocabulary
+  (round 36, opus-silk-synth pattern).

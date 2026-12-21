@@ -1,16 +1,110 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.opus_hybrid.crate.given use
-  impl-OpusPcmDecoder-plc_record-given
+  impl-OpusPcmDecoder-plc_record-given,
+  impl-OpusPcmDecoder-plc_tail_rms-given,
+  impl-OpusPcmDecoder-plc_pitch_period-given,
+  impl-OpusPcmDecoder-plc_conceal-given,
+  impl-OpusPcmDecoder-decode_hybrid_frame-given
 from Prim.Native.Nat use ◌≤◌
+from Rattle.opus_hybrid.specs use
+  fin_le, fin_neg_2pow100, fin_2pow100
 
--- Round 29: plc_record's frame loop is counted by
--- frames = pcm.len() / channels; the inner channel
--- loop is counted by min(channels, 2) and all history
--- indexing is guarded, so the frame counter bound is
--- the invariant the loop head needs.
+-- Round 36 (r36h log, 5 errors): plc_record was
+-- missing loop-c / loop-c-2, and plc_tail_rms /
+-- plc_pitch_period / plc_conceal /
+-- decode_hybrid_frame had no invariants at all, so
+-- every accumulator was ⊤ and the raw float ops
+-- left NotNan/cast goals open. The bodies now route
+-- float arithmetic through the bounded helpers in
+-- src/lib.rt (finite_clamp/fadd/fsub/fmul/fdiv/
+-- dadd/dmul/ddiv/usize_f32/usize_f64/
+-- f64_to_f32_big, opus-celt-merged pattern), whose
+-- ensures are exactly the +/-2^100 fin bounds
+-- stated on the accumulator loops below; counter
+-- bounds are relational (counter ≤ its -end field)
+-- where the end depends on crafted state
+-- (plc_hist_len, samples, silk_samples). Inclusive
+-- lag ranges and the rev() grain shuffle became
+-- counted exclusive loops (loop-lag / loop-lag-2 /
+-- loop-k), same iteration sequence. No clause
+-- weakened; the decode_plc/decode_plc_dtx channel
+-- requires are unchanged.
+
 abbrev pub impl-OpusPcmDecoder-plc_record {𝓁} :
   impl-OpusPcmDecoder-plc_record-given {𝓁, _}
 impl-OpusPcmDecoder-plc_record = record {
   loop-i = λ now. now.i ≤ now.frames;
+  loop-c = λ now. now.c ≤ now.c-end;
+  loop-c-2 = λ now. now.c ≤ now.c-end;
+}
+
+abbrev pub impl-OpusPcmDecoder-plc_tail_rms {𝓁} :
+  impl-OpusPcmDecoder-plc_tail_rms-given {𝓁, _}
+impl-OpusPcmDecoder-plc_tail_rms = record {
+  loop-i = λ now.
+    (now.i ≤ now.i-end)
+    × (fin_le fin_neg_2pow100 now.acc)
+    × (fin_le now.acc fin_2pow100);
+  loop-c = λ now.
+    (now.c ≤ now.c-end)
+    × (fin_le fin_neg_2pow100 now.v)
+    × (fin_le now.v fin_2pow100);
+}
+
+abbrev pub impl-OpusPcmDecoder-plc_pitch_period {𝓁} :
+  impl-OpusPcmDecoder-plc_pitch_period-given {𝓁, _}
+impl-OpusPcmDecoder-plc_pitch_period = record {
+  loop-i = λ now. now.i ≤ now.i-end;
+  loop-c = λ now.
+    (now.c ≤ now.c-end)
+    × (fin_le fin_neg_2pow100 now.v)
+    × (fin_le now.v fin_2pow100);
+  loop-i-2 = λ now.
+    (now.i ≤ now.i-end)
+    × (fin_le fin_neg_2pow100 now.energy)
+    × (fin_le now.energy fin_2pow100);
+  loop-lag = λ now.
+    (now.lag ≤ now.lag-end)
+    × (fin_le fin_neg_2pow100 now.best)
+    × (fin_le now.best fin_2pow100);
+  loop-i-3 = λ now.
+    (now.i ≤ now.i-end)
+    × (fin_le fin_neg_2pow100 now.xy)
+    × (fin_le now.xy fin_2pow100)
+    × (fin_le fin_neg_2pow100 now.yy)
+    × (fin_le now.yy fin_2pow100);
+  loop-lag-2 = λ now. now.lag ≤ now.lag-end;
+}
+
+abbrev pub impl-OpusPcmDecoder-plc_conceal {𝓁} :
+  impl-OpusPcmDecoder-plc_conceal-given {𝓁, _}
+impl-OpusPcmDecoder-plc_conceal = record {
+  loop-g = λ now.
+    (now.for-counter ≤ now.for-end)
+    × (fin_le fin_neg_2pow100 now.g)
+    × (fin_le now.g fin_2pow100);
+  loop-gain = λ now.
+    (now.for-counter ≤ now.for-end)
+    × (fin_le fin_neg_2pow100 now.gain)
+    × (fin_le now.gain fin_2pow100);
+  loop-c = λ now. now.c ≤ now.c-end;
+  loop-c-then-eq = λ now. now.c ≤ now.c-end;
+  loop-c-then-hist_len-gt0 = λ now. now.c ≤ now.c-end;
+  loop-i = λ now. now.i ≤ now.i-end;
+  loop-k = λ now. now.k ≤ now.k-end;
+  loop-i-2 = λ now.
+    (now.i ≤ now.i-end)
+    × (fin_le fin_neg_2pow100 now.gain)
+    × (fin_le now.gain fin_2pow100);
+  loop-c-2 = λ now. now.c ≤ now.c-end;
+}
+
+abbrev pub impl-OpusPcmDecoder-decode_hybrid_frame {𝓁} :
+  impl-OpusPcmDecoder-decode_hybrid_frame-given {𝓁, _}
+impl-OpusPcmDecoder-decode_hybrid_frame = record {
+  loop-s = λ now. now.s ≤ now.s-end;
+  loop-c = λ now. now.c ≤ now.c-end;
+  loop-i = λ now. now.i ≤ now.i-end;
+  loop-c-in-Some = λ now. now.c ≤ now.c-end;
 }

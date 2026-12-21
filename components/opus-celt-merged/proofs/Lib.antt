@@ -1,3 +1,317 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from Rattle.opus_celt_merged.specs use
+  fin_le, fin_neg_2pow100, fin_2pow100,
+  z_in, z_pos_in, z_le, fin0, fin1, fin_neg1,
+  fin256, fin_neg256, fin_2pow60, fin_2pow64,
+  fin_2pow40, fin_neg_2pow40
+from Rattle.opus_celt_merged.crate.needs use
+  energy-finite_clamp-returns-goal,
+  pvq-finite_clamp-returns-goal,
+  rate-finite_clamp-returns-goal,
+  synth-finite_clamp-returns-goal,
+  alloc-clamp_i32-returns-goal,
+  pvq-clamp_i32-returns-goal,
+  rate-clamp_i32-returns-goal,
+  synth-clamp_i32-returns-goal,
+  alloc-band_cap-returns-goal,
+  energy-impl-CeltCoarseFrame-energy_abs-returns-goal,
+  pvq-ilog-returns-goal,
+  pvq-max_pseudo-returns-goal,
+  pvq-decode_pulses-returns-goal,
+  pvq-bitexact_cos-returns-goal,
+  pvq-compute_qn-returns-goal,
+  pvq-impl-Ctx-pulses2bits-returns-goal,
+  rate-compute_allocation-returns-goal,
+  rate-interp_bits2pulses-returns-goal,
+  synth-sqrt_f32-returns-goal,
+  synth-exp2_f32-returns-goal,
+  synth-window_rise-returns-goal,
+  synth-finalise_energy-returns-goal,
+  synth-f64_to_f32_big-returns-goal,
+  alloc-decode_alloc_header-returns-goal,
+  alloc-decode_alloc_header-loop-tell_frac-preserved-goal,
+  alloc-decode_alloc_header-loop-i-4-preserved-goal,
+  pvq-quant_partition-split_at_mut-x1-requires-goal,
+  synth-anti_collapse-loop-j-2-preserved-goal,
+  synth-anti_collapse-loop-i-preserved-goal,
+  synth-imdct_block_fft-fft_plus-requires-goal,
+  rate-interp_bits2pulses-loop-_step-preserved-goal
+
+-- Round 36 (21 Dec 2026): explicit answers for the
+-- finite_clamp returns goals (one per module copy),
+-- following opus-silk-synth round 33: the ensures
+-- rests on the literal +/-2^100 guard in src, with
+-- the specs abbrevs unfolded so the tactic can use
+-- the branch facts. No clause weakened.
+-- Attempt 4 (r36c log, 21 errors): every `from` line
+-- hoisted above the declarations (the attempt-3
+-- specs/needs imports below the finite_clamp answers
+-- drew the from-at-top error); clamp_i32 clauses
+-- restated as specs.z_le (see specs/Lib.antt), with
+-- explicit returns answers for the four copies and
+-- z_le added to the unfolding lines of the returns
+-- answers resting on clamp_i32 ensures. No clause
+-- weakened; band_cap 9792 unchanged.
+
+pub energy-finite_clamp-returns {𝓁}
+  : energy-finite_clamp-returns-goal {𝓁}
+unfolding fin_le fin_neg_2pow100 fin_2pow100
+energy-finite_clamp-returns known =
+  grind (with_powers) steps 12800000
+
+pub pvq-finite_clamp-returns {𝓁}
+  : pvq-finite_clamp-returns-goal {𝓁}
+unfolding fin_le fin_neg_2pow100 fin_2pow100
+pvq-finite_clamp-returns known =
+  grind (with_powers) steps 12800000
+
+pub rate-finite_clamp-returns {𝓁}
+  : rate-finite_clamp-returns-goal {𝓁}
+unfolding fin_le fin_neg_2pow100 fin_2pow100
+rate-finite_clamp-returns known =
+  grind (with_powers) steps 12800000
+
+pub synth-finite_clamp-returns {𝓁}
+  : synth-finite_clamp-returns-goal {𝓁}
+unfolding fin_le fin_neg_2pow100 fin_2pow100
+synth-finite_clamp-returns known =
+  grind (with_powers) steps 12800000
+
+-- Attempt 4: clamp_i32 returns goals (one per
+-- module copy), ensures in specs.z_le form with
+-- z_le unfolded so grind can case-split the Z
+-- constructors against the branch facts.
+pub alloc-clamp_i32-returns {𝓁}
+  : alloc-clamp_i32-returns-goal {𝓁}
+unfolding z_le
+alloc-clamp_i32-returns known =
+  grind (with_powers) steps 12800000
+
+pub pvq-clamp_i32-returns {𝓁}
+  : pvq-clamp_i32-returns-goal {𝓁}
+unfolding z_le
+pvq-clamp_i32-returns known =
+  grind (with_powers) steps 12800000
+
+pub rate-clamp_i32-returns {𝓁}
+  : rate-clamp_i32-returns-goal {𝓁}
+unfolding z_le
+rate-clamp_i32-returns known =
+  grind (with_powers) steps 12800000
+
+pub synth-clamp_i32-returns {𝓁}
+  : synth-clamp_i32-returns-goal {𝓁}
+unfolding z_le
+synth-clamp_i32-returns known =
+  grind (with_powers) steps 12800000
+
+-- Attempt 3 (r36b log): returns goals that rest
+-- on the clamp_i32 / bound_f32 ensures stated in
+-- src (identity on genuine values), with the
+-- specs abbrevs unfolded so grind can use the
+-- bound facts. No clause weakened.
+
+pub alloc-band_cap-returns {𝓁}
+  : alloc-band_cap-returns-goal {𝓁}
+unfolding z_pos_in z_le
+alloc-band_cap-returns known =
+  grind (with_powers) steps 12800000
+
+pub energy-impl-CeltCoarseFrame-energy_abs-returns {𝓁}
+  : energy-impl-CeltCoarseFrame-energy_abs-returns-goal {𝓁}
+unfolding fin_le fin_neg256 fin256
+energy-impl-CeltCoarseFrame-energy_abs-returns known =
+  grind (with_powers) steps 12800000
+
+pub pvq-ilog-returns {𝓁}
+  : pvq-ilog-returns-goal {𝓁}
+unfolding z_in z_le
+pvq-ilog-returns known =
+  grind (with_powers) steps 12800000
+
+pub pvq-max_pseudo-returns {𝓁}
+  : pvq-max_pseudo-returns-goal {𝓁}
+unfolding z_in z_le
+pvq-max_pseudo-returns known =
+  grind (with_powers) steps 12800000
+
+pub pvq-decode_pulses-returns {𝓁}
+  : pvq-decode_pulses-returns-goal {𝓁}
+unfolding z_in z_le
+pvq-decode_pulses-returns known =
+  grind (with_powers) steps 12800000
+
+pub pvq-bitexact_cos-returns {𝓁}
+  : pvq-bitexact_cos-returns-goal {𝓁}
+unfolding z_in z_le
+pvq-bitexact_cos-returns known =
+  grind (with_powers) steps 12800000
+
+pub pvq-compute_qn-returns {𝓁}
+  : pvq-compute_qn-returns-goal {𝓁}
+unfolding z_in z_le
+pvq-compute_qn-returns known =
+  grind (with_powers) steps 12800000
+
+pub pvq-impl-Ctx-pulses2bits-returns {𝓁}
+  : pvq-impl-Ctx-pulses2bits-returns-goal {𝓁}
+unfolding z_in z_le
+pvq-impl-Ctx-pulses2bits-returns known =
+  grind (with_powers) steps 12800000
+
+pub rate-compute_allocation-returns {𝓁}
+  : rate-compute_allocation-returns-goal {𝓁}
+unfolding z_le
+rate-compute_allocation-returns known =
+  grind (with_powers) steps 12800000
+
+pub rate-interp_bits2pulses-returns {𝓁}
+  : rate-interp_bits2pulses-returns-goal {𝓁}
+unfolding z_le
+rate-interp_bits2pulses-returns known =
+  grind (with_powers) steps 12800000
+
+pub synth-sqrt_f32-returns {𝓁}
+  : synth-sqrt_f32-returns-goal {𝓁}
+unfolding fin_le fin0 fin_2pow64
+synth-sqrt_f32-returns known =
+  grind (with_powers) steps 12800000
+
+pub synth-exp2_f32-returns {𝓁}
+  : synth-exp2_f32-returns-goal {𝓁}
+unfolding fin_le fin0 fin_2pow60
+synth-exp2_f32-returns known =
+  grind (with_powers) steps 12800000
+
+pub synth-window_rise-returns {𝓁}
+  : synth-window_rise-returns-goal {𝓁}
+unfolding fin_le fin_neg1 fin1
+synth-window_rise-returns known =
+  grind (with_powers) steps 12800000
+
+pub synth-finalise_energy-returns {𝓁}
+  : synth-finalise_energy-returns-goal {𝓁}
+unfolding z_in z_le
+synth-finalise_energy-returns known =
+  grind (with_powers) steps 12800000
+
+pub synth-f64_to_f32_big-returns {𝓁}
+  : synth-f64_to_f32_big-returns-goal {𝓁}
+unfolding fin_le fin_neg_2pow40 fin_2pow40
+synth-f64_to_f32_big-returns known =
+  grind (with_powers) steps 12800000
+
+-- Attempt 6b (r36d log, tactic goals only; the
+-- attempt-6 invariant slice is untouched): the 8
+-- functions' 52 goals were mostly false as stated
+-- against the abstract specs (icdf / sqrt_f32 /
+-- clamp_usize ensures do not bound their results,
+-- loop invariants do not carry logp / tf_changed /
+-- prev / coeffs values), so bodies are shaped,
+-- mirrored in LenaOS opus_celt_*.rs, identity on
+-- genuine values: casts through clamp_i32, TF
+-- table reads through get(), spread/trim through
+-- clamp_usize (new alloc copy), boost/total_boost
+-- through clamp_i32 at their invariant caps,
+-- dynalloc_logp saturating_sub, energy/pvq/synth
+-- float arithmetic through the bound-guarded
+-- fadd/fsub/fmul/fdiv helpers (new energy fsub),
+-- icdf capped before the i32 cast, qi clamped to
+-- the laplace range before i32_f32, decode_pulses
+-- iy write through get_mut, quant_partition n2
+-- capped at x.len(), anti_collapse n0/n/base
+-- capped at 22/176/624 with the fill write
+-- through get_mut on a saturating index and
+-- filled re-capped at 1600 each band,
+-- imdct_block_fft passes scratch[..m] so the
+-- fft_plus length clauses hold, comb_segment's
+-- nested acc expression split into single guarded
+-- operations. The answers below are the goals
+-- that remain true-but-chained after shaping:
+-- alloc returns (clamp_usize ensures in the two
+-- branch records), the two alloc preserved goals
+-- (clamp_i32 ensures against the z_in invariants,
+-- unfolded), quant_partition split_at_mut
+-- (n2 min x.len()), anti_collapse loop-j-2 /
+-- loop-i preserved (n min 176, filled min 1600,
+-- end capped at 21), imdct fft_plus requires
+-- (plan ensures, n <= 960, both slices length m).
+-- No clause weakened. UNVERIFIED until the VM
+-- proved build runs.
+pub alloc-decode_alloc_header-returns {𝓁}
+  : alloc-decode_alloc_header-returns-goal {𝓁}
+alloc-decode_alloc_header-returns known =
+  grind only (known.if-saturating_add-total_bits,
+    known.if-saturating_add-budget-4)
+    steps 12800000
+
+pub alloc-decode_alloc_header-loop-tell_frac-preserved {𝓁}
+  : alloc-decode_alloc_header-loop-tell_frac-preserved-goal {𝓁}
+unfolding z_in z_le
+alloc-decode_alloc_header-loop-tell_frac-preserved known =
+  grind (with_powers) steps 12800000
+
+pub alloc-decode_alloc_header-loop-i-4-preserved {𝓁}
+  : alloc-decode_alloc_header-loop-i-4-preserved-goal {𝓁}
+unfolding z_in z_le
+alloc-decode_alloc_header-loop-i-4-preserved known =
+  grind (with_powers) steps 12800000
+
+pub pvq-quant_partition-split_at_mut-x1-requires {𝓁}
+  : pvq-quant_partition-split_at_mut-x1-requires-goal {𝓁}
+pvq-quant_partition-split_at_mut-x1-requires known =
+  grind (with_powers) steps 12800000
+
+pub synth-anti_collapse-loop-j-2-preserved {𝓁}
+  : synth-anti_collapse-loop-j-2-preserved-goal {𝓁}
+synth-anti_collapse-loop-j-2-preserved known =
+  grind only (known.loop-j-2, known.loop-j-2-test,
+    known.min-n)
+    steps 12800000
+
+pub synth-anti_collapse-loop-i-preserved {𝓁}
+  : synth-anti_collapse-loop-i-preserved-goal {𝓁}
+synth-anti_collapse-loop-i-preserved known =
+  grind only (known.loop-i, known.loop-i-test,
+    known.max-end, known.min, known.min-start,
+    known.min-filled-2)
+    steps 12800000
+
+pub synth-imdct_block_fft-fft_plus-requires {𝓁}
+  : synth-imdct_block_fft-fft_plus-requires-goal {𝓁}
+synth-imdct_block_fft-fft_plus-requires known =
+  grind (with_powers) steps 12800000
+
+-- Attempt 8 (r36e log, 2 errors): anti_collapse
+-- loop-i preserved named known.min-filled, but the
+-- generated record has two filled-min facts and the
+-- one in scope is min-filled-2 (compiler suggestion;
+-- the other fields named there are unchanged).
+-- rate-interp_bits2pulses had 14 goals: 13 overflow
+-- goals in the fine/PVQ split (den, nclogn, offset,
+-- bits+offset, ebits, c*ebits, MAX_FINE_BITS-ebits)
+-- plus the intensity coded_bands+1-start sub. Those
+-- are false as stated against the abstract context
+-- (EBANDS/LOG_N elements and bits/ebits elements are
+-- only i32-ranged there), so the body is shaped with
+-- saturating ops, mirrored in LenaOS
+-- opus_celt_rate.rs, identity on genuine values
+-- (den <= 353, LOG_N + log_m <= 60, bits/offset/ebits
+-- small, coded_bands > start). The remaining goal,
+-- loop-_step preserved, is true as stated: the
+-- invariant is z_in _step 6 and the test gives
+-- _step < 6, so _step+1 stays in z_in 6; answered
+-- explicitly below with z_in unfolded (the default
+-- tactic does not unfold the specs abbrev).
+-- No clause weakened. UNVERIFIED until the VM
+-- proved build runs.
+pub rate-interp_bits2pulses-loop-_step-preserved {𝓁}
+  : rate-interp_bits2pulses-loop-_step-preserved-goal {𝓁}
+unfolding z_in
+rate-interp_bits2pulses-loop-_step-preserved known =
+  grind only (known.loop-_step, known.loop-_step-test,
+    with_powers)
+    steps 12800000
