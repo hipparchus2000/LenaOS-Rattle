@@ -1,7 +1,7 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: component globals are shared.
-//   { echo 'pub mod net_dhcp {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-net-dhcp && timeout 60 /tmp/diff-net-dhcp
+//   { echo 'pub mod net_dhcp {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/, Drop\)/)/g; s/#\[derive\(Drop\)\]//g; s/\.lock\(\)/.lock().unwrap()/g'; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on tests/differential.rs -o /tmp/diff-net-dhcp && timeout 60 /tmp/diff-net-dhcp
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
 mod lib;
@@ -43,6 +43,12 @@ fn ack(lease: u32) -> Vec<u8> {
         (6, vec![8,8,8,8, 8,8,4,4]), (54, vec![192,168,1,1]),
         (51, lease.to_be_bytes().to_vec()),
     ])
+}
+fn raw(opts: &[u8]) -> Vec<u8> {
+    let mut p = reply(0, [192,168,1,50], &[]);
+    p.truncate(240);
+    p.extend_from_slice(opts);
+    p
 }
 fn main() {
     host::net::reset(); host::net::udp::reset(); host::drivers::timer::reset(); host::crypto_rng::reset();
@@ -118,6 +124,176 @@ fn main() {
     check!("nak restarts discovery", host::net::sent().len() == before + 3);
     check!("nak not bound", !is_bound());
     let _ = t0;
+    // ---- Round 26: Jeff boundary + seeded-random + type
+    // boundaries. State here: Selecting, xid = XID.
+    let mut n = host::net::sent().len();
+    // Regression (reproduced first): zero-length message-type
+    // option panicked at buffer end, and smuggled the next
+    // byte as the type (53,0,2 was accepted as an OFFER).
+    process_dhcp_packet(&raw(&[53, 0]));
+    check!("zerolen msgtype at end ignored", host::net::sent().len() == n);
+    process_dhcp_packet(&raw(&[53, 0, 2, 255]));
+    check!("zerolen msgtype smuggle ignored", host::net::sent().len() == n);
+    // Message types other than OFFER ignored while Selecting
+    // (type boundaries 0/1/3/5/6/7/255 around OFFER=2).
+    for t in [0u8, 1, 3, 5, 6, 7, 255] {
+        process_dhcp_packet(&reply(t, [192,168,1,50], &[(54, vec![192,168,1,1])]));
+        check!("non-offer type ignored selecting", host::net::sent().len() == n);
+    }
+    // Packet-length boundaries around the 240-byte header and
+    // the 3-byte message-type option (239/240/241/242/243).
+    for cut in [239usize, 240, 241, 242] {
+        process_dhcp_packet(&offer()[..cut]);
+        check!("truncated offer ignored", host::net::sent().len() == n);
+    }
+    process_dhcp_packet(&offer()[..243]);
+    n += 1;
+    check!("offer at 243 accepted", host::net::sent().len() == n);
+    // Requesting: zero-length ACK smuggle / end, non-ACK types
+    // (excluding NAK=6, which restarts discovery, tested above).
+    process_dhcp_packet(&raw(&[53, 0]));
+    check!("zerolen ack at end ignored", !is_bound() && host::net::sent().len() == n);
+    process_dhcp_packet(&raw(&[53, 0, 5, 255]));
+    check!("zerolen ack smuggle ignored", !is_bound() && host::net::sent().len() == n);
+    for t in [0u8, 1, 2, 3, 4, 7, 255] {
+        process_dhcp_packet(&reply(t, [192,168,1,50], &[]));
+        check!("non-ack type ignored requesting", !is_bound() && host::net::sent().len() == n);
+    }
+    // Lease boundaries: 1s lease, renew at T1=500ms exactly.
+    host::drivers::timer::set_now(0);
+    process_dhcp_packet(&ack(1));
+    check!("lease 1 binds", is_bound());
+    host::drivers::timer::advance(499);
+    tick();
+    check!("tick at T1-1 noop", host::net::sent().len() == n);
+    host::drivers::timer::advance(1);
+    tick();
+    n += 1;
+    check!("tick at T1 renews", host::net::sent().len() == n && !is_bound());
+    // Lease 0 ACK binds but does not move the old lease end
+    // (T=1000ms), so expiry still fires there (pinned).
+    process_dhcp_packet(&ack(0));
+    check!("lease 0 binds", is_bound());
+    host::drivers::timer::advance(501);
+    host::crypto_rng::script(&[XID as u64]);
+    tick();
+    n += 1;
+    check!("old lease end still expires", host::net::sent().len() == n && !is_bound());
+    // Seeded-random option fuzz while Selecting: aligned
+    // options, message type never OFFER (53 len 0 or first
+    // byte != 2), random truncation. No panic, no REQUEST.
+    let mut seed: u64 = 0x9E3779B97F4A7C15;
+    let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+    for _ in 0..40 {
+        let mut opts: Vec<u8> = Vec::new();
+        for _ in 0..(rnd() % 6) {
+            let code = [0u8, 1, 3, 6, 51, 53, 54, 55, 61, 99][(rnd() % 10) as usize];
+            if code == 0 { opts.push(0); continue; }
+            let len = (rnd() % 9) as u8;
+            opts.push(code); opts.push(len);
+            for j in 0..len {
+                let mut b = rnd() as u8;
+                if code == 53 && j == 0 { b = [0u8, 1, 3, 4, 5, 6, 7, 255][(rnd() % 8) as usize]; }
+                opts.push(b);
+            }
+        }
+        opts.push(255);
+        let mut pkt = raw(&opts);
+        let cut = 240 + (rnd() as usize % (pkt.len() - 239));
+        pkt.truncate(cut);
+        process_dhcp_packet(&pkt);
+        check!("random offer fuzz ignored", host::net::sent().len() == n);
+    }
+    // Seeded-random garbage with a wrong xid, lengths 0..700.
+    for _ in 0..20 {
+        let len = (rnd() % 700) as usize;
+        let mut pkt: Vec<u8> = (0..len).map(|_| rnd() as u8).collect();
+        if len >= 8 { pkt[4..8].copy_from_slice(&(XID ^ 1).to_be_bytes()); }
+        process_dhcp_packet(&pkt);
+        check!("random garbage ignored", host::net::sent().len() == n);
+    }
+    // Valid offer, then seeded-random ACK fuzz (type != 5,6).
+    process_dhcp_packet(&offer());
+    n += 1;
+    check!("offer after fuzz", host::net::sent().len() == n);
+    for _ in 0..20 {
+        let mut opts: Vec<u8> = Vec::new();
+        for _ in 0..(rnd() % 6) {
+            let code = [0u8, 1, 3, 6, 51, 53, 54, 99][(rnd() % 8) as usize];
+            if code == 0 { opts.push(0); continue; }
+            let len = (rnd() % 9) as u8;
+            opts.push(code); opts.push(len);
+            for j in 0..len {
+                let mut b = rnd() as u8;
+                if code == 53 && j == 0 { b = [0u8, 1, 2, 3, 4, 7, 255][(rnd() % 7) as usize]; }
+                opts.push(b);
+            }
+        }
+        opts.push(255);
+        let mut pkt = raw(&opts);
+        let cut = 240 + (rnd() as usize % (pkt.len() - 239));
+        pkt.truncate(cut);
+        process_dhcp_packet(&pkt);
+        check!("random ack fuzz ignored", !is_bound() && host::net::sent().len() == n);
+    }
+    // Regression (reproduced first): lease u32::MAX near
+    // u64::MAX ms overflowed now + lease*1000. Saturates now.
+    host::drivers::timer::set_now(u64::MAX - 1000);
+    process_dhcp_packet(&ack(u32::MAX));
+    check!("max lease binds no overflow", is_bound());
+    tick();
+    check!("saturated lease not yet expired", is_bound() && host::net::sent().len() == n);
+    host::drivers::timer::set_now(u64::MAX);
+    host::crypto_rng::script(&[XID as u64]);
+    tick();
+    n += 1;
+    check!("saturated lease expires at max", host::net::sent().len() == n && !is_bound());
+    // XID type boundaries 0 and u32::MAX, full exchange each.
+    for xid in [0u32, u32::MAX] {
+        let mut o = offer(); o[4..8].copy_from_slice(&xid.to_be_bytes());
+        let mut a = ack(3600); a[4..8].copy_from_slice(&xid.to_be_bytes());
+        host::crypto_rng::script(&[xid as u64]);
+        host::net::queue_inject(o);
+        host::net::queue_inject(a);
+        check!("xid boundary binds", start_dhcp() && is_bound());
+        n = host::net::sent().len();
+        host::drivers::timer::set_now(u64::MAX);
+        host::crypto_rng::script(&[XID as u64]);
+        tick();
+        n += 1;
+        check!("xid boundary expiry", host::net::sent().len() == n && !is_bound());
+    }
+    // Lease 2s: renew boundary and expiry boundary.
+    host::drivers::timer::set_now(0);
+    process_dhcp_packet(&offer());
+    n += 1;
+    process_dhcp_packet(&ack(2));
+    check!("lease 2 binds", is_bound());
+    host::drivers::timer::advance(2000);
+    host::crypto_rng::script(&[XID as u64]);
+    tick();
+    n += 1;
+    check!("expiry at lease end exactly", host::net::sent().len() == n && !is_bound());
+    // Pad options before the message type are skipped.
+    process_dhcp_packet(&raw(&[0, 0, 0, 53, 1, 2, 54, 4, 192, 168, 1, 1, 255]));
+    n += 1;
+    check!("padded offer accepted", host::net::sent().len() == n);
+    process_dhcp_packet(&raw(&[0, 0, 53, 1, 5, 51, 4, 0, 0, 14, 16, 255]));
+    check!("padded ack binds", is_bound());
+    // Host format digit boundaries (1/2/3 digits, 9/10, 99/100).
+    check!("fmt 0.0.0.0", &Ipv4Address::from_octets(0,0,0,0).format()[..7] == b"0.0.0.0");
+    check!("fmt 255s", &Ipv4Address::from_octets(255,255,255,255).format()[..15] == b"255.255.255.255");
+    check!("fmt 9.10.99.100", &Ipv4Address::from_octets(9,10,99,100).format()[..11] == b"9.10.99.100");
+    check!("mac fmt zero", &MacAddress::new([0;6]).format() == b"00:00:00:00:00:00");
+    check!("mac fmt ff", &MacAddress::new([0xFF;6]).format() == b"FF:FF:FF:FF:FF:FF");
+    // Discover frame IP header checksum folds to 0xFFFF.
+    let disc = host::net::sent().iter().rev()
+        .find(|(_, f)| f.len() > 42 + 243 && f[42 + 242] == 1).unwrap().1.clone();
+    let mut sum: u32 = 0;
+    for i in (14..34).step_by(2) { sum += u16::from_be_bytes([disc[i], disc[i + 1]]) as u32; }
+    while (sum >> 16) != 0 { sum = (sum & 0xFFFF) + (sum >> 16); }
+    check!("discover ip checksum valid", sum == 0xFFFF);
+
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

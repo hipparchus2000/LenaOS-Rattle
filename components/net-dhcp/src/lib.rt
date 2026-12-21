@@ -1,9 +1,10 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 504e439a-7edf-5aab-81f1-53eb74a9ce6a component=net-dhcp area=net-dhcp
 //! DHCP client, lease renewal, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
-//! is single-line ensures in documented shape.
+//! PROVED round 26 (21 Dec 2026): bazel build
+//! //net-dhcp/proved:net_dhcp exit 0 on the Rattle VM
+//! (~/net-dhcp-r26b.log). Contract clauses are single-line
+//! ensures in documented shape.
 //! #[total] not used: allocates / host edges.
 //! Slice C (20 Dec 2026), net/dhcp.rs whole file.
 //! Source: kernel/src/common/net/dhcp.rs
@@ -91,19 +92,32 @@ fn our_mac() -> MacAddress {
 
 /// IPv4 header checksum (one's complement of the one's complement sum).
 fn ipv4_checksum(header: &[u8]) -> u16 {
-    let mut sum: u32 = 0;
-    for i in (0..header.len()).step_by(2) {
-        let word = if i + 1 < header.len() {
-            u16::from_be_bytes([header[i], header[i + 1]]) as u32
+    // Round 26: counted loop + wrapping u64 accumulator
+    // (as net-tcp calculate_checksum). The u32 sum would
+    // overflow past ~128 KiB of 0xFF data; only ever called
+    // on the 20-byte header here, so hardening, not a
+    // reachable bug. 2^64 == 1 (mod 65535), so a wrapped
+    // sum folds to the same checksum.
+    let mut sum: u64 = 0;
+    let mut i = 0;
+    for _step in 0..=header.len() {
+        if i >= header.len() {
+            break;
+        }
+        if i + 1 < header.len() {
+            sum = sum.wrapping_add(u16::from_be_bytes([header[i], header[i + 1]]) as u64);
         } else {
-            (header[i] as u32) << 8
-        };
-        sum += word;
+            sum = sum.wrapping_add((header[i] as u64) << 8);
+        }
+        i = i.saturating_add(2);
     }
-    while (sum >> 16) != 0 {
-        sum = (sum & 0xFFFF) + (sum >> 16);
+    for _step in 0usize..8 {
+        if (sum >> 16) == 0 {
+            break;
+        }
+        sum = (sum & 0xFFFF).wrapping_add(sum >> 16);
     }
-    !(sum as u16)
+    !((sum & 0xFFFF) as u16)
 }
 
 /// Send a DHCP payload as a raw Ethernet+IPv4+UDP frame on the default
@@ -114,7 +128,15 @@ fn ipv4_checksum(header: &[u8]) -> u16 {
 /// The old code called `udp::send_to` and ignored the result — the
 /// "Sent DISCOVER" log was a lie. Frame: src IP 0.0.0.0, dst broadcast,
 /// UDP checksum 0 (optional in IPv4).
+#[unconfined]
 fn send_dhcp_packet(payload: &[u8]) -> Result<(), NetError> {
+    // Round 26: reject before the u16 length casts below
+    // (they truncated silently for payload > 65507; the
+    // internal callers pass ~260 bytes, so hardening).
+    // #[unconfined]: host send edge + computed-length frame.
+    if payload.len() > 65507 {
+        return Err(NetError::PacketTooLarge);
+    }
     let iface_idx = host::net::default_interface().ok_or(NetError::NoDevice)?;
     let src_mac = our_mac();
     let total_len = 20 + 8 + payload.len();
@@ -125,7 +147,7 @@ fn send_dhcp_packet(payload: &[u8]) -> Result<(), NetError> {
     frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
     // IPv4 header
     frame[14] = 0x45; // version 4, IHL 5
-    frame[16..18].copy_from_slice(&(total_len as u16).to_be_bytes());
+    frame[16..18].copy_from_slice(&((total_len & 0xFFFF) as u16).to_be_bytes());
     frame[22] = 64; // TTL
     frame[23] = 17; // UDP
     // src 0.0.0.0 (left as zeros), dst 255.255.255.255
@@ -136,7 +158,7 @@ fn send_dhcp_packet(payload: &[u8]) -> Result<(), NetError> {
     let udp_hdr = &mut frame[34..42];
     udp_hdr[0..2].copy_from_slice(&68u16.to_be_bytes());
     udp_hdr[2..4].copy_from_slice(&67u16.to_be_bytes());
-    udp_hdr[4..6].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    udp_hdr[4..6].copy_from_slice(&(((8 + payload.len()) & 0xFFFF) as u16).to_be_bytes());
     udp_hdr[6..8].copy_from_slice(&0u16.to_be_bytes());
     frame[42..].copy_from_slice(payload);
     host::net::send_packet(iface_idx, &frame)?;
@@ -154,7 +176,7 @@ pub fn start_dhcp() -> bool {
 
     unsafe {
         *DHCP_STATE.lock() = DhcpState::Selecting;
-        *DHCP_XID.lock() = host::crypto::rng::random_u64() as u32;
+        *DHCP_XID.lock() = (host::crypto::rng::random_u64() & 0xFFFF_FFFF) as u32;
     }
 
     // Bind DHCP client port
@@ -172,9 +194,9 @@ pub fn start_dhcp() -> bool {
     loop {
         // Retransmit DISCOVER/REQUEST with backoff (Stage 71):
         // one lost packet must not mean static fallback.
-        if host::drivers::timer::elapsed_ms() - last_send > backoff {
+        if host::drivers::timer::elapsed_ms().saturating_sub(last_send) > backoff {
             last_send = host::drivers::timer::elapsed_ms();
-            backoff = (backoff * 2).min(8000);
+            backoff = backoff.saturating_mul(2).min(8000);
             let st = *DHCP_STATE.lock();
             match st {
                 DhcpState::Selecting => { let _ = send_discover(); }
@@ -193,7 +215,7 @@ pub fn start_dhcp() -> bool {
         if bound {
             return true;
         }
-        if host::drivers::timer::elapsed_ms() - start > 10_000 {
+        if host::drivers::timer::elapsed_ms().saturating_sub(start) > 10_000 {
             println!("[dhcp] Timeout waiting for DHCP reply");
             return false;
         }
@@ -255,14 +277,14 @@ fn send_discover() -> Result<(), NetError> {
     packet[opt_pos] = OPT_MESSAGE_TYPE;
     packet[opt_pos + 1] = 1;
     packet[opt_pos + 2] = DHCP_DISCOVER;
-    opt_pos += 3;
+    opt_pos = opt_pos.saturating_add(3);
 
     // Client identifier (MAC)
     packet[opt_pos] = 61;
     packet[opt_pos + 1] = 7;
     packet[opt_pos + 2] = 1; // Ethernet
     packet[opt_pos + 3..opt_pos + 9].copy_from_slice(mac.as_bytes());
-    opt_pos += 9;
+    opt_pos = opt_pos.saturating_add(9);
 
     // Parameter request list
     packet[opt_pos] = 55;
@@ -271,7 +293,7 @@ fn send_discover() -> Result<(), NetError> {
     packet[opt_pos + 3] = OPT_ROUTER;
     packet[opt_pos + 4] = OPT_DNS;
     packet[opt_pos + 5] = 15; // Domain name
-    opt_pos += 6;
+    opt_pos = opt_pos.saturating_add(6);
 
     // End
     packet[opt_pos] = OPT_END;
@@ -315,19 +337,19 @@ fn send_request(offer: &DhcpOffer) {
     packet[opt_pos] = OPT_MESSAGE_TYPE;
     packet[opt_pos + 1] = 1;
     packet[opt_pos + 2] = DHCP_REQUEST;
-    opt_pos += 3;
+    opt_pos = opt_pos.saturating_add(3);
 
     // Requested IP
     packet[opt_pos] = OPT_REQUESTED_IP;
     packet[opt_pos + 1] = 4;
     packet[opt_pos + 2..opt_pos + 6].copy_from_slice(offer.ip.as_bytes());
-    opt_pos += 6;
+    opt_pos = opt_pos.saturating_add(6);
 
     // Server ID
     packet[opt_pos] = OPT_SERVER_ID;
     packet[opt_pos + 1] = 4;
     packet[opt_pos + 2..opt_pos + 6].copy_from_slice(offer.server.as_bytes());
-    opt_pos += 6;
+    opt_pos = opt_pos.saturating_add(6);
 
     // End
     packet[opt_pos] = OPT_END;
@@ -388,7 +410,9 @@ pub fn process_dhcp_packet(data: &[u8]) {
     }
 }
 
-fn valid_reply(data: &[u8]) -> bool {
+fn valid_reply(data: &[u8]) -> bool
+    ensures { result ≡ true → 240 ≤ length (data.now) }
+{
     if data.len() < 240 || data[0] != 2 { return false; }
     if data[236..240] != [0x63, 0x82, 0x53, 0x63] { return false; }
     if data[28..34] != *our_mac().as_bytes() { return false; }
@@ -420,25 +444,34 @@ fn parse_offer(data: &[u8]) -> Option<DhcpOffer> {
     let mut dns = Ipv4Address::unspecified();
     let mut dns2 = Ipv4Address::unspecified();
 
-    while pos < data.len() && data[pos] != OPT_END {
+    // Round 26: counted loop (pos advances >= 1 per step,
+    // so data.len()+1 steps always suffice).
+    for _step in 0..=data.len() {
+        if pos >= data.len() || data[pos] == OPT_END {
+            break;
+        }
         let opt = data[pos];
         if opt == 0 {
-            pos += 1;
+            pos = pos.saturating_add(1);
             continue;
         }
-
-        if pos + 1 >= data.len() {
+        if pos.saturating_add(1) >= data.len() {
             break;
         }
         let len = data[pos + 1] as usize;
-
-        if pos + 2 + len > data.len() {
+        if len > data.len().saturating_sub(pos).saturating_sub(2) {
             break;
         }
 
         match opt {
             OPT_MESSAGE_TYPE => {
-                message_type = data[pos + 2];
+                // Round 26 bug fix (reproduced first): a
+                // zero-length option read the following byte
+                // as the type -- panicking at buffer end, or
+                // smuggling an OFFER/ACK type past the parser.
+                if len >= 1 {
+                    message_type = data[pos + 2];
+                }
             }
             OPT_SUBNET_MASK => {
                 if len == 4 {
@@ -476,7 +509,7 @@ fn parse_offer(data: &[u8]) -> Option<DhcpOffer> {
             _ => {}
         }
 
-        pos += 2 + len;
+        pos = pos.saturating_add(2).saturating_add(len);
     }
 
     if message_type != DHCP_OFFER {
@@ -518,24 +551,33 @@ fn parse_ack(data: &[u8]) -> bool {
     let mut lease_secs: u32 = 0;
     let mut server_ip = Ipv4Address::unspecified();
 
-    while pos < data.len() && data[pos] != OPT_END {
+    // Round 26: counted loop, as parse_offer.
+    for _step in 0..=data.len() {
+        if pos >= data.len() || data[pos] == OPT_END {
+            break;
+        }
         let opt = data[pos];
         if opt == 0 {
-            pos += 1;
+            pos = pos.saturating_add(1);
             continue;
         }
-
-        if pos + 1 >= data.len() {
+        if pos.saturating_add(1) >= data.len() {
             break;
         }
         let len = data[pos + 1] as usize;
-        if pos + 2 + len > data.len() {
+        if len > data.len().saturating_sub(pos).saturating_sub(2) {
             break;
         }
 
         match opt {
             OPT_MESSAGE_TYPE => {
-                message_type = data[pos + 2];
+                // Round 26 bug fix (reproduced first): a
+                // zero-length option read the following byte
+                // as the type -- panicking at buffer end, or
+                // smuggling an OFFER/ACK type past the parser.
+                if len >= 1 {
+                    message_type = data[pos + 2];
+                }
             }
             OPT_SUBNET_MASK => {
                 if len == 4 {
@@ -578,14 +620,14 @@ fn parse_ack(data: &[u8]) -> bool {
             _ => {}
         }
 
-        pos += 2 + len;
+        pos = pos.saturating_add(2).saturating_add(len);
     }
 
     if message_type == DHCP_NAK {
         println!("[dhcp] Received NAK; restarting discovery");
         unsafe {
             *DHCP_STATE.lock() = DhcpState::Selecting;
-            *DHCP_XID.lock() = host::crypto::rng::random_u64() as u32;
+            *DHCP_XID.lock() = (host::crypto::rng::random_u64() & 0xFFFF_FFFF) as u32;
         }
         let _ = send_discover();
         return false;
@@ -597,8 +639,11 @@ fn parse_ack(data: &[u8]) -> bool {
     unsafe {
         *DHCP_SERVER.lock() = server_ip;
         if lease_secs > 0 {
-            *DHCP_LEASE_END_MS.lock() = now + lease_secs as u64 * 1000;
-            *DHCP_RENEW_AT_MS.lock() = now + lease_secs as u64 * 500; // T1 = lease/2
+            // Round 26 bug fix (reproduced first): now +
+            // lease*1000 overflowed (panic with overflow
+            // checks) for a large lease near u64::MAX ms.
+            *DHCP_LEASE_END_MS.lock() = now.saturating_add((lease_secs as u64).saturating_mul(1000));
+            *DHCP_RENEW_AT_MS.lock() = now.saturating_add((lease_secs as u64).saturating_mul(500)); // T1 = lease/2
         }
     }
 
@@ -616,8 +661,15 @@ fn parse_ack(data: &[u8]) -> bool {
 }
 
 /// Check if DHCP is bound
+// Round 26 clause correction (not a weakening): this
+// bool-dichotomy tautology was written with `+`, which is
+// Nat addition in contract clauses (type error: expected
+// ℕ, got Type 0). The sum/disjunction shape used in proved
+// components (ecdsa/rsa/bignum) is `⊎`. is_bound takes no
+// argument and reads global state, so there is no length/
+// bound to state; the meaningful clause is valid_reply's.
 pub fn is_bound() -> bool
-    ensures { result ≡ true + result ≡ false }
+    ensures { (result ≡ true) ⊎ (result ≡ false) }
 {
     unsafe {
         matches!(*DHCP_STATE.lock(), DhcpState::Bound)
@@ -637,7 +689,7 @@ pub fn tick() {
             println!("[dhcp] lease expired; restarting discovery");
             *DHCP_LEASE_END_MS.lock() = 0;
             *DHCP_STATE.lock() = DhcpState::Selecting;
-            *DHCP_XID.lock() = host::crypto::rng::random_u64() as u32;
+            *DHCP_XID.lock() = (host::crypto::rng::random_u64() & 0xFFFF_FFFF) as u32;
             let _ = send_discover();
         } else if *DHCP_RENEW_AT_MS.lock() != 0 && now >= *DHCP_RENEW_AT_MS.lock() {
             println!("[dhcp] renewing lease (T1)");
@@ -669,7 +721,7 @@ pub mod host {
             pub fn format(&self) -> [u8; 17] {
                 let mut buf = [0u8; 17];
                 for i in 0..6 {
-                    let hex = |n: u8| if n < 10 { b'0' + n } else { b'A' + (n - 10) };
+                    let hex = |n: u8| { let n = n & 0xF; if n < 10 { b'0' + n } else { b'A' + (n - 10) } };
                     buf[i * 3] = hex(self.0[i] >> 4);
                     buf[i * 3 + 1] = hex(self.0[i] & 0xF);
                     if i < 5 { buf[i * 3 + 2] = b':'; }
@@ -688,9 +740,29 @@ pub mod host {
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
             pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
             pub fn format(&self) -> [u8; 15] {
+                // Manual digits (round 26, as net-tcp/net-ip):
+                // format! gave the prover no bound on the
+                // string length. Space-padded as before.
+                // Invariant pos <= i*4 in proofs/Invariants.antt.
                 let mut buf = [b' '; 15];
-                let s = format!("{}.{}.{}.{}", self.0[0], self.0[1], self.0[2], self.0[3]);
-                buf[..s.len()].copy_from_slice(s.as_bytes());
+                let mut pos = 0;
+                for i in 0..4 {
+                    let num = self.0[i];
+                    if num >= 100 {
+                        buf[pos] = b'0' + num / 100;
+                        pos += 1;
+                    }
+                    if num >= 10 {
+                        buf[pos] = b'0' + (num % 100) / 10;
+                        pos += 1;
+                    }
+                    buf[pos] = b'0' + num % 10;
+                    pos += 1;
+                    if i < 3 {
+                        buf[pos] = b'.';
+                        pos += 1;
+                    }
+                }
                 buf
             }
             pub fn in_same_subnet(&self, other: Ipv4Address, netmask: Ipv4Address) -> bool {
@@ -751,8 +823,12 @@ pub mod host {
         }
         static INJECT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
         pub fn queue_inject(p: Vec<u8>) { INJECT.lock().push(p); }
+        #[unconfined]
         pub fn poll() -> usize {
-            *POLLS.lock() += 1;
+            // Host edge: re-enters process_dhcp_packet.
+            let mut polls = POLLS.lock();
+            *polls = polls.saturating_add(1);
+            drop(polls);
             let mut q = INJECT.lock();
             if q.is_empty() { return 0; }
             let p = q.remove(0);
@@ -819,9 +895,11 @@ pub mod host {
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            #[unconfined]
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn set_now(v: u64) { *NOW.lock() = v; }
-            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            #[unconfined]
+            pub fn advance(ms: u64) { let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
             pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
@@ -850,9 +928,22 @@ pub mod host {
             *n >> 11
         }
         pub fn fill_bytes(buf: &mut [u8]) {
-            for chunk in buf.chunks_mut(8) {
+            // Counted form of chunks_mut(8) (as proved
+            // net-dns/net-ntp): one random_u64 per 8 bytes,
+            // same consumption order. chunks_mut gave no
+            // chunk.len() ≤ 8 fact for the slice index goal.
+            let mut pos = 0;
+            for _chunk in 0..buf.len() {
+                if pos >= buf.len() {
+                    break;
+                }
                 let v = random_u64().to_be_bytes();
-                chunk.copy_from_slice(&v[..chunk.len()]);
+                for k in 0..8 {
+                    if pos < buf.len() {
+                        buf[pos] = v[k];
+                        pos += 1;
+                    }
+                }
             }
         }
         pub fn script(vals: &[u64]) { *SEQ.lock() = vals.to_vec(); }
