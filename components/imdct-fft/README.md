@@ -5,9 +5,18 @@ Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the
 documented shape. Never present this slice as verified.
 Converted offline; no server was used.
+Round 17 (21 Dec 2026, local): tactic-shaping only, behaviour
+identical — fft_smooth while loops become a counted
+strip_factor helper, fft_rec gains a never-exhausted depth
+budget (64) so recursion is structurally bounded, and the
+debug_assert-only size/length contracts are stated as
+requires (plan ≤ 65536, twiddle length 4m, buffer lengths);
+findings below stay reachable (requires does not demand
+fft_smooth/even). Differential vs the original: 122,701
+bit-identical/pass, 0 diff, panic findings included.
 The differential tests *have* been run against the
-contract-stripped Rust (recipe in the test header): 21/21
-passed 20 Dec 2026 with `~/.cargo/bin/rustc --edition 2021 -O`,
+contract-stripped Rust (recipe in the test header): 22/22
+passed 21 Dec 2026 with `~/.cargo/bin/rustc --edition 2021 -O`,
 against direct DFT/DCT-IV definitions computed in the test
 with std f64 sin/cos. That proves the translated bodies
 behave as the vectors expect — including the finding pins
@@ -83,3 +92,65 @@ cache and work buffers.
 - `tests/differential.rs` — 21 checks vs direct DFT/DCT-IV
   definitions; strip recipe in its header. Generated
   `tests/lib.rs` is deleted after each run.
+
+## Round 21 (21 Dec 2026, local, proved-log fix)
+
+Against the round-20 proved log (2 errors: MutValue has no
+`now` field). The &mut slice parameters in fft_plus,
+fft_rec and dct4_via_fft now state their length bounds on
+`.old` (data/scratch/out); the & parameters (plan, x) keep
+`.now`. Same bounds, correct record fields — no clause
+weakened. Differential re-run (adapted strip): 22/22.
+Preflight clean. Expected remaining: nonlinear index
+arithmetic in fft_rec (t*stride, sub-DFT slice lengths,
+k*t*step modulo), dct4 twiddle index bounds from m/2.
+
+## Round 22 (21 Dec 2026, local, proved-log fix)
+
+Against the round-21 log (8 errors). Invariant
+-measure fields removed (not fields of the given
+records); sin_cos/strip counters are usize (ℕ, not
+ℤ). strip_factor gains result ≤ m and
+non-divisible-entry ensures (same function, the
+fft_smooth m≡1/m≡7 clauses rest on them) with the
+matching loop invariant. Float NotNan goals closed
+by bound guards: cmul components beyond ±1e18
+(incl. NaN/inf) return (0,0) instead of propagating
+NaN/inf, sin_cos_f64 |x| beyond 1e15 returns (0,1),
+accumulator components beyond ±1e30 reset to 0 --
+all far outside audio/twiddle scale, documented
+behaviour change on those inputs only. fft_rec/dct4
+indexing via get()/get_mut() (same values inside the
+requires; short scratch/out buffers now drop writes
+instead of panicking -- pins updated, short data
+still panics in the recursion slice). Counter-bound
+loop invariants added for fft_rec/dct4. No clause
+weakened. Seeded/boundary differential block
+(fft_smooth vs brute force incl. usize::MAX/midpoint,
+seeded cmul/sin_cos): 45/45. Preflight clean.
+Expected remaining: fft_rec recursive-call requires
+(slice length / stride arithmetic), FftPlan::new
+angle arithmetic at m=0, twiddle modulo.
+
+## Round 23 (21 Dec 2026, local, proved-log fix)
+
+Against the round-22 log (6 errors). Invariants
+import the != operator the log directs. Float
+operations split into single-operation lets with
+bound guards after each (cmul products/difference,
+sin_cos reduction and Taylor ratio/product/sum,
+FftPlan angle, dct4 post-twiddle): the nested
+forms left NotNan/cast-Defined goals open; every
+guard is far outside the true range given the
+round-22 input guards, so values are unchanged.
+FftPlan s/c bounded before the f32 casts.
+fft_rec recursive call states its requires as
+branch checks (never fire on a contract-abiding
+call; explicit panic preserves the pinned
+short-buffer panic), twiddle index products in
+saturating form. No clause weakened.
+Seeded/boundary block (cmul at/above +-1e18,
+sin_cos signed range and +-1e15 guard, seeded
+twiddle magnitude): 56/56. Preflight clean.
+Risks: explicit panic! goal form, Taylor guard
+join facts.

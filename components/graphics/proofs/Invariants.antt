@@ -1,0 +1,83 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.graphics.crate.given use
+  impl-GraphicsContext-fill_rect-given,
+  impl-GraphicsContext-draw_rect-given,
+  impl-GraphicsContext-draw_line_i64-given,
+  impl-GraphicsContext-draw_circle-given,
+  impl-GraphicsContext-fill_circle-given,
+  impl-GraphicsContext-blit-given,
+  impl-GraphicsContext-draw_text-given,
+  impl-GraphicsContext-draw_char-given,
+  integer_sqrt_i64-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 22: every loop counter below is an unsigned
+-- counted form, so the invariants type in ℕ (the i64
+-- range counters typed ℤ against ℕ operators).
+
+abbrev pub impl-GraphicsContext-fill_rect {𝓁} :
+  impl-GraphicsContext-fill_rect-given {𝓁, _}
+impl-GraphicsContext-fill_rect = record {
+  loop-py = λ now. now.py ≤ now.y1u;
+  loop-px = λ now. now.px ≤ now.x1u;
+}
+
+abbrev pub impl-GraphicsContext-draw_rect {𝓁} :
+  impl-GraphicsContext-draw_rect-given {𝓁, _}
+impl-GraphicsContext-draw_rect = record {
+  loop-dx = λ now. now.dx ≤ now.dx1u;
+  loop-dy = λ now. now.dy ≤ now.dy1u;
+}
+
+abbrev pub impl-GraphicsContext-draw_line_i64 {𝓁} :
+  impl-GraphicsContext-draw_line_i64-given {𝓁, _}
+impl-GraphicsContext-draw_line_i64 = record {
+  loop-_step = λ now. now._step ≤ now.steps + 1;
+}
+
+abbrev pub impl-GraphicsContext-draw_circle {𝓁} :
+  impl-GraphicsContext-draw_circle-given {𝓁, _}
+impl-GraphicsContext-draw_circle = record {
+  loop-_step = λ now. now._step ≤ 2147483648;
+}
+
+abbrev pub impl-GraphicsContext-fill_circle {𝓁} :
+  impl-GraphicsContext-fill_circle-given {𝓁, _}
+impl-GraphicsContext-fill_circle = record {
+  loop-step = λ now. now.step ≤ 4294967295;
+}
+
+abbrev pub impl-GraphicsContext-blit {𝓁} :
+  impl-GraphicsContext-blit-given {𝓁, _}
+impl-GraphicsContext-blit = record {
+  loop-sy = λ now. now.sy ≤ now.src.now.height;
+  loop-sx = λ now. now.sx ≤ now.src.now.width;
+}
+
+abbrev pub impl-GraphicsContext-draw_text {𝓁} :
+  impl-GraphicsContext-draw_text-given {𝓁, _}
+impl-GraphicsContext-draw_text = record {
+  loop-i = λ now. now.i ≤ length now.chars;
+}
+
+abbrev pub impl-GraphicsContext-draw_char {𝓁} :
+  impl-GraphicsContext-draw_char-given {𝓁, _}
+impl-GraphicsContext-draw_char = record {
+  loop-row = λ now. now.row ≤ 8;
+  loop-col = λ now. now.col ≤ 8;
+  loop-py = λ now. now.py ≤ now.py1u;
+  loop-px = λ now. now.px ≤ now.px1u;
+}
+
+abbrev pub integer_sqrt_i64 {𝓁} :
+  integer_sqrt_i64-given {𝓁, _}
+integer_sqrt_i64 = record {
+  -- x/y stay positive (y is the next Newton iterate,
+  -- at least 1 while x ≤ n) and x only falls.
+  loop-_step = λ now.
+    (1 ≤ now.x) × (1 ≤ now.y) × (now.x ≤ now.n)
+    × (now._step ≤ 64);
+}

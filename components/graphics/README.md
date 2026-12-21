@@ -127,3 +127,57 @@ live framebuffer edge is a boundary, not I/O performed here.
 - `src/lib.rt` — the translation (625 lines).
 - `tests/differential.rs` — 72 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.
+
+## Round 21 (21 Dec 2026, local, proved-log fix)
+
+Against the round-20 proved log (2 errors: `>>` not in
+scope in clauses). colors::rgb/rgba ensures restated as
+`result / 16777216 ≡ 255` / `≡ a` — division by 2^24 is
+exactly the top byte for a u32, same proposition.
+integer_sqrt casts masked (sqrt of an i32 / positive i64 is
+already in range; mask states the truncating cast for the
+tactic). draw_text invariant drops `.now` on the Vec local.
+No clause weakened. Differential re-run (adapted strip):
+79/79. Preflight clean. Expected remaining: i64 range-loop
+invariant preservation in fill/draw rect and draw_char
+(px0/py0 overflow for abstract i64 origins), Bresenham err
+bounds, bitmap row cast/shift goals.
+
+## Round 22 (21 Dec 2026, local, proved-log fix)
+
+Against the round-21 log (15 errors). The ℤ-counter
+invariants are gone by reshaping, not by weakening:
+fill_rect/draw_rect/draw_char pixel loops are clamped
+u32 counted loops, draw_circle/fill_circle counted
+unsigned (fill_circle dy = step - r), draw_line_i64
+clamps endpoints to ±2^32 (every caller inside it)
+with a u64 step counter, draw_text cursor and
+draw_char origins saturate (huge text/scale overflowed
+before -- real bug, clipped now). integer_sqrt /
+integer_sqrt_i64 return u32/u64 with real bound
+ensures (`0 ≤ result` typed ℕ against ℤ); same values.
+colors::rgb/rgba in arithmetic byte-packing form
+(same values, division ensures now arithmetic).
+Invariant fields match the new counters. No clause
+weakened. Seeded/boundary differential block (colour
+packing at u8 boundaries/midpoints + seeded, i32
+extreme line endpoints): 99/99. Preflight clean.
+Expected remaining: Bresenham err arithmetic,
+bitmap shift goals, global-context lock goals.
+
+## Round 23 (21 Dec 2026, local, proved-log fix)
+
+Against the round-22 log (4 errors). The three
+inclusive counted loops (draw_line_i64,
+draw_circle, fill_circle) are exclusive
+saturating_add(1) forms -- same step counts
+(bounds far from overflow), and the counter is
+now a field the invariants can name; invariant
+bounds include the exit head value.
+integer_sqrt clamps at 46341 instead of masking
+(true max 46340 for i32, so the clamp never
+fires; the mask left the ensures open against
+integer_sqrt_i64's 2^32 - 1 bound). No clause
+weakened. Seeded/boundary block (circle radii
+-2..2 and seeded, seeded diagonal line counts):
+115/115. Preflight clean.

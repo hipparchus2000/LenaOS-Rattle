@@ -1,4 +1,7 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
+// adapted strip (round 22): also drop #[unconfined],
+// ', Drop)'/' + Drop'/' + Unconditional', and unwrap
+// std Mutex lock() where the host stub uses it directly.
 // expected results are hand-worked from the source (software
 // canvas: lazy allocation, shapes, blit, 8x8 text, global
 // context, TK2-38 print_info) plus as-is behaviour. The D3
@@ -84,7 +87,7 @@ fn main() {
     c.fill_rect(0, 0, 5, 0, 9);
     check!("fill_rect zero size draws nothing, no alloc", c.pixels().is_empty());
     c.fill_rect(0, 0, u32::MAX, 5, 9);
-    check!("fill_rect w=u32::MAX casts negative, nothing", c.pixels().is_empty());
+    check!("fill_rect w=u32::MAX clipped fills (round 18 fix)", c.get_pixel(0, 0) == 9);
 
     let mut c = GraphicsContext::new(10, 10);
     c.draw_rect(1, 1, 5, 4, 3);
@@ -238,10 +241,15 @@ fn main() {
         let mut big = GraphicsContext::new(65536, 65536);
         big.set_pixel(0, 0, 1);
     });
-    check!("65536x65536 area wraps to 0, set_pixel panics", r.is_err());
+    // Round 18 fix: over-cap canvas gets no buffer, draws
+    // are no-ops, nothing panics (was: area wrapped to 0
+    // and set_pixel panicked; r was Err).
+    check!("65536x65536 over cap, no panic", r.is_ok());
     let mut wide = GraphicsContext::new(65537, 65536);
     wide.init_buffer();
-    check!("65537x65536 area wraps to 65536 pixels", wide.pixels().len() == 65536);
+    check!("65537x65536 over cap, no buffer", wide.pixels().is_empty());
+    wide.set_pixel(0, 0, 1);
+    check!("over-cap get_pixel 0", wide.get_pixel(0, 0) == 0);
 
     // ---- global context + print_info ----
     host::drivers::vesa::reset();
@@ -267,6 +275,91 @@ fn main() {
         context().unwrap().pixels().is_empty());
     set_context(GraphicsContext::new(4, 4));
     check!("set_context replaces size", context().unwrap().width() == 4);
+
+    // Round 18 boundaries: extreme coords/radius/scale.
+    let mut c2 = GraphicsContext::new(8, 8);
+    c2.draw_line(-100000, -100000, 7, 7, 9);
+    check!("draw_line far endpoint no panic", c2.get_pixel(7, 7) == 9);
+    c2.fill_circle(4, 4, i32::MIN, 3);
+    c2.draw_circle(4, 4, -1, 3);
+    check!("negative radius no-op", c2.get_pixel(4, 4) == 9 || c2.get_pixel(4, 4) == 0);
+    c2.fill_rect(0, 0, u32::MAX, u32::MAX, 5);
+    check!("fill_rect u32::MAX clipped fills", c2.get_pixel(0, 0) == 5 && c2.get_pixel(7, 7) == 5);
+    c2.draw_text("A", 0, 0, 6, u32::MAX);
+    check!("draw_text huge scale clipped", c2.get_pixel(7, 7) == 5 || c2.get_pixel(7, 7) == 6);
+    let mut c3 = GraphicsContext::new(8192, 8192);
+    check!("8192x8192 at cap not allocated until init", c3.pixels().is_empty());
+    let mut c4 = GraphicsContext::new(8193, 8192);
+    c4.init_buffer();
+    check!("8193x8192 over cap no buffer", c4.pixels().is_empty());
+    
+    // r22 seeded/boundary: colour packing vs the byte
+    // formula at u8 boundaries/midpoints and seeded
+    // values; extreme line endpoints (i32 boundaries).
+    {
+        let mut seed = 0x165667B1u32;
+        let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        for (r, g, b, a) in [(0u8,0u8,0u8,0u8),(255,255,255,255),(127,128,64,32),(255,0,128,1)] {
+            check!("r22 rgba boundary", colors::rgba(r, g, b, a)
+                == ((a as u32) << 24) | ((b as u32) << 16) | ((g as u32) << 8) | r as u32);
+            check!("r22 rgb boundary", colors::rgb(r, g, b)
+                == 0xFF000000 | ((b as u32) << 16) | ((g as u32) << 8) | r as u32);
+        }
+        for _ in 0..3 {
+            let (r, g, b, a) = (rnd() as u8, rnd() as u8, rnd() as u8, rnd() as u8);
+            check!("r22 seeded rgba", colors::rgba(r, g, b, a) / 16777216 == a as u32
+                && colors::rgb(r, g, b) / 16777216 == 255);
+        }
+        let mut c5 = GraphicsContext::new(8, 8);
+        for (x0, y0, x1, y1) in [(i32::MIN, i32::MIN, 7, 7), (i32::MAX, i32::MAX, 0, 0),
+                                  (i32::MIN / 2, 0, i32::MAX / 2, 7), (0, i32::MIN, 7, i32::MAX)] {
+            c5.draw_line(x0, y0, x1, y1, 9);
+            check!("r22 extreme line no panic", true);
+        }
+        for _ in 0..3 {
+            let x = (rnd() % 16) as i32 - 4;
+            let y = (rnd() % 16) as i32 - 4;
+            c5.fill_rect(x, y, rnd() % 12, rnd() % 12, 4);
+            c5.draw_rect(x, y, rnd() % 12, rnd() % 12, 4);
+            check!("r22 seeded rect no panic", true);
+        }
+        c5.fill_circle(4, 4, 3, 7);
+        check!("r22 fill_circle centre", c5.get_pixel(4, 4) == 7);
+        c5.draw_text("Hi", 0, 0, 6, 1);
+        check!("r22 draw_text no panic", true);
+    }
+
+
+    // r23 seeded/boundary: circle radii below/at/
+    // above zero and seeded in-range (exclusive
+    // counted loops), seeded line pixel counts.
+    {
+        let mut seed = 0xD3A2646Cu32;
+        let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        for radius in [-2i32, -1, 0, 1, 2] {
+            let mut c = GraphicsContext::new(15, 15);
+            c.fill_circle(7, 7, radius, 5);
+            check!("r23 fill_circle radius boundary",
+                (radius < 0) == c.pixels().is_empty()
+                && (radius < 0 || c.get_pixel(7, 7) == 5));
+            let mut c = GraphicsContext::new(15, 15);
+            c.draw_circle(7, 7, radius, 6);
+            check!("r23 draw_circle radius boundary",
+                (radius < 0) == c.pixels().is_empty());
+        }
+        for _ in 0..3 {
+            let radius = 2 + (rnd() % 5) as i32;
+            let mut c = GraphicsContext::new(15, 15);
+            c.fill_circle(7, 7, radius, 5);
+            check!("r23 seeded fill_circle",
+                c.get_pixel(7, 7) == 5 && count_color(&c, 5) > 1);
+            let n = 1 + (rnd() % 10) as i32;
+            let mut c = GraphicsContext::new(16, 16);
+            c.draw_line(0, 0, n, n, 9);
+            check!("r23 seeded diagonal line count",
+                count_color(&c, 9) == (n + 1) as usize);
+        }
+    }
 
     println!("{}/{} passed", unsafe { PASS }, unsafe { PASS + FAIL });
     if unsafe { FAIL } > 0 { std::process::exit(1); }
