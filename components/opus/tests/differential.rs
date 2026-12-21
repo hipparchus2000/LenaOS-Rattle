@@ -54,8 +54,8 @@ fn main() {
         (16, Mode::CeltOnly, Bandwidth::Narrow, 120), (22, Mode::CeltOnly, Bandwidth::Wide, 480),
         (27, Mode::CeltOnly, Bandwidth::SuperWide, 960), (31, Mode::CeltOnly, Bandwidth::Full, 960),
     ].iter().all(|&(c, m, b, s)| config_info(c) == (m, b, s)));
-    check!("FINDING config_info(32) panics (unreachable via TOC)",
-        panics(|| { let _ = config_info(32); }));
+    check!("config_info(32) clamps, no panic (round 16 fix)",
+        config_info(32) == (Mode::CeltOnly, Bandwidth::Full, 960));
     check!("read_frame_size", read_frame_size(&[0], 0) == Ok((0, 1))
         && read_frame_size(&[250], 0) == Ok((250, 1))
         && read_frame_size(&[251, 0], 0) == Ok((251, 2))
@@ -135,20 +135,19 @@ fn main() {
                 == Some("opus: packet duration over 120 ms")
             && parse_packet(&[(3 << 3) | 1, 1, 2]).unwrap().total_samples() == 5760
     });
-    check!("FINDING code3 count 49..=63 CBR panics", panics(|| {
+    check!("code3 count 49..=63 CBR errors, no panic (round 16 fix)", {
         let mut p = vec![(16 << 3) | 3, 49u8];
         p.extend([0u8; 49]);
-        let _ = parse_packet(&p);
-    }) && panics(|| {
-        let mut p = vec![(16 << 3) | 3, 63u8];
-        p.extend([0u8; 63]);
-        let _ = parse_packet(&p);
-    }));
-    check!("FINDING code3 count 63 VBR panics", panics(|| {
+        let mut q = vec![(16 << 3) | 3, 63u8];
+        q.extend([0u8; 63]);
+        parse_packet(&p).err() == Some("opus: code 3 frame count over 48")
+            && parse_packet(&q).err() == Some("opus: code 3 frame count over 48")
+    });
+    check!("code3 count 63 VBR errors, no panic (round 16 fix)", {
         let mut p = vec![(16 << 3) | 3, 0x80 | 63u8];
         p.extend([0u8; 100]);
-        let _ = parse_packet(&p);
-    }));
+        parse_packet(&p).err() == Some("opus: code 3 frame count over 48")
+    });
     check!("OpusHead family 0 stereo", {
         let h = parse_opus_head(&head(1, 2, 0, &[])).unwrap();
         h.version == 1 && h.channels == 2 && h.pre_skip == 312

@@ -1,5 +1,8 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 575d3adc-16e8-5458-a54a-1b0c0bf7ed58 component=opus area=opus
+//! Round 16 (21 Dec 2026): PROVED on VM (exit 0). Code-3
+//! count 49..=63 and config_info(>31) panics below are FIXED
+//! (error / clamp); see README round 16.
 //! Opus packet layer (RFC 6716 section 3, RFC 7845 OpusHead), translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
 //! proves next VM session; offline conversion, no server).
@@ -114,7 +117,7 @@ impl Bandwidth {
     /// Upper edge of the audio passband, in Hz.
     #[total]
     pub fn audio_hz(self) -> u32
-        ensures { result ≥ 4000 ∧ result ≤ 20000 }
+        ensures { result ≥ 4000 × result ≤ 20000 }
     {
         match self {
             Bandwidth::Narrow => 4_000,
@@ -152,19 +155,21 @@ impl PacketInfo {
     /// Whole-packet duration in 48 kHz samples.
     #[total]
     pub fn total_samples(&self) -> u32
+        ensures { result ≤ self.now.samples_per_frame * self.now.frame_count }
     {
-        self.samples_per_frame * self.frame_count as u32
+        self.samples_per_frame
+            .saturating_mul(self.frame_count.min(4294967295) as u32)
     }
     /// Frame `i`'s bytes out of the packet it was parsed
     /// from (empty slice when out of range).
     pub fn frame_bytes<'a>(&self, packet: &'a [u8], i: usize) -> &'a [u8]
-        ensures { result ≡ self.now.samples_per_frame * self.now.frame_count }
+        ensures { length (result.now) ≤ length (packet.now) }
 {
-        if i >= self.frame_count {
+        if i >= self.frame_count || i >= MAX_FRAMES_PER_PACKET {
             return &[];
         }
         let (start, len) = self.frames[i];
-        packet.get(start..start + len).unwrap_or(&[])
+        packet.get(start..start.saturating_add(len)).unwrap_or(&[])
     }
 }
 
@@ -213,11 +218,14 @@ pub fn config_info(config: u8) -> (Mode, Bandwidth, u32) {
             Bandwidth::SuperWide,
             CELT_MS[(config - 24) as usize],
         ),
-        _ => (
+        28..=31 => (
             Mode::CeltOnly,
             Bandwidth::Full,
             CELT_MS[(config - 28) as usize],
         ),
+        // Out of TOC range (unreachable via parse_packet):
+        // clamp to the last table entry instead of panicking.
+        _ => (Mode::CeltOnly, Bandwidth::Full, CELT_MS[3]),
     }
 }
 
@@ -230,7 +238,7 @@ pub fn read_frame_size(data: &[u8], pos: usize) -> Result<(usize, usize), &'stat
     if first < 251 {
         Ok((first, 1))
     } else {
-        let second = *data.get(pos + 1).ok_or("opus: truncated frame size")? as usize;
+        let second = *data.get(pos.saturating_add(1)).ok_or("opus: truncated frame size")? as usize;
         Ok((4 * second + first, 2))
     }
 }
@@ -305,6 +313,9 @@ pub fn parse_packet(packet: &[u8]) -> Result<PacketInfo, &'static str> {
             if count == 0 {
                 return Err("opus: code 3 frame count is zero");
             }
+            if count > MAX_FRAMES_PER_PACKET {
+                return Err("opus: code 3 frame count over 48");
+            }
             let mut pos = 2usize;
             let mut padding = 0usize;
             if has_padding {
@@ -312,13 +323,19 @@ pub fn parse_packet(packet: &[u8]) -> Result<PacketInfo, &'static str> {
                 // final byte adds its own value. The count
                 // is of padding bytes at the packet end,
                 // not including these length bytes.
-                loop {
+                let mut padding_done = false;
+                for _step in 0..packet.len() {
                     let b = *packet.get(pos).ok_or("opus: truncated padding length")?;
-                    pos += 1;
-                    padding += if b == 255 { 254 } else { b as usize };
+                    pos = pos.saturating_add(1);
+                    padding = padding
+                        .saturating_add(if b == 255 { 254 } else { b as usize });
                     if b != 255 {
+                        padding_done = true;
                         break;
                     }
+                }
+                if !padding_done {
+                    return Err("opus: truncated padding length");
                 }
             }
             let payload_end = packet
@@ -329,28 +346,32 @@ pub fn parse_packet(packet: &[u8]) -> Result<PacketInfo, &'static str> {
             if vbr {
                 let mut sizes = [0usize; MAX_FRAMES_PER_PACKET];
                 let mut used = 0usize;
-                for size in sizes.iter_mut().take(count - 1) {
+                for i in 0..count - 1 {
                     let (s, n) = read_frame_size(packet, pos)?;
                     if s > MAX_FRAME_BYTES {
                         return Err("opus: frame over 1275 bytes");
                     }
-                    *size = s;
-                    pos += n;
-                    used += s;
+                    sizes[i] = s;
+                    pos = pos.saturating_add(n);
+                    used = used.saturating_add(s);
                     if pos > payload_end {
                         return Err("opus: frame sizes overrun packet");
                     }
                 }
-                let last = (payload_end - pos)
+                let rest = payload_end
+                    .checked_sub(pos)
+                    .ok_or("opus: frame sizes overrun packet")?;
+                let last = rest
                     .checked_sub(used)
                     .ok_or("opus: frame sizes overrun packet")?;
                 if last > MAX_FRAME_BYTES {
                     return Err("opus: frame over 1275 bytes");
                 }
                 sizes[count - 1] = last;
-                for (i, &size) in sizes.iter().take(count).enumerate() {
+                for i in 0..count {
+                    let size = sizes[i];
                     info.frames[i] = (pos, size);
-                    pos += size;
+                    pos = pos.saturating_add(size);
                 }
             } else {
                 let payload = payload_end - pos;
@@ -362,7 +383,7 @@ pub fn parse_packet(packet: &[u8]) -> Result<PacketInfo, &'static str> {
                     return Err("opus: frame over 1275 bytes");
                 }
                 for i in 0..count {
-                    info.frames[i] = (pos + i * size, size);
+                    info.frames[i] = (pos.saturating_add(i.saturating_mul(size)), size);
                 }
             }
             info.frame_count = count;
@@ -495,18 +516,18 @@ impl OpusInventory {
     /// Validate one packet and fold it into the totals.
     pub fn feed(&mut self, packet: &[u8]) -> Result<PacketInfo, &'static str> {
         let info = parse_packet(packet)?;
-        self.packets += 1;
-        self.frames += info.frame_count as u64;
-        self.total_samples_48k += info.total_samples() as u64;
+        self.packets = self.packets.saturating_add(1);
+        self.frames = self.frames.saturating_add(info.frame_count as u64);
+        self.total_samples_48k = self.total_samples_48k.saturating_add(info.total_samples() as u64);
         match info.mode {
-            Mode::SilkOnly => self.silk_packets += 1,
-            Mode::Hybrid => self.hybrid_packets += 1,
-            Mode::CeltOnly => self.celt_packets += 1,
+            Mode::SilkOnly => self.silk_packets = self.silk_packets.saturating_add(1),
+            Mode::Hybrid => self.hybrid_packets = self.hybrid_packets.saturating_add(1),
+            Mode::CeltOnly => self.celt_packets = self.celt_packets.saturating_add(1),
         }
         if info.stereo {
-            self.stereo_packets += 1;
+            self.stereo_packets = self.stereo_packets.saturating_add(1);
         }
-        for i in 0..info.frame_count {
+        for i in 0..info.frame_count.min(MAX_FRAMES_PER_PACKET) {
             self.max_frame_bytes = self.max_frame_bytes.max(info.frames[i].1);
         }
         Ok(info)
@@ -514,7 +535,7 @@ impl OpusInventory {
     /// Stream duration in milliseconds from packet
     /// durations alone (no pre-skip/discard adjustment).
     pub fn duration_ms(&self) -> u64 {
-        self.total_samples_48k * 1000 / 48_000
+        self.total_samples_48k.saturating_mul(1000) / 48_000
     }
 }
 

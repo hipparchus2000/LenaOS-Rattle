@@ -78,3 +78,18 @@ userspace library for LenaOS in userspace within Unix/Linux
 - `src/lib.rt` — the translation (527 lines).
 - `tests/differential.rs` — 29 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.
+
+## Round 16 (21 Dec 2026, VM proved)
+
+Proved exit 0 (`//opus/proved:opus`). Real bugs fixed:
+code-3 frame count 49..=63 now errors ("frame count over
+48") instead of panicking on the 48-entry arrays (CBR+VBR);
+`config_info(config>31)` clamps instead of panicking.
+Clause fixes: `∧`→`×`; total_samples ensures was misplaced
+on frame_bytes (slice result) — moved, as a saturating-mul
+bound `result ≤ samples_per_frame * frame_count`;
+frame_bytes gains `length (result.now) ≤ length packet`.
+Counted padding/VBR/CBR loops, saturating pos/padding/used
+and inventory counters, frame_count clamped to 48 in
+frame_bytes/feed (pub field). Differential 29/29; panic
+pins inverted to error pins.

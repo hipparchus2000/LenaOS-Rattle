@@ -44,3 +44,14 @@ translation is verbatim.
 ## Files
 - `src/lib.rt` — translation.
 - `tests/differential.rs` — 24 checks, strip recipe in header.
+
+## Round 16 (21 Dec 2026, VM proved)
+
+Proved exit 0 (`bazel build //fs-vfs/proved:fs_vfs`,
+~/lena-float). Fixes: `Metadata::file` blocks saturating_add;
+`open` strip_prefix instead of byte-index slicing (char-
+boundary panic domain); NEXT_FD and host driver init counters
+wrapping_add. No clause weakened (sole ensures `to_mode ≤
+0o777` unchanged). Differential 24/24 against stripped Rust.
+Real-bug note for LenaOS merge: fd/init counters overflowed
+at u32::MAX (debug panic / release wrap to a duplicate fd).
