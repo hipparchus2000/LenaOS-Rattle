@@ -1,0 +1,30 @@
+-- specs/Lib.antt — float contract vocabulary
+-- (round 30, idiom copied from bundle2-wallpaper
+-- specs). fin sign m e is (-1)^sign * m * 2^e, m
+-- odd or zero; fin_le x y is `le x y ≡ true`, so
+-- NaN makes every fin_le false, as in the source.
+
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from RattleIeee.Float use Float, binary32, fin, inf, nan
+from RattleIeee.Compare use eq, le, lt
+from RattleIntegers.Integer use pos
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin1 : Float
+fin1 = fin false 1 (pos 0)
+
+-- 16777216 = 1 * 2^24 (the coord_f32 cap)
+abbrev pub fin16777216 : Float
+fin16777216 = fin false 1 (pos 24)
+
+abbrev pub fin_neg16777216 : Float
+fin_neg16777216 = fin true 1 (pos 24)
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true

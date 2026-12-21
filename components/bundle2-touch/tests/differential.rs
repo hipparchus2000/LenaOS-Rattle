@@ -156,6 +156,53 @@ fn main() {
         ok
     });
 
+    check!("descriptor round30 identity forms", {
+        // long-item overshoot clamps to end (None, no hang);
+        // long item n=0 skips its tag byte then parses;
+        // sign-extend size1/2/4; report_id low byte of 0x1234
+        let base:&[u8]=&[0x05,0x0D,0x09,0x04,0xA1,0x01,0x85,0x01,0x09,0x42,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x01,0x81,0x02,0x75,0x07,0x95,0x01,0x81,0x03,0x05,0x01,0x09,0x30,0x09,0x31,0x15,0x00,0x26,0xFF,0x0F,0x75,0x10,0x95,0x02,0x81,0x02,0xC0];
+        let mut ok = parse_report_descriptor(&[0xFE,200,0x00,0x05,0x0D]).is_none()
+            && parse_report_descriptor(&[0xFE,255]).is_none();
+        let mut d=vec![0xFE,0,0x99]; d.extend_from_slice(base);
+        ok = ok && parse_report_descriptor(&d).map(|l|l.x.logical_max)==Some(4095);
+        // logical max size1 0x80 -> -128 (replace 0x26,0xFF,0x0F)
+        let mut d=base.to_vec(); let pos=d.windows(3).position(|w|w==[0x26,0xFF,0x0F]).unwrap();
+        d.splice(pos..pos+3,[0x25,0x80]);
+        ok = ok && parse_report_descriptor(&d).map(|l|l.x.logical_max)==Some(-128);
+        let mut d=base.to_vec(); d.splice(pos..pos+3,[0x26,0x00,0x80]);
+        ok = ok && parse_report_descriptor(&d).map(|l|l.x.logical_max)==Some(-32768);
+        let mut d=base.to_vec(); d.splice(pos..pos+3,[0x27,0xFF,0xFF,0xFF,0xFF]);
+        ok = ok && parse_report_descriptor(&d).map(|l|l.x.logical_max)==Some(-1);
+        let mut d=base.to_vec(); d.splice(pos..pos+3,[0x27,0x00,0x00,0x00,0x80]);
+        ok = ok && parse_report_descriptor(&d).map(|l|l.x.logical_max)==Some(i32::MIN);
+        // report id size2 0x1234 -> 0x34
+        let mut d=base.to_vec(); let pos=d.windows(2).position(|w|w==[0x85,0x01]).unwrap();
+        d.splice(pos..pos+2,[0x86,0x34,0x12]);
+        ok = ok && parse_report_descriptor(&d).map(|l|l.report_id)==Some(0x34);
+        // margin extremes: 0.4 / NaN / inf map in range
+        for m in [0.4f32,-1.0,1.0,f32::NAN,f32::INFINITY,f32::NEG_INFINITY] {
+            let c=Calibration{margin_x:m,margin_y:m,..Default::default()};
+            let (px,py)=map_point(&c,2048,2048,4095,4095,1280,800);
+            if px<0||px>=1280||py<0||py>=800 { ok=false; }
+        }
+        ok
+    });
+    check!("osk_rect width cap boundaries (round30 clause)", {
+        // cap binds at screen_w-80=980: limit-1/limit/limit+1,
+        // storage extremes + halfway, seeded random in/above/below
+        let mut ok = osk_rect(1059,800).2==979 && osk_rect(1060,800).2==980
+            && osk_rect(1061,800).2==980 && osk_rect(i32::MAX,i32::MAX)==(osk_rect(i32::MAX,0).0,osk_rect(0,i32::MAX).1,980,220)
+            && osk_rect(i32::MIN,i32::MIN).2<=980 && osk_rect(i32::MIN,i32::MIN).3==220
+            && osk_rect(-1073741824,1073741824).2<=980 && osk_rect(1073741824,-1073741824).2==980;
+        let mut st=0x9e3779b9u32;
+        for _ in 0..300 {
+            st=st.wrapping_mul(1664525).wrapping_add(1013904223);
+            let w=(st>>8) as i32 % 4000 - 1000;
+            let r=osk_rect(w,800);
+            if r.2>980 || r.3!=220 { ok=false; }
+        }
+        ok
+    });
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

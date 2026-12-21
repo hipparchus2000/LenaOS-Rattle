@@ -21,7 +21,7 @@ abbrev pub isContinuation : ℕ → Bool
 isContinuation b = cond (ltb b 128) false (ltb b 192)
 
 abbrev pub charCount : List ℕ → ℕ
-charCount [] = 0
+charCount (std.List.[]) = 0
 charCount (b ∷ bs) = cond (isContinuation b) (charCount bs) (charCount bs + 1)
 
 -- Float contract vocabulary (round 7, 21 Dec 2026): see

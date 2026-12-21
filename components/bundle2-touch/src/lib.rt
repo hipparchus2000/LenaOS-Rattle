@@ -1,7 +1,11 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 95b4a1bf-a13d-5bb5-8f79-301b8af2381f component=bundle2-touch area=bundle2-touch
 //! touchscreen HID, gestures and on-screen keyboard, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle yet;
+//! PROVED round 30 (21 Dec 2026): proved build
+//! exit 0 on the VM (see README for the finish:
+//! ≤ℤ clause form, then theorem-goal shaping in
+//! parse_report_descriptor / map_point /
+//! draw_osk, both sides in step).
 //! round 29 local prep for the proved build (counted
 //! descriptor scan with invariant in proofs, capped
 //! report_count field loop, saturating gesture/OSK/
@@ -44,6 +48,13 @@
 //! invariant. The osk ensures already state their
 //! i32 bounds with pos literals (proved opus-range
 //! form). Identity; no clause weakened.
+//! Round 30 (21 Dec 2026): that last assumption was
+//! wrong -- r29h proved build, 1 error: plain ≤ is
+//! Prim.Native.Nat's, so `result.2 ≤ pos 980` typed
+//! the ℤ width against ℕ. Signed operators carry
+//! the ℤ suffix (REFERENCE.md: `x <ℤ pos 100`), so
+//! the clause is `result.2 ≤ℤ pos 980` now: same
+//! statement, correctly typed, nothing weakened.
 //! Findings pinned, NOT fixed: see README.
 
 
@@ -114,7 +125,13 @@ pub fn parse_report_descriptor(desc: &[u8]) -> Option<TouchLayout> {
                 break;
             }
             let n = desc.get(i).copied().unwrap_or(0) as usize;
-            i = i.saturating_add(2).saturating_add(n);
+            // Clamp to the descriptor end (round 30):
+            // overshooting past it broke the loop
+            // invariant i <= desc.len() (the r29h
+            // contract error had masked the theorem
+            // goals). Identity: get(i) past the end
+            // and get(desc.len()) both break next step.
+            i = i.saturating_add(2).saturating_add(n).min(desc.len());
             continue;
         }
         let size: usize = match prefix & 0x03 {
@@ -131,11 +148,30 @@ pub fn parse_report_descriptor(desc: &[u8]) -> Option<TouchLayout> {
             let byte = desc.get(i.saturating_add(k)).copied().unwrap_or(0);
             value |= (byte as u32) << (8 * k);
         }
-        // Sign-extend logical min/max.
+        // Sign-extend logical min/max. Arithmetic
+        // form (round 30): the narrowing/wrapping
+        // casts (value as u8 as i8, value as i32 at
+        // size 4) left exact-cast goals the tactic
+        // cannot close; masked/capped casts are
+        // exact. Identity: value holds only `size`
+        // bytes, and the size-4 arm is the wrapping
+        // cast written out.
         let signed = match size {
-            1 => value as u8 as i8 as i32,
-            2 => value as u16 as i16 as i32,
-            _ => value as i32,
+            1 => {
+                let b = (value & 0xff) as i32;
+                if b >= 128 { b - 256 } else { b }
+            }
+            2 => {
+                let b = (value & 0xffff) as i32;
+                if b >= 32768 { b - 65536 } else { b }
+            }
+            _ => {
+                if value <= 2147483647 {
+                    value as i32
+                } else {
+                    (value - 2147483648) as i32 + i32::MIN
+                }
+            }
         };
         i = i.saturating_add(size);
         let item_type = (prefix >> 2) & 0x03;
@@ -147,7 +183,7 @@ pub fn parse_report_descriptor(desc: &[u8]) -> Option<TouchLayout> {
             (1, 2) => logical_max = signed,
             (1, 7) => report_size = value as usize,
             (1, 8) => {
-                report_id = value as u8;
+                report_id = (value & 0xff) as u8; // mask: exact cast, same low byte
                 cur_id = report_id;
             }
             (1, 9) => report_count = value as usize,
@@ -228,17 +264,26 @@ pub fn parse_report_descriptor(desc: &[u8]) -> Option<TouchLayout> {
                 }
                 let new_offset =
                     offset.saturating_add(report_size.saturating_mul(report_count));
-                let mut slot_found = false;
+                // Read-only scan, then one get_mut
+                // (round 30): mutating inside the loop
+                // left loop-oi2-preserved open (the
+                // tactic cannot see offsets.len() is
+                // unchanged by get_mut). Identity:
+                // first matching slot wins either way.
+                let mut slot_idx: Option<usize> = None;
                 for oi2 in 0..offsets.len() {
-                    if let Some(slot) = offsets.get_mut(oi2) {
-                        if slot.0 == cur_id {
-                            slot.1 = new_offset;
-                            slot_found = true;
+                    if let Some((id, _)) = offsets.get(oi2).copied() {
+                        if id == cur_id {
+                            slot_idx = Some(oi2);
                             break;
                         }
                     }
                 }
-                if !slot_found {
+                if let Some(oi2) = slot_idx {
+                    if let Some(slot) = offsets.get_mut(oi2) {
+                        slot.1 = new_offset;
+                    }
+                } else {
                     offsets.push((cur_id, new_offset));
                 }
                 usages.clear();
@@ -338,7 +383,9 @@ fn coord_f32(v: i32) -> f32 {
 
 /// Clamp to [0, 1]; NaN maps to 0 (the pixel the
 /// old clamp+cast produced for NaN).
-fn unit_clamp(v: f32) -> f32 {
+fn unit_clamp(v: f32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
     if !(v >= 0.0) {
         0.0
     } else if v > 1.0 {
@@ -389,6 +436,79 @@ fn float_to_i32(v: f32) -> i32 {
     }
 }
 
+/// Margin application as a guarded helper (round
+/// 30; was a closure, whose generated requires
+/// left NotNan division goals at both call sites).
+/// fin_le ensures bound is what callers' NotNan
+/// goals need (wallpaper ratio_dim idiom).
+fn apply_margin(n: f32, m: f32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    // A NaN/inf margin from config counts as none.
+    let m = if m.is_finite() {
+        if m < 0.0 {
+            0.0
+        } else if m > 0.4 {
+            0.4
+        } else {
+            m
+        }
+    } else {
+        0.0
+    };
+    if !(m >= 0.0 && m <= 0.4) {
+        // Unreachable after the sanitise above;
+        // puts the bound in context for the
+        // arithmetic below.
+        return unit_clamp(n);
+    }
+    // Only n in (0, 1) needs the division (round
+    // 30): for n <= 0 (or NaN) the old form's
+    // unit_clamp((n - m) / (1 - 2m)) is 0, and
+    // for n >= 1 it is 1 (n - m >= 1 - 2m exactly
+    // when n >= 1 - m, and 1 >= 1 - m). Identity,
+    // and the division operands are then small:
+    // num in (-0.4, 1), d in [0.2, 1]. The
+    // large-operand form left the division
+    // NotNan goal open (ratio_dim idiom is small
+    // guarded operands).
+    if !(n > 0.0) {
+        return 0.0;
+    }
+    if n >= 1.0 {
+        return 1.0;
+    }
+    let d = 1.0 - 2.0 * m;
+    if !(d >= 0.2 && d <= 1.0) {
+        return if n > 0.0 { 1.0 } else { 0.0 };
+    }
+    let num = n - m;
+    if !(num >= -0.4 && num <= 1.0) {
+        return if n > 0.0 { 1.0 } else { 0.0 };
+    }
+    unit_clamp(num / d)
+}
+
+/// Unit factor times a screen coordinate, guarded
+/// (round 30): the bare multiplication left
+/// NotNan goals (operands' finiteness was not in
+/// context). Identity on reachable values: the
+/// factor is already unit-clamped by apply_margin
+/// (or a [0, 1] OSK bound/difference) and
+/// coord_f32 already caps to +/-2^24, so neither
+/// guard nor the result clamp fires.
+fn mul_unit_coord(u: f32, c: i32) -> f32
+    ensures { specs.fin_le specs.fin_neg16777216 result × specs.fin_le result specs.fin16777216 }
+{
+    let u = unit_clamp(u);
+    let cf = coord_f32(c);
+    if !(cf >= -16777216.0 && cf <= 16777216.0) {
+        return 0.0;
+    }
+    let p = u * cf;
+    if p >= -16777216.0 && p <= 16777216.0 { p } else { 0.0 }
+}
+
 /// Map logical (x,y) with the given maxima to screen pixels.
 pub fn map_point(
     cal: &Calibration,
@@ -430,36 +550,11 @@ pub fn map_point(
     if cal.invert_y {
         ny = 1.0 - ny;
     }
-    let apply_margin = |n: f32, m: f32| -> f32 {
-        // A NaN/inf margin from config counts as none.
-        let m = if m.is_finite() {
-            if m < 0.0 {
-                0.0
-            } else if m > 0.4 {
-                0.4
-            } else {
-                m
-            }
-        } else {
-            0.0
-        };
-        let d = 1.0 - 2.0 * m;
-        let v = if d >= 0.2 && d <= 1.0
-            && n >= -16777216.0 && n <= 16777216.0
-        {
-            (n - m) / d
-        } else if n > 0.0 {
-            1.0
-        } else {
-            0.0
-        };
-        unit_clamp(v)
-    };
     nx = apply_margin(nx, cal.margin_x);
     ny = apply_margin(ny, cal.margin_y);
     (
-        float_to_i32(nx * coord_f32(screen_w.saturating_sub(1))),
-        float_to_i32(ny * coord_f32(screen_h.saturating_sub(1))),
+        float_to_i32(mul_unit_coord(nx, screen_w.saturating_sub(1))),
+        float_to_i32(mul_unit_coord(ny, screen_h.saturating_sub(1))),
     )
 }
 
@@ -675,7 +770,7 @@ const ROWS_SYM: [&str; 4] = ["1234567890", "-_=+[]{};:", "'\",.<>/?\\|", "`~"];
 /// above the dock when the dock is there (dock is 88px tall).
 pub fn osk_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32)
     ensures { result.3 ≡ pos 220 }
-    ensures { result.2 ≤ pos 980 }
+    ensures { result.2 ≤ℤ pos 980 }
 {
     let h = 220;
     let w = screen_w.saturating_sub(80).min(980);
@@ -872,8 +967,13 @@ pub fn draw_osk(driver: &mut VesaDriver, screen_w: i32, screen_h: i32) {
     for li in 0..6usize {
         let lo = bounds.get(li).copied().unwrap_or(0.0);
         let hi = bounds.get(li.saturating_add(1)).copied().unwrap_or(1.0);
-        let kx = ox.saturating_add(float_to_i32(lo * coord_f32(ow)));
-        let kw = float_to_i32((hi - lo) * coord_f32(ow));
+        // Bounds are literals in [0, 1]; stating it
+        // puts finiteness in context for hi - lo
+        // (round 30 NotNan goals). Identity.
+        let lo = if lo >= 0.0 && lo <= 1.0 { lo } else { 0.0 };
+        let hi = if hi >= 0.0 && hi <= 1.0 { hi } else { 1.0 };
+        let kx = ox.saturating_add(float_to_i32(mul_unit_coord(lo, ow)));
+        let kw = float_to_i32(mul_unit_coord(hi - lo, ow));
         let ky = oy.saturating_add(4i32.saturating_mul(row_h));
         let active = (li == 0 && shift) || (li == 1 && symbols);
         driver.fill_rounded_rect_border(

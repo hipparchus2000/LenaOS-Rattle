@@ -136,3 +136,51 @@ dequantise-and-dot paths, as a Rattle userspace library.
    fuzz random blocks/activations differentially against
    the Rust original, and against llama.cpp's
    `dequantize_row_*` as an external oracle if available.
+
+## Round 30 prove-prep (21 Dec 2026, local only)
+
+Counted loops with unique names, `proofs/Invariants.antt`,
+checked/saturating length arithmetic, `MAX_COLS` =
+1,048,576 cap, dead `dequant_dot_xsums` arms and dead
+NEON/multiacc lane helpers removed, `dot`/`sum_f32` now
+SSE2-lane (x86_64-linux target; the old multiacc dispatch
+failed the differential's summation-order pin). Bugs
+fixed both sides (LenaOS `dequant.rs` + `matmul.rs` dot
+prefix guard, host regression
+`tests/rattle_round30_exfat_dequant_host_test.rs`):
+short xsums Err not panic, BF16 one message, short
+block/out no-op, length products checked, dot mismatch
+prefix. Differential 36/36 stripped, overflow-checks on
+(Jeff boundary + seeded random + type extremes).
+Preflight clean, 14 clauses (4 length `requires` removed
+because bodies now check — stronger, not weaker).
+Not yet proved; VM was busy with another stream.
+
+## Round 30 proved attempt (21 Dec 2026, VM) — NOT proved
+
+Attempt 1 exit 1, 6 errors (`charCount []` form,
+`∧` → `×` in 5 clauses). Attempt 2 exit 1, 16 errors /
+391 goals: 224 NotNan float goals, 112 in-bounds,
+23 cast, 20 index, 8 returns, plus invariants `-`
+import. Attempt 3 (experiment) exit 1, 14 errors /
+387 goals: bounding the Q8_0 scale to the f16 finite
+range + i8-by-arithmetic closed that block's goals
+and a `row_bytes` guard closed its returns goal, so
+the bounded-guard pattern works — but the scale
+clamp was reverted pending Jeff's call, because it
+changes non-finite semantics (crafted NaN/inf scale
+currently propagates NaN/inf weights; clamping
+silently zeroes them, Err is impossible from the
+block fns' `()` signature, NaN-fill preserves NaN
+but not inf signs). The dot paths additionally need
+bounded x elements and accumulators at ~40 sites.
+Kept from the attempt: `∧`/`[]` shapes, invariants
+imports, i8 arithmetic in Q8_0, `row_bytes` guard,
+and a false-clause correction — the empty-x ensures
+claimed Ok 0 even with non-empty data (actually
+Err); it now also requires empty data. Differential
+36/36 stripped, overflow-checks on. Decision for
+Jeff: non-finite scale/x policy (clamp-to-zero /
+Err where the API allows + NaN-fill in block fns /
+leave dequant in the float hard tail with matmul
+and transformer).
