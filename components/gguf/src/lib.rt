@@ -243,7 +243,7 @@ pub fn ggml_block(ty: u32) -> Option<(u64, u64)>
     ensures { ty ≡ 4 → result ≡ None }
     ensures { ty ≡ 5 → result ≡ None }
     ensures { ty ≡ 30 → result ≡ Some (1, 2) }
-    ensures { (e : ℕ) (b : ℕ) → result ≡ Some (e, b) → 1 ≤ e ∧ e ≤ 256 ∧ 1 ≤ b ∧ b ≤ 292 }
+    ensures { (e : ℕ) (b : ℕ) → result ≡ Some (e, b) → (1 ≤ e) × (e ≤ 256) × (1 ≤ b) × (b ≤ 292) }
 {
     Some(match ty {
         0 => (1, 4),      // F32

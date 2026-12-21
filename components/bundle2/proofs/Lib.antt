@@ -1,6 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
 
 -- Round 23: b64_encode-loop-g-preserved was the
 -- only round-22 goal. The invariant itself is
@@ -24,6 +25,12 @@ from Rattle.bundle2.crate.needs use
 pub b64_byte-returns {𝓁} : b64_byte-returns-goal {𝓁}
 b64_byte-returns known = grind
 
+-- Round 24: plain grind still failed (round-23 log:
+-- counterexample length push-4 = 5 at g = 0, terms
+-- not looked into incl. `2 ^ are_powers.0`).
+-- Same goal, same invariant: with_powers ruleset
+-- (ai-math/pcm idiom). (unfolding usize_bits was
+-- tried first this round: not unfoldable here.)
 pub b64_encode-loop-g-preserved {𝓁}
   : b64_encode-loop-g-preserved-goal {𝓁}
-b64_encode-loop-g-preserved known = grind
+b64_encode-loop-g-preserved known = grind (with_powers)

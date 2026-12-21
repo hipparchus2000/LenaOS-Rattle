@@ -6,6 +6,8 @@ from Rattle.gguf.crate.given use
   impl-GgufFile-total_tensor_bytes-given,
   impl-Reader-S-value-given, parse_from_opts-given
 from Rattle.std.contracts use string-String-read-Hidden
+from Rattle.gguf.contracts use parse_from_opts-contract
+from Rattle.gguf.crate.contracts use impl-Reader-S-value-contract
 from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
 from std.Path use ◌≡◌
 from native.List use length
@@ -41,20 +43,42 @@ impl-GgufFile-total_tensor_bytes = record {
 -- Round 23: Reader is generic over S, so the given
 -- name carries the -S- segment (round-22 log).
 abbrev pub impl-Reader-S-value {𝓁} :
-  impl-Reader-S-value-given {𝓁, _}
-impl-Reader-S-value = record {
+  ⦃the-string-String-read :
+    string-String-read-Hidden {𝓁}⦄
+  → (generics :
+      (impl-Reader-S-value-contract {𝓁}
+        ⦃unnamed-variable =
+          the-string-String-read⦄).Generics)
+  → impl-Reader-S-value-given {𝓁, _} generics
+impl-Reader-S-value generics = record {
+  -- Round 24: field names as the given record
+  -- spells them once the Generics argument is
+  -- supplied (loop-_i-2/-3 do not exist).
   loop-_i = λ now. (now._i ≤ 10000000) × (now.len ≤ 10000000);
-  loop-_i-2 = λ now. (now._i ≤ 10000000) × (now.len ≤ 10000000);
-  loop-_i-3 = λ now. (now._i ≤ 10000000) × (now.len ≤ 10000000);
+  loop-_i-then-matches = λ now.
+    (now._i ≤ 10000000) × (now.len ≤ 10000000);
+  loop-_i-in_9 = λ now.
+    (now._i ≤ 10000000) × (now.len ≤ 10000000);
 }
 
 -- Round 23: parse_from_opts-given hides a
 -- string-String-read type; the definition takes
 -- it too, as the round-22 log directs.
+-- Round 24: with the ∧ clause fixed, the
+-- contracts check reached these invariants:
+-- Reader::value's given hides the same type
+-- (binder added), and parse_from_opts is
+-- generic over S, so its given takes the
+-- contract's Generics argument.
 abbrev pub parse_from_opts {𝓁} :
-  ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
-  → parse_from_opts-given {𝓁, _}
-parse_from_opts = record {
+  ⦃the-string-String-read :
+    string-String-read-Hidden {𝓁}⦄
+  → (generics :
+      (parse_from_opts-contract {𝓁}
+        ⦃unnamed-variable =
+          the-string-String-read⦄).Generics)
+  → parse_from_opts-given {𝓁, _} generics
+parse_from_opts generics = record {
   loop-_mi = λ now.
     (now._mi ≤ 100000) × (length now.metadata ≡ now._mi)
     × (now.metadata_kv_count ≤ 100000);

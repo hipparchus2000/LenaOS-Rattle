@@ -231,3 +231,22 @@ Risks: Hidden-binder definition form is the
 log's directed shape but unconfirmed against
 the kernel; parse_from_opts alignment-modulo
 and Reader take-length goals may surface next.
+
+## Round 24 (21 Dec 2026, proved-log fix)
+ggml_block ensures: `∧` is not conjunction --
+rewritten as pair type `(1 ≤ e) × (e ≤ 256) ×
+(1 ≤ b) × (b ≤ 292)`, same clause. That let the
+contracts check through and exposed invariant
+shape errors: Reader::value / parse_from_opts
+givens take the hidden string-String-read
+instance and the contract Generics argument
+(binder order: hidden instance, then generics,
+with `⦃unnamed-variable = ...⦄` on the contract
+type); Reader loop fields are loop-_i /
+loop-_i-then-matches / loop-_i-in_9. Returns
+goals (empty dims/tensors, metadata/tensors
+length caps) answered with explicit grind in
+proofs/Lib.antt, hidden binder on the
+parse_from_opts answers. No clause weakened.
+Proved build exit 0 on the VM. Differential
+213/213. Preflight clean.

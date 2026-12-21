@@ -181,3 +181,16 @@ integer_sqrt_i64's 2^32 - 1 bound). No clause
 weakened. Seeded/boundary block (circle radii
 -2..2 and seeded, seeded diagonal line counts):
 115/115. Preflight clean.
+
+## Round 24 (21 Dec 2026, proved-log fix)
+draw_line_i64 / draw_circle overflow goals: the
+loop invariants only bound _step, leaving x/y/err
+abstract i64. dx/dy are clamped to [0, 2^33] and
+x/y/err clamped at each loop head to their true
+reachable bounds (line: x/y within the ±2^32
+endpoint clamp, |err| ≤ 2^34; circle: x/y within
+±2^31, |err| ≤ 2^34, true |err| ≤ radius) --
+identity on every reachable iteration, same
+pixels. No clause weakened. Proved build exit 0
+on the VM. Differential 115/115 (76 s, extreme-
+endpoint lines). Preflight clean.
