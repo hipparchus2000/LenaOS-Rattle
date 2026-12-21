@@ -1,0 +1,8 @@
+-- specs/Lib.antt — x25519 contract vocabulary.
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleGenerated.Prelude use List, ◌∷◌, []
+
+abbrev pub nth : List ℕ → ℕ → ℕ
+nth [] i = 0
+nth (x ∷ xs) zero = x
+nth (x ∷ xs) (suc i) = nth xs i

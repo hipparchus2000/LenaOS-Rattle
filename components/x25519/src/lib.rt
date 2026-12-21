@@ -442,10 +442,10 @@ ensures { length result ≡ 32 }
 /// Clamp a private key (as per RFC 7748)
 #[total]
 fn clamp_private_key(key: &mut [u8; 32])
-ensures { key.new[0] & 7 ≡ 0 }
-ensures { 64 ≤ key.new[31] }
+ensures { specs.nth key.new 0 % 8 ≡ 0 }
+ensures { 64 ≤ specs.nth key.new 31 }
 
-ensures { key.new[31] < 128 }
+ensures { specs.nth key.new 31 < 128 }
 {
     key[0] &= 248;
     key[31] &= 127;
@@ -457,7 +457,7 @@ ensures { key.new[31] < 128 }
 pub fn public_key_from_private(private_key: &mut PrivateKey) -> PublicKey
 ensures { length result ≡ 32 }
 
-ensures { private_key.new[31] < 128 }
+ensures { specs.nth private_key.new 31 < 128 }
 {
     clamp_private_key(private_key);
     x25519_ladder(private_key, &BASE_POINT)
@@ -468,9 +468,9 @@ ensures { private_key.new[31] < 128 }
 /// handshake reused the same X25519 secret, which is not a key
 /// exchange at all.
 pub fn generate_keypair() -> (PrivateKey, PublicKey)
-ensures { length result.field-0 ≡ 32 }
+ensures { length result.0 ≡ 32 }
 
-ensures { length result.field-1 ≡ 32 }
+ensures { length result.1 ≡ 32 }
 {
     let mut private_key = [0u8; 32];
     rng::fill_bytes(&mut private_key);

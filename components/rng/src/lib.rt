@@ -128,28 +128,28 @@ fn seed_drbg(drbg: &mut Drbg) {
         {
         if cpuid_rdrand_supported() {
             hardware = true;
-            for chunk in seed.chunks_mut(8) {
+            for i in 0..4 {
                 match rdrand64() {
-                    Some(v) => chunk.copy_from_slice(&v.to_le_bytes()[..chunk.len()]),
+                    Some(v) => seed[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes()),
                     None => { hardware = false; break; }
                 }
             }
         }
     }
-    {
+    if !hardware {
         hardware = true;
-        for chunk in seed.chunks_mut(4) {
+        for i in 0..8 {
             match bcm_rng_word() {
-                Some(v) => chunk.copy_from_slice(&v.to_le_bytes()[..chunk.len()]),
+                Some(v) => seed[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes()),
                 None => { hardware = false; break; }
             }
         }
     }
     if !hardware {
         println!("[rng] WARNING: no hardware entropy; DRBG seeded from fallback mixer (NOT a CSPRNG seed)");
-        for chunk in seed.chunks_mut(8) {
+        for i in 0..4 {
             let v = next_u64();
-            chunk.copy_from_slice(&v.to_le_bytes()[..chunk.len()]);
+            seed[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
         }
     }
     drbg.key = seed;
@@ -159,13 +159,14 @@ fn seed_drbg(drbg: &mut Drbg) {
 }
 
 /// Fill `buf` with random bytes from the ChaCha20 DRBG.
+#[unconfined]
 pub fn fill_bytes(buf: &mut [u8]) {
     let mut drbg = DRBG.lock();
     if !drbg.seeded {
         seed_drbg(&mut drbg);
     }
     // Generate buf + 32 rekey bytes in one keystream.
-    let total = buf.len() + 32;
+    let total = buf.len().saturating_add(32);
     let mut stream = std::vec![0u8; total];
     let nonce = [0u8; 12];
     let mut cipher = host::crypto::chacha20::ChaCha20::new(&drbg.key, &nonce);
@@ -175,6 +176,7 @@ pub fn fill_bytes(buf: &mut [u8]) {
 }
 
 /// Random u64 (DNS IDs, DHCP XID, ephemeral ports).
+#[unconfined]
 pub fn random_u64() -> u64
     ensures { 0 ≤ result }
 {
@@ -271,14 +273,18 @@ pub mod host {
                 }
                 pub fn apply_keystream(&mut self, buf: &mut [u8]) {
                     let mut x: u64 = 0xcbf29ce484222325;
-                    for &b in &self.seed {
-                        x ^= b as u64;
+                    for i in 0..self.seed.len() {
+                        x ^= self.seed[i] as u64;
                         x = x.wrapping_mul(0x100000001b3);
                     }
-                    for chunk in buf.chunks_mut(8) {
+                    let mut pos = 0usize;
+                    while pos < buf.len() {
                         x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
                         let v = x.wrapping_mul(0x2545F4914F6CDD1D).to_le_bytes();
-                        for i in 0..chunk.len() { chunk[i] ^= v[i]; }
+                        for i in 0..8 {
+                            if pos + i < buf.len() { buf[pos + i] ^= v[i]; }
+                        }
+                        pos += 8;
                     }
                 }
             }

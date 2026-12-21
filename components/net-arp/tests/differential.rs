@@ -1,8 +1,11 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
-// Sequential main: component globals are shared.
-//   { echo 'pub mod net_arp {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+// Differential vectors for src/lib.rt (proved round 13;
+// these run the contract-stripped Rust shape).
+// Sequential main: component globals are shared. Strip recipe
+// (Rattle targets/unconfined/Drop/Unconditional out, std Mutex
+// lock() -> lock().unwrap() except the spin LazyMutex guards):
+//   { echo 'pub mod net_arp {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\)|unconfined)|^#!\[targets|^//!' src/lib.rt | sed -E 's/, Drop\)/)/g; s/ where fn\(\) -> T: Unconditional//; s/ARP_CACHE\.lock\(\)/ARP_CACHE.lock_guard()/g; s/\.get_or_init\(\|\| Mutex::new\(\(self\.init\)\(\)\)\)\.lock\(\)/.get_or_init(|| Mutex::new((self.init)())).lock_guard()/; s/\.lock\(\)/.lock().unwrap()/g; s/\.lock_guard\(\)/.lock()/g'; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-net-arp && timeout 60 /tmp/diff-net-arp
-// Delete tests/lib.rs afterwards.
+// Delete tests/lib.rs afterwards. 34/34 passed 21 Dec 2026.
 #[path = "lib.rs"]
 mod lib;
 pub use lib::net_arp;
@@ -95,6 +98,23 @@ fn main() {
     cleanup_cache();
     check!("resolved expired", lookup(peer_ip).is_none());
     check!("pending survives cleanup", lookup(target) == Some(MacAddress::broadcast()));
+    // Round 13: manual Ipv4 format (was format!), space-padded.
+    check!("format 192.168.1.20", &peer_ip.format() == b"192.168.1.20   ");
+    check!("format broadcast", &Ipv4Address::broadcast().format() == b"255.255.255.255");
+    check!("format unspecified", &Ipv4Address::unspecified().format() == b"0.0.0.0        ");
+    check!("format mixed widths", &Ipv4Address::from_octets(9,10,100,255).format() == b"9.10.100.255   ");
+    // Future timestamp (clock stepped back): cleanup must not
+    // underflow or expire the entry (saturating_sub).
+    process_arp_packet(peer, &arp(2, *peer.as_bytes(), [192,168,1,20], [192,168,1,10]));
+    host::drivers::timer::set_now(0);
+    cleanup_cache();
+    check!("future timestamp survives cleanup", lookup(peer_ip) == Some(peer));
+    // Saturating host timer: advance/sleep past u64::MAX clamp.
+    host::drivers::timer::advance(u64::MAX);
+    host::drivers::timer::advance(u64::MAX);
+    host::drivers::timer::sleep_ms(10);
+    check!("timer saturates at max", host::drivers::timer::elapsed_ms() == u64::MAX);
+    host::drivers::timer::reset();
     print_cache();
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }

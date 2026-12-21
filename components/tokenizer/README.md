@@ -1,16 +1,25 @@
 # tokenizer — BPE over a precomputed TOKT table
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used. The differential tests
-*have* been run against the contract-stripped Rust (recipe in
-the test header): 61/61 passed 20 Dec 2026 with
-`~/.cargo/bin/rustc --edition 2021 -O`. That proves the
-translated bodies behave as the vectors expect — including
-the finding pins below; it proves nothing about the Rattle
-contracts.
+**PROVED 21 Dec 2026 (round 13):** `bazel build
+//tokenizer/proved:tokenizer` exit 0 on the Hetzner VM, and
+the unproved `//tokenizer:tokenizer` also exit 0. Census-13
+goals (rd_u32/load/id_of/merge_rank/encode/decode) were
+closed with counted while loops, subtraction-form checked
+arithmetic, and loop invariants in `proofs/Invariants.antt`
+— no clause weakened. One original clause was **false** and
+is corrected, with the counterexample in the source header:
+`merge_rank` claimed `rank < length merges_sorted`, but
+dedup shrinks `merges_sorted` while ranks keep pre-dedup
+values (merges `[(0,0,_),(0,0,_),(1,1,_)]` dedup to length
+2 holding rank 2); it now claims the true bound
+`0 < length merges_sorted` for a found merge. That was a
+contract bug, not a LenaOS code bug, so nothing was merged
+back to LenaOS Rust (the overflow/cast sites are likewise
+unreachable in the Rust source: `pos` only advances within
+`data`, `len > 1024` short-circuits, >2^32 tokens cannot
+fit in memory). The differential tests were re-run against
+the contract-stripped Rust after the rewrite: 61/61 passed
+21 Dec 2026.
 
 **The headline findings are table trust, not the BPE loop.**
 The encode loop itself is textbook and behaves exactly as
@@ -110,8 +119,13 @@ syscalls; no file I/O in the component.
 
 ## Files
 
-- `src/lib.rt` — the translation (272 lines), findings in
-  its header.
+- `src/lib.rt` — the translation, findings and round-13
+  deviations (D3) in its header.
+- `proofs/Invariants.antt` — loop invariants (tokens/merges
+  counts and the 1,000,000 cap carried through load;
+  syms ≤ input length through encode's merge passes).
+  `proofs/Lib.antt` is the default tactic only; no
+  hand-written tactic answers were needed.
 - `tests/differential.rs` — 61 checks over hand-built TOKT
   fixtures (layout in the test header) with hand-computed
   BPE expectations: rank-beats-position, all-occurrences
@@ -123,20 +137,14 @@ syscalls; no file I/O in the component.
   stripped Rust, 61/61 passed. `tests/lib.rs` is generated
   by the recipe and deleted afterwards.
 
-## Compile-later checklist (VM session)
+## Remaining checklist
 
-1. Confirm AnTT clause syntax and the `types.Tokenizer`
-   model reference in the load clauses; adjust syntax, not
-   semantics.
-2. Decide with Jeff whether the findings (merged-bytes
+1. Decide with Jeff whether the findings (merged-bytes
    consistency check, duplicate resolution, pub-field
    desync, the 1024-byte error message) get fixed in the
-   LenaOS source first — then re-translate and invert the
-   finding pins — or proved as-is. The real Qwen table
+   LenaOS source — then re-translate and invert the
+   finding pins. Proved as-is for now. The real Qwen table
    (151,936 tokens / 151,387 merges per the source header)
-   as an external oracle belongs in that session too.
-3. `rattle build --unproved`, then proved; record any
-   clause that had to weaken (a weakening is a finding).
-4. Re-run `tests/differential.rs` against the Rattle
-   build; fuzz table bytes and encode inputs
-   differentially against the Rust original.
+   as an external oracle is still outstanding.
+2. Fuzz table bytes and encode inputs differentially
+   against the Rust original.

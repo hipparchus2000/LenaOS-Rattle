@@ -16,7 +16,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, suc, zero, bit_and, log2, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
 from std.Path use ◌≡◌, refl
 from native.List use replicate
-from native.Bits use bit_and_step, log2_self-le, lt-log2_self,
+from native.Bits use bit_and_step, bit_and-two-pow-sub-one, log2_self-le, lt-log2_self,
   two-pow-pos, two-pow-le-two-pow, two-pow-lt-two-pow
 from Rattle.core.specs.Lemmas.Auto use auto, with_powers
 from Rattle.tlsf_allocator.specs use AllZero, AllZeroRows
@@ -36,29 +36,29 @@ pub ruleset default_tactic = (with_powers)
 -- bit_and with 7 is mod 8: three bit_and_step unfoldings,
 -- then div/mod arithmetic.
 pub bit_and_seven : (n : ℕ) → bit_and n 7 ≡ n % 8
-bit_and_seven n = grind (bit_and_step)
+bit_and_seven n = omega only (bit_and-two-pow-sub-one 3 n)
 
 -- Rounding down to a multiple of 2^k by masking, for a
 -- 64-bit word: bit_and x (2^64 - 2^k) = (x / 2^k) * 2^k.
 -- This is mapping_search's `(need + step - 1) & !(step - 1)`
 -- with step = 2^k, stated against the division form the
 -- model (mappingSearch) uses.
-pub mask_round_down : (k x : ℕ) → x < 2 ^ 64
+pub mask_round_down : (k x : ℕ) → x < 2 ^ 64 → k ≤ 64
   → bit_and x (2 ^ 64 - 2 ^ k) ≡ (x / 2 ^ k) * 2 ^ k
-mask_round_down k x below = grind (bit_and_step)
+mask_round_down k x below kle = grind only (bit_and_step)
 
 pub log2_ge_five : (n : ℕ) → 32 ≤ n → 5 ≤ log2 n
 log2_ge_five n above = grind (lt-log2_self, two-pow-lt-two-pow)
 
 pub allZero_replicate : (n : ℕ) → AllZero (replicate n 0)
 unfolding replicate
-allZero_replicate zero = refl
+allZero_replicate zero = tt
 allZero_replicate (suc n) = (refl, allZero_replicate n)
 
 pub allZeroRows_replicate :
   (n : ℕ) → AllZeroRows (replicate n (replicate 8 0))
 unfolding replicate
-allZeroRows_replicate zero = refl
+allZeroRows_replicate zero = tt
 allZeroRows_replicate (suc n) =
   (allZero_replicate 8, allZeroRows_replicate n)
 

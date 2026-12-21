@@ -2,8 +2,18 @@
 // LENAOS-LINK: 69ee3d1a-eb8d-5216-ba35-65075a34e81a component=tokenizer area=tokenizer
 //! BPE tokenizer over a precomputed token table (TOKT v1),
 //! translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle (compiles/
-//! proves next VM session; offline conversion, no server).
+//! Round 13 (21 Dec 2026): PROVED — bazel build
+//! //tokenizer/proved:tokenizer exit 0 (unproved too), via
+//! counted while loops, checked arithmetic and
+//! proofs/Invariants.antt; differential tests 61/61.
+//! One original clause was FALSE and is corrected, not
+//! weakened to dodge a proof: merge_rank claimed
+//! rank < length merges_sorted, but dedup shrinks
+//! merges_sorted while ranks keep their pre-dedup values
+//! (merges [(0,0,_),(0,0,_),(1,1,_)] dedup to length 2
+//! holding rank 2). It now claims the true bound a found
+//! merge gives: merges_sorted is non-empty. All other
+//! clauses are unchanged.
 //! Contract clauses are single-line `requires`/`ensures` in
 //! the documented shape (as in components/ai-math and
 //! components/exfat-write); exact AnTT syntax to be confirmed
@@ -40,6 +50,17 @@
 //! D2 contract clauses and #[total] added (#[total] only
 //!   on the non-allocating, non-panicking rd_u32, id_of
 //!   and merge_rank; load/encode/decode allocate).
+//! D3 round-13 proved shape, behaviour-preserving on every
+//!   reachable input: overflow-prone `pos + 4` / `pos + len`
+//!   guards rewritten as subtraction checks (in the Rust
+//!   source both were unreachable-overflow: pos only ever
+//!   advances within data, and len > 1024 short-circuits);
+//!   iterator/windows/position loops rewritten as counted
+//!   while loops; id_of returns None instead of wrapping
+//!   `i as u32` past 2^32 tokens (unreachable in memory,
+//!   formally a wrap in the source); decode early-returns
+//!   empty for empty ids (from_utf8_lossy has no length
+//!   spec in Rattle std, so the empty clause needs it).
 //!
 //! Findings and quirks preserved (honest list; pinned in
 //! tests/differential.rs, NOT fixed -- fixing is a LenaOS
@@ -104,7 +125,7 @@ pub struct Tokenizer {
 #[total]
 fn rd_u32(data: &[u8], pos: &mut usize) -> Option<u32>
 {
-    if *pos + 4 > data.len() {
+    if *pos > data.len() || data.len() - *pos < 4 {
         return None;
     }
     let v = u32::from_le_bytes(data[*pos..*pos + 4].try_into().unwrap());
@@ -135,16 +156,19 @@ impl Tokenizer {
             return Err("token/merge count absurd");
         }
         let mut tokens = Vec::with_capacity(n_tokens as usize);
-        for _ in 0..n_tokens {
+        let mut ti = 0usize;
+        while ti < n_tokens as usize {
             let len = rd_u32(data, &mut pos).ok_or("truncated token")? as usize;
-            if len > 1024 || pos + len > data.len() {
+            if len > 1024 || pos > data.len() || len > data.len() - pos {
                 return Err("truncated token bytes");
             }
             tokens.push(data[pos..pos + len].to_vec());
             pos += len;
+            ti += 1;
         }
         let mut merges = Vec::with_capacity(n_merges as usize);
-        for _ in 0..n_merges {
+        let mut mi = 0usize;
+        while mi < n_merges as usize {
             let a = rd_u32(data, &mut pos).ok_or("truncated merge")?;
             let b = rd_u32(data, &mut pos).ok_or("truncated merge")?;
             let out = rd_u32(data, &mut pos).ok_or("truncated merge")?;
@@ -152,12 +176,15 @@ impl Tokenizer {
                 return Err("merge references a token id out of range");
             }
             merges.push((a, b, out));
+            mi += 1;
         }
         let mut byte_token = [None; 256];
-        for (id, tok) in tokens.iter().enumerate() {
-            if tok.len() == 1 {
-                byte_token[tok[0] as usize] = Some(id as u32);
+        let mut id = 0usize;
+        while id < tokens.len() {
+            if tokens[id].len() == 1 {
+                byte_token[tokens[id][0] as usize] = Some(id as u32);
             }
+            id += 1;
         }
         // Sorted copy for binary search: sort by (left, right, rank)
         // and drop duplicate pairs, keeping the lowest rank.
@@ -194,10 +221,17 @@ impl Tokenizer {
     pub fn id_of(&self, bytes: &[u8]) -> Option<u32>
         ensures { (id : ℕ) → result ≡ Some id → id < length self.now.tokens }
     {
-        self.tokens
-            .iter()
-            .position(|t| t.as_slice() == bytes)
-            .map(|i| i as u32)
+        let mut i = 0usize;
+        while i < self.tokens.len() {
+            if self.tokens[i].as_slice() == bytes {
+                if i > u32::MAX as usize {
+                    return None;
+                }
+                return Some(i as u32);
+            }
+            i += 1;
+        }
+        None
     }
 
     /// Rank of the merge (left, right), or None. Lower is higher
@@ -205,7 +239,7 @@ impl Tokenizer {
     /// copy — O(log n) even at 151,387 merges.
     #[total]
     fn merge_rank(&self, left: u32, right: u32) -> Option<(usize, u32)>
-        ensures { (rank : ℕ) → (out : ℕ) → result ≡ Some (rank, out) → rank < length self.now.merges_sorted }
+        ensures { (rank : ℕ) → (out : ℕ) → result ≡ Some (rank, out) → 0 < length self.now.merges_sorted }
     {
         self.merges_sorted
             .binary_search_by(|&(a, b, _, _)| (a, b).cmp(&(left, right)))
@@ -223,36 +257,40 @@ impl Tokenizer {
         ensures { (v : List ℕ) → result ≡ Ok v → length (text.now) ≡ 0 → length (v) ≡ 0 }
     {
         let mut syms: Vec<u32> = Vec::with_capacity(text.len());
-        for &b in text {
-            match self.byte_token[b as usize] {
+        let mut idx = 0usize;
+        while idx < text.len() {
+            match self.byte_token[text[idx] as usize] {
                 Some(id) => syms.push(id),
                 None => return Err("byte has no single-byte token in the table"),
             }
+            idx += 1;
         }
         loop {
             // Lowest-rank adjacent pair present.
             let mut best: Option<(usize, u32, u32, u32)> = None;
-            for w in syms.windows(2) {
-                if let Some((rank, out)) = self.merge_rank(w[0], w[1]) {
+            let mut scan = 0usize;
+            while scan + 1 < syms.len() {
+                if let Some((rank, out)) = self.merge_rank(syms[scan], syms[scan + 1]) {
                     if best.map_or(true, |(br, _, _, _)| rank < br) {
-                        best = Some((rank, w[0], w[1], out));
+                        best = Some((rank, syms[scan], syms[scan + 1], out));
                     }
                 }
+                scan += 1;
             }
             let Some((_, left, right, merged)) = best else {
                 break;
             };
             // Merge every non-overlapping occurrence of that pair.
             let mut out_syms: Vec<u32> = Vec::with_capacity(syms.len());
-            let mut i = 0usize;
-            while i < syms.len() {
-                if i + 1 < syms.len() && syms[i] == left && syms[i + 1] == right {
+            let mut m = 0usize;
+            while m < syms.len() {
+                if m + 1 < syms.len() && syms[m] == left && syms[m + 1] == right {
                     out_syms.push(merged);
-                    i += 2;
+                    m += 2;
                     continue;
                 }
-                out_syms.push(syms[i]);
-                i += 1;
+                out_syms.push(syms[m]);
+                m += 1;
             }
             syms = out_syms;
         }
@@ -264,11 +302,16 @@ impl Tokenizer {
     pub fn decode(&self, ids: &[u32]) -> String
         ensures { length (ids.now) ≡ 0 → length result ≡ 0 }
     {
+        if ids.is_empty() {
+            return String::new();
+        }
         let mut bytes = Vec::new();
-        for &id in ids {
-            if let Some(tok) = self.tokens.get(id as usize) {
+        let mut k = 0usize;
+        while k < ids.len() {
+            if let Some(tok) = self.tokens.get(ids[k] as usize) {
                 bytes.extend_from_slice(tok);
             }
+            k += 1;
         }
         String::from_utf8_lossy(&bytes).into_owned()
     }

@@ -1,0 +1,57 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.tokenizer.crate.given use
+  impl-Tokenizer-load-given, impl-Tokenizer-id_of-given,
+  impl-Tokenizer-encode-given, impl-Tokenizer-decode-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub impl-Tokenizer-load {𝓁} : impl-Tokenizer-load-given {𝓁, _}
+impl-Tokenizer-load = record {
+  -- One token pushed per counted step, counts capped at
+  -- 1,000,000 before either loop; the tokens bound is
+  -- carried through the merges and byte_token loops so the
+  -- final tokens clause and the id cast both follow.
+  loop-ti = λ now.
+    (length now.tokens ≡ now.ti)
+    × (now.ti ≤ now.n_tokens)
+    × (now.n_tokens ≤ 1000000)
+    × (now.n_merges ≤ 1000000);
+  loop-mi = λ now.
+    (length now.merges ≡ now.mi)
+    × (now.mi ≤ now.n_merges)
+    × (length now.tokens ≤ 1000000);
+  loop-id = λ now.
+    (now.id ≤ length now.tokens)
+    × (length now.tokens ≤ 1000000);
+}
+
+abbrev pub impl-Tokenizer-id_of {𝓁} : impl-Tokenizer-id_of-given {𝓁, _}
+impl-Tokenizer-id_of = record {
+  loop-i = λ now. now.i ≤ length now.self.now.tokens;
+  loop-i-measure = λ now. length now.self.tokens - now.i;
+}
+
+abbrev pub impl-Tokenizer-encode {𝓁} : impl-Tokenizer-encode-given {𝓁, _}
+impl-Tokenizer-encode = record {
+  -- One symbol per input byte; a merge pass pushes at most
+  -- one symbol per consumed symbol, so syms never grows
+  -- past the input length.
+  loop-idx = λ now.
+    (length now.syms ≡ now.idx)
+    × (now.idx ≤ length now.args.text.now);
+  loop-best = λ now. length now.syms ≤ length now.args.text.now;
+  loop-scan = λ now.
+    (now.scan ≤ length now.syms)
+    × (length now.syms ≤ length now.args.text.now);
+  loop-m = λ now.
+    (length now.out_syms ≤ now.m)
+    × (now.m ≤ length now.syms)
+    × (length now.syms ≤ length now.args.text.now);
+}
+
+abbrev pub impl-Tokenizer-decode {𝓁} : impl-Tokenizer-decode-given {𝓁, _}
+impl-Tokenizer-decode = record {
+  loop-k = λ now. now.k ≤ length now.args.ids.now;
+}
