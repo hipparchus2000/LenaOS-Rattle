@@ -6,6 +6,10 @@ from native.Bool use ltb
 from std.Path use ◌≡◌
 from RattleGenerated.Prelude use List, ◌∷◌
 from RattleGenerated.Prelude use Result, Ok, Err
+from RattleIeee.Float use Float, binary32, fin, inf, nan
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Arithmetic use add
+from RattleIntegers.Integer use pos
 
 abbrev pub is_ok : {A : Type 0} → {B : Type 0} → Result A B → Type 0
 is_ok {A = A} {B = B} r = (v : A) × r ≡ Ok v
@@ -19,3 +23,62 @@ isContinuation b = cond (ltb b 128) false (ltb b 192)
 abbrev pub charCount : List ℕ → ℕ
 charCount [] = 0
 charCount (b ∷ bs) = cond (isContinuation b) (charCount bs) (charCount bs + 1)
+
+-- Float contract vocabulary (round 7, 21 Dec 2026): see
+-- components/ai-math/specs/Lib.antt for the rationale. AnTT
+-- numerals have no Float meaning; fin sign m e is
+-- (-1)^sign * m * 2^e in normal form (m odd or zero), and
+-- fin_le/fin_lt/fin_eq are the model Bool comparisons as
+-- propositions (false for NaN, as in the source).
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin1 : Float
+fin1 = fin false 1 (pos 0)
+
+abbrev pub fin_neg1 : Float
+fin_neg1 = fin true 1 (pos 0)
+
+abbrev pub fin5 : Float
+fin5 = fin false 5 (pos 0)
+
+abbrev pub fin_neg5 : Float
+fin_neg5 = fin true 5 (pos 0)
+
+-- 80 = 5 * 2^4
+abbrev pub fin80 : Float
+fin80 = fin false 5 (pos 4)
+
+abbrev pub fin_neg80 : Float
+fin_neg80 = fin true 5 (pos 4)
+
+abbrev pub fin_2pow31 : Float
+fin_2pow31 = fin false 1 (pos 31)
+
+abbrev pub fin_neg_2pow31 : Float
+fin_neg_2pow31 = fin true 1 (pos 31)
+
+abbrev pub fin_inf : Float
+fin_inf = inf false
+
+abbrev pub fin_neg_inf : Float
+fin_neg_inf = inf true
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true
+
+abbrev pub fin_eq : Float → Float → Type 0
+fin_eq x y = eq x y ≡ true
+
+-- binary32 addition, for clauses like x < result + 1.0f32.
+abbrev pub add32 : Float → Float → Float
+add32 x y = add binary32 x y
+
+abbrev pub is_finite : Float → Bool
+is_finite (fin _ _ _) = true
+is_finite (inf _) = false
+is_finite (nan _ _ _) = false

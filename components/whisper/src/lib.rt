@@ -1380,8 +1380,8 @@ impl Config {
 // ---------- small numeric helpers ----------
 
 pub fn tanh_f32(x: f32) -> f32
-    requires { x ≡ x }
-    ensures { -1 ≤ result × result ≤ 1 }
+    requires { specs.is_finite x ≡ true }
+    ensures { specs.fin_le specs.fin_neg1 result × specs.fin_le result specs.fin1 }
 {
     if x > 10.0 {
         return 1.0;
@@ -1396,7 +1396,7 @@ pub fn tanh_f32(x: f32) -> f32
 /// the approximation differs by <1e-3, host-verified transcript-
 /// identical on the fixture).
 pub fn gelu(x: f32) -> f32
-    ensures { x ≡ 0 → result ≡ 0 }
+    ensures { x ≡ specs.fin0 → result ≡ specs.fin0 }
 {
     0.5 * x * (1.0 + tanh_f32(0.7978845608028654 * (x + 0.044715 * x * x * x)))
 }

@@ -1358,7 +1358,7 @@ pub fn text_to_ids(
 // ----------------------------------------------------------------
 
 pub fn sigmoid(x: f32) -> f32
-    ensures { 0 ≤ result ∧ result ≤ 1 }
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
 {
     if x >= 0.0 {
         1.0 / (1.0 + exp_f32(-x))
@@ -1369,7 +1369,7 @@ pub fn sigmoid(x: f32) -> f32
 }
 
 pub fn tanh_f32(x: f32) -> f32
-    ensures { -1 ≤ result ∧ result ≤ 1 }
+    ensures { specs.fin_le specs.fin_neg1 result × specs.fin_le result specs.fin1 }
 {
     if x > 10.0 {
         1.0
@@ -1388,7 +1388,7 @@ pub fn gelu(x: f32) -> f32 {
 }
 
 pub fn leaky(x: f32) -> f32
-    ensures { x ≥ 0 → result ≡ x }
+    ensures { specs.fin_le specs.fin0 x → result ≡ x }
 {
     if x >= 0.0 { x } else { 0.1 * x }
 }
@@ -1761,7 +1761,7 @@ impl Piper {
 /// derivatives[9] raw. This is the exact inverse of the VITS
 /// forward spline; the quadratic is solved directly.
 pub fn spline_inverse(u: f32, h: &[f32], filter: usize) -> f32
-    ensures { (u < -5 ∨ u > 5) → result ≡ u }
+    ensures { (specs.fin_lt u specs.fin_neg5 ⊎ specs.fin_lt specs.fin5 u) → result ≡ u }
 {
     const BINS: usize = 10;
     const TB: f32 = 5.0;

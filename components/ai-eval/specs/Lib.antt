@@ -1,0 +1,72 @@
+-- specs/Lib.antt — float contract vocabulary (round 7, 21 Dec 2026).
+--
+-- AnTT numerals have no Float meaning and ≤/< on Float values
+-- resolve to the ℕ operators, so float clauses cannot write
+-- `result ≤ 1` or `x ≡ 0.0`. The constants below are the exact
+-- IEEE values in the model's normal form: `fin sign m e` is
+-- (-1)^sign * m * 2^e with m odd (or zero), which is the form
+-- float_of_bits and the arithmetic operations produce, so
+-- `result ≡ specs.fin0` is exact equality with +0.0 (it does
+-- not cover -0.0; clauses using it are stated for +0.0 only).
+-- Comparisons are the model's own Bool comparisons stated as
+-- propositions: fin_le x y is `le x y ≡ true`, so NaN makes
+-- every fin_le/fin_lt/fin_eq false, exactly as in the source.
+
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from RattleIeee.Float use Float, binary32, fin, inf, nan
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Arithmetic use add
+from RattleIntegers.Integer use pos
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin1 : Float
+fin1 = fin false 1 (pos 0)
+
+abbrev pub fin_neg1 : Float
+fin_neg1 = fin true 1 (pos 0)
+
+abbrev pub fin5 : Float
+fin5 = fin false 5 (pos 0)
+
+abbrev pub fin_neg5 : Float
+fin_neg5 = fin true 5 (pos 0)
+
+-- 80 = 5 * 2^4
+abbrev pub fin80 : Float
+fin80 = fin false 5 (pos 4)
+
+abbrev pub fin_neg80 : Float
+fin_neg80 = fin true 5 (pos 4)
+
+abbrev pub fin_2pow31 : Float
+fin_2pow31 = fin false 1 (pos 31)
+
+abbrev pub fin_neg_2pow31 : Float
+fin_neg_2pow31 = fin true 1 (pos 31)
+
+abbrev pub fin_inf : Float
+fin_inf = inf false
+
+abbrev pub fin_neg_inf : Float
+fin_neg_inf = inf true
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true
+
+abbrev pub fin_eq : Float → Float → Type 0
+fin_eq x y = eq x y ≡ true
+
+-- binary32 addition, for clauses like x < result + 1.0f32.
+abbrev pub add32 : Float → Float → Float
+add32 x y = add binary32 x y
+
+abbrev pub is_finite : Float → Bool
+is_finite (fin _ _ _) = true
+is_finite (inf _) = false
+is_finite (nan _ _ _) = false
