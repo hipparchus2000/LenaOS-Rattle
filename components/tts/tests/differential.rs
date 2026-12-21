@@ -4,9 +4,9 @@
 // as-is behaviour. The strip recipe builds the ai-math
 // sibling as a module (as hkdf builds sha256) and
 // re-exports it at the crate root so `crate::ai_math`
-// resolves unchanged. Findings pinned: phonemise panics
-// on non-ASCII letters (accented, Arabic, lone pound
-// sign), unparseable numbers vanish silently, commas
+// resolves unchanged. Findings pinned: phonemise non-ASCII
+// panic FIXED round 27 (accented letters skipped,
+// Arabic/lone pound empty), unparseable numbers vanish silently, commas
 // anywhere ignored, ".5"/"5." read as "five", trillion
 // reads "thousand billion", ordinal suffixes unchecked,
 // money fraction-then-unit, pauses stack (comma+gap=4
@@ -15,11 +15,14 @@
 // normalises to 24000 and is deterministic.
 // NOT run against Rattle.
 //   { echo 'pub mod ai_math {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
 //       ../ai-math/src/lib.rt; echo '}'; \
 //     echo 'pub mod tts {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
 //       src/lib.rt; echo '}'; } > tests/lib.rs
+//   sed -i 's/use ai_math::/use crate::ai_math::/;
+//     s/#\[derive(Clone, Copy, Drop)\]/#[derive(Clone, Copy)]/'
+//     tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     tests/differential.rs -o /tmp/diff-tts \
 //     && timeout 60 /tmp/diff-tts
@@ -140,13 +143,16 @@ fn main() {
         && names("hello \u{1F600} world")
             == ["HH", "AH", "L", "OW", "SIL", "W", "ER",
                 "L", "D"]);
-    // Finding pin: non-ASCII letters panic (byte-index
-    // slicing in the word scanner).
-    let panics = ["caf\u{00E9}", "\u{627}\u{644}", "\u{00A3}"]
-        .iter()
-        .all(|t| std::panic::catch_unwind(|| phonemise(t))
-            .is_err());
-    check!("non-ascii panic", panics);
+    // Round 27 bug fix: non-ASCII letters used to
+    // panic (unused `let rest = &word[i..]` byte
+    // slice in the word scanner). Now the ASCII
+    // letters phonemise and non-ASCII bytes are
+    // skipped; Arabic/lone pound give no phonemes.
+    check!("non-ascii fixed",
+        names("caf\u{00E9}") == ["K", "AE", "F"]
+        && phonemise("\u{627}\u{644}").is_empty()
+        && phonemise("\u{00A3}").is_empty()
+        && names("na\u{00EF}ve") == ["N", "AE", "V"]);
     // Synthesis: exact sample counts from the duration
     // table (stressed vowel x1.35, truncation), peak
     // normalised to exactly 24000, fades to 0 at the
@@ -170,6 +176,82 @@ fn main() {
         && q.len() == stmt.len() && q != stmt
         && synthesise("").0.is_empty()
         && synthesise("....").0.is_empty());
+
+    // Jeff boundary method (round 27): number
+    // expansion at limit-1/limit/limit+1 around
+    // the thousand/million/billion steps and the
+    // u64 parse limit, seeded-random values in
+    // range, type extremes (u64::MAX reads,
+    // u64::MAX+1 vanishes), halfway points.
+    let words_of = |n: u64| names(&n.to_string()).len();
+    check!("number boundaries",
+        names("999").len() > 0 && names("1000").len() > 0
+        && names("1001").len() > 0
+        && names("999999").len() > 0
+        && names("1000000").len() > 0
+        && names("1000001").len() > 0
+        && names("18446744073709551615").len() > 0
+        && phonemise("18446744073709551616").is_empty()
+        && words_of(0) == 3
+        && names("0") == ["Z", "ER", "OW"]);
+    // Seeded random (xorshift, deterministic):
+    // random ASCII text never panics, phonemes
+    // are known codes or SIL, synthesis peak is
+    // 0 or exactly 24000 and length matches the
+    // phoneme durations sign (non-empty iff
+    // phonemes non-empty).
+    let mut seed: u32 = 0x27_27_27_27;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut ok = true;
+    for _ in 0..200 {
+        let len = (rnd() % 40) as usize;
+        let text: String = (0..len)
+            .map(|_| (32 + (rnd() % 95) as u8) as char)
+            .collect();
+        let ph = phonemise(&text);
+        if ph.iter().any(|p| p.0.is_empty()) { ok = false; }
+        let (pcm, ph2) = synthesise(&text);
+        if ph != ph2 { ok = false; }
+        if ph.is_empty() != pcm.is_empty() { ok = false; }
+        let pk = pcm.iter().map(|v| v.unsigned_abs())
+            .max().unwrap_or(0);
+        // trunc toward zero: peak sample can land
+        // at 23999 when 24000/peak*peak rounds down.
+        if !(pk == 0 || (23999..=24000).contains(&pk)) {
+            ok = false;
+        }
+    }
+    // Random unicode (incl. type extremes of
+    // char): never panics after the round-27 fix.
+    for _ in 0..200 {
+        let len = (rnd() % 20) as usize;
+        let text: String = (0..len)
+            .filter_map(|_| char::from_u32(rnd() % 0x110000))
+            .collect();
+        let _ = phonemise(&text);
+        let _ = synthesise(&text);
+    }
+    check!("seeded random", ok);
+    // Exact PCM identity pins (round 27 guards are
+    // no-ops): FNV-1a over i16 LE-ish values for
+    // fixed texts, matching pre-guard output.
+    let fnv = |t: &str| {
+        synthesise(t).0.iter().fold(
+            0xcbf29ce484222325u64,
+            |h, v| (h ^ (*v as u16 as u64))
+                .wrapping_mul(0x100000001b3))
+    };
+    check!("pcm identity",
+        fnv("hello") == 0x9e07cbe88c6810b4
+        && fnv("hello world") == 0x98e8ef4a6e4a9d1c
+        && fnv("the quick brown fox jumps over the lazy dog")
+            == 0x0902568f6a2398ad
+        && fnv("123") == 0x31bdb5b86ba667fe);
 
     unsafe {
         println!("tts differential: {}/{} passed",

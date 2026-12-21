@@ -1,6 +1,8 @@
 # tts — formant speech synthesis
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
+**PROVED round 27 (21 Dec 2026): `bazel build //tts/proved:tts`
+EXIT=0 on the VM (lena-float tree; ai-math proved dep).
+Differential 13/13, preflight clean (5 clauses).**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the
 documented shape. Never present this slice as verified.
@@ -17,11 +19,15 @@ not proof. That proves the translated bodies behave as the
 vectors expect — including the finding pins below; it proves
 nothing about the Rattle contracts.
 
-**Headline finding: `phonemise` panics on non-ASCII letters.**
-The tokeniser keeps any alphanumeric character, then the word
-scanner slices by byte index, so "café", Arabic text, and even a
-lone "£" panic on a char boundary (emoji are safe — not
-alphanumeric, they act as separators). Unparseable numbers vanish
+**Headline finding FIXED round 27: `phonemise` panicked on
+non-ASCII letters** (unused `let rest = &word[i..]` byte slice
+in the word scanner; "café", Arabic, lone "£"). Removed on
+both sides: ASCII letters phonemise, non-ASCII bytes are
+skipped (Arabic/lone £ give no phonemes). Also strip_suffix/
+strip_prefix/digit_word replacing slice/index sites, literal
+float bounds + bounded casts in the synth (PCM bit-identical,
+FNV-pinned), saturating total/idx. Regression:
+LenaOS tests/rattle_r27_tts_host_test.rs (6/6). Unparseable numbers vanish
 silently: a 23-digit integer (u64 overflow), "1.2.3", and the
 digits in "123abc"/"abc123" produce no phonemes at all; commas
 anywhere are ignored ("1,00" is a hundred), ".5" and "5." both
@@ -85,6 +91,7 @@ within Unix/Linux (Hurd-style); no syscalls, no I/O.
 
 ## Files
 
-- `src/lib.rt` — the translation (929 lines).
-- `tests/differential.rs` — 10 checks; strip recipe in its
+- `src/lib.rt` — the translation (round 27 proved).
+- `specs/Lib.antt` — fin_le float vocabulary (round 27).
+- `tests/differential.rs` — 13 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.
