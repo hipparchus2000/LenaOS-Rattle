@@ -1,9 +1,12 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: cba6afd7-4499-5578-8450-e84824f2fcf1 component=net-ntp area=net-ntp
 //! SNTP client, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
-//! is single-line ensures in documented shape.
+//! UNVERIFIED: not proved with Rattle yet (round 14 tactic
+//! prep, local only): counted 5s wait + saturating_sub
+//! deadline, clause rewritten to Some-bound form (upper
+//! sanity bound added, not weakened), #[unconfined] sync,
+//! manual-digit host Ipv4 format + invariant, saturating
+//! host poll/timer, counted host fill_bytes.
 //! #[total] not used: allocates / host edges.
 //! Slice C (20 Dec 2026), net/ntp.rs whole file.
 //! Source: kernel/src/common/net/ntp.rs
@@ -25,28 +28,37 @@ const NTP_EPOCH_OFFSET: u64 = 2_208_988_800; // 1900 -> 1970
 
 /// Sync from `server` (default pool.ntp.org via DNS).
 /// Returns the Unix time set, if any.
+#[unconfined]
 pub fn sync(server: Option<Ipv4Address>) -> Option<u64>
-    ensures { result.is_none() + 1735689600 ≤ result.unwrap() }
+    ensures { (v : ℕ) → result ≡ Some v → 1735689600 ≤ v × v < 4102444800 }
 {
     let server = match server {
         Some(s) => s,
         None => host::parent::dns::resolve("pool.ntp.org")?,
     };
-    let src_port = Port::new(49152 + (host::crypto::rng::random_u64() % 16384) as u16);
+    let src_port = Port::new(49152 + ((host::crypto::rng::random_u64() % 16384) as u16).min(16383));
     let _ = udp::bind(src_port);
     let mut packet = [0u8; 48];
     packet[0] = 0x23; // LI=0, VN=4, Mode=3 (client)
     // Transmit timestamp: use elapsed as a nonce-like value; the
     // server echoes it as originate timestamp, which we verify.
-    let nonce = host::drivers::timer::elapsed_ms();
+    let nonce = host::drivers::timer::elapsed_ms() & 0xFFFF_FFFF_FFFF;
     packet[40..44].copy_from_slice(&((nonce >> 16) as u32).to_be_bytes());
-    packet[44..48].copy_from_slice(&((nonce as u32) << 16).to_be_bytes());
+    packet[44..48].copy_from_slice(&(((nonce & 0xFFFF) as u32) << 16).to_be_bytes());
     if udp::send_to(src_port, server, Port::new(123), &packet).is_err() {
         return None;
     }
     let mut buf = [0u8; 48];
     let start = host::drivers::timer::elapsed_ms();
-    while host::drivers::timer::elapsed_ms() - start < 5000 {
+    // Counted wait (round 14, as net-arp): the 5s deadline
+    // normally ends this after ~500 sleeps, but the attempt
+    // bound also ends it if the timer is frozen or goes
+    // backwards (saturating_sub: a clock step back must not
+    // underflow or look like a huge elapsed time).
+    for _attempt in 0..1000 {
+        if host::drivers::timer::elapsed_ms().saturating_sub(start) >= 5000 {
+            break;
+        }
         host::parent::poll();
         if let Some((src_ip, src_p, len)) = udp::receive_from(src_port, &mut buf) {
             if src_ip != server || src_p != Port::new(123) || len < 48 {
@@ -118,9 +130,30 @@ pub mod host {
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
             pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
             pub fn format(&self) -> [u8; 15] {
+                // Manual digits (round 14, as net-arp round 13):
+                // format! gave the prover no bound on the string
+                // length, so the copy into 15 bytes was
+                // unprovable. Space-padded as before. Invariant:
+                // pos <= i * 4, in proofs/Invariants.antt.
                 let mut buf = [b' '; 15];
-                let s = format!("{}.{}.{}.{}", self.0[0], self.0[1], self.0[2], self.0[3]);
-                buf[..s.len()].copy_from_slice(s.as_bytes());
+                let mut pos = 0;
+                for i in 0..4 {
+                    let num = self.0[i];
+                    if num >= 100 {
+                        buf[pos] = b'0' + num / 100;
+                        pos += 1;
+                    }
+                    if num >= 10 {
+                        buf[pos] = b'0' + (num % 100) / 10;
+                        pos += 1;
+                    }
+                    buf[pos] = b'0' + num % 10;
+                    pos += 1;
+                    if i < 3 {
+                        buf[pos] = b'.';
+                        pos += 1;
+                    }
+                }
                 buf
             }
             pub fn in_same_subnet(&self, other: Ipv4Address, netmask: Ipv4Address) -> bool {
@@ -179,7 +212,7 @@ pub mod host {
                 None => Ok(data.len()),
             }
         }
-        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        pub fn poll() -> usize { let mut polls = POLLS.lock(); *polls = polls.saturating_add(1); 0 }
         pub fn set_interface(v: Option<usize>) { *IFACE.lock() = v; }
         pub fn set_mac(v: Option<MacAddress>) { *MAC.lock() = v; }
         pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock() = v; }
@@ -239,9 +272,9 @@ pub mod host {
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn set_now(v: u64) { *NOW.lock() = v; }
-            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            pub fn advance(ms: u64) { let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
             pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
@@ -270,9 +303,20 @@ pub mod host {
             *n >> 11
         }
         pub fn fill_bytes(buf: &mut [u8]) {
-            for chunk in buf.chunks_mut(8) {
+            // Counted form of chunks_mut(8) (round 14): one
+            // random_u64 per 8 bytes, same consumption order.
+            let mut pos = 0;
+            for _chunk in 0..buf.len() {
+                if pos >= buf.len() {
+                    break;
+                }
                 let v = random_u64().to_be_bytes();
-                chunk.copy_from_slice(&v[..chunk.len()]);
+                for k in 0..8 {
+                    if pos < buf.len() {
+                        buf[pos] = v[k];
+                        pos += 1;
+                    }
+                }
             }
         }
         pub fn script(vals: &[u64]) { *SEQ.lock() = vals.to_vec(); }

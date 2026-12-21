@@ -1,8 +1,11 @@
 # net-udp — UDP sockets, header, checksum, DHCP dispatch
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Offline conversion, no server. Differential tests against
-contract-stripped Rust: **30/30 passed 20 Dec 2026**. Preflight
+**UNVERIFIED — not proved with Rattle yet.** Round 14 tactic
+prep (21 Dec 2026, local only): u64 checksum sum, counted
+loops, saturating length field, manual-digit host format +
+invariant. Differential tests against contract-stripped
+Rust: **31/31 passed 21 Dec 2026** (incl. >128 KiB checksum
+vs u64 reference fold). Preflight
 (`tools/preflight/preflight.py net-udp`): contract lint only,
 not proof.
 
@@ -25,7 +28,11 @@ IP send and DHCP dispatch are host boundaries (recorded); config is scripted.
   clamped to the buffer). `calculate_checksum` includes the
   header's current checksum field, so it is only correct when
   the caller zeroed it first (send_to does).
-- `send_to` length wraps in u16 for payloads over 65527 bytes;
+- `send_to` length wrapped in u16 for payloads over 65527 bytes
+  (round 14: saturates at 65535 in Rattle; rejecting oversize
+  outright is the LenaOS-side fix to commission). Checksum
+  u32 sum likewise overflowed/wrapped wrong over ~128 KiB
+  (round 14: u64 sum).
   `get_ephemeral_port` is dead code, never called; the queue
   cap (64) drops newest silently.
 

@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.net_dns.crate.given use host-net-impl-Ipv4Address-format-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+abbrev pub host-net-impl-Ipv4Address-format {𝓁} :
+  host-net-impl-Ipv4Address-format-given {𝓁, _}
+host-net-impl-Ipv4Address-format = record {
+  -- After i octets, pos has advanced at most 4 per octet
+  -- (up to 3 digits plus a dot), so pos ≤ i * 4 ≤ 12 at the
+  -- top of the last iteration and every buf[pos] write, with
+  -- pos rising by at most 3 digits (plus dot only when i < 3),
+  -- stays inside the 15-byte buffer. (As net-arp, round 13.)
+  loop-i = λ now. now.pos ≤ now.i * 4;
+}
+
+from Rattle.net_dns.crate.given use encode_name-given
+from std.Path use ◌≡◌
+from native.List use length
+abbrev pub encode_name {𝓁} : encode_name-given {𝓁, _}
+encode_name = record {
+  -- After each completed label the length bytes have
+  -- replaced the dots, so result length equals label_start
+  -- exactly; label_start never passes the scan position,
+  -- and the trimmed name is capped at 253 before the scan,
+  -- so the finished encoding plus its zero terminator is
+  -- at most 255 bytes (the ensures clause).
+  loop-i = λ now.
+    (length now.result ≡ now.label_start)
+    × (now.label_start ≤ now.i)
+    × (now.i ≤ length now.bytes.now + 1)
+    × (length now.bytes.now ≤ 253);
+  -- Inside a label, one byte pushed per step from the
+  -- length byte at j = label_start.
+  loop-j = λ now.
+    (length now.result ≡ now.j + 1)
+    × (now.j ≤ now.i)
+    × (now.i ≤ length now.bytes.now);
+}

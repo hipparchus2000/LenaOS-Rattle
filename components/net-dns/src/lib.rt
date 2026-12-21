@@ -1,9 +1,12 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: f9e5c110-8da8-5dbc-b91d-aa305610e94c component=net-dns area=net-dns
 //! DNS client, cache, CNAME chasing, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
-//! is single-line ensures in documented shape.
+//! UNVERIFIED: not proved with Rattle yet (round 14 tactic
+//! prep, local only): counted encode_name byte scan +
+//! invariant (clause in Some-bound form), counted
+//! decode_name, counted wait + saturating_sub deadline,
+//! saturating offsets/expiry, manual-digit host Ipv4
+//! format + invariant, saturating host poll/timer.
 //! #[total] not used: allocates / host edges.
 //! Slice C (20 Dec 2026), net/dns.rs whole file.
 //! Source: kernel/src/common/net/dns.rs
@@ -38,19 +41,34 @@ const CLASS_IN: u16 = 1;
 static DNS_CACHE: host::spin::LazyMutex<Vec<(String, Ipv4Address, u64)>> = host::spin::LazyMutex::new(|| Vec::new());
 
 fn encode_name(name: &str) -> Option<Vec<u8>>
-    ensures { result.is_none() + result.unwrap().len() ≤ 255 }
+    ensures { (v : List ℕ) → result ≡ Some v → length v ≤ 255 }
 {
-    let name = name.strip_suffix('.').unwrap_or(name);
-    if name.is_empty() || name.len() > 253 {
+    // Counted byte scan (round 14) replacing split('.'):
+    // '.' (0x2E) never occurs inside a multi-byte UTF-8
+    // sequence, so byte labels are the char labels. After
+    // each completed label, result.len() == label_start
+    // (length bytes replace the dots), which is the loop
+    // invariant in proofs/Invariants.antt; with the 253
+    // cap the finished encoding is at most 255 bytes.
+    let trimmed = name.strip_suffix('.').unwrap_or(name);
+    if trimmed.is_empty() || trimmed.len() > 253 {
         return None;
     }
+    let bytes = trimmed.as_bytes();
     let mut result = Vec::new();
-    for label in name.split('.') {
-        if label.is_empty() || label.len() > 63 {
-            return None;
+    let mut label_start = 0usize;
+    for i in 0..bytes.len() + 1 {
+        if i == bytes.len() || bytes[i] == b'.' {
+            let label_len = i - label_start;
+            if label_len == 0 || label_len > 63 {
+                return None;
+            }
+            result.push(label_len as u8);
+            for j in label_start..i {
+                result.push(bytes[j]);
+            }
+            label_start = i + 1;
         }
-        result.push(label.len() as u8);
-        result.extend_from_slice(label.as_bytes());
     }
     result.push(0);
     Some(result)
@@ -63,25 +81,33 @@ fn decode_name(data: &[u8], offset: usize) -> Option<(String, usize)> {
     let mut pos = offset;
     let mut next: Option<usize> = None;
     let mut jumps = 0;
-    loop {
+    // Counted (round 14): each label step appends at least
+    // one byte to result and result over 255 exits, so at
+    // most 256 label steps; jumps are capped at 16; plus
+    // the terminating step. 512 is a generous ceiling and
+    // is never reached on any input the old loop accepted.
+    // Saturating offsets: pos comes from the caller and may
+    // be near usize::MAX, where pos + 1 + len overflowed
+    // before the bounds check could reject it.
+    for _step in 0..512 {
         let len = *data.get(pos)? as usize;
         if len == 0 {
-            return Some((result, next.unwrap_or(pos + 1)));
+            return Some((result, next.unwrap_or(pos.saturating_add(1))));
         }
         if len & 0xC0 == 0xC0 {
-            let b2 = *data.get(pos + 1)? as usize;
+            let b2 = *data.get(pos.saturating_add(1))? as usize;
             let target = ((len & 0x3F) << 8) | b2;
             if target >= pos || jumps >= 16 {
                 return None;
             }
             if next.is_none() {
-                next = Some(pos + 2);
+                next = Some(pos.saturating_add(2));
             }
             pos = target;
             jumps += 1;
             continue;
         }
-        if len & 0xC0 != 0 || pos + 1 + len > data.len() {
+        if len & 0xC0 != 0 || pos.saturating_add(1).saturating_add(len) > data.len() {
             return None;
         }
         if !result.is_empty() {
@@ -93,6 +119,7 @@ fn decode_name(data: &[u8], offset: usize) -> Option<(String, usize)> {
             return None;
         }
     }
+    None
 }
 
 #[derive(Drop)]
@@ -125,7 +152,7 @@ fn parse_response(data: &[u8], expected_id: u16, qname: &str) -> Option<Answer> 
         if !name.eq_ignore_ascii_case(qname) {
             return None; // echoed question mismatch: spoof/stale
         }
-        pos = np + 4;
+        pos = np.saturating_add(4);
         if pos > data.len() {
             return None;
         }
@@ -134,15 +161,15 @@ fn parse_response(data: &[u8], expected_id: u16, qname: &str) -> Option<Answer> 
     for _ in 0..answers {
         let (_, np) = decode_name(data, pos)?;
         pos = np;
-        if pos + 10 > data.len() {
+        if pos.saturating_add(10) > data.len() {
             break;
         }
         let rtype = u16::from_be_bytes([data[pos], data[pos + 1]]);
         let rclass = u16::from_be_bytes([data[pos + 2], data[pos + 3]]);
         let ttl = u32::from_be_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]);
         let rdlen = u16::from_be_bytes([data[pos + 8], data[pos + 9]]) as usize;
-        pos += 10;
-        if pos + rdlen > data.len() {
+        pos = pos.saturating_add(10);
+        if pos.saturating_add(rdlen) > data.len() {
             break;
         }
         if rclass == CLASS_IN && rtype == TYPE_A && rdlen == 4 && found.ip.is_none() {
@@ -153,7 +180,7 @@ fn parse_response(data: &[u8], expected_id: u16, qname: &str) -> Option<Answer> 
                 found.cname = Some(target);
             }
         }
-        pos += rdlen;
+        pos = pos.saturating_add(rdlen);
     }
     Some(found)
 }
@@ -166,7 +193,7 @@ pub fn query_once(server: Ipv4Address, hostname: &str, timeout_ms: u64) -> Optio
 pub fn query_once_port(server: Ipv4Address, server_port: Port, hostname: &str, timeout_ms: u64) -> Option<Answer> {
     let name = encode_name(hostname)?;
     let id = host::crypto::rng::random_u64() as u16;
-    let src_port = Port::new(49152 + (host::crypto::rng::random_u64() % 16384) as u16);
+    let src_port = Port::new(49152 + ((host::crypto::rng::random_u64() % 16384) as u16).min(16383));
     let _ = udp::bind(src_port);
     // Header + question + EDNS0 OPT (1232-byte UDP size).
     let mut query = vec![0u8; 12 + name.len() + 4];
@@ -184,14 +211,21 @@ pub fn query_once_port(server: Ipv4Address, server_port: Port, hostname: &str, t
     }
     let mut buf = [0u8; 1232];
     let start = host::drivers::timer::elapsed_ms();
-    while host::drivers::timer::elapsed_ms() - start < timeout_ms {
+    // Counted wait (round 14, as net-arp/net-ntp): callers
+    // pass 1-4s timeouts (~400 sleeps); the attempt bound
+    // also ends the wait if the timer is frozen or steps
+    // back (saturating_sub, no underflow).
+    for _attempt in 0..100000 {
+        if host::drivers::timer::elapsed_ms().saturating_sub(start) >= timeout_ms {
+            break;
+        }
         host::parent::poll();
         if let Some((src_ip, src_p, len)) = udp::receive_from(src_port, &mut buf) {
             println!("[dns] reply from {:?}:{} len={}", src_ip, src_p.0, len);
             if src_ip != server || src_p != server_port {
                 continue; // spoof/stale: keep waiting
             }
-            if let Some(ans) = parse_response(&buf[..len], id, hostname) {
+            if let Some(ans) = parse_response(&buf[..len.min(buf.len())], id, hostname) {
                 return Some(ans);
             }
         }
@@ -241,7 +275,7 @@ pub fn lookup(hostname: &str) -> Option<Ipv4Address> {
                 cache.remove(0);
             }
             cache.push((String::from(hostname), ip,
-                        host::drivers::timer::elapsed_ms() + ttl_ms));
+                        host::drivers::timer::elapsed_ms().saturating_add(ttl_ms)));
             return Some(ip);
         }
         match ans.cname {
@@ -265,8 +299,8 @@ fn parse_ipv4(s: &str) -> Option<Ipv4Address> {
         return None;
     }
     let mut bytes = [0u8; 4];
-    for (i, part) in parts.iter().enumerate() {
-        bytes[i] = part.parse().ok()?;
+    for i in 0..4 {
+        bytes[i] = parts[i].parse().ok()?;
     }
     Some(Ipv4Address::new(bytes))
 }
@@ -323,9 +357,30 @@ pub mod host {
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
             pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
             pub fn format(&self) -> [u8; 15] {
+                // Manual digits (round 14, as net-arp round 13):
+                // format! gave the prover no bound on the string
+                // length, so the copy into 15 bytes was
+                // unprovable. Space-padded as before. Invariant:
+                // pos <= i * 4, in proofs/Invariants.antt.
                 let mut buf = [b' '; 15];
-                let s = format!("{}.{}.{}.{}", self.0[0], self.0[1], self.0[2], self.0[3]);
-                buf[..s.len()].copy_from_slice(s.as_bytes());
+                let mut pos = 0;
+                for i in 0..4 {
+                    let num = self.0[i];
+                    if num >= 100 {
+                        buf[pos] = b'0' + num / 100;
+                        pos += 1;
+                    }
+                    if num >= 10 {
+                        buf[pos] = b'0' + (num % 100) / 10;
+                        pos += 1;
+                    }
+                    buf[pos] = b'0' + num % 10;
+                    pos += 1;
+                    if i < 3 {
+                        buf[pos] = b'.';
+                        pos += 1;
+                    }
+                }
                 buf
             }
             pub fn in_same_subnet(&self, other: Ipv4Address, netmask: Ipv4Address) -> bool {
@@ -384,7 +439,7 @@ pub mod host {
                 None => Ok(data.len()),
             }
         }
-        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        pub fn poll() -> usize { let mut polls = POLLS.lock(); *polls = polls.saturating_add(1); 0 }
         pub fn set_interface(v: Option<usize>) { *IFACE.lock() = v; }
         pub fn set_mac(v: Option<MacAddress>) { *MAC.lock() = v; }
         pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock() = v; }
@@ -444,9 +499,9 @@ pub mod host {
             static SET_WALL: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
             static SLEEPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
-            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); *NOW.lock() += ms; }
+            pub fn sleep_ms(ms: u64) { SLEEPS.lock().push(ms); let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn set_now(v: u64) { *NOW.lock() = v; }
-            pub fn advance(ms: u64) { *NOW.lock() += ms; }
+            pub fn advance(ms: u64) { let mut now = NOW.lock(); *now = now.saturating_add(ms); }
             pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
             pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
             pub fn set_wall_clock(unix: u64, synced: bool) {
@@ -475,9 +530,20 @@ pub mod host {
             *n >> 11
         }
         pub fn fill_bytes(buf: &mut [u8]) {
-            for chunk in buf.chunks_mut(8) {
+            // Counted form of chunks_mut(8) (round 14): one
+            // random_u64 per 8 bytes, same consumption order.
+            let mut pos = 0;
+            for _chunk in 0..buf.len() {
+                if pos >= buf.len() {
+                    break;
+                }
                 let v = random_u64().to_be_bytes();
-                chunk.copy_from_slice(&v[..chunk.len()]);
+                for k in 0..8 {
+                    if pos < buf.len() {
+                        buf[pos] = v[k];
+                        pos += 1;
+                    }
+                }
             }
         }
         pub fn script(vals: &[u64]) { *SEQ.lock() = vals.to_vec(); }

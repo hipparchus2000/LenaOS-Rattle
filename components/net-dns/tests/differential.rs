@@ -123,6 +123,18 @@ fn main() {
     host::crypto_rng::script(&[0x9999, 0]);
     check!("send fail none", query_once(server, "example.com", 100).is_none());
     host::net::udp::set_send_fail(false);
+    // Round 14 counted encode_name: 253-char name encodes to
+    // exactly 255 bytes; trailing dot stripped; 254 rejected.
+    let max_name = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61));
+    host::crypto_rng::script(&[0x7777, 0]);
+    let sent_before = host::net::udp::sent().len();
+    check!("253 name sent, timeout none", query_once(server, &max_name, 100).is_none());
+    let sent = host::net::udp::sent();
+    check!("253 name query len 12+255+4", sent.len() == sent_before + 1 && sent[sent_before].3.len() == 12 + 255 + 4);
+    check!("254 name rejected", query_once(server, &format!("{}e", max_name), 100).is_none());
+    host::crypto_rng::script(&[0x7778, 0]);
+    check!("trailing dot accepted", query_once(server, "example.com.", 100).is_none()
+        && host::net::udp::sent().len() == sent_before + 2);
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

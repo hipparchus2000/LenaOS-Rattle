@@ -1,8 +1,11 @@
 # net-ntp — SNTP client
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Offline conversion, no server. Differential tests against
-contract-stripped Rust: **17/17 passed 20 Dec 2026**. Preflight
+**UNVERIFIED — not proved with Rattle yet.** Round 14 tactic
+prep (21 Dec 2026, local only, VM SSH denied): counted wait,
+saturating deadline, clause in Some-bound form with upper
+sanity bound, manual-digit host format + invariant.
+Differential tests against contract-stripped Rust:
+**17/17 passed 21 Dec 2026**. Preflight
 (`tools/preflight/preflight.py net-ntp`): contract lint only,
 not proof.
 
