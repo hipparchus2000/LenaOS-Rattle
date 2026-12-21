@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 4f1bacd2-7512-51ed-b4a5-00bbadb07275 component=folder-model area=folder-model
 //! Folder model / Resources / crash-dump folders / system webapps
 //! core (Jeff, 20 Dec 2026 programme).

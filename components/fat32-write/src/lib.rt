@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 18f6dcda-9b59-511a-82a1-cdead216590e component=fat32-write area=fat32-write
 //! FAT32 WRITE path, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -607,7 +608,7 @@ impl Fat32Fs {
     /// root cluster has no upper bound, and total_sectors is never
     /// compared with the actual device size (CONTRACTS.md section 4).
     pub fn new(image: Vec<u8>, block_size: usize, free_heap: u64) -> FsResult<Self>
-        ensures { (fs : types.Fat32Fs) → result ≡ Ok fs → 0 < fs.bytes_per_cluster × 2 ≤ fs.root_cluster × length (fs.now.fat) ≡ (fs.sectors_per_fat * fs.bytes_per_sector) / 4 }
+        ensures { (fs : types.Fat32Fs) → result ≡ Ok fs → 0 < fs.bytes_per_cluster × 2 ≤ fs.root_cluster × length (fs.fat) ≡ (fs.sectors_per_fat * fs.bytes_per_sector) / 4 }
     {
         // Read boot sector (fixed 512-byte buffer in the original, read
         // before bytes_per_sector is known or validated).
@@ -772,7 +773,7 @@ impl Fat32Fs {
     /// Read file data from clusters
     fn read_clusters(&self, start_cluster: u32, offset: u64, buf: &mut [u8]) -> FsResult<usize>
         requires { 0 < self.old.bytes_per_cluster }
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.new.old) }
     {
         let mut current_cluster = start_cluster;
         let cluster_offset = (offset / self.bytes_per_cluster as u64) as u32;

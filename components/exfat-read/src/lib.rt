@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 55c65558-f162-5631-b7ca-089dee39b6f4 component=exfat-read area=exfat-read
 //! exFAT read path, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -450,7 +451,7 @@ fn le_u64(b: &[u8], off: usize) -> u64
 impl ExFatFs {
     /// Create a new exFAT filesystem from a block device.
     pub fn new(image: Vec<u8>, device_block_size: usize, free_heap: u64) -> FsResult<Self>
-        ensures { (fs : types.ExFatFs) → result ≡ Ok fs → length (fs.now.upcase) ≡ 65536 }
+        ensures { (fs : types.ExFatFs) → result ≡ Ok fs → length (fs.upcase) ≡ 65536 }
     {
 
         let mut boot_data = [0u8; 512];
@@ -998,7 +999,7 @@ impl ExFatFs {
     }
 
     pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.new.old) }
     {
         // inode is the file's start cluster. The trait has no parent
         // to recover the NoFatChain flag from, so this walks the FAT
@@ -1113,7 +1114,7 @@ impl ExFatPagedFile {
     }
 
     pub fn read(&mut self, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.new.old) }
     {
         let bpc = self.window.len() as u64;
         if bpc == 0 || buf.is_empty() || self.pos >= self.size {

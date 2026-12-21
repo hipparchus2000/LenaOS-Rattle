@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 1c320f30-f841-5243-9f73-eec8336ca468 component=desktop-apps area=desktop-apps
 //! Native desktop app windows state/actions
 //! (Notepad, Terminal, Task/User Manager, Paint,
@@ -181,6 +182,7 @@ pub struct AppWindow {
 }
 
 impl AppWindow {
+    #[unconfined]
     pub fn new(kind: AppKind) -> Self {
         let mut w = Self {
             kind,
@@ -289,6 +291,7 @@ impl AppWindow {
         self.note_text != self.note_saved
     }
 
+    #[unconfined]
     pub fn save_note(&mut self) {
         let bytes = self.note_text.as_bytes();
         if host::fs::boot_disk::write_file(&self.note_file, bytes) {
@@ -307,6 +310,7 @@ impl AppWindow {
         let lines = if self.note_text.is_empty() { 0 } else { self.note_text.matches('\n').count() + 1 };
         (words, self.note_text.chars().count(), lines)
     }
+    #[unconfined]
     pub fn note_open(&mut self, path: &str) {
         let path = if path.starts_with('/') { String::from(path) } else { format!("/{}", path) };
         match host::fs::boot_disk::read_file(&path) {
@@ -320,6 +324,7 @@ impl AppWindow {
             None => self.note_status = format!("No such file: {}", path),
         }
     }
+    #[unconfined]
     pub fn note_prompt_enter(&mut self) {
         let text = self.note_prompt_text.clone();
         match self.note_prompt {
@@ -362,6 +367,7 @@ impl AppWindow {
     /// kernel services (not a copy of the serial output — the serial
     /// `process_command` prints straight to the serial port, which a
     /// window cannot capture).
+    #[unconfined]
     pub fn run_terminal_command(&mut self, cmd: &str) {
         // TK2-42: new output follows the tail — a scrolled-up view
         // snaps back so the command's output is visible.
@@ -598,6 +604,7 @@ impl AppWindow {
     /// TK2-42: move the scroll-back view by `delta` lines
     /// (positive = up, towards older output), clamped to what
     /// exists. Always leaves the last page full.
+    #[unconfined]
     pub fn term_scroll_by(&mut self, delta: isize) {
         let max = self.term_max_scroll();
         let cur = self.term_scroll as isize;
@@ -652,6 +659,7 @@ impl AppWindow {
         }
         procs
     }
+    #[unconfined]
     pub fn kill_selected(&mut self) {
         match self.selected_pid {
             Some(0) | None => {
@@ -669,6 +677,7 @@ impl AppWindow {
 
     // ---- User Manager --------------------------------------------
 
+    #[unconfined]
     pub fn toggle_selected_user(&mut self) {
         match self.selected_user {
             None => self.user_status = String::from("Select a user first"),
@@ -691,6 +700,7 @@ impl AppWindow {
         }
     }
 
+    #[unconfined]
     pub fn toggle_selected_admin(&mut self) {
         match self.selected_user {
             None => self.user_status = String::from("Select a user first"),
@@ -707,6 +717,7 @@ impl AppWindow {
             }
         }
     }
+    #[unconfined]
     pub fn delete_selected_user(&mut self) {
         match self.selected_user {
             None => self.user_status = String::from("Select a user first"),
@@ -734,6 +745,7 @@ impl AppWindow {
 
     /// Finish the add-user flow (called when Enter is pressed in the
     /// password stage). Creates a non-admin user.
+    #[unconfined]
     pub fn finish_add_user(&mut self) {
         if self.add_username.is_empty() || self.add_password.len() < 4 {
             self.user_status = String::from("Need a username and a password of 4+ chars");
@@ -758,6 +770,7 @@ impl AppWindow {
         self.paint_undo.push(self.paint_pixels.clone());
         self.paint_redo.clear();
     }
+    #[unconfined]
     pub fn paint_undo(&mut self) {
         if let Some(prev) = self.paint_undo.pop() {
             if prev.len() == self.paint_pixels.len() {
@@ -768,6 +781,7 @@ impl AppWindow {
             }
         } else { self.paint_status = String::from("Nothing to undo"); }
     }
+    #[unconfined]
     pub fn paint_redo(&mut self) {
         if let Some(next) = self.paint_redo.pop() {
             if next.len() == self.paint_pixels.len() {
@@ -778,6 +792,7 @@ impl AppWindow {
             }
         } else { self.paint_status = String::from("Nothing to redo"); }
     }
+    #[unconfined]
     pub fn paint_clear(&mut self) {
         self.paint_push_undo();
         for p in self.paint_pixels.iter_mut() { *p = 0xFFFFFFFF; }
@@ -785,6 +800,7 @@ impl AppWindow {
         self.paint_status = String::from("Canvas cleared (Undo restores)");
         println!("[apps] Paint cleared");
     }
+    #[unconfined]
     pub fn paint_resize_cycle(&mut self) {
         let sizes = [(372usize,242usize),(496,322),(744,484),(200,140)];
         let idx = sizes.iter().position(|&s| s==(self.paint_w,self.paint_h)).unwrap_or(1);
@@ -857,6 +873,7 @@ impl AppWindow {
         }
     }
     /// Canvas-pixel click. Returns true if redraw needed.
+    #[unconfined]
     pub fn paint_click(&mut self,x:i32,y:i32) {
         match self.paint_tool {
             PaintTool::Brush|PaintTool::Eraser => {
@@ -908,6 +925,7 @@ impl AppWindow {
             _ => {}
         }
     }
+    #[unconfined]
     pub fn paint_stamp_text(&mut self) {
         if let Some((ox,oy))=self.paint_text_pos {
             if !self.paint_text.is_empty() {
@@ -931,6 +949,7 @@ impl AppWindow {
         self.paint_text_pos=None; self.paint_text.clear();
         self.paint_status=String::from("Text stamped");
     }
+    #[unconfined]
     pub fn save_paint(&mut self) {
         let (w,h)=(self.paint_w,self.paint_h);
         let mut out=Vec::with_capacity(20+w*h*3);
@@ -943,6 +962,7 @@ impl AppWindow {
             println!("[apps] Paint saved /paint.ppm {}x{}",w,h);
         } else { self.paint_status=String::from("Save FAILED: /paint.ppm"); }
     }
+    #[unconfined]
     pub fn save_paint_png(&mut self) {
         let png=encode_png(&self.paint_pixels,self.paint_w,self.paint_h);
         if host::fs::boot_disk::write_file("/paint.png",&png) {
@@ -950,6 +970,7 @@ impl AppWindow {
             println!("[apps] Paint saved /paint.png {} bytes",png.len());
         } else { self.paint_status=String::from("Save FAILED: /paint.png"); }
     }
+    #[unconfined]
     pub fn load_paint(&mut self) {
         match host::fs::boot_disk::read_file("/paint.ppm") {
             None => { self.paint_status=String::from("No saved painting yet — draw, then Save"); }
@@ -970,6 +991,7 @@ impl AppWindow {
 
     // ---- Settings ------------------------------------------------
 
+    #[unconfined]
     pub fn settings_new_job(&mut self) {
         self.set_edit_id = None;
         self.set_name.clear();
@@ -981,6 +1003,7 @@ impl AppWindow {
         println!("[apps] Settings new job form");
     }
 
+    #[unconfined]
     pub fn settings_edit_job(&mut self) {
         let Some(id) = self.set_selected_job else {
             self.set_status = String::from("Select a job first");
@@ -999,6 +1022,7 @@ impl AppWindow {
     }
 
     /// Enter pressed in the edit form: advance, or save on prompt.
+    #[unconfined]
     pub fn settings_edit_enter(&mut self) {
         match self.set_edit_stage {
             1 => {
@@ -1054,6 +1078,7 @@ impl AppWindow {
         }
     }
 
+    #[unconfined]
     pub fn settings_run_job(&mut self) {
         let Some(id) = self.set_selected_job else {
             self.set_status = String::from("Select a job first");

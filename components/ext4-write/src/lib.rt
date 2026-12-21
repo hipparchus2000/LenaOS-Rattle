@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 58c23529-6df9-5822-b28b-0acf492c11c6 component=ext4-write area=ext4-write
 //! EXT4 write path, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -345,9 +346,9 @@ fn wr16(b: &mut [u8], o: usize, v: u16)
     b[o..o + 2].copy_from_slice(&v.to_le_bytes());
 }
 fn wr32(b: &mut [u8], o: usize, v: u32)
-    requires { o + 4 ≤ length (b.now) }
+    requires { o + 4 ≤ length (b.old) }
 
-    requires { o + 2 ≤ length (b.now) }
+    requires { o + 2 ≤ length (b.old) }
 {
     b[o..o + 4].copy_from_slice(&v.to_le_bytes());
 }
@@ -1486,7 +1487,7 @@ impl Ext4StreamWriter {
         Ok(())
     }
     pub fn finish(self) -> FsResult<()>
-        ensures { specs.is_ok result → length self.now.buf.new ≤ 67108864 }
+        ensures { specs.is_ok result → length self.buf.new ≤ 67108864 }
 {
         if self.buf.len() as u64 != self.expected {
             // Still write what arrived; callers check sizes.

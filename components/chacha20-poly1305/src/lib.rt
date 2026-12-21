@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 91624cbf-1f4f-50d6-af30-e7d8445ca784 component=chacha20-poly1305 area=chacha20-poly1305
 //! ChaCha20-Poly1305 AEAD (RFC 8439), translated Rust ->
 //! Rattle. UNVERIFIED: not compiled or proved with Rattle
@@ -211,7 +212,7 @@ impl Poly1305 {
 
     #[total]
     pub fn finalize(mut self) -> [u8; TAG_SIZE]
-        requires { self.old.buffer_len < 16 }
+        requires { self.buffer_len < 16 }
     {
         if self.buffer_len > 0 {
             self.buffer[self.buffer_len] = 1;

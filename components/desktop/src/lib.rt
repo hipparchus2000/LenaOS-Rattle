@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 835a23e0-b88b-5270-b149-26ca9c423d6e component=desktop area=desktop
 //! Desktop manager (window/app registry, login state,
 //! HTML desktop/login pages and hosted-app content),
@@ -264,6 +265,7 @@ impl DesktopManager {
     }
     
     /// Register an application
+    #[unconfined]
     fn register_app(&mut self, mut app: Application) {
         let id = self.next_app_id;
         self.next_app_id += 1;
@@ -309,6 +311,7 @@ impl DesktopManager {
     }
     
     /// Launch an application
+    #[unconfined]
     pub fn launch_app(&mut self, app_id: AppId) -> Option<WindowId> {
         // Check if singleton app already running
         if let Some(app) = self.applications.get(&app_id) {
@@ -362,6 +365,7 @@ impl DesktopManager {
     }
     
     /// Close window
+    #[unconfined]
     pub fn close_window(&mut self, window_id: WindowId) -> bool {
         if self.windows.remove(&window_id).is_some() {
             if self.active_window == Some(window_id) {
@@ -432,6 +436,7 @@ impl DesktopManager {
     }
     
     /// Login
+    #[unconfined]
     pub fn login(&mut self, username: &str, password: &str) -> bool {
         if let Some(_session_id) = users::login(username, password) {
             self.current_user = users::current_user();
@@ -445,6 +450,7 @@ impl DesktopManager {
     }
     
     /// Logout
+    #[unconfined]
     pub fn logout(&mut self) {
         self.windows.clear();
         self.active_window = None;
@@ -486,6 +492,7 @@ static DESKTOP_MANAGER: host::spin::LazyMutex<DesktopManager> =
 // (end lazy_static replacement)
 
 /// Initialize desktop environment
+#[unconfined]
 pub fn init() {
     println!("[desktop] Initializing desktop environment...");
     
@@ -543,6 +550,7 @@ pub fn list_apps() -> Vec<Application> {
 }
 
 /// Print desktop info
+#[unconfined]
 pub fn print_info() {
     let manager = DESKTOP_MANAGER.lock();
     

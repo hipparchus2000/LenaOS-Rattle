@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 717bd0d4-c8ec-51d6-bf01-257c494b8711 component=ext4-read area=ext4-read
 //! EXT4 read path, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -1137,7 +1138,7 @@ impl Ext4PagedFile {
         self.pos = offset.min(self.size);
     }
     pub fn read(&mut self, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.new.old) }
     {
         if self.pos >= self.size {
             return Ok(0);

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 3a57198c-d885-58c2-a3c5-de94a9c75fbe component=desktop-ui area=desktop-ui
 //! Graphical desktop UI (menu bar, dock, desktop
 //! icons, browser/File Manager/app windows, launcher
@@ -95,6 +96,7 @@ static FRAME_LOG_LAST_MS: AtomicU64 = AtomicU64::new(0);
 /// the login screen once it has dropped the driver lock.
 static LOGOUT_PENDING: AtomicBool = AtomicBool::new(false);
 
+#[unconfined]
 fn frame_timing_record(
     screen_w: u32,
     screen_h: u32,
@@ -843,6 +845,7 @@ impl DesktopUI {
 
     /// Open a native app window (Stage 11). Returns true if `name`
     /// is one of the 5 hosted apps.
+    #[unconfined]
     fn open_app_window(&mut self, name: &str) -> bool {
         match host::desktop::apps::AppKind::from_name(name) {
             Some(kind) => {
@@ -862,6 +865,7 @@ impl DesktopUI {
     /// (desktop folder icons, and the dock Files icon with "/").
     /// Raises the window and resets scroll/selection via
     /// `fm_navigate`, exactly like opening it from the dock.
+    #[unconfined]
     fn open_file_manager_at(&mut self, path: &str) {
         println!("[desktop] Opening file manager window at {}", path);
         host::platform::accessibility::announce("Window", &format!("Files, {}", path));
@@ -1534,6 +1538,7 @@ impl DesktopUI {
         None
     }
 
+    #[unconfined]
     fn minimise_window(&mut self, win: WinId) {
         self.minimised[win.idx()] = true;
         self.drag = None;
@@ -1542,6 +1547,7 @@ impl DesktopUI {
             "Window", &format!("{} minimised", self.win_title(win)));
     }
 
+    #[unconfined]
     fn toggle_maximise(&mut self, win: WinId) {
         let i = win.idx();
         self.maximised[i] = !self.maximised[i];
@@ -1558,6 +1564,7 @@ impl DesktopUI {
                 if self.maximised[i] { "maximised" } else { "restored" }));
     }
 
+    #[unconfined]
     fn close_window(&mut self, win: WinId) {
         match win {
             WinId::Browser => {
@@ -1833,6 +1840,7 @@ impl DesktopUI {
 
     /// TK2-30: show directory `path` in the File Manager: reload
     /// the listing, reset scroll and selection.
+    #[unconfined]
     fn fm_navigate(&mut self, path: &str) {
         self.fm_path = String::from(path);
         let names = host::fs::boot_disk::list_dir(path).unwrap_or_default();
@@ -1864,6 +1872,7 @@ impl DesktopUI {
 
     /// Beta 1.01: move the File Manager selection to row `idx`
     /// (clamped), scrolling so it stays visible.
+    #[unconfined]
     fn fm_select(&mut self, idx: usize) {
         let count = self.fm_display_count();
         if count == 0 {
@@ -1885,6 +1894,7 @@ impl DesktopUI {
     /// Beta 1.01: open display row `idx` — folder navigates,
     /// .htm/.html opens in the browser (Jeff: double-click did
     /// nothing), .txt/.md/.log opens in Notepad.
+    #[unconfined]
     fn fm_open_row(&mut self, idx: usize) -> bool {
         let Some(name) = self.fm_row_name(idx) else { return false };
         let Some(path) = self.fm_row_path(idx) else { return false };
@@ -1922,6 +1932,7 @@ impl DesktopUI {
     /// TK2-29: clamp `fm_scroll` to the entries that exist, and
     /// move it by `delta` rows (negative = up). Always leaves the
     /// last page full when the listing is longer than the window.
+    #[unconfined]
     fn fm_scroll_by(&mut self, delta: isize) {
         let max = self.fm_display_count().saturating_sub(self.fm_visible_rows());
         let cur = self.fm_scroll as isize;
@@ -3053,6 +3064,7 @@ impl DesktopUI {
 
     /// Click while the LenaOS menu / confirm dialog is up.
     /// Modal: clicks outside close the menu (confirm: ignored).
+    #[unconfined]
     fn power_menu_click(&mut self, x: i32, y: i32) -> bool {
         if let Some(action) = self.power_confirm {
             let (_, _, _, _, cancel_x, confirm_x, by) = self.power_confirm_rect();
@@ -3098,6 +3110,7 @@ impl DesktopUI {
     /// Residual: users::logout(session_id) is not called - the
     /// session id is discarded at login (desktop/mod.rs), so the
     /// users session/admin flag stays until that is stored.
+    #[unconfined]
     fn logout(&mut self) {
         println!("[desktop] Logging out from LenaOS menu");
         host::desktop::logout();
@@ -3404,6 +3417,7 @@ impl DesktopUI {
 
     /// Open a launcher item in its app window (browser chrome
     /// hidden on app pages) and close the panel.
+    #[unconfined]
     fn launch_item(&mut self, idx: usize) -> bool {
         let items = self.launcher_items();
         let Some(item) = items.get(idx) else { return false };
@@ -3428,6 +3442,7 @@ impl DesktopUI {
 
     // ---- screen snipping (Beta 1.01 slice 2) ----
 
+    #[unconfined]
     fn start_snip(&mut self) {
         self.launcher = None;
         self.snip_mode = true;
@@ -3439,6 +3454,7 @@ impl DesktopUI {
             "Snipping", "drag a rectangle, click for full screen, Escape cancels");
     }
 
+    #[unconfined]
     fn cancel_snip(&mut self) {
         self.snip_mode = false;
         self.snip_start = None;
@@ -3493,6 +3509,7 @@ impl DesktopUI {
     /// click = full screen) as a PNG in /PICTURES, next free
     /// SNIPnnn.PNG. The capture frame is drawn clean first —
     /// no hint, no border, no cursor baked in.
+    #[unconfined]
     fn finish_snip(&mut self, driver: &mut VesaDriver, x: i32, y: i32) {
         let Some((sx, sy)) = self.snip_start else { return };
         let info = driver.info();
@@ -3676,6 +3693,7 @@ impl DesktopUI {
     /// Click handling for the native app window. Returns true if the
     /// click was inside the window (so the desktop does not also act
     /// on it). Buttons use the same geometry as `draw_app_window`.
+    #[unconfined]
     fn handle_app_click(&mut self, x: i32, y: i32) -> bool {
         use host::desktop::apps::AppKind;
         // Current rect (maximised-aware); computed before the
@@ -4187,6 +4205,7 @@ impl DesktopUI {
     /// (TK2-29); a click on a row selects it, and a click on the
     /// ".." row goes up a directory (TK2-30). Double-click on a
     /// directory row navigates into it (see handle_double_click).
+    #[unconfined]
     fn handle_fm_click(&mut self, x: i32, y: i32) -> bool {
         let (fmx, fmy, _, _) = self.win_rect(WinId::FileManager);
         let close_x = fmx + 12;
@@ -4236,6 +4255,7 @@ impl DesktopUI {
 
     /// Click inside the browser window: close circle, Go button,
     /// URL-bar focus, or drop focus when clicking elsewhere in it.
+    #[unconfined]
     fn handle_browser_click(&mut self, x: i32, y: i32) -> bool {
         self.sync_browser_viewport();
         let (bx, by, bw, _bh) = self.browser_rect();
@@ -4385,6 +4405,7 @@ impl DesktopUI {
     }
 
     /// Handle mouse click (now launches apps on single click)
+    #[unconfined]
     pub fn handle_click(&mut self, x: i32, y: i32) -> bool {
         if self.logged_out {
             return false; // login screen owns input
@@ -4678,6 +4699,7 @@ impl DesktopUI {
     }
     
     /// Navigate the browser engine to the URL in the URL bar.
+    #[unconfined]
     fn browser_navigate(&mut self) {
         if self.browser_url.is_empty() {
             return;
@@ -4708,6 +4730,7 @@ impl DesktopUI {
     /// Navigate to a URL from the back/forward history (TK2-17): the
     /// caller already moved the entry between the stacks, so this
     /// must not push anything. Also sets the URL bar to the URL.
+    #[unconfined]
     fn browser_navigate_history(&mut self, url: &str) {
         self.browser_chrome_shown = false;
         self.browser_url = String::from(url);
@@ -4914,6 +4937,7 @@ impl DesktopUI {
     /// the browser engine (keydown/keypress/keyup, editing, Tab
     /// traversal, scrolling); everything else takes the existing
     /// chrome/app/URL-bar/dock path on press.
+    #[unconfined]
     pub fn handle_key_event(&mut self, ev_in: &KeyEvent) -> bool {
         // Beta 1.01 accessibility keys + motor access, before
         // everything else (but after nothing: a modal prompt
@@ -5371,6 +5395,7 @@ impl DesktopUI {
 
     /// Route a typed key to the browser URL bar when it has focus.
     /// Returns true if the key was consumed (redraw needed).
+    #[unconfined]
     pub fn handle_key(&mut self, ascii: u8) -> bool {
         // Modal permission prompt: Escape denies (remembered),
         // every other key is swallowed so it cannot reach the
@@ -5842,6 +5867,7 @@ impl DesktopUI {
 
     /// Per-tick accessibility poll: dwell click, switch scan
     /// advance, slow-keys dispatch. Returns redraw-needed.
+    #[unconfined]
     fn poll_accessibility(&mut self) -> bool {
         use host::platform::accessibility as a11y;
         let now = host::drivers::timer::elapsed_ms();
@@ -5974,6 +6000,7 @@ impl DesktopUI {
         true
     }
 
+    #[unconfined]
     pub fn handle_double_click(&mut self, x: i32, y: i32) -> bool {
         // Double-click a title bar: maximise / restore.
         if let Some(win) = self.top_window_at(x, y) {
@@ -6077,6 +6104,7 @@ pub fn refresh_menu_bar_clock() {
 }
 
 /// Show the desktop
+#[unconfined]
 pub fn show() {
     println!("[desktop_ui] Showing graphical desktop");
     let mut driver = vesa::driver().lock();
@@ -6100,6 +6128,7 @@ pub fn show() {
 }
 
 /// Update mouse position and redraw only the cursor
+#[unconfined]
 pub fn update_mouse(x: i32, y: i32) {
     if DESKTOP_UI.lock().logged_out {
         return; // login screen owns the display (no cursor)
@@ -6471,6 +6500,7 @@ pub fn is_active() -> bool {
 
 /// Slice C: batch of rich key events (press/release/modifiers)
 /// with a single redraw at the end, like handle_keys.
+#[unconfined]
 pub fn handle_key_events(events: &[KeyEvent]) {
     // Logged out via the LenaOS menu: keys go to the login
     // screen (the desktop event loop keeps running; Esc is

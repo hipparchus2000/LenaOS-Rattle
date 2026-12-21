@@ -29,10 +29,10 @@ from Rattle.fat.types use Fat32Fs, DirEntry
 -- Result predicates (existential form, as the clauses use them)
 -- ------------------------------------------------------------------
 
-abbrev pub is_ok {A B : Type 0} : Result A B → Type 0
+abbrev pub is_ok {A : Type 0} {B : Type 0} : Result A B → Type 0
 is_ok r = (v : A) × r ≡ Ok v
 
-abbrev pub is_err {A B : Type 0} : Result A B → Type 0
+abbrev pub is_err {A : Type 0} {B : Type 0} : Result A B → Type 0
 is_err r = (e : B) × r ≡ Err e
 
 -- ------------------------------------------------------------------
@@ -76,7 +76,7 @@ abbrev pub AllScanEntries {E : Type 0} : List (List ℕ × E × ℕ × ℕ) → 
 AllScanEntries [] bpc = Unit {0}
 AllScanEntries (e ∷ es) bpc = ScanEntryOk e bpc × AllScanEntries es bpc
 
-abbrev pub ScanEntriesOk {E X : Type 0} :
+abbrev pub ScanEntriesOk {E : Type 0} {X : Type 0} :
   Result (List (List ℕ × E × ℕ × ℕ)) X → ℕ → Type 0
 ScanEntriesOk r bpc =
   (entries : List (List ℕ × E × ℕ × ℕ)) → r ≡ Ok entries →

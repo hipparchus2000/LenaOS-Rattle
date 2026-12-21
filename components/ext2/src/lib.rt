@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 82e93beb-9ae9-5ed1-9bb2-654bb0e9dc87 component=ext2 area=ext2
 //! EXT2 read-only filesystem, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -487,7 +488,7 @@ pub struct Ext2Fs {
 impl Ext2Fs {
     /// Create new EXT2 filesystem from block device
     pub fn new(image: Vec<u8>, device_block_size: usize) -> FsResult<Self>
-        ensures { (fs : types.Ext2Fs) → result ≡ Ok fs → length (fs.now.group_descriptors) ≡ fs.groups_count }
+        ensures { (fs : types.Ext2Fs) → result ≡ Ok fs → length (fs.group_descriptors) ≡ fs.groups_count }
     {
         // Read superblock at offset 1024
         let mut superblock_data = [0u8; 1024];
@@ -572,7 +573,7 @@ impl Ext2Fs {
 
     /// Read data from inode
     fn read_inode_data(&self, inode: &Inode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.new.old) }
     {
         let file_size = inode.size as u64;
         if offset >= file_size {
@@ -801,7 +802,7 @@ impl Ext2Fs {
     }
 
     pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.new.old) }
     {
         let ext_inode = self.read_inode(inode.as_u64() as u32)?;
         

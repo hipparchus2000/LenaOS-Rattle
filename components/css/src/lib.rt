@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 18bfaf9b-d6b5-5b21-99cb-594ed40d113f component=css area=css
 //! CSS parser and cascade engine, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -2000,6 +2001,7 @@ pub fn parse(input: &str) -> Result<Stylesheet, BrowserError>
     parse_viewport(input, 1024.0, 768.0)
 }
 
+#[unconfined]
 pub fn parse_viewport(input: &str, vw: f32, vh: f32) -> Result<Stylesheet, BrowserError> {
     // XHTML style blocks wrap CSS in CDATA; legacy HTML uses
     // <!-- --> (CDO/CDC tokens, ignored at the top level).
