@@ -1,0 +1,101 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.cookies.crate.given use
+  unesc-given,
+  registrable_domain-given,
+  parse_expires-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub unesc {𝓁} : unesc-given {𝓁, _}
+unesc = record {
+  -- Each counted step consumes at least one input byte
+  -- and pushes at most one output byte; a %-escape
+  -- consumes three, guarded by i + 2 < length, so i
+  -- never passes the end of the input.
+  loop-_step = λ now.
+    (now.i ≤ length now.b.now)
+    × (length now.out ≤ now.i);
+}
+
+abbrev pub registrable_domain {𝓁} :
+  registrable_domain-given {𝓁, _}
+registrable_domain = record {
+  -- Trim scan: end is just past the last non-dot byte
+  -- seen, so end ≤ ti at the loop head.
+  loop-ti = λ now.
+    (now.end ≤ now.ti)
+    × (now.ti ≤ length now.bytes.now);
+  -- Build scan over the trimmed prefix: each step
+  -- appends at most the bytes it consumes (an ASCII
+  -- push is one byte; a non-ASCII char is appended
+  -- whole on its last byte, pending counting the bytes
+  -- seen so far), so length lower + pending ≤ i and
+  -- the result is no longer than the input -- the
+  -- ensures clause. Dot positions are sentinel usize
+  -- (0 until seen), each ≤ i.
+  loop-i = λ now.
+    (length now.lower + now.pending ≤ now.i)
+    × (now.i ≤ now.end)
+    × (now.end ≤ length now.bytes.now)
+    × (length now.bytes.now ≡ length now.args.host.now)
+    × (now.char_start + now.pending ≡ now.i)
+    × (now.dots ≤ now.i)
+    × (now.last ≤ now.i)
+    × (now.second ≤ now.i)
+    × (now.third ≤ now.i);
+  -- Suffix build from cut: same append accounting,
+  -- length site + spend ≤ j - cut, and lower is
+  -- already no longer than the input.
+  loop-j = λ now.
+    (length now.site + now.spend ≤ now.j - now.cut)
+    × (now.cut ≤ now.j)
+    × (now.schar_start + now.spend ≡ now.j)
+    × (length now.lower ≤ length now.args.host.now);
+}
+
+abbrev pub parse_expires {𝓁} : parse_expires-given {𝓁, _}
+parse_expires = record {
+  -- Month scan: month is 0 until a name matches, then
+  -- its 1-based index, so month ≤ 12.
+  loop-mi = λ now.
+    (now.month ≤ 12)
+    × (now.mi ≤ 12);
+  -- Colon scan: colon stays within the string.
+  loop-ci = λ now.
+    (now.ci ≤ length now.bytes.now)
+    × (now.colon ≤ length now.bytes.now);
+  -- Span start scan: start is just past the last
+  -- non-digit seen, so start ≤ si; si runs to colon,
+  -- which is within the string (bytes[si] in bounds).
+  loop-si = λ now.
+    (now.start ≤ now.si)
+    × (now.si ≤ now.colon)
+    × (now.colon ≤ length now.bytes.now);
+  -- Span end scan: start ≤ colon ≤ end ≤ length.
+  loop-ei = λ now.
+    (now.start ≤ now.colon)
+    × (now.colon ≤ now.end)
+    × (now.end ≤ length now.bytes.now);
+  -- Time field scan: values cap at 1000, past every
+  -- accepted limit, so hh/mm/ss/cur ≤ 1000.
+  loop-fi = λ now.
+    (now.hh ≤ 1000)
+    × (now.mm ≤ 1000)
+    × (now.ss ≤ 1000)
+    × (now.cur ≤ 1000)
+    × (now.fi ≤ now.end + 1);
+  -- Blanking the time span in place.
+  loop-bi = λ now. now.bi ≤ now.end;
+  -- Day/year token scan: day ≤ 31 and year ≤ 9999 by
+  -- the assignment guards (2-digit years use
+  -- min(cur, 99)); cur caps at 100000. That is what
+  -- the day cast and the civil-date arithmetic need
+  -- after the loop.
+  loop-ti = λ now.
+    (now.day ≤ 31)
+    × (now.year ≤ 9999)
+    × (now.cur ≤ 100000)
+    × (now.ti ≤ length now.sbytes.now + 1);
+}
