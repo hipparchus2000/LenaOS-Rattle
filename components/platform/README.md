@@ -2,7 +2,7 @@
 
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Offline conversion, no server. Differential tests against
-contract-stripped Rust: **82/82 passed 20 Dec 2026**.
+contract-stripped Rust: **82/82 passed 21 Dec 2026** (round 10).
 Preflight (`tools/preflight/preflight.py platform`): 1 clause,
 0 errors/warnings — contract lint only, not proof.
 
@@ -49,3 +49,31 @@ and l2cap_frame truncate to u16 length fields instead of
 wrapping (supersedes the ipp_attr/l2cap findings above).
 Result: tactic-goal functions 14 -> 5 (init_acpi,
 print_document, selftest, timer elapsed_ms, net poll).
+
+Round 10 (21 Dec 2026, local only, proved build NOT rerun):
+the 5 remaining tactic-goal functions fixed in code, no
+contract weakened (the one ensures clause is untouched).
+init_acpi: phys_read return lengths validated before
+indexing (rsdp/header/table/hdr/fadt), FADT byte guards on
+fadt.len() not the requested fadt_len, FACS signature via
+get(0..4), entries divisor max(1) and count min(16375) —
+both no-ops given entry_size 4/8 and the 64 KiB table cap,
+bounding 36 + e * entry_size. print_document: deadline
+saturating_add(5000), recv count clamped to buf.len()
+before slicing, header/body split via get(split+4..)
+instead of indexing on a windows-position bound, and the
+wait loop given an explicit 1e9 iteration bound (5 s
+deadline stays primary; bound only bites on a stuck
+timer) so it has a termination variant. selftest:
+pass/fail counters saturating (submodule counts are
+arbitrary u32), glyph-ink sum saturating fold, clipboard
+fixture via repeat() instead of from_utf8().unwrap(), IPP
+shape check via first()/get() instead of indexing.
+timer elapsed_ms and net poll: saturating_add instead of
++= (wrapping timer would resurrect deadlines).
+Differential 82/82 and preflight clean after the edits;
+strip recipe in tests/differential.rs updated for
+targets/unconfined/Drop/host-lock. Remaining: rerun the
+proved build on the VM to confirm tactic goals 5 -> 0;
+until then this is unverified, and any goal the auto
+tactic still leaves will name the exact op.

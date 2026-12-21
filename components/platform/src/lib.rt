@@ -774,6 +774,12 @@ pub fn init_acpi(rsdp_addr: u64) {
     }
     unsafe {
         let Some(rsdp) = phys_read(rsdp_addr, 36) else { return };
+        // Round 10: phys_read's length is not in its type, so
+        // validate it before indexing (fail closed on a short
+        // read; the kernel phys_read returns exactly len).
+        if rsdp.len() < 36 {
+            return;
+        }
         if &rsdp[0..8] != b"RSD PTR " {
             println!("[power] RSDP signature mismatch at {:#x}", rsdp_addr);
             return;
@@ -786,13 +792,23 @@ pub fn init_acpi(rsdp_addr: u64) {
             (u32_at(&rsdp, 16) as u64, 4usize)
         };
         let Some(header) = phys_read(table_addr, 36) else { return };
+        if header.len() < 36 {
+            return;
+        }
         let table_len = u32_at(&header, 4) as usize;
         if table_len < 36 || table_len > 64 * 1024 {
             println!("[power] bad XSDT/RSDT length {}", table_len);
             return;
         }
         let Some(table) = phys_read(table_addr, table_len) else { return };
-        let entries = (table_len - 36) / entry_size;
+        if table.len() < table_len {
+            return;
+        }
+        // entry_size is 4 or 8; max(1) makes the divisor
+        // provably nonzero, min(16375) is the most entries a
+        // 64 KiB table can hold at 4 bytes each and bounds
+        // 36 + e * entry_size below. Both are no-ops here.
+        let entries = ((table_len - 36) / entry_size.max(1)).min(16375);
         println!(
             "[power] ACPI rev {} {} with {} table(s)",
             revision,
@@ -807,11 +823,17 @@ pub fn init_acpi(rsdp_addr: u64) {
                 u32_at(&table, off) as u64
             };
             let Some(hdr) = phys_read(addr, 36) else { continue };
+            if hdr.len() < 36 {
+                continue;
+            }
             if &hdr[0..4] != b"FACP" {
                 continue;
             }
             let fadt_len = (u32_at(&hdr, 4) as usize).min(1024);
             let Some(fadt) = phys_read(addr, fadt_len) else { continue };
+            if fadt.len() < fadt_len {
+                continue;
+            }
             // FADT: DSDT @40 (u32), PM1a_CNT_BLK @64, PM1b_CNT_BLK
             // @68, X_DSDT @140 (u64, ACPI 2+).
             let mut dsdt = u32_at(&fadt, 40) as u64;
@@ -833,10 +855,12 @@ pub fn init_acpi(rsdp_addr: u64) {
                 facs_flags: 0,
                 pm1a_evt: u32_at(&fadt, 56),
                 pm1b_evt: u32_at(&fadt, 60),
-                pm1_evt_len: if fadt_len > 88 { fadt[88] } else { 0 },
-                pm1_cnt_len: if fadt_len > 89 { fadt[89] } else { 0 },
+                // Index guards on fadt.len(), not fadt_len:
+                // the prover sees the slice, not the request.
+                pm1_evt_len: if fadt.len() > 88 { fadt[88] } else { 0 },
+                pm1_cnt_len: if fadt.len() > 89 { fadt[89] } else { 0 },
                 smi_cmd: u32_at(&fadt, 48),
-                acpi_enable: if fadt_len > 52 { fadt[52] } else { 0 },
+                acpi_enable: if fadt.len() > 52 { fadt[52] } else { 0 },
                 sci_en: false,
             };
             if fadt_len >= 140 {
@@ -848,7 +872,7 @@ pub fn init_acpi(rsdp_addr: u64) {
             // FACS: waking vectors a resume would jump through.
             if power.facs_addr != 0 {
                 if let Some(facs) = phys_read(power.facs_addr, 64) {
-                    if &facs[0..4] == b"FACS" {
+                    if facs.get(0..4) == Some(&b"FACS"[..]) {
                         power.waking_vector = u32_at(&facs, 12);
                         power.x_waking_vector = u64_at(&facs, 24);
                         power.facs_flags = u32_at(&facs, 8);
@@ -1174,18 +1198,39 @@ pub fn print_document(
             // Read until close or a bounded wait (printer may hold
             // the connection; IPP response is small).
             let mut resp = Vec::new();
-            let deadline = host::drivers::timer::elapsed_ms() + 5000;
+            // Round 10: saturating deadline (elapsed_ms near
+            // u64::MAX must not wrap into the past), and an
+            // explicit iteration bound so the wait loop has a
+            // termination variant the prover can see. The 5 s
+            // deadline stays the primary exit; 1e9 polls is far
+            // more than 5 s of NIC polling can issue, so the
+            // bound only bites if the timer itself is stuck.
+            let deadline = host::drivers::timer::elapsed_ms().saturating_add(5000);
             let mut buf = [0u8; 2048];
-            while host::drivers::timer::elapsed_ms() < deadline && resp.len() < 64 * 1024 {
+            for _ in 0..1_000_000_000u32 {
+                if host::drivers::timer::elapsed_ms() >= deadline
+                    || resp.len() >= 64 * 1024
+                {
+                    break;
+                }
                 match socket::recv(fd, &mut buf, 0) {
                     Ok(n) if n > 0 => {
+                        // recv's count is not in its type; clamp
+                        // to the buffer before slicing (a real
+                        // recv never returns more than buf.len()).
+                        let n = n.min(buf.len());
                         resp.extend_from_slice(&buf[..n]);
                         if resp.windows(4).any(|w| w == b"\r\n\r\n") && resp.len() > 64 {
                             // Headers + some body: try parse; if the
                             // IPP body is complete we can stop early.
+                            // get() instead of [split + 4..]: the
+                            // windows-position bound is not visible
+                            // to the prover.
                             if let Some(split) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
-                                if ipp_parse_response(&resp[split + 4..]).is_ok() {
-                                    break;
+                                if let Some(body) = resp.get(split.saturating_add(4)..) {
+                                    if ipp_parse_response(body).is_ok() {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1199,8 +1244,11 @@ pub fn print_document(
                 .windows(4)
                 .position(|w| w == b"\r\n\r\n")
                 .ok_or("no HTTP response".to_string())?;
+            let body = resp
+                .get(split.saturating_add(4)..)
+                .ok_or("no HTTP response".to_string())?;
             let (status, job_id) =
-                ipp_parse_response(&resp[split + 4..]).map_err(|e| e.to_string())?;
+                ipp_parse_response(body).map_err(|e| e.to_string())?;
             Ok(format!(
                 "IPP status {:#06x}{}",
                 status,
@@ -1340,12 +1388,16 @@ pub fn selftest() {
     let saved_layout = keyboard_layout();
     let mut pass = 0u32;
     let mut fail = 0u32;
+    // Round 10: saturating counters — pass/fail totals are
+    // u32 and the submodule counts below are arbitrary u32s,
+    // so plain += has an overflow goal the prover cannot
+    // discharge. Saturation only bites past 4 billion checks.
     let mut check = |name: &str, ok: bool| {
         if ok {
-            pass += 1;
+            pass = pass.saturating_add(1);
             println!("[platformtest] PASS {}", name);
         } else {
-            fail += 1;
+            fail = fail.saturating_add(1);
             println!("[platformtest] FAIL {}", name);
         }
     };
@@ -1353,7 +1405,9 @@ pub fn selftest() {
     // Clipboard round-trip + cap.
     clipboard_set("hello clipboard");
     check("clipboard round-trip", clipboard_get() == "hello clipboard");
-    let big = std::string::String::from_utf8(std::vec![b'x'; CLIPBOARD_MAX + 10]).unwrap();
+    // repeat() builds the same string without an unwrap on
+    // UTF-8 validity the prover cannot see through.
+    let big = "x".repeat(CLIPBOARD_MAX + 10);
     check("clipboard cap", clipboard_set(&big) == CLIPBOARD_MAX);
     clipboard_clear();
     check("clipboard clear", clipboard_len() == 0);
@@ -1463,7 +1517,11 @@ pub fn selftest() {
         // Hebrew subsets cover presentation/basic forms.
         let ink = |cp: u32| {
             ttf::embedded_rasterise(cp, 32.0)
-                .map(|g| g.alpha.iter().map(|&a| a as u64).sum::<u64>())
+                .map(|g| {
+                    g.alpha
+                        .iter()
+                        .fold(0u64, |acc, &a| acc.saturating_add(a as u64))
+                })
                 .unwrap_or(0)
         };
         check("cff cjk glyph ink", ink(0x4E2D) > 1000);
@@ -1503,7 +1561,11 @@ pub fn selftest() {
     let req = ipp_print_job_request("ipp://10.0.2.2:631/ipp/print", "t", "text/plain", b"hi\n");
     check(
         "ipp request shape",
-        req.len() > 20 && req[0] == 1 && req[2] == 0 && req[3] == 2 && req.ends_with(b"hi\n"),
+        req.len() > 20
+            && req.first() == Some(&1)
+            && req.get(2) == Some(&0)
+            && req.get(3) == Some(&2)
+            && req.ends_with(b"hi\n"),
     );
     let mut resp = std::vec![0x01, 0x01, 0x00, 0x00, 0, 0, 0, 1, 0x02];
     // job-attributes group: integer job-id = 42
@@ -1539,20 +1601,20 @@ pub fn selftest() {
 
     // Submodule self-tests report their own lines.
     let (p, f) = host::pdf::selftest();
-    pass += p;
-    fail += f;
+    pass = pass.saturating_add(p);
+    fail = fail.saturating_add(f);
     let (p, f) = host::vault::selftest();
-    pass += p;
-    fail += f;
+    pass = pass.saturating_add(p);
+    fail = fail.saturating_add(f);
     let (p, f) = host::revocation::selftest();
-    pass += p;
-    fail += f;
+    pass = pass.saturating_add(p);
+    fail = fail.saturating_add(f);
     let (p, f) = host::bundle1::selftest();
-    pass += p;
-    fail += f;
+    pass = pass.saturating_add(p);
+    fail = fail.saturating_add(f);
     let (p, f) = host::permissions::selftest();
-    pass += p;
-    fail += f;
+    pass = pass.saturating_add(p);
+    fail = fail.saturating_add(f);
 
     set_locale(saved_locale);
     set_keyboard_layout(saved_layout);
@@ -1855,7 +1917,9 @@ pub mod drivers {
         use std::sync::Mutex;
         static MS: Mutex<u64> = Mutex::new(0);
 #[unconfined]
-        pub fn elapsed_ms() -> u64 { let mut t = MS.lock(); *t += 1000; *t }
+        // Round 10: saturating — a stuck-at-MAX timer is
+        // honest; wrapping to 0 would resurrect deadlines.
+        pub fn elapsed_ms() -> u64 { let mut t = MS.lock(); *t = t.saturating_add(1000); *t }
         pub fn set_ms(v: u64) { *MS.lock() = v; }
     }
     pub mod vesa {
@@ -1896,7 +1960,7 @@ pub mod net {
     impl Port { pub fn new(p: u16) -> Self { Self(p) } }
     static POLLS: Mutex<u32> = Mutex::new(0);
 #[unconfined]
-    pub fn poll() { *POLLS.lock() += 1; }
+    pub fn poll() { let mut p = POLLS.lock(); *p = p.saturating_add(1); }
     pub mod socket {
         use std::sync::Mutex;
         #[derive(Debug, Clone, Copy, Drop)] pub enum SocketDomain { Inet }

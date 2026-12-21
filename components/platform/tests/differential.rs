@@ -2,7 +2,9 @@
 // Sequential main: global settings/clipboard/spool shared.
 // Never calls acpi_shutdown/acpi_suspend with ACPI data,
 // init_acpi(nonzero) or thermal_report (host asm/MSR edges).
-//   { echo 'pub mod platform {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+//   { echo 'pub mod platform {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/, Drop\)/)/g; s/#\[derive\(Drop\)\]//g' | awk '/^pub mod host \{/{h=1} {if(h) gsub(/\.lock\(\)/, ".lock().unwrap()"); print}'; echo '}'; } > tests/lib.rs
+// (strip also drops Rattle targets/unconfined/Drop and adapts
+// host-block std Mutex::lock to its Result; round 10 recipe)
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-platform && timeout 60 /tmp/diff-platform
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
