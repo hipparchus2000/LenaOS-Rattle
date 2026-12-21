@@ -540,7 +540,7 @@ fn parse_header(b: &[u8]) -> Option<Header> {
 
 #[total]
 fn skip_id3v2(data: &[u8]) -> usize
-    ensures { length (data.now) ≡ 0 ⇒ result ≡ 0 }
+    ensures { length (data.now) ≡ 0 → result ≡ 0 }
 {
     if data.len() >= 10 && &data[0..3] == b"ID3" {
         let flags = data[5];
