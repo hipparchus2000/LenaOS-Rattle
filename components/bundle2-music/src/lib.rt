@@ -1,8 +1,9 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: b2093f56-8f31-5404-9335-fba7350383a9 component=bundle2-music area=bundle2-music
 //! voice music library, matching and playback queue, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
+//! Round 27 tactic: saturating/clamped arithmetic,
+//! guarded get() indexing, selector instead of fn
+//! pointer, loop invariant for id3_text. Contract clause
 //! is single-line ensures in documented shape.
 //! #[total] not used: allocates, locks, host edges.
 //! Slice B (20 Dec 2026), bundle2/music.rs whole;
@@ -108,14 +109,14 @@ pub fn parse_id3(data: &[u8]) -> (String, String, String, u32) {
         | ((data[7] as usize & 0x7F) << 14)
         | ((data[8] as usize & 0x7F) << 7)
         | (data[9] as usize & 0x7F);
-    let end = (10 + size).min(data.len());
+    let end = 10usize.saturating_add(size).min(data.len());
     let mut pos = 10;
     // Skip extended header (v2.3 flag 0x40 / v2.4 flag 0x40).
     if data[5] & 0x40 != 0 && pos + 4 <= end {
         let ext = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
-        pos += 4 + ext;
+        pos = pos.saturating_add(4).saturating_add(ext);
     }
-    while pos + 10 <= end {
+    while pos <= end && end - pos >= 10 {
         let (id, frame_size, header_len): (String, usize, usize) = if major == 2 {
             if pos + 6 > end {
                 break;
@@ -139,7 +140,7 @@ pub fn parse_id3(data: &[u8]) -> (String, String, String, u32) {
             break;
         }
         let body_start = pos + header_len;
-        let body_end = (body_start + frame_size).min(end);
+        let body_end = body_start.saturating_add(frame_size).min(end);
         if body_start >= body_end {
             break;
         }
@@ -154,7 +155,7 @@ pub fn parse_id3(data: &[u8]) -> (String, String, String, u32) {
             }
             _ => {}
         }
-        pos = body_start + frame_size;
+        pos = body_start.saturating_add(frame_size);
     }
     (title, artist, album, track_no)
 }
@@ -237,6 +238,7 @@ pub fn scan() -> (usize, usize) {
     counts
 }
 
+#[unconfined]
 fn ensure_scanned() {
     if !STATE.lock().scanned {
         scan();
@@ -266,14 +268,21 @@ fn edit_distance(a: &str, b: &str) -> usize {
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = std::vec![0usize; b.len() + 1];
     for i in 1..=a.len() {
-        cur[0] = i;
+        if let Some(slot) = cur.get_mut(0) {
+            *slot = i;
+        }
         for j in 1..=b.len() {
-            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            let cost = if a.get(i.saturating_sub(1)) == b.get(j.saturating_sub(1)) { 0 } else { 1 };
+            let best = prev.get(j).copied().unwrap_or(0).saturating_add(1)
+                .min(cur.get(j.saturating_sub(1)).copied().unwrap_or(0).saturating_add(1))
+                .min(prev.get(j.saturating_sub(1)).copied().unwrap_or(0).saturating_add(cost));
+            if let Some(slot) = cur.get_mut(j) {
+                *slot = best;
+            }
         }
         core::mem::swap(&mut prev, &mut cur);
     }
-    prev[b.len()]
+    prev.get(b.len()).copied().unwrap_or(0)
 }
 
 /// Match score 0..1000 for a spoken query against a field value.
@@ -295,11 +304,13 @@ pub fn match_score(query: &str, value: &str) -> u32
     let qt: Vec<&str> = q.split(' ').collect();
     let vt: Vec<&str> = v.split(' ').collect();
     let hits = qt.iter().filter(|t| vt.contains(t)).count();
-    let token_score = if qt.is_empty() { 0 } else { hits * 700 / qt.len() };
+    let token_score = if qt.is_empty() { 0 } else { hits.saturating_mul(700) / qt.len() };
     let dist = edit_distance(&q, &v);
     let max_len = q.len().max(v.len()).max(1);
-    let edit_score = 700usize.saturating_sub(dist * 700 / max_len);
-    token_score.max(edit_score) as u32
+    // dist is usize::MAX/2 over 64 chars: saturating_mul
+    // (was overflow panic/wrap), edit_score still 0.
+    let edit_score = 700usize.saturating_sub(dist.saturating_mul(700) / max_len);
+    token_score.max(edit_score).min(1000) as u32
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Drop)]
@@ -334,7 +345,7 @@ pub fn parse_voice(text: &str) -> VoiceCommand {
         .or_else(|| lower.strip_prefix("put on "))
         .unwrap_or(&lower);
     // Keep original casing for the query by slicing the same length.
-    let orig_rest = &t[t.len() - rest.len()..];
+    let orig_rest = t.get(t.len().saturating_sub(rest.len())..).unwrap_or(rest);
     for (prefix, make) in [
         ("artist ", 0u8),
         ("album ", 1),
@@ -343,7 +354,7 @@ pub fn parse_voice(text: &str) -> VoiceCommand {
         ("playlist ", 3),
     ] {
         if let Some(q) = rest.strip_prefix(prefix) {
-            let orig = &orig_rest[orig_rest.len() - q.len()..];
+            let orig = orig_rest.get(orig_rest.len().saturating_sub(q.len())..).unwrap_or(q);
             return match make {
                 0 => VoiceCommand::PlayArtist(String::from(orig.trim())),
                 1 => VoiceCommand::PlayAlbum(String::from(orig.trim())),
@@ -353,8 +364,8 @@ pub fn parse_voice(text: &str) -> VoiceCommand {
         }
     }
     if let Some(idx) = rest.rfind(" by ") {
-        let song = orig_rest[..idx].trim();
-        let artist = orig_rest[idx + 4..].trim();
+        let song = orig_rest.get(..idx).unwrap_or("").trim();
+        let artist = orig_rest.get(idx.saturating_add(4)..).unwrap_or("").trim();
         if !song.is_empty() && !artist.is_empty() {
             return VoiceCommand::PlaySongBy(String::from(song), String::from(artist));
         }
@@ -392,7 +403,7 @@ pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool {
     match host::drivers::audio::mp3::decode(&data) {
         Ok((samples, rate, channels)) => {
             let mono: Vec<i16> = if channels >= 2 {
-                samples.chunks_exact(2).map(|c| ((c[0] as i32 + c[1] as i32) / 2) as i16).collect()
+                samples.chunks_exact(2).map(|c| ((c.first().copied().unwrap_or(0) as i32 + c.get(1).copied().unwrap_or(0) as i32) / 2) as i16).collect()
             } else {
                 samples
             };
@@ -431,7 +442,7 @@ fn queue_and_play(indices: Vec<usize>, what: &str) {
     if shuffle && indices.len() > 1 {
         // Fisher-Yates with the kernel RNG.
         for i in (1..indices.len()).rev() {
-            let j = (host::crypto::rng::random_u64() % (i as u64 + 1)) as usize;
+            let j = (host::crypto::rng::random_u64() % (i as u64).saturating_add(1)) as usize;
             indices.swap(i, j);
         }
     }
@@ -458,25 +469,34 @@ fn queue_and_play(indices: Vec<usize>, what: &str) {
     println!("[music] queue finished");
 }
 
-fn best_field_matches(query: &str, field: fn(&Track) -> &str) -> Vec<usize> {
+// Field selector (0 artist, 1 album) instead of a fn
+// pointer: fn-pointer preconditions are unprovable here.
+fn track_field(t: &Track, which: u8) -> &str {
+    if which == 0 { &t.artist } else { &t.album }
+}
+
+fn best_field_matches(query: &str, which: u8) -> Vec<usize> {
     let st = STATE.lock();
     let mut scored: Vec<(u32, usize)> = st
         .tracks
         .iter()
         .enumerate()
-        .map(|(i, t)| (match_score(query, field(t)), i))
+        .map(|(i, t)| (match_score(query, track_field(t, which)), i))
         .filter(|(s, _)| *s >= 450)
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0));
     // For artist/album: every track of the best-scoring value.
     if let Some((top, first)) = scored.first().copied() {
-        let best_value = normalise(field(&st.tracks[first]));
+        let Some(first_track) = st.tracks.get(first) else {
+            return Vec::new();
+        };
+        let best_value = normalise(track_field(first_track, which));
         let _ = top;
         return st
             .tracks
             .iter()
             .enumerate()
-            .filter(|(_, t)| normalise(field(t)) == best_value)
+            .filter(|(_, t)| normalise(track_field(t, which)) == best_value)
             .map(|(i, _)| i)
             .collect();
     }
@@ -488,11 +508,11 @@ pub fn execute(cmd: VoiceCommand) {
     ensure_scanned();
     match cmd {
         VoiceCommand::PlayArtist(q) => {
-            let idx = best_field_matches(&q, |t| &t.artist);
+            let idx = best_field_matches(&q, 0);
             queue_and_play(idx, &format!("artist {}", q));
         }
         VoiceCommand::PlayAlbum(q) => {
-            let idx = best_field_matches(&q, |t| &t.album);
+            let idx = best_field_matches(&q, 1);
             queue_and_play(idx, &format!("album {}", q));
         }
         VoiceCommand::PlaySong(q) => {
@@ -555,12 +575,12 @@ pub fn execute(cmd: VoiceCommand) {
         }
         VoiceCommand::PlayAny(q) => {
             // Artist first, then album, then song.
-            let by_artist = best_field_matches(&q, |t| &t.artist);
+            let by_artist = best_field_matches(&q, 0);
             if !by_artist.is_empty() {
                 queue_and_play(by_artist, &format!("artist {}", q));
                 return;
             }
-            let by_album = best_field_matches(&q, |t| &t.album);
+            let by_album = best_field_matches(&q, 1);
             if !by_album.is_empty() {
                 queue_and_play(by_album, &format!("album {}", q));
                 return;
@@ -570,11 +590,12 @@ pub fn execute(cmd: VoiceCommand) {
         VoiceCommand::Next => {
             let next = {
                 let st = STATE.lock();
-                st.queue.get(st.queue_pos + 1).copied()
+                st.queue.get(st.queue_pos.saturating_add(1)).copied()
             };
             match next {
                 Some(idx) => {
-                    STATE.lock().queue_pos += 1;
+                    let mut st = STATE.lock();
+                    st.queue_pos = st.queue_pos.saturating_add(1);
                     play_track(idx);
                 }
                 None => println!("[music] no next track in queue"),
@@ -591,7 +612,8 @@ pub fn execute(cmd: VoiceCommand) {
             };
             match prev {
                 Some(idx) => {
-                    STATE.lock().queue_pos -= 1;
+                    let mut st = STATE.lock();
+                    st.queue_pos = st.queue_pos.saturating_sub(1);
                     play_track(idx);
                 }
                 None => println!("[music] no previous track in queue"),
@@ -800,7 +822,7 @@ pub mod host {
             pub fn fill_bytes(out: &mut [u8]) {
                 for chunk in out.chunks_mut(8) {
                     let v = random_u64().to_le_bytes();
-                    chunk.copy_from_slice(&v[..chunk.len()]);
+                    for (dst, src) in chunk.iter_mut().zip(v.iter()) { *dst = *src; }
                 }
             }
         }
@@ -810,8 +832,8 @@ pub mod host {
             let mut h = [0u8; 32];
             for (pi, part) in parts.iter().enumerate() {
                 for (i, &b) in part.iter().enumerate() {
-                    let j = (i + pi * 7) % 32;
-                    h[j] = h[j].wrapping_add(b).rotate_left(3) ^ (i as u8);
+                    let j = i.saturating_add(pi.saturating_mul(7)) % 32;
+                    h[j] = h[j].wrapping_add(b).rotate_left(3) ^ ((i & 0xFF) as u8);
                     h[(j + 13) % 32] ^= h[j].wrapping_mul(31);
                 }
             }

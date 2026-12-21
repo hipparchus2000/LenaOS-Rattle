@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_music.crate.given use
+  id3_text-given
+from Prim.Native.Nat use ◌≤◌
+from native.List use length
+
+abbrev pub id3_text {𝓁} : id3_text-given {𝓁, _}
+id3_text = record {
+  -- i starts at 0, or 2 only when a BOM is present
+  -- (body length at least 2), and advances by 2 only
+  -- under the i + 1 < body.len() guard, so i never
+  -- passes the body length. body is &[u8]: .now.
+  loop-i = λ now. now.i ≤ length now.body.now;
+}
