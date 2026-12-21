@@ -157,7 +157,7 @@ pub struct PdfDoc {
 }
 
 fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize>
-    ensures { length (needle.now) ≡ 0 ⇒ result ≡ None }
+    ensures { length (needle.now) ≡ 0 → result ≡ None }
 {
     if needle.is_empty() || haystack.len() < needle.len() || from > haystack.len() - needle.len() {
         return None;
