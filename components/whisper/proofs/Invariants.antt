@@ -1,0 +1,349 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.whisper.crate.given use
+  impl-TensorInfo-n_elements-given,
+  impl-GgufFile-get-given,
+  impl-GgufFile-total_tensor_bytes-given,
+  f16_to_f32-given, sqrt_f32-given, ln_f32-given,
+  rms-given, peak-given,
+  decimate48_stereo_to_16k_mono-given,
+  wav_encode_mono-given,
+  trigram_forbidden-given, byte_table-given,
+  dequant_q4k_block-given, dequant_q6k_block-given,
+  dequant_q4_0_block-given, dequant_q8_0_block-given,
+  dequant_row-given, dequant_dot_scalar-given,
+  dot-given, axpy-given, gemv-given,
+  layernorm_rows-given, linear_batch-given,
+  linear_one-given, attn_core-given, add_into-given,
+  log_mel-given, conv_stage-given,
+  impl-Decoder-step-given, transcribe_pcm-given,
+  transcribe_segment-given, parse_wav_16k_mono-given,
+  cmd_whispertest-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.whisper.specs use
+  fin_le, fin0, fin1, fin5, fin32768, fin_neg32768,
+  fin_2pow100, fin10000000, fin_neg10000000
+
+-- Round 36: counted loops in the confined
+-- functions; invariants are the counter bounds
+-- plus the accumulator bounds the bodies
+-- re-establish each step with literal guards.
+-- f16/sqrt/ln invariants are piper's (canonical
+-- ai-math bodies); rms/peak/decimate/wav_encode
+-- are pcm's (canonical pcm bodies, top-level
+-- names here instead of mod pcm). Everything
+-- Attempt 3: unconfined does not discharge
+-- tactic goals, so the goal functions below are
+-- shaped (get/saturating/counted/guards) with
+-- invariants here; unconfined remains only on
+-- host-IO/shell functions.
+
+-- Attempt 4: gguf component's invariants for
+-- its #[total] counted-loop forms, verbatim
+-- (empty table => accumulator still initial).
+abbrev pub impl-TensorInfo-n_elements {𝓁} :
+  impl-TensorInfo-n_elements-given {𝓁, _}
+impl-TensorInfo-n_elements = record {
+  loop-i = λ now.
+    (now.i ≤ length now.self.now.dims)
+    × (now.i ≡ 0 → now.acc ≡ 1)
+    × (length now.self.now.dims ≡ 0 → now.acc ≡ 1);
+}
+
+abbrev pub impl-GgufFile-get {𝓁} :
+  impl-GgufFile-get-given {𝓁, _}
+impl-GgufFile-get = record {
+  loop-i = λ now. now.i ≤ length now.self.now.metadata;
+}
+
+abbrev pub impl-GgufFile-total_tensor_bytes {𝓁} :
+  impl-GgufFile-total_tensor_bytes-given {𝓁, _}
+impl-GgufFile-total_tensor_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ length now.self.now.tensors)
+    × (now.i ≡ 0 → now.total ≡ 0)
+    × (length now.self.now.tensors ≡ 0 → now.total ≡ 0);
+}
+
+abbrev pub f16_to_f32 {𝓁} : f16_to_f32-given {𝓁, _}
+f16_to_f32 = record {
+  loop-step = λ now.
+    (1 ≤ now.m) × (now.m ≤ 2046) × (now.step ≤ 10)
+    × (now.e ≤ now.step) × (now.e ≤ 10);
+  loop-step-measure = λ now. 10 - now.step;
+}
+
+abbrev pub sqrt_f32 {𝓁} : sqrt_f32-given {𝓁, _}
+sqrt_f32 = record {
+  loop-_step = λ now.
+    (fin_le fin1 now.y) × (fin_le now.y fin5)
+    × (fin_le fin1 now.m) × (fin_le now.m fin5)
+    × (now._step ≤ 5);
+}
+
+abbrev pub ln_f32 {𝓁} : ln_f32-given {𝓁, _}
+ln_f32 = record {
+  loop-_step = λ now.
+    (fin_le fin0 now.v) × (fin_le now.adj fin0)
+    × (now._step ≤ 1);
+}
+
+abbrev pub rms {𝓁} : rms-given {𝓁, _}
+rms = record {
+  loop-i = λ now.
+    (now.i ≤ length now.samples.now)
+    × (fin_le fin0 now.acc)
+    × (fin_le now.acc fin_2pow100);
+}
+
+abbrev pub peak {𝓁} : peak-given {𝓁, _}
+peak = record {
+  loop-i = λ now.
+    (now.i ≤ length now.samples.now)
+    × (now.best ≤ 32768);
+}
+
+abbrev pub decimate48_stereo_to_16k_mono {𝓁} :
+  decimate48_stereo_to_16k_mono-given {𝓁, _}
+decimate48_stereo_to_16k_mono = record {
+  loop-f = λ now.
+    (now.f ≤ now.frames) × (length now.mono ≡ now.f);
+  loop-i = λ now.
+    (now.i ≤ 31)
+    × (fin_le fin_neg32768 now.sum)
+    × (fin_le now.sum fin32768);
+  loop-c = λ now.
+    (now.c ≤ 31) × (length now.coef ≡ 31);
+  loop-o = λ now.
+    (now.o ≤ now.out_len)
+    × (length now.out ≡ now.o);
+  loop-i-2 = λ now.
+    (now.i ≤ 31)
+    × (fin_le fin_neg10000000 now.acc)
+    × (fin_le now.acc fin10000000)
+    × (length now.mono ≡ now.frames);
+}
+
+abbrev pub wav_encode_mono {𝓁} :
+  wav_encode_mono-given {𝓁, _}
+wav_encode_mono = record {
+  loop-i = λ now.
+    (now.i ≤ length now.samples.now)
+    × (length now.out ≡ 44 + now.i * 2);
+}
+
+abbrev pub trigram_forbidden {𝓁} :
+  trigram_forbidden-given {𝓁, _}
+trigram_forbidden = record {
+  -- At most one push per window examined; that
+  -- is what the ensures length bound needs.
+  loop-w_i = λ now.
+    (now.w_i ≤ length now.out.now)
+    × (length now.banned ≤ now.w_i);
+}
+
+abbrev pub byte_table {𝓁} : byte_table-given {𝓁, _}
+byte_table = record {
+  loop-pb = λ now. now.pb ≤ 256;
+  -- next starts at 256 and rises at most once
+  -- per byte examined, so table[next] is in
+  -- range (the body also guards next < 512).
+  loop-tb = λ now.
+    (now.tb ≤ 256) × (now.next ≤ 256 + now.tb);
+}
+
+-- Attempt 3 (38-function tactic-goal log):
+-- counted loops with unique names throughout the
+-- goal functions; invariants are counter bounds
+-- against the captured loop end (piper attempt-4
+-- lesson: not length of a mutated vec / self.old
+-- field). Float accumulators are re-guarded with
+-- literal bounds in the bodies each step
+-- (sat_act), so no accumulator invariant is
+-- needed for the NotNan goals.
+
+abbrev pub dequant_q4k_block {𝓁} : dequant_q4k_block-given {𝓁, _}
+dequant_q4k_block = record {
+  loop-q4k_g = λ now. now.q4k_g ≤ now.q4k_g-end;
+  loop-q4k_l = λ now. now.q4k_l ≤ now.q4k_l-end;
+  loop-q4k_l2 = λ now. now.q4k_l2 ≤ now.q4k_l2-end;
+}
+
+abbrev pub dequant_q6k_block {𝓁} : dequant_q6k_block-given {𝓁, _}
+dequant_q6k_block = record {
+  loop-q6k_h = λ now. now.q6k_h ≤ now.q6k_h-end;
+  loop-q6k_l = λ now. now.q6k_l ≤ now.q6k_l-end;
+}
+
+abbrev pub dequant_q4_0_block {𝓁} : dequant_q4_0_block-given {𝓁, _}
+dequant_q4_0_block = record {
+  loop-q40_l = λ now. now.q40_l ≤ now.q40_l-end;
+}
+
+abbrev pub dequant_q8_0_block {𝓁} : dequant_q8_0_block-given {𝓁, _}
+dequant_q8_0_block = record {
+  loop-q80_l = λ now. now.q80_l ≤ now.q80_l-end;
+}
+
+abbrev pub dequant_row {𝓁} : dequant_row-given {𝓁, _}
+dequant_row = record {
+  loop-dr_b = λ now. now.dr_b ≤ now.dr_b-end;
+  loop-dr_i = λ now. now.dr_i ≤ now.dr_i-end;
+  loop-dr_i2 = λ now. now.dr_i2 ≤ now.dr_i2-end;
+  loop-dr_i1 = λ now. now.dr_i1 ≤ now.dr_i1-end;
+  loop-dr_i21 = λ now. now.dr_i21 ≤ now.dr_i21-end;
+  loop-dr_b2 = λ now. now.dr_b2 ≤ now.dr_b2-end;
+  loop-dr_b1 = λ now. now.dr_b1 ≤ now.dr_b1-end;
+  loop-dr_l2 = λ now. now.dr_l2 ≤ now.dr_l2-end;
+  loop-dr_b3 = λ now. now.dr_b3 ≤ now.dr_b3-end;
+  loop-dr_b4 = λ now. now.dr_b4 ≤ now.dr_b4-end;
+  loop-dr_b5 = λ now. now.dr_b5 ≤ now.dr_b5-end;
+}
+
+abbrev pub dequant_dot_scalar {𝓁} : dequant_dot_scalar-given {𝓁, _}
+dequant_dot_scalar = record {
+  loop-dd_i = λ now. now.dd_i ≤ now.dd_i-end;
+  loop-dd_i1 = λ now. now.dd_i1 ≤ now.dd_i1-end;
+  loop-dd_b = λ now. now.dd_b ≤ now.dd_b-end;
+  loop-dd_l = λ now. now.dd_l ≤ now.dd_l-end;
+  loop-dd_b1 = λ now. now.dd_b1 ≤ now.dd_b1-end;
+  loop-dd_l1 = λ now. now.dd_l1 ≤ now.dd_l1-end;
+  loop-dd_b2 = λ now. now.dd_b2 ≤ now.dd_b2-end;
+  loop-dd_l2 = λ now. now.dd_l2 ≤ now.dd_l2-end;
+  loop-dd_b3 = λ now. now.dd_b3 ≤ now.dd_b3-end;
+  loop-dd_chunk = λ now. now.dd_chunk ≤ now.dd_chunk-end;
+  loop-dd_l3 = λ now. now.dd_l3 ≤ now.dd_l3-end;
+  loop-dd_b4 = λ now. now.dd_b4 ≤ now.dd_b4-end;
+  loop-dd_h = λ now. now.dd_h ≤ now.dd_h-end;
+  loop-dd_l4 = λ now. now.dd_l4 ≤ now.dd_l4-end;
+  loop-dd_g = λ now. now.dd_g ≤ now.dd_g-end;
+}
+
+abbrev pub dot {𝓁} : dot-given {𝓁, _}
+dot = record {
+  loop-dot_q = λ now. now.dot_q ≤ now.dot_q-end;
+  loop-dot_j = λ now. now.dot_j ≤ now.dot_j-end;
+  loop-dot_r = λ now. now.dot_r ≤ now.dot_r-end;
+}
+
+abbrev pub axpy {𝓁} : axpy-given {𝓁, _}
+axpy = record {
+  loop-ax_i = λ now. now.ax_i ≤ now.ax_i-end;
+}
+
+abbrev pub gemv {𝓁} : gemv-given {𝓁, _}
+gemv = record {
+  loop-gemv_r = λ now. now.gemv_r ≤ now.gemv_r-end;
+}
+
+abbrev pub layernorm_rows {𝓁} : layernorm_rows-given {𝓁, _}
+layernorm_rows = record {
+  loop-ln_r = λ now. now.ln_r ≤ now.ln_r-end;
+  loop-ln_i = λ now. now.ln_i ≤ now.ln_i-end;
+  loop-ln_i2 = λ now. now.ln_i2 ≤ now.ln_i2-end;
+  loop-ln_i3 = λ now. now.ln_i3 ≤ now.ln_i3-end;
+}
+
+abbrev pub linear_batch {𝓁} : linear_batch-given {𝓁, _}
+linear_batch = record {
+  loop-lb_r = λ now. now.lb_r ≤ now.lb_r-end;
+  loop-lb_f = λ now. now.lb_f ≤ now.lb_f-end;
+}
+
+abbrev pub linear_one {𝓁} : linear_one-given {𝓁, _}
+linear_one = record {
+  loop-lo_i = λ now. now.lo_i ≤ now.lo_i-end;
+}
+
+abbrev pub attn_core {𝓁} : attn_core-given {𝓁, _}
+attn_core = record {
+  loop-at_head = λ now. now.at_head ≤ now.at_head-end;
+  loop-at_i = λ now. now.at_i ≤ now.at_i-end;
+  loop-at_j = λ now. now.at_j ≤ now.at_j-end;
+  loop-at_j2 = λ now. now.at_j2 ≤ now.at_j2-end;
+  loop-at_j3 = λ now. now.at_j3 ≤ now.at_j3-end;
+  loop-at_j4 = λ now. now.at_j4 ≤ now.at_j4-end;
+}
+
+abbrev pub add_into {𝓁} : add_into-given {𝓁, _}
+add_into = record {
+  loop-ai_i = λ now. now.ai_i ≤ now.ai_i-end;
+}
+
+abbrev pub log_mel {𝓁} : log_mel-given {𝓁, _}
+log_mel = record {
+  loop-lm_i = λ now. now.lm_i ≤ now.lm_i-end;
+  loop-lm_f = λ now. now.lm_f ≤ now.lm_f-end;
+  loop-lm_n = λ now. now.lm_n ≤ now.lm_n-end;
+  loop-lm_bin = λ now. now.lm_bin ≤ now.lm_bin-end;
+  loop-lm_x = λ now. now.lm_x ≤ now.lm_x-end;
+  loop-lm_m = λ now. now.lm_m ≤ now.lm_m-end;
+  loop-lm_v = λ now. now.lm_v ≤ now.lm_v-end;
+}
+
+abbrev pub conv_stage {𝓁} : conv_stage-given {𝓁, _}
+conv_stage = record {
+  loop-cv_to = λ now. now.cv_to ≤ now.cv_to-end;
+  loop-cv_c = λ now. now.cv_c ≤ now.cv_c-end;
+  loop-cv_k = λ now. now.cv_k ≤ now.cv_k-end;
+  loop-cv_v = λ now. now.cv_v ≤ now.cv_v-end;
+}
+
+abbrev pub impl-Decoder-step {𝓁} : impl-Decoder-step-given {𝓁, _}
+impl-Decoder-step = record {
+  loop-dec_layer = λ now. now.dec_layer ≤ now.dec_layer-end;
+  loop-dec_v = λ now. now.dec_v ≤ now.dec_v-end;
+}
+
+abbrev pub transcribe_pcm {𝓁} : transcribe_pcm-given {𝓁, _}
+transcribe_pcm = record {
+  loop-tp_seg = λ now. now.tp_seg ≤ now.tp_seg-end;
+  loop-tp_pos = λ now. now.tp_pos ≤ now.tp_pos-end;
+  loop-tp_e = λ now. now.tp_e ≤ now.tp_e-end;
+  loop-tp_w = λ now. now.tp_w ≤ now.tp_w-end;
+}
+
+abbrev pub transcribe_segment {𝓁} : transcribe_segment-given {𝓁, _}
+transcribe_segment = record {
+  loop-ts_i = λ now. now.ts_i ≤ now.ts_i-end;
+  loop-ts_tok = λ now. now.ts_tok ≤ now.ts_tok-end;
+  loop-ts_s = λ now. now.ts_s ≤ now.ts_s-end;
+  loop-ts_s2 = λ now. now.ts_s2 ≤ now.ts_s2-end;
+  loop-ts_step = λ now. now.ts_step ≤ now.ts_step-end;
+  loop-ts_bi = λ now. now.ts_bi ≤ now.ts_bi-end;
+  loop-ts_li = λ now. now.ts_li ≤ now.ts_li-end;
+  loop-ts_ai = λ now. now.ts_ai ≤ now.ts_ai-end;
+  loop-ts_ai2 = λ now. now.ts_ai2 ≤ now.ts_ai2-end;
+  loop-ts_ai3 = λ now. now.ts_ai3 ≤ now.ts_ai3-end;
+  loop-ts_ti = λ now. now.ts_ti ≤ now.ts_ti-end;
+  loop-ts_ti2 = λ now. now.ts_ti2 ≤ now.ts_ti2-end;
+  loop-ts_ci = λ now. now.ts_ci ≤ now.ts_ci-end;
+  loop-ts_nb = λ now. now.ts_nb ≤ now.ts_nb-end;
+  loop-ts_fi = λ now. now.ts_fi ≤ now.ts_fi-end;
+  loop-ts_bi2 = λ now. now.ts_bi2 ≤ now.ts_bi2-end;
+  loop-ts_fi2 = λ now. now.ts_fi2 ≤ now.ts_fi2-end;
+  loop-ts_bi3 = λ now. now.ts_bi3 ≤ now.ts_bi3-end;
+}
+
+abbrev pub parse_wav_16k_mono {𝓁} : parse_wav_16k_mono-given {𝓁, _}
+parse_wav_16k_mono = record {
+  loop-pw_chunk = λ now. now.pw_chunk ≤ now.pw_chunk-end;
+  loop-pw_f = λ now. now.pw_f ≤ now.pw_f-end;
+  loop-pw_f2 = λ now. now.pw_f2 ≤ now.pw_f2-end;
+  loop-pw_i = λ now. now.pw_i ≤ now.pw_i-end;
+}
+
+abbrev pub cmd_whispertest {𝓁} : cmd_whispertest-given {𝓁, _}
+cmd_whispertest = record {
+  loop-wt_i = λ now. now.wt_i ≤ now.wt_i-end;
+  loop-wt_m = λ now. now.wt_m ≤ now.wt_m-end;
+  loop-wt_m2 = λ now. now.wt_m2 ≤ now.wt_m2-end;
+  loop-wt_i2 = λ now. now.wt_i2 ≤ now.wt_i2-end;
+  loop-wt_m3 = λ now. now.wt_m3 ≤ now.wt_m3-end;
+  loop-wt_i3 = λ now. now.wt_i3 ≤ now.wt_i3-end;
+  loop-wt_b = λ now. now.wt_b ≤ now.wt_b-end;
+  loop-wt_o = λ now. now.wt_o ≤ now.wt_o-end;
+  loop-wt_l = λ now. now.wt_l ≤ now.wt_l-end;
+}

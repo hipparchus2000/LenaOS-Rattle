@@ -4,20 +4,22 @@
 // and the source's stated caps (MAX_PAGES 4096,
 // MAX_TABLE_ELEMS 10M, fuel 200M, depth 512, nesting 256),
 // NOT by echoing the implementation. Modules are encoded by
-// hand with the small encoder below. Where the engine
-// deviates from the spec the deviation is pinned and
-// labelled FINDING: table.grow operands reversed and its
-// declared maximum ignored, table.get on a null entry
-// traps, active data/elem segments are not dropped after
-// instantiation, trailing bytes inside a section and a
-// nameless custom section are accepted, i32.const accepts
-// overlong (>5-byte) LEB, a negative active-segment offset
-// panics instead of failing instantiation, imported
-// memory/table instantiate as empty, call arguments are
-// padded/truncated/coerced and host results unchecked,
-// Memory::new silently clamps. NOT run against Rattle.
-//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//     src/lib.rt > tests/lib.rs
+// hand with the small encoder below. Round 36 (21 Dec
+// 2026) fixed the previously pinned FINDINGs in both
+// LenaOS and this translation and inverted those pins:
+// table.grow operand order and declared maximum,
+// table.get on a null entry, active/declarative segment
+// dropping, trailing section bytes, nameless custom
+// sections, overlong i32.const LEB, negative segment
+// offsets, imported memory/table instantiation, exact
+// call arguments and converted host results, bulk-op
+// fuel, and a branch escaping a mutated function body.
+// Memory::new still clamps min to MAX_PAGES by design
+// (its contract states the clamp). NOT run against
+// Rattle.
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' \
+//     src/lib.rt | sed -E 's/, Drop\)/)/g; s/#\[derive\(Drop\)\]//; s/ \+ Unconditional//' \
+//     > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     tests/differential.rs -o /tmp/diff-wasm \
 //     && timeout 60 /tmp/diff-wasm
@@ -197,9 +199,11 @@ fn main() {
     check!("empty input", !loads(&[]));
     let custom = module(&[sec(0, &cat(&[&name("hello"), b"junk"]))]);
     check!("custom section skipped", loads(&custom));
-    // FINDING: custom section need not carry a valid name.
-    check!("FINDING nameless custom section accepted",
-        loads(&module(&[sec(0, &[0xff, 0xff])])));
+    // Round 36: a custom section must carry a valid name.
+    check!("nameless custom section rejected",
+        !loads(&module(&[sec(0, &[0xff, 0xff])]))
+        && !loads(&module(&[sec(0, &[])]))
+        && loads(&module(&[sec(0, &name(""))])));
     check!("custom between sections", loads(&module(&[
         typesec(&[(&[], &[])]), sec(0, &name("x")), funcsec(&[0]),
         codesec(&[&[]]),
@@ -214,12 +218,11 @@ fn main() {
     check!("section size beyond input", !loads(&cat(&[
         &module(&[]), &[1, 10, 0],
     ])));
-    // FINDING: trailing bytes inside a section are skipped
-    // (pos = section_end), except function bodies.
+    // Round 36: trailing bytes inside a section reject.
     let mut type_payload = vec_of(&[cat(&[&[0x60, 0, 0]])]);
     type_payload.extend_from_slice(&[0xde, 0xad]);
-    check!("FINDING trailing bytes in type section accepted",
-        loads(&module(&[sec(1, &type_payload)])));
+    check!("trailing bytes in type section rejected",
+        !loads(&module(&[sec(1, &type_payload)])));
     check!("invalid value type", !loads(&module(&[
         typesec(&[(&[0x7b], &[])]),
     ])));
@@ -283,10 +286,25 @@ fn main() {
     };
     check!("100 nested blocks load and run", run1(&nest(100)).is_ok());
     check!("300 nested blocks rejected", !loads(&nest(300)));
-    // FINDING: i32.const accepts a 10-byte LEB (spec: max 5).
+    // Round 36: i32.const is a 5-byte-max signed LEB.
     let overlong = cat(&[&[0x41], &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00]]);
-    check!("FINDING overlong i32.const accepted as 0",
-        is_i32(&run1(&one(&[], &[I32], &overlong)), 0));
+    check!("overlong i32.const rejected",
+        !loads(&one(&[], &[I32], &overlong)));
+    // Boundary: 5-byte padded -1 and i32 extremes load;
+    // a 5-byte encoding of 2^31 rejects (out of i32 range).
+    check!("i32.const LEB boundaries",
+        is_i32(&run1(&one(&[], &[I32],
+            &[0x41, 0xff, 0xff, 0xff, 0xff, 0x7f])), -1)
+        && is_i32(&run1(&one(&[], &[I32], &i32c(i32::MIN))), i32::MIN)
+        && !loads(&one(&[], &[I32],
+            &[0x41, 0x80, 0x80, 0x80, 0x80, 0x08])));
+    // Block type s33: type index 2^32 must not truncate to
+    // type 0; negative block types other than -64/-1..-4
+    // reject.
+    check!("block type s33 boundaries",
+        !loads(&one(&[], &[],
+            &[0x02, 0x80, 0x80, 0x80, 0x80, 0x10, 0x0b]))
+        && !loads(&one(&[], &[], &[0x02, 0x7b, 0x0b])));
     check!("i32.const -1", is_i32(&run1(&one(&[], &[I32], &i32c(-1))), -1));
     check!("i64.const min", is_i64(&run1(&one(&[], &[I64], &i64c(i64::MIN))), i64::MIN));
 
@@ -309,10 +327,11 @@ fn main() {
         let mut mem = Memory::new(1, Some(2));
         check!("Memory pages/grow", mem.pages() == 1 && mem.grow(1) == 1
             && mem.pages() == 2 && mem.grow(1) == -1 && mem.grow(0) == 2);
-        // FINDING: Memory::new silently clamps min to MAX_PAGES
-        // (checked via min field; allocating 256MiB to prove
-        // pages() is deliberately not done).
-        check!("FINDING Memory::new clamps min field",
+        // Memory::new clamps min to MAX_PAGES by design; its
+        // contract states exactly that (checked via the min
+        // field; allocating 256MiB to prove pages() is
+        // deliberately not done).
+        check!("Memory::new clamps min field (contract)",
             Memory::new(99999, None).min == MAX_PAGES);
     }
 
@@ -592,12 +611,14 @@ fn main() {
             codesec_locals(&[(vec![(2, I32)], &body)])]);
         is_i32(&run1(&m), 5)
     });
-    // FINDING: missing args padded, extra truncated, types coerced.
-    check!("FINDING arg padding/coercion/truncation", {
+    // Round 36: exact argument count and types.
+    check!("arg count/type exactness", {
         let m = one(&[I32, I32], &[I32], &[0x20, 0, 0x20, 1, 0x6a]);
         let mut r = rt(&m);
-        is_i32(&call(&mut r, vec![Value::F64(1.9)]), 1)
-            && is_i32(&call(&mut r, vec![Value::I32(1), Value::I32(2), Value::I32(99)]), 3)
+        call(&mut r, vec![Value::I32(1)]).is_err()
+            && call(&mut r, vec![Value::F64(1.9), Value::I32(2)]).is_err()
+            && call(&mut r, vec![Value::I32(1), Value::I32(2), Value::I32(99)]).is_err()
+            && is_i32(&call(&mut r, vec![Value::I32(1), Value::I32(2)]), 3)
     });
     // Globals: mutable defined, init const; get/set/inc.
     let global_mod = |body: &[u8], mutable: u8| {
@@ -688,14 +709,25 @@ fn main() {
         };
         r.call_export("f", Vec::new(), &mut host).is_err()
     });
-    // FINDING: host result type unchecked (f64 for i32 result).
-    check!("FINDING host result unchecked", {
+    // Round 36: host results convert to the declared type
+    // (JS ToInt32 for i32) and the count is exact.
+    check!("host result converted, count exact", {
         let mut r = rt(&host_mod);
         let mut host = |_: usize, _: Vec<Value>| -> Result<Vec<Value>, BrowserError> {
             Ok(vec![Value::F64(2.5)])
         };
-        matches!(r.call_export("f", Vec::new(), &mut host),
-            Ok(v) if matches!(v[0], Value::F64(x) if x == 2.5))
+        let converted = is_i32(
+            &r.call_export("f", Vec::new(), &mut host), 2);
+        let mut host2 = |_: usize, _: Vec<Value>| -> Result<Vec<Value>, BrowserError> {
+            Ok(vec![Value::I64(4294967297)])
+        };
+        let wrapped = is_i32(
+            &r.call_export("f", Vec::new(), &mut host2), 1);
+        let mut host3 = |_: usize, _: Vec<Value>| -> Result<Vec<Value>, BrowserError> {
+            Ok(Vec::new())
+        };
+        converted && wrapped
+            && r.call_export("f", Vec::new(), &mut host3).is_err()
     });
     // Imported global.
     let imp_global = |mutable: u8, init: &[u8]| {
@@ -848,12 +880,17 @@ fn main() {
         ]), true);
         is_i32(&run1(&phase1), b'W' as i32) && run1(&phase2).is_err()
     });
-    // FINDING: active segment not dropped: memory.init from
-    // the active segment (index 0) re-copies it.
-    check!("FINDING active data segment not dropped", is_i32(&run1(&data_mod(&cat(&[
+    // Round 36: active segments are dropped at
+    // instantiation, so memory.init from one traps (n > 0)
+    // while n = 0 at offset 0 stays legal.
+    check!("active data segment dropped", run1(&data_mod(&cat(&[
         &i32c(200), &i32c(0), &i32c(4), &[0xfc, 8, 0, 0],
         &i32c(200), &[0x2d, 0, 0],
-    ]), true)), b'A' as i32));
+    ]), true)).is_err()
+        && is_i32(&run1(&data_mod(&cat(&[
+            &i32c(0), &i32c(0), &i32c(0), &[0xfc, 8, 0, 0],
+            &i32c(7),
+        ]), true)), 7));
     check!("memory.init without data-count invalid", !loads(&data_mod(&cat(&[
         &i32c(0), &i32c(0), &i32c(0), &[0xfc, 8, 1, 0], &i32c(0),
     ]), false)));
@@ -878,17 +915,13 @@ fn main() {
         ])).unwrap();
         Runtime::new(m, Vec::new()).is_err()
     });
-    // FINDING: negative active offset panics, not Err.
-    check!("FINDING negative data offset panics", {
+    // Round 36: a negative active offset is a large u32
+    // address and fails instantiation cleanly, no panic.
+    check!("negative data offset fails cleanly", {
         let m = load(&module(&[memsec(1, None),
             sec(11, &vec_of(&[cat(&[&[0], &i32c(-1), &[0x0b], &leb_u(1), b"A"])])),
         ])).unwrap();
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let panicked = std::panic::catch_unwind(
-            move || Runtime::new(m, Vec::new())).is_err();
-        std::panic::set_hook(hook);
-        panicked
+        Runtime::new(m, Vec::new()).is_err()
     });
 
     // ---- table / refs ----
@@ -937,10 +970,10 @@ fn main() {
         exportsec(&[("f", 0, 0)]),
         codesec(&[&[0xd2, 1, 0xd1], &i32c(0)]),
     ])));
-    // FINDING: table.get on null traps (spec: returns null).
-    check!("FINDING table.get null traps", run1(&table_mod(&cat(&[
+    // Round 36: table.get on null returns null.
+    check!("table.get null returns null", is_i32(&run1(&table_mod(&cat(&[
         &i32c(0), &[0x25, 0, 0xd1],
-    ]), None)).is_err());
+    ]), None)), 1));
     check!("table.get oob traps", run1(&table_mod(&cat(&[
         &i32c(99), &[0x25, 0, 0xd1],
     ]), None)).is_err());
@@ -948,42 +981,36 @@ fn main() {
         &i32c(1), &[0xd0, 0x70, 0x26, 0],
         &i32c(1), &[0x11, 0, 0],
     ]), Some(active_elem.clone()))).is_err());
-    // FINDING: table.grow operands reversed. Spec stack:
-    // [funcref, delta]; grow by 2 filling with ref.func 1
-    // should return old size 4 and size becomes 6. The
-    // engine pops delta as init and funcref as delta, so it
-    // grows by 1 (func index) and fills with index 2.
-    check!("FINDING table.grow operands reversed", {
+    // Round 36: table.grow [funcref delta] in spec order:
+    // grow by 2 filling with ref.func 1 returns old size 4,
+    // size becomes 6, new entries hold function 1.
+    check!("table.grow operand order", {
         let m = table_mod(&cat(&[
             &[0xd2, 1], &i32c(2), &[0xfc, 16, 0],
         ]), None);
         let mut r = rt(&m);
         let res = call(&mut r, Vec::new());
-        is_i32(&res, 4) && r.table.len() == 5
-            && r.table[4] == Some(2)
+        is_i32(&res, 4) && r.table.len() == 6
+            && r.table[4] == Some(1) && r.table[5] == Some(1)
     });
-    // FINDING: declared table maximum (8) ignored by grow.
-    // With the reversed operands, ref.func 100 (declared via
-    // a declarative elem segment) as the funcref operand and
-    // 0 as delta grows the table by 100, past its max of 8.
-    check!("FINDING table.grow ignores declared max", {
-        let bodies: Vec<Vec<u8>> = (0..101).map(|i| {
-            if i == 0 {
-                cat(&[&[0xd2, 100], &i32c(0), &[0xfc, 16, 0]])
-            } else { i32c(0) }
-        }).collect();
-        let refs: Vec<&[u8]> = bodies.iter().map(|b| &b[..]).collect();
-        let m = module(&[
-            typesec(&[(&[], &[I32])]),
-            funcsec(&vec![0u32; 101]),
-            tablesec(4, Some(8)),
-            exportsec(&[("f", 0, 0)]),
-            sec(9, &vec_of(&[cat(&[&[3, 0], &leb_u(1), &leb_u(100)])])),
-            codesec(&refs),
-        ]);
-        let mut r = rt(&m);
-        let res = call(&mut r, Vec::new());
-        is_i32(&res, 4) && r.table.len() == 104
+    // Declared maximum (8) honoured at the boundary:
+    // grow by 4 reaches exactly 8, grow by 5 fails as -1
+    // with the table unchanged; delta -1 (u32 max) fails.
+    check!("table.grow declared max boundary", {
+        let grow = |delta: i32| {
+            let m = table_mod(&cat(&[
+                &[0xd0, 0x70], &i32c(delta), &[0xfc, 16, 0],
+            ]), None);
+            let mut r = rt(&m);
+            let res = call(&mut r, Vec::new());
+            (res, r.table.len())
+        };
+        let (at, at_len) = grow(4);
+        let (past, past_len) = grow(5);
+        let (huge, huge_len) = grow(-1);
+        is_i32(&at, 4) && at_len == 8
+            && is_i32(&past, -1) && past_len == 4
+            && is_i32(&huge, -1) && huge_len == 4
     });
     check!("table.fill + call_indirect", is_i32(&run1(&table_mod(&cat(&[
         &i32c(0), &[0xd2, 1], &i32c(4), &[0xfc, 17, 0],
@@ -1006,11 +1033,12 @@ fn main() {
         ]), Some(passive));
         is_i32(&run1(&ok), 42) && run1(&dropped).is_err()
     });
-    // FINDING: active elem segment not dropped.
-    check!("FINDING active elem segment not dropped", is_i32(&run1(&table_mod(&cat(&[
+    // Round 36: active elem segment dropped, table.init
+    // from it traps.
+    check!("active elem segment dropped", run1(&table_mod(&cat(&[
         &i32c(3), &i32c(0), &i32c(1), &[0xfc, 12, 0, 0],
         &i32c(3), &[0x11, 0, 0],
-    ]), Some(active_elem.clone()))), 42));
+    ]), Some(active_elem.clone()))).is_err());
     check!("table.init declarative invalid", !loads(&table_mod(&cat(&[
         &i32c(0), &i32c(0), &i32c(0), &[0xfc, 12, 0, 0], &i32c(0),
     ]), Some(sec(9, &vec_of(&[cat(&[&[3, 0], &leb_u(1), &leb_u(1)])]))))));
@@ -1024,25 +1052,25 @@ fn main() {
         Some(sec(9, &vec_of(&[cat(&[&[0], &i32c(0), &[0x0b], &leb_u(1), &leb_u(99)])]))))));
 
     // ---- imported memory/table boundary ----
-    // FINDING: load accepts, Runtime::new succeeds with an
-    // empty memory/table (header says JS layer LinkErrors).
-    check!("FINDING imported memory instantiates empty", {
+    // Round 36: load accepts (valid module), instantiation
+    // fails instead of silently empty memory/table.
+    check!("imported memory instantiation fails", {
         let m = module(&[
             typesec(&[(&[], &[I32])]),
             sec(2, &vec_of(&[cat(&[&name("env"), &name("mem"), &[2], &limits(1, None)])])),
             funcsec(&[0]), exportsec(&[("f", 0, 0)]),
             codesec(&[&[0x3f, 0]]),
         ]);
-        is_i32(&run1(&m), 0)
+        loads(&m) && Runtime::new(load(&m).unwrap(), Vec::new()).is_err()
     });
-    check!("FINDING imported table instantiates empty", {
+    check!("imported table instantiation fails", {
         let m = module(&[
             typesec(&[(&[], &[I32])]),
             sec(2, &vec_of(&[cat(&[&name("env"), &name("t"), &[1, 0x70], &limits(4, None)])])),
             funcsec(&[0]), exportsec(&[("f", 0, 0)]),
             codesec(&[&[0xfc, 15, 0]]),
         ]);
-        is_i32(&run1(&m), 0)
+        loads(&m) && Runtime::new(load(&m).unwrap(), Vec::new()).is_err()
     });
 
     // ---- validation rejections ----
@@ -1094,37 +1122,142 @@ fn main() {
         };
         r.call_func(99, Vec::new(), &mut host).is_err()
     });
-    // FINDING: pub-field mutation bypasses validation; a
-    // branch escaping the function is silently ignored.
-    check!("FINDING mutated body br escapes silently", {
+    // Pub-field mutation bypasses load-time validation, but
+    // a branch escaping the function now traps (round 36).
+    check!("mutated body br escaping traps", {
         let mut m = load(&one(&[], &[], &[])).unwrap();
         m.functions[0].body = vec![Instr::Br(5)];
         let mut r = Runtime::new(m, Vec::new()).unwrap();
-        call(&mut r, Vec::new()).is_ok()
+        call(&mut r, Vec::new()).is_err()
     });
 
-    // FINDING: fuel is charged per instruction, so one
-    // memory.fill over a whole page costs the same as a nop.
-    check!("FINDING bulk memory.fill costs one fuel", {
+    // Round 36: bulk work is fuel-charged per byte/element,
+    // checked before mutation.
+    check!("bulk memory.fill charged per byte", {
         let m = mem_mod(&cat(&[
             &i32c(0), &i32c(0x41), &i32c(65536), &[0xfc, 11, 0],
             &i32c(65535), &[0x2d, 0, 0],
         ]), &[I32]);
         let mut r = rt(&m);
         r.set_fuel_budget(10);
-        is_i32(&call(&mut r, Vec::new()), 0x41)
+        let trapped = call(&mut r, Vec::new()).is_err();
+        let untouched = r.memories[0].data[65535] == 0;
+        let mut r2 = rt(&m);
+        r2.set_fuel_budget(70000);
+        trapped && untouched
+            && is_i32(&call(&mut r2, Vec::new()), 0x41)
     });
-    // FINDING: negative active elem offset panics likewise.
-    check!("FINDING negative elem offset panics", {
+    // Round 36: negative active elem offset fails cleanly.
+    check!("negative elem offset fails cleanly", {
         let m = load(&table_mod(&i32c(0), Some(sec(9, &vec_of(&[cat(&[
             &[0], &i32c(-1), &[0x0b], &leb_u(1), &leb_u(1),
         ])]))))).unwrap();
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let panicked = std::panic::catch_unwind(
-            move || Runtime::new(m, Vec::new())).is_err();
-        std::panic::set_hook(hook);
-        panicked
+        Runtime::new(m, Vec::new()).is_err()
+    });
+    // Imported global of the wrong type fails instantiation.
+    check!("imported global type checked", {
+        let m = load(&imp_global(0, &[0x23, 0])).unwrap();
+        Runtime::new(m, vec![Value::F64(1.0)]).is_err()
+    });
+
+    // Attempt 11 (exec goals): wrapping casts at the
+    // 2^31 / u32 extremes and the pages() requires guard
+    // at the cap boundary. Behaviour pinned bit-identical
+    // to the casts: funcrefs wrap to negative i32,
+    // negative addresses wrap to high u32 and trap, an
+    // oversized mutated memory reports its page count
+    // and grow fails as -1 without a fuel trap.
+    check!("attempt11 ref.func/table.get wrap extremes", {
+        let mut ok = true;
+        let mut seed = 0x9e37_79b9u32;
+        let mut vals = vec![0, 1, 0x7fff_ffff, 0x8000_0000,
+            0xffff_fffe, 0xffff_ffff];
+        for _ in 0..32 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            vals.push(seed);
+        }
+        for f in vals {
+            let mut m = load(&table_mod(&i32c(0), None)).unwrap();
+            m.functions[0].body = vec![Instr::RefFunc(f)];
+            let mut r = Runtime::new(m, Vec::new()).unwrap();
+            ok &= is_i32(&call(&mut r, Vec::new()), f as i32);
+            let mut m = load(&table_mod(&i32c(0), None)).unwrap();
+            m.functions[0].body = vec![
+                Instr::Const(Value::I32(0)), Instr::TableGet(0)];
+            let mut r = Runtime::new(m, Vec::new()).unwrap();
+            r.table[0] = Some(f);
+            ok &= is_i32(&call(&mut r, Vec::new()), f as i32);
+        }
+        ok
+    });
+    check!("attempt11 load/store addr wrap extremes", {
+        let mut ok = true;
+        let mut cases = vec![
+            (-1, 0), (i32::MIN, 0), (-1, u32::MAX),
+            (0, 65535), (0, 65536), (65535, 0),
+            (65536, 0), (i32::MAX, 1), (-65536, 65536),
+        ];
+        let mut seed = 0x2545_f491u32;
+        for _ in 0..32 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            cases.push((seed as i32, seed & 0x1_ffff));
+        }
+        for (addr, off) in cases {
+            let base = addr as u32 as u64 + off as u64;
+            let mut m = load(&mem_mod(&i32c(0), &[I32])).unwrap();
+            m.functions[0].body = vec![
+                Instr::Const(Value::I32(addr)),
+                Instr::Load(0x2d, 0, off)];
+            let mut r = Runtime::new(m, Vec::new()).unwrap();
+            let res = call(&mut r, Vec::new());
+            ok &= if base < 65536 {
+                is_i32(&res, 0)
+            } else {
+                res.is_err()
+            };
+            let mut m = load(&mem_mod(&i32c(0), &[I32])).unwrap();
+            m.functions[0].body = vec![
+                Instr::Const(Value::I32(addr)),
+                Instr::Const(Value::I32(-1)),
+                Instr::Store(0x36, 2, off),
+                Instr::Const(Value::I32(-1))];
+            let mut r = Runtime::new(m, Vec::new()).unwrap();
+            let res = call(&mut r, Vec::new());
+            ok &= if base + 4 <= 65536 {
+                is_i32(&res, -1)
+                    && r.memories[0].data[base as usize] == 0xff
+            } else {
+                res.is_err()
+                    && r.memories[0].data.iter().all(|b| *b == 0)
+            };
+        }
+        ok
+    });
+    check!("attempt11 memory.grow delta extremes",
+        is_i32(&run1(&mem_mod(&cat(&[&i32c(-1), &[0x40, 0]]), &[I32])), -1)
+        && is_i32(&run1(&mem_mod(&cat(&[&i32c(i32::MIN), &[0x40, 0]]), &[I32])), -1)
+        && is_i32(&run1(&mem_mod(&cat(&[&i32c(1), &[0x40, 0]]), &[I32])), 1));
+    check!("attempt11 memory.size/grow cap boundary", {
+        let mut m = load(&mem_mod(&i32c(0), &[I32])).unwrap();
+        m.functions[0].body = vec![Instr::MemorySize];
+        let mut r = Runtime::new(m, Vec::new()).unwrap();
+        r.memories[0].data.resize(268435456, 0);
+        let at_cap = is_i32(&call(&mut r, Vec::new()), 4096);
+        r.memories[0].data.resize(268435456 + 65536, 0);
+        let past_cap = is_i32(&call(&mut r, Vec::new()), 4097);
+        r.module.functions[0].body = vec![
+            Instr::Const(Value::I32(-1)), Instr::MemoryGrow];
+        r.set_fuel_budget(10);
+        let grow_huge = is_i32(&call(&mut r, Vec::new()), -1);
+        r.module.functions[0].body = vec![
+            Instr::Const(Value::I32(1)), Instr::MemoryGrow];
+        let grow_one = is_i32(&call(&mut r, Vec::new()), -1);
+        at_cap && past_cap && grow_huge && grow_one
+            && r.memories[0].data.len() == 268435456 + 65536
     });
 
     let (pass, fail) = unsafe { (PASS, FAIL) };

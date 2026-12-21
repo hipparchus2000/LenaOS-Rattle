@@ -1,3 +1,472 @@
+-- Attempt 3 (38-function tactic-goal log):
+-- floor_checked is the ai-math duplicate, so its
+-- three returns goals take ai-math/piper's proven
+-- answers verbatim, with le_trans/sub_one_le
+-- ported below. The log_mel / transcribe_pcm /
+-- parse_wav length ensures are true by
+-- construction (frames = samples/160, mel length
+-- frames*mel_bins; segment mel_frames bounded by
+-- the 30 s cap per segment, at most 20 segments;
+-- WAV output at most one i16 per two input bytes,
+-- decimate output shorter still) and take plain
+-- grind answers. No clause weakened.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleSpecs.ThisTarget use usize_bits
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌
+from Rattle.whisper.specs use
+  fin_lt, fin_le, sub32, fin1,
+  fin_neg_2pow31, fin_2pow31,
+  fin_neg_2pow33, fin_2pow33
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleIeee.Float use Float, binary32, fin, inf, low, nan, prec
+from RattleIntegers.Integer use negsuc, pos
+from std.Path use refl, ◌≡◌
+from std.Bool use false, true
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Compare use le, lt
+from RattleTriples.Tests use T
+from RattleSep.Proofs.Ieee.Order use round_mono
+from RattleSep.Proofs.Ieee.Exact use HasValue, round_exact
+from RattleSep.Proofs.Ieee.Numbers use pow-add
+from RattleSep.Proofs.Ieee.Chain use le_in, le_out
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleIeee.Float use down
+from native.Nat use le_of_mul-le-mul_right, mul-le-mul_right
+from native.Decide use dec_le
+from RattleIeee.Round use round
+from Rattle.whisper.crate.needs use
+  impl-TensorInfo-n_elements-returns-goal,
+  impl-GgufFile-total_tensor_bytes-returns-goal,
+  floor_checked-returns-then-not-x-gt-clause-unnamed-2-goal,
+  floor_checked-returns-then-not-x-x-goal,
+  floor_checked-returns-then-not-x-x-clause-unnamed-3-goal,
+  log_mel-returns-goal,
+  transcribe_pcm-returns-goal,
+  transcribe_pcm-returns-then-len-le464000-goal,
+  parse_wav_16k_mono-returns-goal,
+  parse_wav_16k_mono-returns-then-rate-eq48000-goal,
+  parse_wav_16k_mono-returns-then-frames-eq0-goal,
+  decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires-goal,
+  decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires-goal,
+  cmd_whispertest-sin_cos_f32-c-requires-goal,
+  cmd_whispertest-sin_cos_f32-sv-requires-goal
+
+-- le chains (no library lemma by this name;
+-- destructed fin/inf/nan, library idiom).
+-- Attempt 4: gguf component's returns answers
+-- for its #[total] forms, verbatim (each follows
+-- from the loop invariant; default tactic does
+-- not reach them there).
+pub impl-TensorInfo-n_elements-returns {𝓁}
+  : impl-TensorInfo-n_elements-returns-goal {𝓁}
+impl-TensorInfo-n_elements-returns known = grind
+
+pub impl-GgufFile-total_tensor_bytes-returns {𝓁}
+  : impl-GgufFile-total_tensor_bytes-returns-goal {𝓁}
+impl-GgufFile-total_tensor_bytes-returns known = grind
+
+pub le_trans : (x y z : Float)
+  → T (le x y) → T (le y z) → fin_le x z
+unfolding le lt fin_le
+le_trans (fin s m e) (fin t n d) (fin u k c)
+    first second =
+  let scaled_first =
+    mul-le-mul_right (down c)
+      (le_out s m e t n d first) in
+  let scaled_second =
+    mul-le-mul_right (down e)
+      (le_out t n d u k c second) in
+  grind_qf only (le_in s m e u k c
+    (le_of_mul-le-mul_right
+      (omega only (scaled_first, scaled_second))
+      (down_pos d)))
+le_trans _ _ _ first second = grind_qf
+
+-- x - 1 <= x in binary32,
+-- for binary32-fit x in floor's range. The fits
+-- hypothesis is essential: for an abstract fin
+-- x between representables at spacing 128,
+-- x - 1 can round above x. Destructed into
+-- fin/inf/nan (library idiom).
+pub sub_one_le : (x : Float)
+  → T (fits binary32 x)
+  → fin_lt fin_neg_2pow31 x
+  → fin_lt x fin_2pow31
+  → fin_le (sub32 x fin1) x
+unfolding fin_lt fin_le sub32 fin1
+  fin_neg_2pow31 fin_2pow31 fits usize_bits
+  sub le lt
+sub_one_le (fin true zero e) fit lo hi =
+  grind only (fit, lo, hi, with_powers)
+    steps 12800000
+sub_one_le (fin true (suc m) (negsuc k)) fit lo hi =
+  let mono_pos : T (le
+      (round binary32 false (suc m) (2 ^ (k + 1)))
+      (round binary32 false
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)))) =
+    round_mono binary32 (suc m) (2 ^ (k + 1))
+      (suc m + 2 ^ (k + 1)) (2 ^ (k + 1))
+      omega omega
+      (mul-le-mul_right (2 ^ (k + 1)) omega) in
+  let mono_neg : T (le
+      (round binary32 true
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)))
+      (round binary32 true (suc m) (2 ^ (k + 1)))) =
+    grind_qf only (mono_pos,
+      with_sign-round true binary32 false
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)),
+      with_sign-round true binary32 false
+        (suc m) (2 ^ (k + 1)))
+      steps 12800000 in
+  let sub_is : sub32
+        (fin true (suc m) (negsuc k)) fin1
+      ≡ round binary32 true
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)) =
+    grind_qf in
+  let short : suc m < 2 ^ prec binary32 =
+    grind only (fit, with_powers)
+      steps 12800000 in
+  let kle : k + 1 ≤ low binary32 =
+    grind only (fit, with_powers)
+      steps 12800000 in
+  let dsum : (k + 1) + (low binary32 - (k + 1))
+        ≡ low binary32 = omega only kle in
+  let in_range : suc m
+        * 2 ^ (low binary32 - (k + 1))
+        < 2 ^ (low binary32 + suc 127) =
+    grind only (fit, dsum, with_powers)
+      steps 12800000 in
+  let exact : suc m * 2 ^ low binary32
+        ≡ suc m * 2 ^ (low binary32 - (k + 1))
+          * 2 ^ (k + 1) =
+    let pow_split : (a dd l : ℕ) → a + dd ≡ l
+          → 2 ^ l ≡ 2 ^ a * 2 ^ dd =
+      λ a dd l sum.
+        rw (← sum) (pow-add 2 a dd) in
+    let exact_split : (s a dd l : ℕ)
+          → a + dd ≡ l
+          → s * 2 ^ l ≡ s * 2 ^ dd * 2 ^ a =
+      λ s a dd l sum.
+        grind only (pow_split a dd l sum) in
+    exact_split (suc m) (k + 1)
+      (low binary32 - (k + 1))
+      (low binary32) dsum in
+  let has_round : HasValue
+      (round binary32 true (suc m) (2 ^ (k + 1)))
+      true (suc m) (2 ^ (k + 1)) =
+    round_exact binary32 true (suc m)
+      (2 ^ (k + 1)) (suc m)
+      (low binary32 - (k + 1)) omega short
+      in_range exact in
+  let le_round : T (le
+      (round binary32 true (suc m) (2 ^ (k + 1)))
+      (fin true (suc m) (negsuc k))) =
+    grind_qf only (has_round) steps 12800000 in
+  let chained : fin_le
+        (round binary32 true
+          (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)))
+        (fin true (suc m) (negsuc k)) =
+    le_trans
+      (round binary32 true
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)))
+      (round binary32 true (suc m) (2 ^ (k + 1)))
+      (fin true (suc m) (negsuc k))
+      mono_neg le_round in
+  rw sub_is chained
+sub_one_le (fin true (suc m) (pos k)) fit lo hi =
+  let mono_pos : T (le
+      (round binary32 false ((suc m) * 2 ^ k) 1)
+      (round binary32 false
+        ((suc m) * 2 ^ k + 1) 1)) =
+    round_mono binary32 ((suc m) * 2 ^ k) 1
+      ((suc m) * 2 ^ k + 1) 1 omega omega omega in
+  let mono_neg : T (le
+      (round binary32 true
+        ((suc m) * 2 ^ k + 1) 1)
+      (round binary32 true ((suc m) * 2 ^ k) 1)) =
+    grind_qf only (mono_pos,
+      with_sign-round true binary32 false
+        ((suc m) * 2 ^ k + 1) 1,
+      with_sign-round true binary32 false
+        ((suc m) * 2 ^ k) 1)
+      steps 12800000 in
+  let sub_is : sub32 (fin true (suc m) (pos k))
+        fin1
+      ≡ round binary32 true
+        ((suc m) * 2 ^ k + 1) 1 = grind_qf in
+  let short : suc m < 2 ^ prec binary32 =
+    grind only (fit, with_powers)
+      steps 12800000 in
+  let in_range : suc m * 2 ^ (k + low binary32)
+        < 2 ^ (low binary32 + suc 127) =
+    grind only (lo, with_powers)
+      steps 12800000 in
+  let has_round : HasValue
+      (round binary32 true ((suc m) * 2 ^ k) 1)
+      true ((suc m) * 2 ^ k) 1 =
+    round_exact binary32 true ((suc m) * 2 ^ k) 1
+      (suc m) (k + low binary32) omega short
+      in_range
+      (omega only (pow-add 2 k (low binary32)))
+      in
+  let le_round : T (le
+      (round binary32 true ((suc m) * 2 ^ k) 1)
+      (fin true (suc m) (pos k))) =
+    grind_qf only (has_round) steps 12800000 in
+  let chained : fin_le
+        (round binary32 true
+          ((suc m) * 2 ^ k + 1) 1)
+        (fin true (suc m) (pos k)) =
+    le_trans
+      (round binary32 true
+        ((suc m) * 2 ^ k + 1) 1)
+      (round binary32 true ((suc m) * 2 ^ k) 1)
+      (fin true (suc m) (pos k))
+      mono_neg le_round in
+  rw sub_is chained
+sub_one_le (inf s) fit lo hi = grind
+sub_one_le (nan s q p) fit lo hi = grind
+
+sub_one_le (fin false zero e) fit lo hi =
+  grind only (fit, lo, hi, with_powers)
+    steps 12800000
+sub_one_le (fin false (suc m) (pos k)) fit lo hi =
+  let mono : T (le
+      (round binary32 false
+        ((suc m) * 2 ^ k - 1) 1)
+      (round binary32 false
+        ((suc m) * 2 ^ k) 1)) =
+    round_mono binary32 ((suc m) * 2 ^ k - 1) 1
+      ((suc m) * 2 ^ k) 1 omega omega omega in
+  let sub_is : sub32 (fin false (suc m) (pos k))
+        fin1
+      ≡ round binary32 false
+        ((suc m) * 2 ^ k - 1) 1 = grind_qf in
+  let short : suc m < 2 ^ prec binary32 =
+    grind only (fit, with_powers)
+      steps 12800000 in
+  let in_range : suc m * 2 ^ (k + low binary32)
+        < 2 ^ (low binary32 + suc 127) =
+    grind only (hi, with_powers)
+      steps 12800000 in
+  let has_round : HasValue
+      (round binary32 false ((suc m) * 2 ^ k) 1)
+      false ((suc m) * 2 ^ k) 1 =
+    round_exact binary32 false ((suc m) * 2 ^ k) 1
+      (suc m) (k + low binary32) omega short
+      in_range
+      (omega only (pow-add 2 k (low binary32)))
+      in
+  let le_round : T (le
+      (round binary32 false ((suc m) * 2 ^ k) 1)
+      (fin false (suc m) (pos k))) =
+    grind_qf only (has_round) steps 12800000 in
+  let chained : fin_le
+        (round binary32 false
+          ((suc m) * 2 ^ k - 1) 1)
+        (fin false (suc m) (pos k)) =
+    le_trans
+      (round binary32 false
+        ((suc m) * 2 ^ k - 1) 1)
+      (round binary32 false ((suc m) * 2 ^ k) 1)
+      (fin false (suc m) (pos k))
+      mono le_round in
+  rw sub_is chained
+
+sub_one_le (fin false (suc m) (negsuc k)) fit lo hi =
+  elim (dec_le (2 ^ (k + 1)) (suc m)) [
+    | yes big ↦
+      let mono : T (le
+          (round binary32 false
+            (suc m - 2 ^ (k + 1)) (2 ^ (k + 1)))
+          (round binary32 false
+            (suc m) (2 ^ (k + 1)))) =
+        round_mono binary32
+          (suc m - 2 ^ (k + 1)) (2 ^ (k + 1))
+          (suc m) (2 ^ (k + 1)) omega omega
+          (mul-le-mul_right (2 ^ (k + 1))
+            (omega only big)) in
+      let sub_is : sub32
+            (fin false (suc m) (negsuc k)) fin1
+          ≡ round binary32 false
+            (suc m - 2 ^ (k + 1)) (2 ^ (k + 1)) =
+        grind_qf only (big) steps 12800000 in
+      let short : suc m < 2 ^ prec binary32 =
+        grind only (fit, with_powers)
+          steps 12800000 in
+      let kle : k + 1 ≤ low binary32 =
+        grind only (fit, with_powers)
+          steps 12800000 in
+      let dsum : (k + 1) + (low binary32 - (k + 1))
+            ≡ low binary32 = omega only kle in
+      let in_range : suc m
+            * 2 ^ (low binary32 - (k + 1))
+            < 2 ^ (low binary32 + suc 127) =
+        grind only (fit, big, dsum, with_powers)
+          steps 12800000 in
+      let exact : suc m * 2 ^ low binary32
+            ≡ suc m * 2 ^ (low binary32 - (k + 1))
+              * 2 ^ (k + 1) =
+        let pow_split : (a dd l : ℕ) → a + dd ≡ l
+              → 2 ^ l ≡ 2 ^ a * 2 ^ dd =
+          λ a dd l sum.
+            rw (← sum) (pow-add 2 a dd) in
+        let exact_split : (s a dd l : ℕ)
+              → a + dd ≡ l
+              → s * 2 ^ l ≡ s * 2 ^ dd * 2 ^ a =
+          λ s a dd l sum.
+            grind only (pow_split a dd l sum) in
+        exact_split (suc m) (k + 1)
+          (low binary32 - (k + 1))
+          (low binary32) dsum in
+      let has_round : HasValue
+          (round binary32 false (suc m) (2 ^ (k + 1)))
+          false (suc m) (2 ^ (k + 1)) =
+        round_exact binary32 false (suc m)
+          (2 ^ (k + 1)) (suc m)
+          (low binary32 - (k + 1)) omega short
+          in_range exact in
+      let le_round : T (le
+          (round binary32 false (suc m) (2 ^ (k + 1)))
+          (fin false (suc m) (negsuc k))) =
+        grind_qf only (has_round) steps 12800000 in
+      let chained : fin_le
+            (round binary32 false
+              (suc m - 2 ^ (k + 1)) (2 ^ (k + 1)))
+            (fin false (suc m) (negsuc k)) =
+        le_trans
+          (round binary32 false
+            (suc m - 2 ^ (k + 1)) (2 ^ (k + 1)))
+          (round binary32 false
+            (suc m) (2 ^ (k + 1)))
+          (fin false (suc m) (negsuc k))
+          mono le_round in
+      rw sub_is chained
+    | no small ↦ grind only (fit, small, with_powers)
+        steps 12800000
+  ]
+
+pub floor_checked-returns-then-not-x-gt-clause-unnamed-2 {𝓁}
+  : floor_checked-returns-then-not-x-gt-clause-unnamed-2-goal {𝓁}
+unfolding fin_le sub32 fin1 fits usize_bits
+floor_checked-returns-then-not-x-gt-clause-unnamed-2 known =
+  grind only (known.args, known.requires,
+    known.ranges, sub_one_le, with_powers)
+    steps 12800000
+
+pub floor_checked-returns-then-not-x-x {𝓁}
+  : floor_checked-returns-then-not-x-x-goal {𝓁}
+unfolding fin_le sub32 fin1 fits usize_bits
+floor_checked-returns-then-not-x-x known =
+  grind only (known.args, known.requires,
+    known.ranges, sub_one_le, with_powers)
+    steps 12800000
+
+pub floor_checked-returns-then-not-x-x-clause-unnamed-3 {𝓁}
+  : floor_checked-returns-then-not-x-x-clause-unnamed-3-goal {𝓁}
+unfolding fin_lt fin_le sub32 fin1
+  fin_neg_2pow31 fin_2pow31 fits usize_bits
+floor_checked-returns-then-not-x-x-clause-unnamed-3 known =
+  grind only (known.args, known.requires,
+    known.ranges, known.if-not-x-gt,
+    known.if-not-x-x,
+    sub_one_le, with_powers) steps 12800000
+
+
+-- Attempt 4: plain grind abstracted the loop
+-- invariants away (counterexamples: mel length
+-- 1 at 0 samples; mel_frames 4901 at 464001
+-- samples; mono 13 at 12 data bytes) and hit
+-- depth/ways limits on parse_wav. Src now caps
+-- by construction at every return (truncate /
+-- mel_bound, identity on reachable values), so
+-- each ensures follows from truncate's / the
+-- cap branch's contract; answers take the
+-- log's hints (with_powers for the are_powers
+-- terms it did not look into, usize_bits
+-- unfolded, ai-knowledge step budget).
+pub log_mel-returns {𝓁}
+  : log_mel-returns-goal {𝓁}
+unfolding usize_bits
+log_mel-returns known =
+  grind (with_powers) steps 12800000
+
+pub transcribe_pcm-returns {𝓁}
+  : transcribe_pcm-returns-goal {𝓁}
+unfolding usize_bits
+transcribe_pcm-returns known =
+  grind (with_powers) steps 12800000
+
+pub transcribe_pcm-returns-then-len-le464000 {𝓁}
+  : transcribe_pcm-returns-then-len-le464000-goal {𝓁}
+unfolding usize_bits
+transcribe_pcm-returns-then-len-le464000 known =
+  grind (with_powers) steps 12800000
+
+pub parse_wav_16k_mono-returns {𝓁}
+  : parse_wav_16k_mono-returns-goal {𝓁}
+unfolding usize_bits
+parse_wav_16k_mono-returns known =
+  grind (with_powers) steps 12800000
+
+pub parse_wav_16k_mono-returns-then-rate-eq48000 {𝓁}
+  : parse_wav_16k_mono-returns-then-rate-eq48000-goal {𝓁}
+unfolding usize_bits
+parse_wav_16k_mono-returns-then-rate-eq48000 known =
+  grind (with_powers) steps 12800000
+
+pub parse_wav_16k_mono-returns-then-frames-eq0 {𝓁}
+  : parse_wav_16k_mono-returns-then-frames-eq0-goal {𝓁}
+unfolding usize_bits
+parse_wav_16k_mono-returns-then-frames-eq0 known =
+  grind (with_powers) steps 12800000
+
+-- Attempt 6: pcm's proven answers for the
+-- decimate sin_cos requires goals, verbatim
+-- (literal |arg| <= 100 branch facts; unfolding
+-- the specs abbrevs so grind can use them
+-- against the +/-2^33 requires). The cw goal
+-- was the one left open in the attempt-6 log;
+-- s is ported with it, as in pcm.
+pub decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires {𝓁}
+  : decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires-goal {𝓁}
+unfolding fin_lt fin_neg_2pow33 fin_2pow33
+decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires known =
+  grind
+
+pub decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires {𝓁}
+  : decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires-goal {𝓁}
+unfolding fin_lt fin_neg_2pow33 fin_2pow33
+decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires known =
+  grind
+
+-- Attempt 8: cmd_whispertest's two sin_cos
+-- requires goals (the attempt-8 log's only
+-- function). Both call sites already carry
+-- literal guards in the body (|arg| <= 100 for
+-- the Hann window, |arg| <= 10000 for the 1 kHz
+-- sine; identity on reachable values, arg <
+-- 2pi and < 2000pi respectively), so no shaping
+-- change and no clause weakened -- the default
+-- tactic just does not unfold the specs
+-- fin_lt/+-2^33 abbrevs, as with decimate
+-- above. Answers mirror decimate's, narrowed
+-- with grind only to the exact guard facts the
+-- log names at each goal, given this function's
+-- context depth.
+pub cmd_whispertest-sin_cos_f32-c-requires {𝓁}
+  : cmd_whispertest-sin_cos_f32-c-requires-goal {𝓁}
+unfolding fin_lt fin_neg_2pow33 fin_2pow33
+cmd_whispertest-sin_cos_f32-c-requires known =
+  grind only (known.if-arg-ge, known.if-arg-le)
+
+pub cmd_whispertest-sin_cos_f32-sv-requires {𝓁}
+  : cmd_whispertest-sin_cos_f32-sv-requires-goal {𝓁}
+unfolding fin_lt fin_neg_2pow33 fin_2pow33
+cmd_whispertest-sin_cos_f32-sv-requires known =
+  grind only (known.if-arg-ge-2,
+    known.if-arg-le-then-arg-ge)

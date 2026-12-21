@@ -6,15 +6,30 @@
 // check (source float helpers: exp ~1e-4 rel, sin/cos ~1e-6,
 // ln ~1e-7; mel vs naive f64 DFT 2e-2 absolute on signal bins).
 // Reproduce:
-//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
-//     src/lib.rt > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs \
-//     -o /tmp/diff && timeout 60 /tmp/diff
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
+//     src/lib.rt | sed -E 's/, Drop\)/)/g' > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on \
+//     tests/differential.rs -o /tmp/diff && timeout 60 /tmp/diff
 //   rm tests/lib.rs
+//
+// Round 36 fixes pinned (were findings): mel_bins=0
+// and other metadata caps/truncation rejected, NaN
+// logits loud error not partial_cmp panic, beam
+// log-sum-exp over allowed candidates only (a huge
+// logit above eos / suppressed no longer poisons
+// length normalisation), strict WAV RIFF walk
+// (size exact, chunks fit, fmt before data, no
+// duplicates, fmt >= 16, consistent byte_rate/
+// block_align, whole frames, no trailing bytes),
+// tanh/gelu NaN, reflect i64::MIN, log_mel/layernorm/
+// attn/conv shape guards, record ms cap, stale
+// ai-math/pcm/dequant/matmul duplicates synced
+// (non-finite weights rejected). Boundary method
+// (Jeff): limit-1/limit/limit+1, seeded random
+// in-range/above/below, type extremes.
 #[path = "lib.rs"]
 mod lib;
 use lib::*;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 fn close(a: f32, b: f32, tol: f32) -> bool { (a - b).abs() <= tol }
 
@@ -29,9 +44,11 @@ fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 }
 fn riff(chunks: &[Vec<u8>]) -> Vec<u8> {
     let mut v = b"RIFF".to_vec();
-    v.extend_from_slice(&0u32.to_le_bytes()); // size field: ignored by source
+    v.extend_from_slice(&0u32.to_le_bytes()); // patched below
     v.extend_from_slice(b"WAVE");
     for c in chunks { v.extend_from_slice(c); }
+    let size = (v.len() - 8) as u32;
+    v[4..8].copy_from_slice(&size.to_le_bytes());
     v
 }
 fn fmt_payload(format: u16, channels: u16, rate: u32, bits: u16) -> Vec<u8> {
@@ -39,8 +56,8 @@ fn fmt_payload(format: u16, channels: u16, rate: u32, bits: u16) -> Vec<u8> {
     p.extend_from_slice(&format.to_le_bytes());
     p.extend_from_slice(&channels.to_le_bytes());
     p.extend_from_slice(&rate.to_le_bytes());
-    p.extend_from_slice(&(rate * 2).to_le_bytes());
-    p.extend_from_slice(&2u16.to_le_bytes());
+    p.extend_from_slice(&(rate * channels as u32 * 2).to_le_bytes());
+    p.extend_from_slice(&(channels * 2).to_le_bytes());
     p.extend_from_slice(&bits.to_le_bytes());
     p
 }
@@ -189,7 +206,6 @@ fn model_with(f: impl FnOnce(&mut Meta, &mut Tensors)) -> GgufStream {
 fn loud(n: usize) -> Vec<i16> { vec![10000; n] }
 
 fn main() {
-    std::panic::set_hook(Box::new(|_| {})); // panic pins below
     let mut pass = 0;
     let mut check = |name: &str, ok: bool| {
         if !ok { println!("FAIL {name}"); panic!("FAIL {name}"); }
@@ -389,16 +405,14 @@ fn main() {
         let argmax = mid.iter().enumerate()
             .max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).map(|(i, _)| i).unwrap();
         check("log-mel-dft-1khz-bin25", argmax == 25);
-        // short window / filterbank: index panic, pinned as-is
-        let w2 = window.clone(); let s2 = samples.clone(); let fb2 = fb.clone();
-        check("log-mel-short-window-panics", catch_unwind(AssertUnwindSafe(|| {
-            let mut h = MemoryHost::new();
-            log_mel(&mut h, &s2, &fb2, &w2[..399], mel_bins)
-        })).is_err());
-        check("log-mel-short-filterbank-panics", catch_unwind(AssertUnwindSafe(|| {
-            let mut h = MemoryHost::new();
-            log_mel(&mut h, &s2, &fb2[..100], &w2, mel_bins)
-        })).is_err());
+        // Round 36: short window / filterbank /
+        // mel_bins 0 return empty, not index panic
+        // (limit-1/limit: 399 vs 400 window).
+        check("log-mel-shape-guards",
+            log_mel(&mut host, &samples, &fb, &window[..399], mel_bins).is_empty()
+            && log_mel(&mut host, &samples, &fb[..100], &window, mel_bins).is_empty()
+            && log_mel(&mut host, &samples, &fb, &window, 0).is_empty()
+            && !log_mel(&mut host, &samples, &fb, &window, mel_bins).is_empty());
     }
 
     // ---------- WAV parse ----------
@@ -444,6 +458,8 @@ fn main() {
              parse_wav_16k_mono(&w).is_err() });
     check("wav-no-fmt-no-data",
         parse_wav_16k_mono(&riff(&[chunk(b"JUNK", &[0; 16]), chunk(b"data", &pcm(&[1]))])).unwrap_err()
+            == "WAV data chunk before fmt chunk"
+        && parse_wav_16k_mono(&riff(&[chunk(b"JUNK", &[0; 16])])).unwrap_err()
             == "WAV has no fmt chunk"
         && parse_wav_16k_mono(&riff(&[chunk(b"fmt ",
             &fmt_payload(1, 1, 16000, 16)), chunk(b"JUNK", &[0; 16])]))
@@ -451,8 +467,8 @@ fn main() {
     {
         // fmt chunk smaller than 16 bytes is ignored, not an error in itself
         let w = riff(&[chunk(b"JUNK", &[0; 16]), chunk(b"fmt ", &[1, 0, 1, 0]), chunk(b"data", &pcm(&[5]))]);
-        check("wav-fmt-too-small-ignored",
-            parse_wav_16k_mono(&w).unwrap_err() == "WAV has no fmt chunk");
+        check("wav-fmt-too-small-rejected",
+            parse_wav_16k_mono(&w).unwrap_err() == "WAV fmt chunk too small");
         // fmt sizes 17 (odd, padded) and 18 both accepted
         let mut p17 = fmt_payload(1, 1, 16000, 16); p17.push(0);
         let mut p18 = fmt_payload(1, 1, 16000, 16); p18.extend_from_slice(&[0, 0]);
@@ -468,36 +484,43 @@ fn main() {
             chunk(b"fmt ", &fmt_payload(1, 1, 16000, 16)),
             chunk(b"LIST", &[9, 9]), chunk(b"data", &pcm(&[42]))])).unwrap()
             == vec![42]
-        // data before fmt is accepted (order-independent scan)
+        // Round 36: data before fmt is rejected
         && parse_wav_16k_mono(&riff(&[chunk(b"data", &pcm(&[43])),
-            chunk(b"fmt ", &fmt_payload(1, 1, 16000, 16))])).unwrap() == vec![43]);
-    check("wav-duplicate-chunks-last-wins",
+            chunk(b"fmt ", &fmt_payload(1, 1, 16000, 16))]))
+            .unwrap_err() == "WAV data chunk before fmt chunk");
+    check("wav-duplicate-chunks-rejected",
         parse_wav_16k_mono(&riff(&[chunk(b"fmt ", &fmt_payload(1, 1, 16000, 16)),
-            chunk(b"data", &pcm(&[1, 2])), chunk(b"data", &pcm(&[3]))])).unwrap()
-            == vec![3]
+            chunk(b"data", &pcm(&[1, 2])), chunk(b"data", &pcm(&[3]))]))
+            .unwrap_err() == "WAV duplicate data chunk"
         && parse_wav_16k_mono(&riff(&[chunk(b"fmt ", &fmt_payload(1, 2, 16000, 16)),
             chunk(b"fmt ", &fmt_payload(1, 1, 16000, 16)),
-            chunk(b"data", &pcm(&[7, 8]))])).unwrap() == vec![7, 8]);
+            chunk(b"data", &pcm(&[7, 8]))]))
+            .unwrap_err() == "WAV duplicate fmt chunk");
     {
         // data chunk claims 100 bytes, only 4 present: clamped, accepted
         let mut d = b"data".to_vec();
         d.extend_from_slice(&100u32.to_le_bytes());
         d.extend_from_slice(&pcm(&[11, 22]));
         let w = riff(&[chunk(b"fmt ", &fmt_payload(1, 1, 16000, 16)), d]);
-        check("wav-truncated-data-clamped",
-            parse_wav_16k_mono(&w).unwrap() == vec![11, 22]);
-        // odd trailing byte dropped
+        check("wav-truncated-data-rejected",
+            parse_wav_16k_mono(&w).unwrap_err()
+                == "WAV chunk extends past end of file");
+        // odd trailing byte: not a whole frame
         let mut payload = pcm(&[33]); payload.push(0x7f);
         let w = riff(&[chunk(b"fmt ", &fmt_payload(1, 1, 16000, 16)),
                        chunk(b"data", &payload)]);
-        check("wav-odd-trailing-byte", parse_wav_16k_mono(&w).unwrap() == vec![33]);
-        // fmt claims 1000 bytes but only 16 present (data first): accepted
+        check("wav-odd-trailing-byte-rejected",
+            parse_wav_16k_mono(&w).unwrap_err()
+                == "WAV data is not a whole number of frames");
+        // fmt claims 1000 bytes but only 16 present: rejected
         let mut f = b"fmt ".to_vec();
         f.extend_from_slice(&1000u32.to_le_bytes());
         f.extend_from_slice(&fmt_payload(1, 1, 16000, 16));
-        let w = riff(&[chunk(b"data", &pcm(&[44])), f]);
-        check("wav-fmt-claimed-huge-clamped",
-            parse_wav_16k_mono(&w).unwrap() == vec![44]);
+        let w = riff(&[chunk(b"fmt ", &fmt_payload(1, 1, 16000, 16)),
+                        chunk(b"data", &pcm(&[44])), f]);
+        check("wav-fmt-claimed-huge-rejected",
+            parse_wav_16k_mono(&w).unwrap_err()
+                == "WAV chunk extends past end of file");
     }
     check("wav-empty-and-one-frame",
         parse_wav_16k_mono(&wav(1, 1, 16000, 16, &[])).unwrap().is_empty()
@@ -567,7 +590,7 @@ fn main() {
         transcribe_pcm(&mut MemoryHost::new(),
             &mut model_with(|m, _| set_meta(m, "stt.whisper.sot_token_id",
                 MetaValue::Uint(99))), &loud(1600))
-            .unwrap_err().contains("dec.token_embd.weight row 99"));
+            .unwrap_err().contains("token id out of vocab"));
     check("transcribe-tokens-not-captured",
         transcribe_pcm(&mut MemoryHost::new(),
             &mut model_with(|m, _| remove_meta(m, "tokenizer.ggml.tokens")),
@@ -593,19 +616,27 @@ fn main() {
             &mut model_with(|m, _| set_meta(m, "stt.whisper.suppress_tokens",
                 MetaValue::IntArray(vec![-1, 999]))), &loud(1600)).unwrap();
         check("beam-suppress-out-of-range-ignored", tr.ids == vec![1]);
-        // Token 6 (> eos) can never be emitted (candidate filter
-        // id > eos), but its huge logit still enters the full-vocab
-        // log-sum-exp, so every allowed token's log-prob is ~-100
-        // and length normalisation then favours long hypotheses:
-        // the transcript garbles instead of stopping at [1].
-        // Pinned exactly as the source behaves.
+        // Round 36: token 6 (> eos) can never be
+        // emitted and no longer enters the LSE, so
+        // its huge logit cannot poison length
+        // normalisation (was ids=[1,0,0,0,2,0,0,3,0,0]).
         let tr = transcribe_pcm(&mut MemoryHost::new(),
             &mut model_with(|_, t| {
                 let e = t.iter_mut().find(|e| e.0 == "dec.token_embd.weight").unwrap();
                 e.2[24] = 100.0; // token 6 row
             }), &loud(1600)).unwrap();
-        check("beam-token-above-eos-poisons-lse",
-            tr.ids == vec![1, 0, 0, 0, 2, 0, 0, 3, 0, 0] && !tr.ids.contains(&6));
+        check("beam-token-above-eos-no-poison",
+            tr.ids == vec![1] && tr.text == " one");
+        // Same for a suppressed huge-logit token:
+        // suppress token 2 and make its row huge.
+        let tr = transcribe_pcm(&mut MemoryHost::new(),
+            &mut model_with(|m, t| {
+                set_meta(m, "stt.whisper.suppress_tokens",
+                    MetaValue::IntArray(vec![2]));
+                let e = t.iter_mut().find(|e| e.0 == "dec.token_embd.weight").unwrap();
+                e.2[8] = 100.0; // token 2 row
+            }), &loud(1600)).unwrap();
+        check("beam-suppressed-no-poison", tr.ids == vec![1]);
     }
     {
         // max_tgt == prompt length: max_new = 0, truncated, empty
@@ -650,27 +681,32 @@ fn main() {
                     MetaValue::Bool(true))), &loud(1600))
                 .unwrap_err().contains("without <|en|>"));
     }
-    check("transcribe-mel-bins-zero-panics", catch_unwind(AssertUnwindSafe(|| {
+    check("transcribe-mel-bins-zero-rejected",
         transcribe_pcm(&mut MemoryHost::new(),
             &mut model_with(|m, t| {
                 set_meta(m, "stt.whisper.encoder.num_mel_bins", MetaValue::Uint(0));
                 set_tensor(t, "frontend.mel_filterbank", vec![201, 0], zeros(0));
             }), &loud(1600))
-    })).is_err()); // mel.len() / mel_bins division by zero
-    check("transcribe-nan-logits-panic", catch_unwind(AssertUnwindSafe(|| {
-        // vocab 16 / eos 15: >8 candidates, NaN logits reach the
-        // top-8 min_by partial_cmp unwrap
+            .unwrap_err().contains("bad whisper dims"));
+    check("transcribe-nan-weight-rejected",
+        // vocab 16 / eos 15: >8 candidates; NaN
+        // weight is a loud non-finite error now,
+        // not the top-8 partial_cmp unwrap panic.
         transcribe_pcm(&mut MemoryHost::new(),
             &mut model_with(|m, t| {
                 set_meta(m, "stt.whisper.decoder.vocab_size", MetaValue::Uint(16));
                 set_meta(m, "tokenizer.ggml.eos_token_id", MetaValue::Uint(15));
                 set_meta(m, "stt.whisper.suppress_tokens",
                     MetaValue::IntArray(vec![5, 6, 7]));
+                if let Some((_, MetaValue::StrArray(toks))) =
+                    m.iter_mut().find(|e| e.0 == "tokenizer.ggml.tokens") {
+                    while toks.len() < 16 { toks.push("x".into()); }
+                }
                 let mut emb = zeros(64);
                 emb[28] = f32::NAN; // no_timestamps row
                 set_tensor(t, "dec.token_embd.weight", vec![4, 16], emb);
             }), &loud(1600))
-    })).is_err());
+            .unwrap_err().contains("non-finite"));
 
     // ---------- long-form segmentation ----------
     {
@@ -840,6 +876,285 @@ fn main() {
         cmd_whispertest(&mut host);
         check("cmd-whispertest-9-of-9",
             host.logs.last().map(|l| l.as_str()) == Some("[whispertest] 9/9 passed"));
+    }
+
+
+    // ---------- round 36 boundary / seeded random ----------
+    // Jeff method: limit-1/limit/limit+1, seeded
+    // random in-range/above/below, type extremes.
+    check("tanh-gelu-extremes",
+        tanh_f32(f32::NAN) == 0.0 && tanh_f32(f32::INFINITY) == 1.0
+        && tanh_f32(f32::NEG_INFINITY) == -1.0 && tanh_f32(0.0) == 0.0
+        && tanh_f32(10.0) <= 1.0 && tanh_f32(-10.0) >= -1.0
+        && gelu(f32::NAN) == 0.0 && gelu(f32::NEG_INFINITY) == 0.0
+        && gelu(f32::INFINITY) == f32::INFINITY
+        && gelu(10.0) == 10.0 && gelu(-10.0) == 0.0
+        && gelu(9.0) > 8.9 && gelu(-9.0).abs() < 0.001);
+    check("math-helpers-extremes",
+        sqrt_f32(f32::INFINITY) == f32::INFINITY
+        && sqrt_f32(f32::NAN).is_nan() && sqrt_f32(-1.0) == 0.0
+        && close(sqrt_f32(1e-42), 1e-21, 1e-24)
+        && exp_f32(f32::NAN).is_nan() && exp_f32(-81.0) == 0.0
+        && exp_f32(81.0) == f32::INFINITY && exp_f32(0.0) == 1.0
+        && ln_f32(f32::INFINITY) == f32::INFINITY
+        && ln_f32(f32::NAN).is_nan() && ln_f32(0.0) == f32::NEG_INFINITY
+        && ln_f32(1.0) == 0.0
+        && sin_cos_f32(f32::INFINITY) == (0.0, 1.0)
+        && sin_cos_f32(f32::NAN) == (0.0, 1.0)
+        && sin_cos_f32(1e12) == (0.0, 1.0)
+        && sin_cos_f32(0.0) == (0.0, 1.0)
+        && floor_f32(2.5) == 2.0 && floor_f32(-2.5) == -3.0
+        && f16_to_f32(0x7e00).is_nan() && f16_to_f32(0x7c00) == f32::INFINITY);
+    check("reflect-extremes",
+        reflect_idx(i64::MIN, 100) < 100
+        && reflect_idx(i64::MAX, 100) < 100
+        && reflect_idx(i64::MIN, 2) < 2
+        && reflect_idx(-1, usize::MAX) == 1
+        && reflect_idx(5, 3) == 1 && reflect_idx(-5, 3) == 1);
+    {
+        // layernorm/attn shape guards: no panic
+        let mut y = [9.0f32; 4];
+        layernorm_rows(&[1.0, 2.0], 1, 4, &[1.0; 4], &[0.0; 4], &mut y);
+        let cfg = Config { d: 4, heads: 2, head_dim: 3, enc_layers: 0,
+            dec_layers: 0, ffn: 0, mel_bins: 0, vocab: 0, max_src: 0,
+            max_tgt: 0, sot: 0, transcribe: 0, no_timestamps: 0, eos: 0,
+            lang_detect: false };
+        check("layernorm-attn-shape-guards", y == [9.0; 4]
+            && attn_core(&[1.0], &[1.0], &[1.0], 1, 1, &cfg) == vec![0.0; 4]);
+    }
+    check("dequant-nonfinite-and-caps", {
+        let mut out = [7.0f32; 32];
+        let mut block = vec![0u8; 34];
+        block[0] = 0x00; block[1] = 0x7e; // f16 NaN scale
+        let q8_nan = dequant_row(8, &block, &mut out).unwrap_err()
+            == "non-finite weight" && out == [7.0; 32];
+        let mut f = [0.0f32; 1];
+        let f32_nan = dequant_row(0, &f32::NAN.to_le_bytes(), &mut f).is_err();
+        let short = dequant_q8_0_block(&[0u8; 10], &mut out).is_err();
+        q8_nan && f32_nan && short
+            && row_bytes(0, 1_048_576) == Some(4_194_304)
+            && row_bytes(0, 1_048_577).is_none()
+            && dequant_dot_scalar(0, &1.0f32.to_le_bytes(), &[f32::INFINITY]).is_err()
+            && dot(&[1.0, 2.0, 3.0], &[10.0]) == 10.0
+    });
+    {
+        // Config caps: limit+1 rejected, truncating
+        // metadata rejected, token id == vocab rejected.
+        let bad = |key: &str, v: u64| {
+            transcribe_pcm(&mut MemoryHost::new(),
+                &mut model_with(|m, _| set_meta(m, key, MetaValue::Uint(v))),
+                &loud(1600)).is_err()
+        };
+        check("config-caps-boundary",
+            bad("stt.whisper.encoder.num_mel_bins", 513)
+            && bad("stt.whisper.encoder.num_mel_bins", (1u64 << 32) + 2)
+            && bad("stt.whisper.encoder.d_model", 4097)
+            && bad("stt.whisper.encoder.n_heads", 65)
+            && bad("stt.whisper.encoder.n_layers", 65)
+            && bad("stt.whisper.decoder.n_layers", 65)
+            && bad("stt.whisper.encoder.ffn_dim", 0)
+            && bad("stt.whisper.encoder.ffn_dim", 32769)
+            && bad("stt.whisper.decoder.vocab_size", 262145)
+            && bad("stt.whisper.encoder.max_source_positions", 8193)
+            && bad("stt.whisper.decoder.max_target_positions", 0)
+            && bad("stt.whisper.sot_token_id", 8)
+            && bad("tokenizer.ggml.eos_token_id", 8)
+            && bad("tokenizer.ggml.eos_token_id", u64::MAX));
+        // mel_bins at cap 512 passes Config, fails
+        // later on filterbank shape (distinct error).
+        check("config-mel-at-cap-passes-config",
+            transcribe_pcm(&mut MemoryHost::new(),
+                &mut model_with(|m, _| set_meta(m,
+                    "stt.whisper.encoder.num_mel_bins", MetaValue::Uint(512))),
+                &loud(1600)).unwrap_err().contains("frontend.mel_filterbank"));
+        // Short token list rejected before decode.
+        check("transcribe-tokens-short",
+            transcribe_pcm(&mut MemoryHost::new(),
+                &mut model_with(|m, _| set_meta(m, "tokenizer.ggml.tokens",
+                    MetaValue::StrArray(vec!["x".into()]))),
+                &loud(1600)).unwrap_err().contains("fewer than vocab"));
+    }
+    {
+        // WAV strict boundaries: RIFF size -1/+1,
+        // trailing bytes, byte_rate/block_align lies.
+        let good = wav(1, 1, 16000, 16, &[1, 2, 3]);
+        let mut minus = good.clone();
+        let sz = u32::from_le_bytes(minus[4..8].try_into().unwrap());
+        minus[4..8].copy_from_slice(&(sz - 1).to_le_bytes());
+        let mut plus = good.clone();
+        plus[4..8].copy_from_slice(&(sz + 1).to_le_bytes());
+        let mut trail = good.clone();
+        trail.extend_from_slice(&[0, 0, 0]);
+        let tsz = (trail.len() - 8) as u32;
+        trail[4..8].copy_from_slice(&tsz.to_le_bytes());
+        let mut br = wav(1, 2, 16000, 16, &[1, 2]);
+        br[29] = 0; // byte_rate lie (64000 -> 0)
+        check("wav-riff-size-boundary",
+            parse_wav_16k_mono(&good).unwrap() == vec![1, 2, 3]
+            && parse_wav_16k_mono(&minus).unwrap_err().contains("RIFF size")
+            && parse_wav_16k_mono(&plus).unwrap_err().contains("RIFF size")
+            && parse_wav_16k_mono(&trail).unwrap_err().contains("trailing")
+            && parse_wav_16k_mono(&br).unwrap_err().contains("byte_rate"));
+        // fmt size 15 rejected, 16 accepted (above).
+        let mut p15 = fmt_payload(1, 1, 16000, 16); p15.pop();
+        check("wav-fmt-15-rejected",
+            parse_wav_16k_mono(&riff(&[chunk(b"fmt ", &p15),
+                chunk(b"data", &pcm(&[5]))])).is_err());
+    }
+    {
+        // Seeded random (LCG): reflect vs naive
+        // period reference, trigram vs naive
+        // windows, rms/peak vs naive, tanh bounds,
+        // WAV round-trip, mutated WAV never panics.
+        let mut st: u64 = 0x243f6a8885a308d3;
+        let mut rnd = move || {
+            st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (st >> 33) as u32
+        };
+        let mut ok = true;
+        for _ in 0..2000 {
+            let n = (rnd() % 500 + 2) as usize;
+            let i = (rnd() as i64) - (1i64 << 31);
+            let period = 2 * n as i64 - 2;
+            let j = i.rem_euclid(period);
+            let expect = if j >= n as i64 { period - j } else { j } as usize;
+            if reflect_idx(i, n) != expect { ok = false; }
+            let x = (rnd() % 40000) as f32 / 1000.0 - 20.0;
+            let t = tanh_f32(x);
+            if !(t >= -1.0 && t <= 1.0) { ok = false; }
+            if gelu(x).is_nan() { ok = false; }
+        }
+        check("seeded-reflect-tanh-gelu", ok);
+        let mut ok = true;
+        for _ in 0..500 {
+            let len = (rnd() % 40) as usize;
+            let ids: Vec<u32> = (0..len).map(|_| rnd() % 6).collect();
+            let mut expect: Vec<u32> = Vec::new();
+            if ids.len() >= 2 {
+                let (a, b) = (ids[ids.len() - 2], ids[ids.len() - 1]);
+                for w in ids.windows(3) {
+                    if w[0] == a && w[1] == b && !expect.contains(&w[2]) {
+                        expect.push(w[2]);
+                    }
+                }
+            }
+            if trigram_forbidden(&ids) != expect { ok = false; }
+            let samples: Vec<i16> = (0..(rnd() % 200))
+                .map(|_| (rnd() % 65536) as u16 as i16).collect();
+            let naive_peak = samples.iter()
+                .map(|&v| (v as i32).unsigned_abs()).max().unwrap_or(0);
+            if peak(&samples) != naive_peak { ok = false; }
+            if !samples.is_empty() {
+                let mean_sq: f64 = samples.iter()
+                    .map(|&v| (v as f64) * (v as f64)).sum::<f64>()
+                    / samples.len() as f64;
+                if (rms(&samples) as f64 - mean_sq.sqrt()).abs() > 1.0 { ok = false; }
+            }
+            let bytes = wav_encode_mono(&samples, 16000);
+            if parse_wav_16k_mono(&bytes).unwrap() != samples { ok = false; }
+            // Mutate random bytes: must error or
+            // parse, never panic.
+            let mut m = bytes.clone();
+            for _ in 0..4 {
+                if !m.is_empty() {
+                    let idx = (rnd() as usize) % m.len();
+                    m[idx] = rnd() as u8;
+                }
+            }
+            let _ = parse_wav_16k_mono(&m);
+            let junk: Vec<u8> = (0..(rnd() % 200)).map(|_| rnd() as u8).collect();
+            let _ = parse_wav_16k_mono(&junk);
+        }
+        check("seeded-trigram-rms-peak-wav-mutations", ok);
+    }
+    {
+        // record ms cap at 300000 (limit/limit+1).
+        let mut host = MemoryHost::new();
+        host.capture = Ok(loud(1600));
+        check("load-source-record-cap",
+            load_source(&mut host, "record:300000").is_ok()
+            && load_source(&mut host, "record:300001").is_ok()
+            && load_source(&mut host, "record:4294967295").is_ok()
+            && host.capture_requests == vec![300000, 300000, 300000]);
+    }
+
+    {
+        // Attempt-3 shaping pins: saturation is
+        // identity on real activations and finite
+        // past +/-2^60 (was inf/NaN); i8 quant bytes
+        // above 127 wrap to negative values exactly;
+        // layernorm wide-d is a no-op, not a panic.
+        let mut dst = [1.0f32, 2.0];
+        axpy(&mut dst, 3.0, &[10.0, 20.0]);
+        let mut q8 = vec![0u8; 34];
+        q8[1] = 0x38; // d = 0.5
+        q8[2] = 200; // i8 -56 -> -28.0
+        q8[3] = 127; // -> 63.5
+        let mut out8 = [0.0f32; 32];
+        let q8_ok = dequant_q8_0_block(&q8, &mut out8).is_ok()
+            && out8[0] == -28.0 && out8[1] == 63.5;
+        let mut ys = [9.0f32; 4];
+        layernorm_rows(&[1.0, 2.0, 3.0, 4.0], 1, 40000, &[1.0; 4], &[0.0; 4], &mut ys);
+        check("attempt3-saturation-and-i8",
+            dst == [31.0, 62.0]
+            && dot(&[1.0, 2.0, 3.0, 4.0, 5.0], &[5.0, 4.0, 3.0, 2.0, 1.0]) == 35.0
+            && dot(&[1.0e30], &[1.0e30]).is_finite()
+            && q8_ok
+            && ys == [9.0; 4]);
+    }
+
+    {
+        // Attempt-4 shaping pins: Q6_K raw 6-bit
+        // extremes through small_u32_f32(raw)-32
+        // (all-ones block q=31, zero block q=-32,
+        // scale 1, d=1); gguf #[total] helpers on
+        // empty tables; Display strings verbatim
+        // (fmt_to callers are confined now).
+        let mut q6 = vec![0u8; 210];
+        for b in q6.iter_mut().take(192) { *b = 0xFF; }
+        for b in q6.iter_mut().skip(192).take(16) { *b = 1; }
+        q6[209] = 0x3C; // d = 1.0
+        let mut out6 = [0.0f32; 256];
+        let q6_ok = dequant_q6k_block(&q6, &mut out6).is_ok()
+            && out6.iter().all(|&v| v == 31.0)
+            && dequant_dot_scalar(14, &q6, &[1.0f32; 256]).unwrap() == 7936.0;
+        let mut q6z = vec![0u8; 210];
+        for b in q6z.iter_mut().skip(192).take(16) { *b = 1; }
+        q6z[209] = 0x3C;
+        let q6z_ok = dequant_q6k_block(&q6z, &mut out6).is_ok()
+            && out6.iter().all(|&v| v == -32.0)
+            && dequant_dot_scalar(14, &q6z, &[1.0f32; 256]).unwrap() == -8192.0;
+        let empty_t = TensorInfo { name: String::new(), dims: Vec::new(), ty: 0, offset: 0 };
+        let reserved_t = TensorInfo { name: String::new(), dims: vec![2, 3], ty: 4, offset: 0 };
+        let empty_f = GgufFile { version: 3, metadata: Vec::new(), tensors: Vec::new(), alignment: 32, data_offset: 0 };
+        check("attempt4-q6k-and-gguf-total",
+            q6_ok && q6z_ok
+            && empty_t.n_elements() == 1 && empty_t.size_bytes() == Some(4)
+            && reserved_t.n_elements() == 6 && reserved_t.size_bytes().is_none()
+            && empty_f.get("k").is_none() && empty_f.get_u32("k").is_none()
+            && empty_f.get_string("k").is_none()
+            && empty_f.total_tensor_bytes() == Some(0)
+            && format!("{}", StreamError::Parse(GgufError::BadMagic))
+                == "GGUF parse failed: not a GGUF file (bad magic)"
+            && format!("{}", StreamError::NonFiniteWeight)
+                == "tensor contains a non-finite weight");
+    }
+
+    {
+        // Attempt-6 pins: ggml_block reserved types
+        // 4/5 are None (neighbours 3/6 known), 12/30
+        // exact pairs, 31 unknown; size_bytes follows.
+        // wt_i3 usize loop is pinned by
+        // cmd-whispertest-9-of-9 above; decimate cw
+        // by decimate48-dc.
+        let t5 = TensorInfo { name: String::new(), dims: vec![256], ty: 5, offset: 0 };
+        let t12 = TensorInfo { name: String::new(), dims: vec![256], ty: 12, offset: 0 };
+        check("attempt6-ggml-block-total",
+            ggml_block(3) == Some((32, 20)) && ggml_block(4).is_none()
+            && ggml_block(5).is_none() && ggml_block(6) == Some((32, 22))
+            && ggml_block(12) == Some((256, 144))
+            && ggml_block(30) == Some((1, 2)) && ggml_block(31).is_none()
+            && t5.size_bytes().is_none() && t12.size_bytes() == Some(144));
     }
 
     println!("{pass} passed");

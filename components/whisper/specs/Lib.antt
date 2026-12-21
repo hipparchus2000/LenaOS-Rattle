@@ -16,7 +16,7 @@ from std.Bool use Bool, false, true
 from std.Path use ◌≡◌
 from RattleIeee.Float use Float, binary32, fin, inf, nan
 from RattleIeee.Compare use eq, le, lt
-from RattleIeee.Arithmetic use add
+from RattleIeee.Arithmetic use add, sub
 from RattleIntegers.Integer use pos
 
 abbrev pub fin0 : Float
@@ -70,3 +70,69 @@ abbrev pub is_finite : Float → Bool
 is_finite (fin _ _ _) = true
 is_finite (inf _) = false
 is_finite (nan _ _ _) = false
+
+-- Round 36 additions: constants for the synced
+-- canonical ai-math/pcm helper clauses and loop
+-- invariants (piper/pcm specs values verbatim),
+-- plus fin10/fin_neg10 for gelu's tail clauses.
+-- 10 = 5 * 2^1, 32768 = 2^15, 10000000 = 78125 * 2^7.
+abbrev pub fin_neg0 : Float
+fin_neg0 = fin true 0 (pos 0)
+
+abbrev pub fin2 : Float
+fin2 = fin false 1 (pos 1)
+
+abbrev pub fin_neg2 : Float
+fin_neg2 = fin true 1 (pos 1)
+
+abbrev pub fin10 : Float
+fin10 = fin false 5 (pos 1)
+
+abbrev pub fin_neg10 : Float
+fin_neg10 = fin true 5 (pos 1)
+
+abbrev pub fin32768 : Float
+fin32768 = fin false 1 (pos 15)
+
+abbrev pub fin_neg32768 : Float
+fin_neg32768 = fin true 1 (pos 15)
+
+abbrev pub fin_2pow30 : Float
+fin_2pow30 = fin false 1 (pos 30)
+
+abbrev pub fin_2pow33 : Float
+fin_2pow33 = fin false 1 (pos 33)
+
+abbrev pub fin_neg_2pow33 : Float
+fin_neg_2pow33 = fin true 1 (pos 33)
+
+abbrev pub fin_2pow100 : Float
+fin_2pow100 = fin false 1 (pos 100)
+
+abbrev pub fin10000000 : Float
+fin10000000 = fin false 78125 (pos 7)
+
+abbrev pub fin_neg10000000 : Float
+fin_neg10000000 = fin true 78125 (pos 7)
+
+-- binary32 subtraction, for floor_f32's x - 1 clause.
+abbrev pub sub32 : Float → Float → Float
+sub32 x y = sub binary32 x y
+
+-- Attempt 3: activation saturation bound (piper
+-- pattern) and small-cast bounds.
+-- 2^60, 128 = 2^7, 127 = 127 * 2^0, 4096 = 2^12.
+abbrev pub fin_2pow60 : Float
+fin_2pow60 = fin false 1 (pos 60)
+
+abbrev pub fin_neg_2pow60 : Float
+fin_neg_2pow60 = fin true 1 (pos 60)
+
+abbrev pub fin127 : Float
+fin127 = fin false 127 (pos 0)
+
+abbrev pub fin_neg128 : Float
+fin_neg128 = fin true 1 (pos 7)
+
+abbrev pub fin4096 : Float
+fin4096 = fin false 1 (pos 12)

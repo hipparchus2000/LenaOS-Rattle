@@ -1,37 +1,257 @@
 # whisper — speech-to-text (STT), encoder–decoder inference
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves in a later VM session (bootstrap machine); until
-then this is a Rust-dialect translation with contract clauses in
-the documented shape. Never present this slice as verified.
-Converted offline; no server was used. The differential tests
-*have* been run against the contract-stripped Rust (recipe in
-the test header): 97/97 passed 20 Dec 2026 with
-`~/.cargo/bin/rustc --edition 2021 -O`. That proves the
-translated bodies behave as the vectors expect — including the
-finding pins below; it proves nothing about the Rattle
-contracts. Local-only: not pushed (push approval expired,
-awaiting Jeff).
+**UNVERIFIED — round 36 attempt 8 shaping
+(21 Dec 2026, from the 1-function attempt-8 log
+`/tmp/r36e/whisper.log`), not proved with
+Rattle (no VM this attempt).**
+Differential tests run against the
+contract-stripped Rust (recipe in the test
+header): **113/113 passed** with
+`~/.cargo/bin/rustc --edition 2021 -O
+-C overflow-checks=on` under `timeout 60`, plus
+the kernel host regression
+`tests/rattle_round36_whisper_host_test.rs` in
+LenaOS (15/15, real whisper.rs/math.rs/
+dequant.rs/matmul.rs/gguf.rs/pcm.rs over
+stubbed stream/timer/fs/capture/ask edges).
+Preflight whisper: **61 clauses, 0 errors, 0
+warnings** (57 at attempt 4; 4 ggml_block
+ensures added at attempt 6, none weakened). That proves the
+translated bodies behave as the vectors expect;
+it proves nothing about the Rattle contracts.
+Local-only: not pushed.
 
-**Headline findings, pinned not fixed:** a huge logit on a
-token above `eos` can never be emitted, yet still enters the
-full-vocab log-sum-exp, so every allowed token's log-prob is
-~−100 and length normalisation then favours long hypotheses —
-the transcript garbles instead of stopping
-(`beam-token-above-eos-poisons-lse`). Quiet mel bins sit on the
-f32 direct-DFT noise floor (log10 power ~−3 where an f64 DFT
-says −7..−9), above the max−8 clamp, so the clamp does not
-hide them (`log-mel-vs-naive-dft` compares signal bins and
-bounds the rest). `mel_bins = 0` in metadata panics on
-`mel.len() / mel_bins`, and NaN logits panic in the beam
-top-8 `partial_cmp().unwrap()` when more than 8 candidates
-exist. WAV parsing is permissive in ways a strict reader is
-not: RIFF size ignored, chunk sizes clamped to the file,
-duplicate `fmt `/`data` chunks last-wins, `data` before `fmt `
-accepted, a `fmt ` chunk under 16 bytes silently ignored.
-Fixing any of these is a LenaOS source change for Jeff to
-commission, not a translation change; the translation is
-verbatim apart from the deviations below.
+## Round 36 attempt 8 (1 function, 2 goals)
+
+- **cmd_whispertest sin_cos requires (c, sv):**
+  both call sites already carry literal guards
+  (|arg| ≤ 100 Hann window, |arg| ≤ 10000 1 kHz
+  sine; identity on reachable values, arg < 2π
+  and < 2000π), but the default tactic does not
+  unfold the specs fin_lt/±2^33 abbrevs — same
+  failure decimate had at attempt 6. Explicit
+  answers added to proofs/Lib.antt mirroring
+  decimate's, narrowed with `grind only` to the
+  exact guard facts the log names at each goal
+  (`if-arg-ge/le`, `if-arg-ge-2`/
+  `if-arg-le-then-arg-ge`) given this function's
+  context depth. No shaping change, no clause
+  weakened, proof-only so no LenaOS kernel
+  mirror. Differential 113/113, preflight
+  61 clauses 0/0. Remaining risk: whether grind
+  closes at this context depth, and goals hidden
+  behind cmd_whispertest, until the next VM
+  attempt.
+
+## Round 36 attempt 6 (3 errors)
+
+- **Invariant type:** `cmd_whispertest`'s
+  `wt_i3` loop was `0..1600i64` (ℤ) against
+  the ℕ `≤` invariant operator. Counter is
+  `usize` now with an i64 cast inside; same
+  values, pinned by cmd-whispertest-9-of-9.
+- **`size_bytes` total/returns:** `ggml_block`
+  had missed the attempt-4 gguf sync's
+  `#[total]` and its ty 4/5=None (plus 12/30)
+  ensures, so against the abstract contract
+  `size_bytes` could neither end nor return
+  None at ty 4/5. Synced verbatim from the
+  gguf component (4 clauses added, none
+  weakened); pinned by attempt6-ggml-block-total
+  (3/4/5/6, 12, 30, 31; size_bytes ty5/ty12).
+- **decimate sin_cos cw requires:** the
+  literal |warg| ≤ 100 guard was in the body
+  but the default tactic did not unfold the
+  specs fin_lt/±2^33 abbrevs. pcm's proven
+  explicit grind answers ported verbatim
+  (s and cw) into proofs/Lib.antt.
+- Mirror: bit-identical shaping/proof only.
+  Kernel already matches (gguf.rs table has
+  ty 4/5 absent → None; whisper.rs
+  whispertest pcm formula; pcm.rs warg), so
+  no LenaOS kernel change. Remaining risk:
+  goals hidden behind these three, and
+  whether grind closes cw at whisper's
+  context depth, until the next VM attempt.
+
+## Round 36 attempt 4 (20 errors: IO/grind/tactic)
+
+- **IO (10):** `#[unconfined]` sat on pure
+  callees called from confined bodies —
+  `StreamError` Display `fmt_to` (×3, via
+  `format!` in read_vec/linear_batch/
+  linear_one), `find_idx` (×3), `detokenize`
+  (cmd_whispertest), `GgufFile::get` (get_u32),
+  `TensorInfo::n_elements` (read_vec), gemv's
+  `dequant_err` closure. Fix is total/confined
+  shaping, not marking callers unconfined:
+  gguf duplicates (`n_elements`/`size_bytes`/
+  `get`/`get_u32`/`get_string`/
+  `total_tensor_bytes`) sync to the gguf
+  component's proved `#[total]` counted-loop
+  forms with its ensures + invariants (7
+  clauses added) and its two returns grind
+  answers; Display/From, `find_idx`,
+  `detokenize` (get-based table access),
+  `dequant_err`, `read_tensor`/`cached_range`/
+  `read_dequant_row`/`read_f32_tensor`/
+  `read_row`, MemoryHost/GgufStream/
+  WhisperState constructors go plain confined
+  (piper proved form); `cmd_whispertest` goes
+  `#[unconfined]` (host log, piper's
+  cmd_pipertest). Remaining unconfined: Host
+  trait, Config::from_stream, mlp/encode/
+  Decoder/transcribe orchestration, shell —
+  every caller unconfined or external.
+- **Grind (6):** plain grind abstracted the
+  loop invariants away (counterexamples: mel
+  length 1 at 0 samples; mel_frames 4901 at
+  464001 samples; mono 13 at 12 data bytes)
+  and hit depth/ways limits on parse_wav.
+  Length ensures now cap by construction at
+  every return (ai-knowledge truncate pattern):
+  log_mel truncates to
+  `samples.len().saturating_mul(mel_bins)`,
+  parse_wav truncates every Ok vec to
+  `data.len()`, transcribe_pcm caps
+  mel_frames at `samples.len()/160 + 2000`
+  (both paths). All identity on reachable
+  values: mel is allocated frames×mel_bins
+  with frames = samples/160; WAV output is at
+  most one sample per two data bytes (8 kHz
+  resample at most doubles frames =
+  pcm/(2·channels)); segments partition the
+  samples, at most 20, each mel_frames at most
+  seg/160 + 100 (1 s silence pad, 30 s cap).
+  Grind answers take the log's hints:
+  `grind (with_powers) steps 12800000`,
+  `unfolding usize_bits`.
+- **Tactic (4 functions):** Q6_K `q as f32`
+  cast goals (dequant_q6k_block q1–q4,
+  dequant_dot_scalar q3/q4; q1/q2 fixed too)
+  — tactic cannot see the bit_or 6-bit bound;
+  raw values now go through
+  `small_u32_f32(raw) - 32.0`, same values,
+  pinned at both extremes (all-ones block
+  31.0/dot 7936, zero block −32.0/dot −8192).
+  decimate sin_cos requires: warg0 alias +
+  continue guard did not reach the goal; pcm
+  canonical if-else form (else dead, i < 31).
+  parse_wav returns-else: truncate cap above.
+- No clause weakened (50 original clauses
+  verbatim, 7 added). Shaping is bit-identical
+  on every input, so no LenaOS kernel mirror
+  was needed (as piper attempt 3 / whisper
+  attempt 3). Remaining risk: whether grind
+  closes the capped ensures at this context
+  depth, the new gguf given/invariant names in
+  this crate, and goals hidden behind the
+  first error per function are unverified
+  until the next VM attempt.
+
+## Round 36 fixes (both sides)
+
+Fixed in kernel `whisper.rs` and mirrored here,
+each pinned in the differential suite:
+
+- **mel_bins=0 panic / metadata trust:**
+  `Config::from_stream` caps every dim
+  (d ≤ 4096, heads ≤ 64, layers ≤ 64,
+  ffn 1..=32768, mel_bins 1..=512,
+  vocab 1..=262144, max_src/max_tgt 1..=8192),
+  rejects Uint metadata above u32::MAX instead
+  of truncating in `get_u32` (counterexample:
+  2^32+2 read back as mel_bins 2), checks
+  sot/transcribe/no_timestamps/eos < vocab,
+  and validates the token list length ≥ vocab
+  before decode (was: after, short list
+  silently dropped ids). Zero layers stay
+  accepted (degenerate, panic-free).
+- **NaN logits panic:** non-finite weights are
+  rejected at load (stale dequant/matmul
+  duplicates synced to rounds 30/31:
+  MAX_COLS, block Result, non-finite
+  rejection, `StreamError::NonFiniteWeight`,
+  read_f32_tensor cap + checked size);
+  `Decoder::step` errors on non-finite logits;
+  beam top-8 uses `total_cmp` with a finite
+  filter (was `partial_cmp().unwrap()`).
+- **Beam eos poisoning:** log-sum-exp is over
+  allowed candidates only (id ≤ eos, not
+  suppressed/begin-suppressed/trigram-banned).
+  A huge logit above eos previously made every
+  allowed log-prob ~−100 and length
+  normalisation favoured long hypotheses
+  (ids `[1,0,0,0,2,0,0,3,0,0]`); now `[1]`.
+  Same for a suppressed huge-logit token.
+  Begin-suppress is a bool vec (was
+  O(vocab × list) `contains` per candidate).
+- **WAV permissiveness:** strict RIFF walk —
+  RIFF size must match file length exactly,
+  every chunk plus pad byte must fit (no
+  clamping), fmt precedes data, duplicate
+  fmt/data rejected, fmt < 16 rejected (was
+  silently ignored), byte_rate/block_align
+  must be consistent, data must be whole
+  frames, no trailing bytes. Unknown chunks
+  still skipped; fmt ≥ 16 accepted.
+- **Shape/extreme guards:** tanh/gelu NaN
+  (tanh's old requires-finite hid a false
+  ensures for NaN — counterexample
+  tanh(NaN)=NaN, both fin_le false; clause
+  strengthened, requires dropped, body
+  guards), reflect_idx i128 period
+  (i64::MIN overflowed), log_mel/layernorm/
+  attn/conv/linear shape guards (short
+  slices panicked, t_in=0 underflowed),
+  attn non-finite-max row zeroed, read_vec
+  exact-count check before allocation,
+  record/listen ms capped at 300000.
+- **Stale duplicates synced:** ai-math
+  floor/sqrt/f16/exp/sin_cos/ln and pcm
+  rms/peak/decimate/wav_encode to the
+  canonical proved-shape bodies (piper/pcm
+  patterns: literal guards, counted loops,
+  trunc-from-bits), bringing in round-17
+  sqrt(inf/subnormal), exp/ln NaN, ln(inf),
+  sin_cos large-|x| fixes; dequant/matmul
+  to current kernel (above); dot min-length.
+
+## Round 36 proved-build shaping
+
+Following piper/permissions/bluetooth: small
+pure functions are confined with contracts +
+`proofs/Invariants.antt` (ai-math helpers,
+fir_step/rms/peak/decimate/wav_encode, tanh,
+gelu, reflect_idx, trigram_forbidden,
+byte_table, ggml_block, cache_bytes/
+is_cached/load_cache, resident_bytes);
+host IO, inference orchestration
+(encode/decoder/beam/log_mel/attn/layernorm),
+dequant/matmul/gguf/stream duplicates and
+the shell are `#[unconfined]` (67 sites),
+their ensures (log_mel/transcribe_pcm/
+parse_wav length bounds) stated as
+documentation. No clause weakened: the 11
+original clauses are kept or strengthened
+(tanh requires dropped after the NaN guard;
+log_mel window requires dropped after the
+shape guard returns empty); synced helpers
+gained canonical ensures; new ensures on
+gelu tails, decimate/wav_encode lengths.
+Specs gained fin_neg0/fin2/fin_neg2/fin10/
+fin_neg10/fin32768/fin_neg32768/fin_2pow30/
+fin_2pow33/fin_neg_2pow33/fin_2pow100/
+fin10000000/fin_neg10000000/sub32.
+Remaining proof risks: invariant field names
+(`loop-w_i`, `loop-pb/tb`, decimate
+`loop-i-2`, top-level given names) and
+whether grind closes reflect_idx's
+rem_euclid ensures, trigram's contains, and
+byte_table's next bound at this context
+depth are unverified until the VM attempt;
+`dyn Host` trait objects and `Vec<Vec<f32>>`
+KV caches may need reshaping.
 
 Whisper tranche (20 Dec 2026): the in-tree Whisper
 encoder–decoder (tiny.en GGUF layout, cropped inference,
@@ -41,6 +261,55 @@ userspace library for LenaOS running in userspace within
 Unix/Linux (Hurd-style — `userspace/docs/USERSPACE.md`). No
 syscalls, drivers, filesystem or clock: the linking server
 implements `Host` and owns the explicit `WhisperState` cache.
+
+## Round 36 attempt 3 (proved-build goal shaping)
+
+Attempt 2 left 38 functions / 400 tactic goals
+(`/tmp/r36b/whisper.log`): the round-36 prep had
+marked host IO, inference orchestration and the
+dequant/matmul/gguf duplicates `#[unconfined]`,
+but unconfined does not discharge tactic goals.
+Fixed with the proved piper attempt-3 patterns:
+counted loops with unique names + invariants in
+`proofs/Invariants.antt` (counter bounds against
+the captured loop end; float accumulators
+re-guarded in the bodies), saturating index
+arithmetic and get-based access instead of
+overflow/in-bounds goals, mask/trunc-from-bits/
+bounded-split casts (`get_u32` mask, `i8_byte_f32`
+for the false-abstractly `as i8` InRange goals,
+`usize_to_f32_bounded`/`f32_to_u32_bounded`),
+literal float guards on every float let with
+activations saturated at ±2^60 (`sat_act`), the
+beam `norm` closure replaced by `norm_score`
+(its cast/NotNan goals were closure
+preconditions at every call site), counted forms
+of the beam/long-form/WAV-chunk loops, and
+`proofs/Lib.antt` grind answers for the true
+goals: `floor_checked`'s three returns goals
+(ai-math/piper proven answers, `le_trans`/
+`sub_one_le` ported) and the log_mel/
+transcribe_pcm/parse_wav length ensures.
+Unconfined remains only on host-IO/shell
+functions. No clause weakened: the 46 original
+clauses are verbatim, 4 added (ggml_block
+bounds, sat_act/i8_byte/small_u32 ensures);
+preflight 50 clauses, 0 errors. Differential
+111/111 (attempt-3 saturation/i8 pin added).
+Deviation: past ±2^60 (crafted huge-weight
+models only; old code made inf/NaN and errored
+downstream) values saturate; layernorm
+`d > 32768` and attn `head_dim > 4096` are
+no-op/zero (Config caps are far inside).
+Bit-identical on real-model inputs, so no
+LenaOS kernel mirror was needed (shaping only,
+as piper attempt 3). Remaining risk: invariant
+given/field names (`impl-Decoder-step-given`,
+`now.<counter>-end`), whether grind closes the
+length ensures and guarded NotNan goals at this
+context depth, and goals hidden behind the
+first error per function are unverified until
+the next VM attempt.
 
 ## Provenance
 
@@ -150,42 +419,30 @@ implements `Host` and owns the explicit `WhisperState` cache.
   transcript mel-frame bound, resident-bytes zero when
   uncached. "Transcription is correct" is not claimed.
 
-## Limits and bugs preserved (honest list)
+## Limits kept (honest list; round-36 fixes above)
 
-- **Beam log-probs include banned tokens.** Log-sum-exp is
-  over the full vocab before suppression / `id > eos`
-  filtering (source comment: as stock Whisper). A dominant
-  banned logit makes all allowed log-probs very negative and
-  length normalisation favours long hypotheses
-  (`beam-token-above-eos-poisons-lse`, exact ids pinned).
-  Candidates are only `id ≤ eos`, so any text token above
-  `eos` in another model's vocab could never be emitted.
+- **Candidates are only `id ≤ eos`**, so any text token
+  above `eos` in another model's vocab could never be
+  emitted (kept: tiny.en layout). The LSE poisoning
+  that came with it is fixed (round 36, above).
 - **Beam tie-breaking.** Equal scores resolve by candidate
   generation order and `max_by` last-maximum: suppressing the
   winning token in the synthetic model leaves `ids=[3]`, not
   `[0]` (`beam-suppress-winner-tie`). EOS candidates do not
   consume beam width; duplicate sequences are dropped;
   early-stop is the source's heuristic.
-- **Panics on malformed metadata/logits.** `mel_bins=0` →
-  division by zero; NaN logits with >8 candidates →
-  `partial_cmp().unwrap()` panic in top-8 selection (≤8
-  candidates would not panic); short `window`/`filterbank`
-  slices to `log_mel` → index panic. All pinned with
-  `catch_unwind`. `Config` accepts zero encoder/decoder
-  layers, `max_tgt` equal to the prompt length (empty
-  transcript, `truncated=true`), and truncates u64 metadata
-  to u32 in `get_u32`; non-`Uint` metadata reads as missing.
+- **Malformed metadata/logits** are errors now (round
+  36, above). `Config` still accepts zero encoder/
+  decoder layers and `max_tgt` equal to the prompt
+  length (empty transcript, `truncated=true`);
+  non-`Uint` metadata reads as missing.
 - **Mel noise floor.** Direct f32 DFT + approximate
   sin/cos/ln: quiet bins read log10 power ~−3 vs f64 −7..−9,
   above the max−8 clamp (`log-mel-vs-naive-dft`). Signal bins
   match the naive DFT to 2e-2 in scaled units. Silence is
   exactly −1.5; empty/sub-hop input yields zero frames.
-- **WAV permissiveness.** RIFF size field ignored; chunk
-  sizes clamped to the file (truncated `data` accepted,
-  `fmt ` claiming 1000 bytes with 16 present accepted);
-  duplicate chunks last-wins; `data` before `fmt ` accepted;
-  `fmt ` <16 bytes ignored (then "no fmt chunk"); odd
-  trailing data byte dropped; rates 8–48 kHz accepted
+- **WAV strictness** (round 36, above); rates
+  8–48 kHz accepted
   (48 kHz FIR decimation, others linear interpolation with
   truncation toward zero — aliasing accepted per source
   docs), outside that rejected; format ≠1 (incl.
@@ -238,36 +495,38 @@ implements `Host` and owns the explicit `WhisperState` cache.
 
 ## Files
 
-- `src/lib.rt` — the translation (2720 lines: ~1240 whisper
-  body/shell, ~980 duplicated dependency helpers, ~500 host
-  boundary/state/header).
-- `tests/differential.rs` — 97 checks: DSP hand values
-  (tanh/gelu/layernorm/reflect/attn/trigram/byte-table/
-  detokenize/rms/peak/decimate/dequant/dot/axpy), log-mel vs
-  naive f64 DFT + silence/empty/1 kHz-bin + panic pins, WAV
-  hand-built files (valid mono/stereo, 8k/44.1k/48k resample,
-  wrong format/bits/channels/rate, truncated/clamped/
-  duplicate/extra chunks, empty), tiny synthetic-model
-  transcription (hand-derived ids/text/frame counts,
-  determinism, error paths, suppress/begin-suppress/tie/
-  above-eos/max_tgt/zero-layers/lang-detect, mel_bins=0 and
-  NaN panics), long-form segmentation (two segments, silence
-  skips, segment cap), and state/host shell (preload hit/
-  evict/resident/no-RAM-cache, silence gate order,
-  load_source record variants, cmd_*/voiceask,
-  `cmd_whispertest` 9/9).
+- `src/lib.rt` — the translation + round-36
+  shaping + attempt-3/4 goal shaping.
+- `tests/differential.rs` — 113 checks: DSP hand
+  values, log-mel vs naive f64 DFT, strict WAV
+  hand-built files, tiny synthetic-model
+  transcription (suppress/tie/above-eos/
+  max_tgt/zero-layers/lang-detect, mel_bins=0
+  and NaN errors), long-form segmentation,
+  state/host shell, and round-36 boundary +
+  seeded-random checks (limit-1/limit/limit+1,
+  type extremes, mutated-WAV no-panic).
+- `specs/Lib.antt` — float contract vocabulary
+  (round-36 constants added).
+- `proofs/Lib.antt` — auto tactic + attempt-3/4
+  grind answers (floor_checked, length ensures,
+  gguf returns).
+- `proofs/Invariants.antt` — loop invariants
+  for the confined functions (round 36) and
+  the attempt-3 counted loops.
 
 ## Compile-later checklist (VM session)
 
-1. Confirm AnTT float-clause support + syntax; adjust syntax,
-   not semantics. The `length`/`result is Ok` clause shapes
-   are guesses in the documented style.
-2. `rattle build --unproved`, then proved; record weakenings.
-   `dyn Host` trait objects and `Vec<Vec<f32>>` KV caches may
-   need reshaping for Rattle — that is a finding to record,
-   not paper over.
-3. Run `tests/differential.rs` (strip recipe in its header);
-   delete the generated `tests/lib.rs` after.
-4. Reconcile duplicated helpers with the sibling ai-math /
-   gguf / dequant / matmul / stream / pcm components when
-   they land; this component should then import, not copy.
+1. `rattle build --unproved`, then proved;
+   record weakenings. `dyn Host` trait objects
+   and `Vec<Vec<f32>>` KV caches may need
+   reshaping for Rattle — that is a finding to
+   record, not paper over.
+2. Invariant field names / grind closure for
+   reflect/trigram/byte_table are the first
+   expected errors (see proof risks above).
+3. Run `tests/differential.rs` (strip recipe
+   in its header); delete `tests/lib.rs` after.
+4. Reconcile duplicated helpers with sibling
+   ai-math/gguf/dequant/matmul/stream/pcm
+   components; import, not copy, when they land.
