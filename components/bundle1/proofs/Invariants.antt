@@ -1,0 +1,45 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle1.crate.given use
+  hex-given, base64_encode-given,
+  host-crypto-rng-fill_bytes-given,
+  throttled_report-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub hex {𝓁} : hex-given {𝓁, _}
+hex = record {
+  -- Two ASCII pushes per input byte (permissions hex
+  -- shape); that is what the ensures length bound
+  -- needs at loop exit.
+  loop-i = λ now.
+    (now.i ≤ length now.bytes.now)
+    × (length now.out ≡ now.i * 2);
+}
+
+abbrev pub base64_encode {𝓁} : base64_encode-given {𝓁, _}
+base64_encode = record {
+  -- Four pushes per 3-byte group (tls-server base64
+  -- shape); n is the group count (len + 2) / 3, so
+  -- len ≤ n * 3 ≤ len + 2 keeps data[start] in range
+  -- and gives the ensures length at loop exit.
+  loop-i = λ now.
+    (length now.out ≡ now.i * 4)
+    × (now.i ≤ now.n)
+    × (length now.data.now ≤ now.n * 3)
+    × (now.n * 3 ≤ length now.data.now + 2);
+}
+
+abbrev pub host-crypto-rng-fill_bytes {𝓁} :
+  host-crypto-rng-fill_bytes-given {𝓁, _}
+host-crypto-rng-fill_bytes = record {
+  loop-i = λ now. now.i ≤ length now.buf.old;
+}
+
+abbrev pub throttled_report {𝓁} : throttled_report-given {𝓁, _}
+throttled_report = record {
+  -- Counted 0..4 loop (attempt 2): i ≤ 4 keeps both
+  -- shifts (i and 16 + i) below 32.
+  loop-i = λ now. now.i ≤ 4;
+}

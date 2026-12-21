@@ -1,0 +1,18 @@
+-- specs/Lib.antt -- contract vocabulary for app-isolation
+-- (round 36). Plain structural bounds only, in the shape the
+-- proved components use: security/policy conformance (cap
+-- subset, W^X, DMA windows, certify gates) is pinned by the
+-- differential tests, not claimed by clauses. The constants
+-- below are the MAX_STATUS_LINES / PML4_ENTRIES-1 / identity
+-- window cap values from src/lib.rt, named so the ensures
+-- clauses that use them read as the bounds they are.
+from Prim.Native.Nat use ℕ
+
+abbrev pub max_status_lines : ℕ
+max_status_lines = 16
+
+abbrev pub pml4_last_index : ℕ
+pml4_last_index = 511
+
+abbrev pub max_identity_gib : ℕ
+max_identity_gib = 64

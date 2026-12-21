@@ -143,3 +143,97 @@ VT-d encode/decode, table certification and VTD_ENABLE_SEQUENCE
 remain here as the proved-able surface. No by-hand proof was
 written: a hand proof of an MMIO cast would claim more than
 userspace can honour.
+
+Round 36 (21 Dec 2026, proved-build prep, UNVERIFIED as
+Rattle): audit fixes both sides (this component and LenaOS
+`kernel/src/common/process/isolation.rs`), differential
+262/262, LenaOS host regression
+`tests/rattle_round36_app_isolation_host_test.rs` 72/72,
+kernel unit tests 36/36, preflight PASS (12 clauses).
+Pre-round differential failed: `execute_live_switch`
+returned `ReadbackMismatch`, not `HostStub` — round-7
+stubbing left the CR3 bodies live over no-op load/read;
+`apply_switch_plan`/`return_from_domain` likewise. All
+three now validate-then-refuse exactly as the LenaOS host
+build, gate untouched.
+
+Bugs fixed: spawn parent -2 treated as root (unclamped
+caps), dead parent spawning, unknown cap bits granted
+(new `cap::ALL` mask), stopped-slot reuse at generation 1
+(stale IPC aliasing; generation now monotonic per slot),
+heartbeat moving backwards, `tick()` auto-restarting
+drivers without DMA quiesce (new gated `restart_driver`),
+watchdog restart backoff flat instead of escalating,
+reload losing parent linkage, null-page/zero/unknown/
+guard-combo region perms and `may_access(want=0)`, arch
+root-frame sharing and live-slot overwrite, stale-
+generation tab channel speaking for a restarted domain,
+raw ring WidenCaps and 2^32-truncated intent codes
+delivered by `poll_intent`, IOMMU/DMA-mapping physical-end
+overflow, DMAR INCLUDE_PCI_ALL missed on later DRHD /
+host-address-width off by one / trailing partial entry /
+unaligned register base, grant expiry merging (permanent
+grant expired early; dangerous expiring grant extended
+forever by a later permanent grant — grants now split by
+expiry, revoke covers every entry), backup checksum
+ignoring secret/category, restore executor rewinding on
+second snapshot and continuing after rollback, status
+rows hiding object ids > 63 and UTF-8 truncation emptying
+a line, PML4 reserved bits 6-7 accepted, forgeable
+`BuiltDomainRoot`/`VtdTablesProof` tokens (pub fields now
+private with getters), VT-d context FPD accepted at
+validate, `certify_vtd_tables` accepting a device on a
+bus with no root entry / extra context entries /
+per-domain instead of per-device mappings (contexts now
+bound by present-bus order and exact devfn DID), tab root
+sharing / unmasked root / reload-while-active focus
+returning AlreadyActive, bridge counted DMA-capable,
+identity window for 0 RAM, DID 0/duplicate/wrap, revoked
+window slot leak, `allocate_all` partial allocation (now
+all-or-nothing), DMA mapping phys 0, pub `count` fields
+panicking slices (clamped), `assign_all` caller-bounded
+loop, saturating counters throughout.
+
+Contracts: the 2 pre-existing clauses retained
+unweakened; 10 true structural clauses added
+(`intent_code` 1..10, `render_isolation_status` bound,
+`pml4_index`, VT-d fault record bounds,
+`identity_window_gib`, `window_size`), bounds named in
+`specs/Lib.antt`. No clause was weakened or corrected.
+False pins corrected with counterexamples: differential/
+kernel `caps_for(7,1000)==0` (grant-expiry merge bug —
+network grant must survive camera expiry), kernel
+`pci_is_dma_capable(bridge, bus-master)==true` and
+`identity_window_gib(0)==1`. The five unbounded loops
+(IpcRing pop/drain, poll_intent, parse_dmar, DMA
+first-fit) plus the status render loop are counted loops
+with records in `proofs/Invariants.antt`, following the
+pdf/permissions pattern. Policy conformance remains
+pinned by differential tests, not claimed by clauses.
+Risks for the proved attempt: `std::fmt::Write` impl and
+`write!` in status rendering, iterator adapters
+(filter/count/max_by_key/from_fn), unsafe stub signatures,
+and the drain invariant's `min` bound are the likeliest
+first errors; generation exhaustion at u32::MAX still
+saturates in Supervisor (TabRuntime reload refuses).
+
+Round 36 attempt 3 (21 Dec 2026, from the 60-error
+attempt-2 log /tmp/r36b/app-isolation.log, UNVERIFIED
+as Rattle): the 3 invariant errors were inclusive
+ranges (parse_dmar, DmaMappingTable::map — iterator
+records with no counter field) and a missing loop-l
+record (render clear loop); all three loops are now
+exclusive counted ranges with records, plus a
+running_count record for its ensures bound. The 57
+tactic-goal errors are shaped in src, mirrored in
+LenaOS isolation.rs: negative-id guards before i32 ->
+usize casts (the cast obligation is false unguarded),
+counted loops in place of filter/count/any/find
+closures, get/get_mut in place of direct indexing,
+saturating counters throughout, masked fuzz byte,
+usize comparison in certify_vtd_tables. Three true
+live_len ensures bounds added (15 clauses total);
+no clause weakened. Remaining cast/slice obligations
+carry grind answers in proofs/Lib.antt, labels from
+the log. Differential 262/262, LenaOS host regression
+72/72, preflight PASS (15 clauses, 0 warnings).

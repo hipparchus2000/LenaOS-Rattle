@@ -1,3 +1,144 @@
+-- Round 36 attempt 4: 3 errors left. parse_dmar
+-- overflow_add-off and map in_bounds were false
+-- under the invariant/record alone, so src now
+-- guards (subtraction form / idx bound, mirrored
+-- in LenaOS); fuzz cast gets the mask lemma below.
+-- Round 36 attempt 3 (60-error attempt-2 log): explicit
+-- grind answers for the goals that remain as obligations
+-- after src shaping, labels taken from the log. The cast
+-- goals are true only because src now guards id/domain
+-- >= 0 before the cast (spawn's i is counted < 64, the
+-- fuzz byte is masked, allocate_all's count is bounded
+-- by DmaInventory::live_len's ensures); the slice goals
+-- are true by the live_len ensures bounds (result <= 32
+-- / 64, the fixed table lengths). Every other attempt-2
+-- goal was eliminated in src (get/get_mut, saturating
+-- counters, counted loops), so no answer is written for
+-- it: a stale answer for an eliminated goal is itself
+-- an error. No clause weakened.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from Prim.Native.Nat use ℕ, bit_and, ◌≤◌
+from native.Bits use bit_and-two-pow-sub-one
+from Rattle.app_isolation.crate.needs use
+  impl-Supervisor-spawn-cast-result-goal,
+  impl-Supervisor-state-cast-result-goal,
+  impl-Supervisor-caps-cast-result-goal,
+  impl-Supervisor-generation-cast-result-goal,
+  impl-Supervisor-may-cast-id-goal,
+  impl-Supervisor-heartbeat-cast-id-goal,
+  impl-Supervisor-on_crash-cast-id-goal,
+  impl-Supervisor-restart-cast-id-goal,
+  impl-Supervisor-reset_quarantine-cast-id-goal,
+  impl-Supervisor-stop-cast-id-goal,
+  impl-ArchPageTables-root_of-cast-result-goal,
+  impl-ArchPageTables-teardown-cast-slot-goal,
+  fuzz_intent_frames-cast-mutated-goal,
+  impl-DmaInventory-add-index-requires-goal,
+  impl-DmaInventory-add-in_bounds-self-devices-goal,
+  impl-DmaInventory-buses_present-index-requires-goal,
+  impl-DmaInventory-assign_all-index-requires-goal,
+  impl-DmaWindowTable-allocate-index-requires-goal,
+  impl-DmaWindowTable-allocate-index-2-requires-goal,
+  impl-DmaWindowTable-translate-index-requires-goal,
+  impl-DmaWindowTable-revoke-index-requires-goal,
+  impl-DmaWindowTable-live_count-index-requires-goal,
+  impl-DmaWindowTable-allocate_all-cast-count-goal,
+  impl-DmaWindowTable-allocate_all-index-requires-goal,
+  impl-DmaMappingTable-unmap-index-requires-goal,
+  impl-DmaMappingTable-translate-index-requires-goal,
+  impl-DmaMappingTable-revoke_driver-index-requires-goal,
+  impl-DmaMappingTable-live_count-index-requires-goal
+
+pub impl-Supervisor-spawn-cast-result {𝓁} : impl-Supervisor-spawn-cast-result-goal {𝓁}
+impl-Supervisor-spawn-cast-result known = grind
+
+pub impl-Supervisor-state-cast-result {𝓁} : impl-Supervisor-state-cast-result-goal {𝓁}
+impl-Supervisor-state-cast-result known = grind
+
+pub impl-Supervisor-caps-cast-result {𝓁} : impl-Supervisor-caps-cast-result-goal {𝓁}
+impl-Supervisor-caps-cast-result known = grind
+
+pub impl-Supervisor-generation-cast-result {𝓁} : impl-Supervisor-generation-cast-result-goal {𝓁}
+impl-Supervisor-generation-cast-result known = grind
+
+pub impl-Supervisor-may-cast-id {𝓁} : impl-Supervisor-may-cast-id-goal {𝓁}
+impl-Supervisor-may-cast-id known = grind
+
+pub impl-Supervisor-heartbeat-cast-id {𝓁} : impl-Supervisor-heartbeat-cast-id-goal {𝓁}
+impl-Supervisor-heartbeat-cast-id known = grind
+
+pub impl-Supervisor-on_crash-cast-id {𝓁} : impl-Supervisor-on_crash-cast-id-goal {𝓁}
+impl-Supervisor-on_crash-cast-id known = grind
+
+pub impl-Supervisor-restart-cast-id {𝓁} : impl-Supervisor-restart-cast-id-goal {𝓁}
+impl-Supervisor-restart-cast-id known = grind
+
+pub impl-Supervisor-reset_quarantine-cast-id {𝓁} : impl-Supervisor-reset_quarantine-cast-id-goal {𝓁}
+impl-Supervisor-reset_quarantine-cast-id known = grind
+
+pub impl-Supervisor-stop-cast-id {𝓁} : impl-Supervisor-stop-cast-id-goal {𝓁}
+impl-Supervisor-stop-cast-id known = grind
+
+pub impl-ArchPageTables-root_of-cast-result {𝓁} : impl-ArchPageTables-root_of-cast-result-goal {𝓁}
+impl-ArchPageTables-root_of-cast-result known = grind
+
+pub impl-ArchPageTables-teardown-cast-slot {𝓁} : impl-ArchPageTables-teardown-cast-slot-goal {𝓁}
+impl-ArchPageTables-teardown-cast-slot known = grind
+
+-- Attempt 4: plain grind did not look into
+-- bit_and n 255 (counterexample n = 0, value 256);
+-- the mask lemma is the ai-math bit_and_1023_le shape.
+pub bit_and_255_le : (n : ℕ) → bit_and n 255 ≤ 255
+bit_and_255_le n = omega only (bit_and-two-pow-sub-one 8 n)
+
+pub fuzz_intent_frames-cast-mutated {𝓁} : fuzz_intent_frames-cast-mutated-goal {𝓁}
+fuzz_intent_frames-cast-mutated known =
+  grind (bit_and_255_le, with_powers) steps 12800000
+
+pub impl-DmaInventory-add-index-requires {𝓁} : impl-DmaInventory-add-index-requires-goal {𝓁}
+impl-DmaInventory-add-index-requires known = grind
+
+pub impl-DmaInventory-add-in_bounds-self-devices {𝓁} : impl-DmaInventory-add-in_bounds-self-devices-goal {𝓁}
+impl-DmaInventory-add-in_bounds-self-devices known = grind
+
+pub impl-DmaInventory-buses_present-index-requires {𝓁} : impl-DmaInventory-buses_present-index-requires-goal {𝓁}
+impl-DmaInventory-buses_present-index-requires known = grind
+
+pub impl-DmaInventory-assign_all-index-requires {𝓁} : impl-DmaInventory-assign_all-index-requires-goal {𝓁}
+impl-DmaInventory-assign_all-index-requires known = grind
+
+pub impl-DmaWindowTable-allocate-index-requires {𝓁} : impl-DmaWindowTable-allocate-index-requires-goal {𝓁}
+impl-DmaWindowTable-allocate-index-requires known = grind
+
+pub impl-DmaWindowTable-allocate-index-2-requires {𝓁} : impl-DmaWindowTable-allocate-index-2-requires-goal {𝓁}
+impl-DmaWindowTable-allocate-index-2-requires known = grind
+
+pub impl-DmaWindowTable-translate-index-requires {𝓁} : impl-DmaWindowTable-translate-index-requires-goal {𝓁}
+impl-DmaWindowTable-translate-index-requires known = grind
+
+pub impl-DmaWindowTable-revoke-index-requires {𝓁} : impl-DmaWindowTable-revoke-index-requires-goal {𝓁}
+impl-DmaWindowTable-revoke-index-requires known = grind
+
+pub impl-DmaWindowTable-live_count-index-requires {𝓁} : impl-DmaWindowTable-live_count-index-requires-goal {𝓁}
+impl-DmaWindowTable-live_count-index-requires known = grind
+
+pub impl-DmaWindowTable-allocate_all-cast-count {𝓁} : impl-DmaWindowTable-allocate_all-cast-count-goal {𝓁}
+impl-DmaWindowTable-allocate_all-cast-count known = grind
+
+pub impl-DmaWindowTable-allocate_all-index-requires {𝓁} : impl-DmaWindowTable-allocate_all-index-requires-goal {𝓁}
+impl-DmaWindowTable-allocate_all-index-requires known = grind
+
+pub impl-DmaMappingTable-unmap-index-requires {𝓁} : impl-DmaMappingTable-unmap-index-requires-goal {𝓁}
+impl-DmaMappingTable-unmap-index-requires known = grind
+
+pub impl-DmaMappingTable-translate-index-requires {𝓁} : impl-DmaMappingTable-translate-index-requires-goal {𝓁}
+impl-DmaMappingTable-translate-index-requires known = grind
+
+pub impl-DmaMappingTable-revoke_driver-index-requires {𝓁} : impl-DmaMappingTable-revoke_driver-index-requires-goal {𝓁}
+impl-DmaMappingTable-revoke_driver-index-requires known = grind
+
+pub impl-DmaMappingTable-live_count-index-requires {𝓁} : impl-DmaMappingTable-live_count-index-requires-goal {𝓁}
+impl-DmaMappingTable-live_count-index-requires known = grind

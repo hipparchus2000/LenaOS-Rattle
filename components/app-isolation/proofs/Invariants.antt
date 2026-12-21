@@ -1,0 +1,76 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.app_isolation.crate.given use
+  impl-Supervisor-running_count-given,
+  impl-IpcRing-pop-given,
+  impl-IpcRing-drain-given,
+  impl-BrowserTabChannel-poll_intent-given,
+  parse_dmar-given,
+  render_isolation_status-given,
+  impl-DmaMappingTable-map-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+
+-- Round 36 attempt 3 (60-error attempt-2 log
+-- /tmp/r36b/app-isolation.log): parse_dmar and
+-- DmaMappingTable::map were inclusive ranges, whose
+-- proof records carry `<var>-iterator` and no counter
+-- field; src now uses exclusive counted ranges with
+-- the same iteration sequences (parse_dmar breaks
+-- within len/4 + 1 steps, map within
+-- MAX_DMA_MAPPINGS + 1), so now._step_dmar /
+-- now._step_map are the counted-loop fields
+-- (regex/ai-eval proved form). render_isolation_status
+-- was missing loop-l: the clear loop is now counted
+-- (loop-idx_clear). running_count is a counted loop
+-- with the n bound its ensures clause needs; the
+-- increment is guarded by n < 64, so the bound is
+-- preserved exactly. All other attempt-2 goals are
+-- shaped in src (get/get_mut indexing, saturating
+-- counters, negative-id guards before casts, counted
+-- loops in place of filter/count/any/find closures)
+-- with grind answers in proofs/Lib.antt for the cast
+-- and slice goals that remain. No clause weakened:
+-- the three live_len ensures bounds are additions.
+
+abbrev pub impl-Supervisor-running_count {𝓁} :
+  impl-Supervisor-running_count-given {𝓁, _}
+impl-Supervisor-running_count = record {
+  loop-i = λ now. (now.i ≤ 64) × (now.n ≤ 64);
+}
+
+abbrev pub impl-IpcRing-pop {𝓁} :
+  impl-IpcRing-pop-given {𝓁, _}
+impl-IpcRing-pop = record {
+  loop-_step_pop = λ now. now._step_pop ≤ 16;
+}
+
+abbrev pub impl-IpcRing-drain {𝓁} :
+  impl-IpcRing-drain-given {𝓁, _}
+impl-IpcRing-drain = record {
+  loop-_step_drain = λ now. now._step_drain ≤ 16;
+}
+
+abbrev pub impl-BrowserTabChannel-poll_intent {𝓁} :
+  impl-BrowserTabChannel-poll_intent-given {𝓁, _}
+impl-BrowserTabChannel-poll_intent = record {
+  loop-_step_poll = λ now. now._step_poll ≤ 16;
+}
+
+abbrev pub parse_dmar {𝓁} : parse_dmar-given {𝓁, _}
+parse_dmar = record {
+  loop-_step_dmar = λ now. now._step_dmar ≤ now.len + 1;
+}
+
+abbrev pub render_isolation_status {𝓁} :
+  render_isolation_status-given {𝓁, _}
+render_isolation_status = record {
+  loop-idx_clear = λ now. now.idx_clear ≤ 16;
+  loop-idx_status = λ now.
+    (now.idx_status ≤ 32) × (now.n ≤ 16);
+}
+
+abbrev pub impl-DmaMappingTable-map {𝓁} :
+  impl-DmaMappingTable-map-given {𝓁, _}
+impl-DmaMappingTable-map = record {
+  loop-_step_map = λ now. now._step_map ≤ 65;
+}
