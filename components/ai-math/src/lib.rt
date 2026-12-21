@@ -27,9 +27,9 @@
 /// floor(x), exact for |x| < 2^31 (source contract).
 #[total]
 pub fn floor_f32(x: f32) -> f32
-    requires { -2147483648.0 < x × x < 2147483648.0 }
+    requires { -2147483648 < x × x < 2147483648 }
     ensures { result ≤ x }
-    ensures { x < result + 1.0 }
+    ensures { x < result + 1 }
 {
     let t = x as i32 as f32;
     if x < 0.0 && t != x {
@@ -44,7 +44,7 @@ pub fn floor_f32(x: f32) -> f32
 /// (quirk) sqrt(negative) = 0, never NaN.
 #[total]
 pub fn sqrt_f32(x: f32) -> f32
-    ensures { x ≤ 0.0 → result ≡ 0.0 }
+    ensures { x ≤ 0 → result ≡ 0 }
 {
     if x <= 0.0 {
         return 0.0;
@@ -61,8 +61,8 @@ pub fn sqrt_f32(x: f32) -> f32
 /// subnormal exponent is 127-14-e, not 127-15-e.)
 #[total]
 pub fn f16_to_f32(h: u16) -> f32
-    ensures { h ≡ 0x3C00 → result ≡ 1.0 }
-    ensures { h ≡ 0x0000 → result ≡ 0.0 }
+    ensures { h ≡ 0x3C00 → result ≡ 1 }
+    ensures { h ≡ 0x0000 → result ≡ 0 }
 {
     let sign = ((h >> 15) & 1) as u32;
     let exp = ((h >> 10) & 0x1F) as u32;
@@ -91,8 +91,8 @@ pub fn f16_to_f32(h: u16) -> f32
 /// exp(x): 0 below -80, +inf above +80, error ~1e-4 rel.
 #[total]
 pub fn exp_f32(x: f32) -> f32
-    ensures { x < -80.0 → result ≡ 0.0 }
-    ensures { x ≡ 0.0 → result ≡ 1.0 }
+    ensures { x < -80 → result ≡ 0 }
+    ensures { x ≡ 0 → result ≡ 1 }
 {
     if x < -80.0 {
         return 0.0;
@@ -115,7 +115,7 @@ pub fn exp_f32(x: f32) -> f32
 /// Taylor deg 9/8, error ~1e-6 on the reduced range.
 #[total]
 pub fn sin_cos_f32(x: f32) -> (f32, f32)
-    ensures { x ≡ 0.0 → result ≡ (0.0, 1.0) }
+    ensures { x ≡ 0 → result ≡ (0, 1) }
 {
     const TWO_PI: f32 = core::f32::consts::TAU;
     const PI: f32 = core::f32::consts::PI;
@@ -139,8 +139,8 @@ pub fn sin_cos_f32(x: f32) -> (f32, f32)
 /// Error ~1e-7. Subnormal inputs scale up recursively.
 #[total]
 pub fn ln_f32(x: f32) -> f32
-    ensures { x ≤ 0.0 → result ≡ f32.NEG_INFINITY }
-    ensures { x ≡ 1.0 → result ≡ 0.0 }
+    ensures { x ≤ 0 → result ≡ f32.NEG_INFINITY }
+    ensures { x ≡ 1 → result ≡ 0 }
 {
     if x <= 0.0 {
         return f32::NEG_INFINITY;
@@ -160,7 +160,7 @@ pub fn ln_f32(x: f32) -> f32
 /// SwiGLU activation: silu(x) = x / (1 + exp(-x)).
 #[total]
 pub fn silu(x: f32) -> f32
-    ensures { x ≡ 0.0 → result ≡ 0.0 }
+    ensures { x ≡ 0 → result ≡ 0 }
 {
     x / (1.0 + exp_f32(-x))
 }

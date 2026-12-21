@@ -26,7 +26,7 @@
 //! without the stopword list (boundary simplification),
 //! incrementing timer; the 37-case eval_cases.tsv is embedded
 //! verbatim in place of include_str! (48 lines);
-//! D4 ensures on grounding (result <= 1.0).
+//! D4 ensures on grounding (result <= 1).
 //! Findings pinned, NOT fixed: `cmd_eval()` returns ();
 //! caller cannot tell PASS/FAIL except by parsing printed
 //! output. Candidate answers/entropies are scripted in the
@@ -152,7 +152,7 @@ fn load_cases() -> Vec<Case> {
 
 /// Fraction of answer content terms present in the passage.
 fn grounding(answer: &str, passage: &str) -> f32
-        ensures { result ≤ 1.0 }
+        ensures { result ≤ 1 }
 {
     let terms = knowledge::query_terms(answer);
     if terms.is_empty() || passage.is_empty() {

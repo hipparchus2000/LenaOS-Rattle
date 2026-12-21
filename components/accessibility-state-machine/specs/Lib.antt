@@ -19,14 +19,14 @@ from std.Bool use Bool, cond, false
 from std.Path use ◌≡◌
 from RattleGenerated.Prelude use Result, Ok, Err, Option, Some
 
-abbrev pub is_ok {A : Type 0} {B : Type 0} : Result A B → Type 0
-is_ok r = (v : A) × r ≡ Ok v
+abbrev pub is_ok : {A : Type 0} → {B : Type 0} → Result A B → Type 0
+is_ok {A = A} {B = B} r = (v : A) × r ≡ Ok v
 
-abbrev pub is_err {A : Type 0} {B : Type 0} : Result A B → Type 0
-is_err r = (e : B) × r ≡ Err e
+abbrev pub is_err : {A : Type 0} → {B : Type 0} → Result A B → Type 0
+is_err {A = A} {B = B} r = (e : B) × r ≡ Err e
 
-abbrev pub is_some {A : Type 0} : Option A → Type 0
-is_some r = (v : A) × r ≡ Some v
+abbrev pub is_some : {A : Type 0} → Option A → Type 0
+is_some {A = A} r = (v : A) × r ≡ Some v
 
 -- Bool conjunction. The clause
 --   result.load_llm ≡ (llm_present × llm_table_present)

@@ -476,12 +476,12 @@ impl ListenState {
     /// an entry check, not a continuous one).
     #[total]
     pub fn indicator(&self) -> Indicator
-        ensures { self.mic_muted ≡ true → result ≡ types.Indicator.MicMuted }
-        ensures { self.mic_muted ≡ false × self.capture_active ≡ true → result ≡ types.Indicator.ListeningNow }
-        ensures { result ≡ types.Indicator.ListeningNow → self.capture_active ≡ true × self.mic_muted ≡ false }
-        ensures { self.mic_muted ≡ false × self.capture_active ≡ false × self.mode ≡ types.ListenMode.Off → result ≡ types.Indicator.MicOff }
-        ensures { self.mic_muted ≡ false × self.capture_active ≡ false × self.mode ≡ types.ListenMode.PushToTalk → result ≡ types.Indicator.PushToTalk }
-        ensures { self.mic_muted ≡ false × self.capture_active ≡ false × self.mode ≡ types.ListenMode.WakeWord → result ≡ types.Indicator.SayWakePhrase }
+        ensures { self.now.mic_muted ≡ true → result ≡ types.Indicator.MicMuted }
+        ensures { self.now.mic_muted ≡ false × self.now.capture_active ≡ true → result ≡ types.Indicator.ListeningNow }
+        ensures { result ≡ types.Indicator.ListeningNow → self.now.capture_active ≡ true × self.now.mic_muted ≡ false }
+        ensures { self.now.mic_muted ≡ false × self.now.capture_active ≡ false × self.now.mode ≡ types.ListenMode.Off → result ≡ types.Indicator.MicOff }
+        ensures { self.now.mic_muted ≡ false × self.now.capture_active ≡ false × self.now.mode ≡ types.ListenMode.PushToTalk → result ≡ types.Indicator.PushToTalk }
+        ensures { self.now.mic_muted ≡ false × self.now.capture_active ≡ false × self.now.mode ≡ types.ListenMode.WakeWord → result ≡ types.Indicator.SayWakePhrase }
     {
         if self.mic_muted {
             return Indicator::MicMuted;
@@ -545,9 +545,9 @@ impl ListenState {
     /// state changed between decision and capture).
     #[total]
     pub fn poll_decision(&self, now_ms: u64, next_poll_ms: u64) -> PollDecision
-        ensures { result ≡ types.PollDecision.CaptureWindow types.WAKE_WINDOW_MS → self.mode ≡ types.ListenMode.WakeWord × self.mic_muted ≡ false }
-        ensures { self.mode ≢ types.ListenMode.WakeWord → result ≡ types.PollDecision.NotWakeMode }
-        ensures { self.mode ≡ types.ListenMode.WakeWord × self.mic_muted ≡ true → result ≡ types.PollDecision.Muted }
+        ensures { result ≡ types.PollDecision.CaptureWindow types.WAKE_WINDOW_MS → self.now.mode ≡ types.ListenMode.WakeWord × self.now.mic_muted ≡ false }
+        ensures { self.now.mode ≢ types.ListenMode.WakeWord → result ≡ types.PollDecision.NotWakeMode }
+        ensures { self.now.mode ≡ types.ListenMode.WakeWord × self.now.mic_muted ≡ true → result ≡ types.PollDecision.Muted }
     {
         if self.mode != ListenMode::WakeWord {
             return PollDecision::NotWakeMode;
