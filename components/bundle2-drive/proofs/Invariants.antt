@@ -1,0 +1,49 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_drive.crate.given use
+  host-crypto-sha256-hash-given,
+  host-bundle2-hex_encode-given,
+  host-crypto-rng-fill_bytes-given,
+  host-platform-vault-fake_hash-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from native.List use length
+
+-- Round 34: host SHA-256 is the vault round 26 proved
+-- form verbatim; same loop invariants. Counter bounds
+-- are the counted ranges; the first inner loop also
+-- carries the block-fit fact its msg indexing rests on.
+abbrev pub host-crypto-sha256-hash {𝓁} :
+  host-crypto-sha256-hash-given {𝓁, _}
+host-crypto-sha256-hash = record {
+  loop-msg = λ now. 0 ≤ length now.msg;
+  loop-_block = λ now. now.base ≤ length now.msg;
+  loop-i = λ now.
+    (now.i ≤ 16) × (now.base + 64 ≤ length now.msg);
+  loop-i-2 = λ now. now.i ≤ 64;
+  loop-i-3 = λ now. now.i ≤ 64;
+  loop-i-4 = λ now. now.i ≤ 8;
+}
+
+-- hex_encode is the bundle2-facepin proved form;
+-- same invariant.
+abbrev pub host-bundle2-hex_encode {𝓁} :
+  host-bundle2-hex_encode-given {𝓁, _}
+host-bundle2-hex_encode = record {
+  loop-i = λ now. now.i ≤ length now.bytes.now;
+}
+
+-- fill_bytes / fake_hash are the bundle2-facepin proved
+-- forms verbatim (round 34 attempt 1: cast goals on the
+-- unmasked forms); same counter-bound invariants.
+abbrev pub host-crypto-rng-fill_bytes {𝓁} :
+  host-crypto-rng-fill_bytes-given {𝓁, _}
+host-crypto-rng-fill_bytes = record {
+  loop-i = λ now. now.i ≤ length now.out.old;
+}
+
+abbrev pub host-platform-vault-fake_hash {𝓁} :
+  host-platform-vault-fake_hash-given {𝓁, _}
+host-platform-vault-fake_hash = record {
+  loop-pi = λ now. now.pi ≤ length now.parts.now;
+  loop-i = λ now. now.i ≤ length now.part.now;
+}

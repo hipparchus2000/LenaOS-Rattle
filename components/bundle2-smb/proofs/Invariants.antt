@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_smb.crate.given use
+  host-bundle2-hex_decode-given
+from Prim.Native.Nat use ◌≤◌
+from native.List use length
+
+-- Round 34 attempt 2: host hex_decode is the proved
+-- bundle2-wireguard form verbatim (counted while loop,
+-- i steps by 2 while i+1 < b.len()); same invariant.
+abbrev pub host-bundle2-hex_decode {𝓁} :
+  host-bundle2-hex_decode-given {𝓁, _}
+host-bundle2-hex_decode = record {
+  loop-i = λ now. now.i ≤ length now.b.now;
+}
