@@ -1,46 +1,57 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
-// expected results are hand-built glyf and CFF/Type2 fonts
-// (builders below: table directory, cmap 4/12, simple and
-// composite glyf outlines, CFF INDEX/DICT/CharStrings,
-// CID FDArray/FDSelect) with rectangle/triangle/curve
-// geometry worked by hand, plus as-is behaviour. The strip
-// recipe builds the image/vp8 siblings as modules (as hkdf
-// builds sha256; image needs vp8) and re-exports them at
-// the crate root so `crate::image::unzlib` resolves
-// unchanged. Findings pinned: no sfnt magic check, missing
-// maxp/hhea read header/record bytes, table offset 0 means
-// missing and duplicate tables are last-wins, cmap 12 is
-// preferred and the last subtable of a format wins, gid
-// past num_glyphs still has_glyph/advance (hmtx-clamped)
-// with an empty bitmap, .notdef is unreachable, unitsPerEm
-// 0 gives inf advance, composite scale transforms are
-// skipped not applied and depth caps at 4 composite
-// levels, raster cap over 512 empties the bitmap but keeps
-// left/top, negative px mirrors and NaN px gives a 1x1
-// transparent bitmap at (i32::MAX, i32::MAX), CFF is
-// ignored when glyf+loca are present, Type2 unknown ops
-// clear the stack and seac ends the glyph, FDSelect
-// unknown format is FD 0 and FD indices clamp, b64_decode
-// ignores padding/invalid bytes, and (boundary, not
-// source) the empty font_data stub plus None boot disk
-// mean embedded_*/load_font_pack_from_disk find nothing
-// until a pack is installed. NOT run against Rattle.
-//   { echo 'pub mod image {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       ../image/src/lib.rt; echo '}'; \
-//     echo 'pub mod vp8 {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       ../vp8/src/lib.rt; echo '}'; \
-//     echo 'pub mod ttf {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
+// Differential vectors for src/lib.rt. Round 32 prep
+// (UNVERIFIED as Rattle until the proved build runs
+// on the VM). Expected results are hand-built glyf
+// and CFF/Type2 fonts (builders below) with geometry
+// worked by hand, plus pinned limits. Round 32 bug
+// fixes pinned as regressions in checks 1/4/7/8/9/20:
+// sfnt magic + required tables + offsets + units +
+// num_glyphs/num_h + loca format validated (before:
+// JUNK magic parsed, missing maxp/hhea read header
+// bytes, units 0 gave inf advance), cmap gid at/past
+// num_glyphs uncovered and cmap-12 gid addition
+// saturating, composite scale (uniform/x-y/2x2)
+// applied and point matching honoured, px finite
+// 0..=8192 (before: NaN px 1x1 at (i32::MAX,
+// i32::MAX) with an overflowing width subtraction
+// under overflow-checks, negative px mirrored),
+// point/contour/component/edge caps, CFF DICT offset
+// validation. Limits kept pinned: duplicate tables
+// last-wins, cmap 12 preferred + last subtable wins,
+// .notdef unreachable, depth caps at 4 composite
+// levels, raster over 512 empties but keeps left/top,
+// CFF ignored when glyf+loca present, Type2 unknown
+// ops clear the stack and seac ends the glyph,
+// FDSelect unknown format is FD 0 and FD indices
+// clamp, b64_decode ignores padding/invalid bytes,
+// and (host boundary) empty font_data + erroring
+// unzlib stub + None boot disk mean embedded_*/
+// load_font_pack_from_disk find nothing until a pack
+// is installed. Check 20 is the Jeff method:
+// limit-1/limit/limit+1, seeded-random in-range and
+// above/below, storage-type extremes, halfway points.
+// Strip (ensures/requires/unconfined/Drop/targets
+// out, host spin Mutex lock().unwrap_or_else):
+//   python3 - src/lib.rt tests/lib.rs <<'PY'
+//   import re,sys
+//   out=['pub mod ttf {']
+//   for l in open(sys.argv[1]).read().splitlines():
+//       if re.match(r'\s*(ensures|requires) \{',l): continue
+//       if re.match(r'\s*#\[(total|unconfined)\]',l): continue
+//       if l.startswith('//!') or l.startswith('#![targets'): continue
+//       l=l.replace(', Drop)',')').replace('#[derive(Drop)]','')
+//       l=l.replace('self.0.lock()',
+//           'self.0.lock().unwrap_or_else(|e| e.into_inner())')
+//       out.append(l)
+//   out.append('}')
+//   open(sys.argv[2],'w').write('\n'.join(out)+'\n')
+//   PY
 //   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-ttf \
-//     && timeout 60 /tmp/diff-ttf
+//     -C overflow-checks=on tests/differential.rs \
+//     -o /tmp/diff-ttf && timeout 60 /tmp/diff-ttf
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
 mod lib;
-pub use lib::{image, ttf, vp8};
+pub use lib::ttf;
 use lib::ttf::*;
 static mut PASS: u32 = 0;
 static mut FAIL: u32 = 0;
@@ -119,6 +130,10 @@ fn glyf_font_ex(glyphs:Vec<Vec<u8>>,advs:&[u16],cmap:Vec<u8>,units:u16,loca_fmt:
     let mut glyf=Vec::new(); let mut offs=Vec::new();
     for g in &glyphs{offs.push(glyf.len()); glyf.extend(g); if glyf.len()%2==1{glyf.push(0);}}
     offs.push(glyf.len());
+    // Pad loca to num_glyphs+1 entries (round 32 parse
+    // validates loca size against num_glyphs).
+    let ng=num_glyphs.unwrap_or(glyphs.len() as u16) as usize;
+    while offs.len()<ng+1{offs.push(glyf.len());}
     let mut loca=Vec::new();
     for o in &offs{if loca_fmt==0{p16(&mut loca,(o/2) as u16);}else{p32(&mut loca,*o as u32);}}
     table_font(vec![(b"head",head(units,loca_fmt)),(b"hhea",hhea(num_h.unwrap_or(advs.len() as u16))),
@@ -228,26 +243,24 @@ fn main() {
         (b"loca", { let mut v = Vec::new();
             p16(&mut v, 0); p16(&mut v, 0); p16(&mut v, 20); v }),
         (b"hmtx", hmtx(&[600, 700]))]);
-    check!("parse rejects / magic unchecked / missing maxp+hhea",
+    check!("parse rejects / magic+maxp+hhea required (r32)",
         Face::parse(&[]).is_none() && Face::parse(&[0u8; 11]).is_none()
         && glyph_count(&[]) == 0 && !is_cff(&[])
         && glyph_count(&f) == 4 && !is_cff(&f)
-        // No sfnt version/magic check at all.
-        && glyph_count(&junk_magic) == 4
-        && Face::parse(&junk_magic).unwrap().glyph_id(0x41) == 1
-        // Missing maxp: num_glyphs is read at offset 4, i.e.
-        // the table count (5). Missing hhea: num_h is read
-        // from table-record bytes (0 here), so advance
-        // clamps to hmtx entry 0.
-        && glyph_count(&no_maxp_hhea) == 5
-        && Face::parse(&no_maxp_hhea).unwrap()
-            .advance_px(0x41, 10.0) == Some(6.0));
+        // Round 32: sfnt magic is validated.
+        && glyph_count(&junk_magic) == 0
+        && Face::parse(&junk_magic).is_none()
+        // Round 32: missing maxp/hhea rejected (before:
+        // num_glyphs/num_h were read from header/record
+        // bytes and the face parsed).
+        && glyph_count(&no_maxp_hhea) == 0
+        && Face::parse(&no_maxp_hhea).is_none());
 
     // 2. cmap format 4: delta, range-offset, boundaries.
     let fc = Face::parse(&f).unwrap();
-    let range_font = glyf_font(vec![vec![]], &[600],
+    let range_font = glyf_font_ex(vec![vec![]], &[600],
         cmap_wrap(vec![cmap4(&[(0x41, 0x43, 10, Some(vec![1, 0, 5])),
-            (0xFFFF, 0xFFFF, 1, None)])]), 1000, 0);
+            (0xFFFF, 0xFFFF, 1, None)])]), 1000, 0, Some(1), Some(100));
     let fr = Face::parse(&range_font).unwrap();
     check!("cmap4 delta/range/boundaries",
         fc.glyph_id(0x41) == 1 && fc.glyph_id(0x42) == 2
@@ -260,43 +273,44 @@ fn main() {
         && fr.glyph_id(0x43) == 15);
 
     // 3. cmap format 12 preferred; last subtable wins.
-    let pref = glyf_font(vec![vec![]], &[600],
+    let pref = glyf_font_ex(vec![vec![]], &[600],
         cmap_wrap(vec![cmap12(&[(0x41, 0x41, 7), (0x1F600, 0x1F600, 9)]),
             cmap4(&[(0x41, 0x41, 0, None), (0xFFFF, 0xFFFF, 1, None)])]),
-        1000, 0);
-    let last = glyf_font(vec![vec![]], &[600],
+        1000, 0, Some(1), Some(100));
+    let last = glyf_font_ex(vec![vec![]], &[600],
         cmap_wrap(vec![cmap12(&[(0x41, 0x41, 7)]),
-            cmap12(&[(0x41, 0x41, 8)])]), 1000, 0);
+            cmap12(&[(0x41, 0x41, 8)])]), 1000, 0, Some(1), Some(100));
     let fp = Face::parse(&pref).unwrap();
     check!("cmap12 preferred, last wins",
         fp.glyph_id(0x41) == 7 && fp.glyph_id(0x1F600) == 9
         && Face::parse(&last).unwrap().glyph_id(0x41) == 8);
 
-    // 4. Advance: hmtx clamp, gid past num_glyphs, units 0,
-    //    unvalidated px.
+    // 4. Advance: hmtx clamp, gid past num_glyphs,
+    //    units 0 rejected, px validated (round 32).
     let gid99 = glyf_font_ex(vec![vec![], rect(0, 0, 500, 700)],
         &[600, 700], cmap_wrap(vec![cmap12(&[(0x41, 0x41, 99)])]),
         1000, 0, Some(1), Some(2));
     let f99 = Face::parse(&gid99).unwrap();
     let units0 = glyf_font(vec![vec![], rect(0, 0, 500, 700)],
         &[600, 600], cmap_a(), 0, 0);
-    let fu = Face::parse(&units0).unwrap();
-    let ub = fu.rasterise(0x41, 10.0).unwrap();
-    check!("advance clamp / gid99 / units0 / px unvalidated",
+    check!("advance clamp / gid99 / units0 / px validated (r32)",
         fc.advance_px(0x41, 10.0) == Some(6.0)
         && fc.advance_px(0x20, 10.0) == Some(3.0)
         && fc.advance_px(0x43, 10.0).is_none()
-        // gid 99 of 2 glyphs: has_glyph true, advance from
-        // the clamped last hmtx entry, empty bitmap.
-        && f99.glyph_id(0x41) == 99 && f99.has_glyph(0x41)
-        && f99.advance_px(0x41, 10.0) == Some(6.0)
-        && summ(&f99.rasterise(0x41, 10.0)) == (0, 0, 0, 0, 0, 0)
-        // unitsPerEm 0: advance is inf, bitmap empty with
-        // saturated left/top.
-        && fu.advance_px(0x41, 10.0) == Some(f32::INFINITY)
-        && (ub.w, ub.h, ub.left, ub.top) == (0, 0, i32::MAX, i32::MIN)
-        && fc.advance_px(0x41, -10.0) == Some(-6.0)
-        && fc.advance_px(0x41, f32::NAN).map(|a| a.is_nan()) == Some(true));
+        // Round 32: gid 99 of 2 glyphs is uncovered
+        // (before: has_glyph true, clamped advance).
+        && f99.glyph_id(0x41) == 0 && !f99.has_glyph(0x41)
+        && f99.advance_px(0x41, 10.0).is_none()
+        && f99.rasterise(0x41, 10.0).is_none()
+        // Round 32: unitsPerEm 0 rejected at parse
+        // (before: infinite advance).
+        && Face::parse(&units0).is_none()
+        // Round 32: px must be finite in 0..=8192.
+        && fc.advance_px(0x41, -10.0).is_none()
+        && fc.advance_px(0x41, f32::NAN).is_none()
+        && fc.advance_px(0x41, f32::INFINITY).is_none()
+        && fc.advance_px(0x41, 8192.0).is_some()
+        && fc.advance_px(0x41, 8193.0).is_none());
 
     // 5. Glyf rectangle / triangle / space / .notdef.
     let a = fc.rasterise(0x41, 10.0).unwrap();
@@ -355,9 +369,13 @@ fn main() {
         comp(1, 0x0001 | 0x0002 | 0x0008, xy(100, 0), vec![0x20, 0x00]),
         comp(1, 0x0001, xy(3, 4), vec![]),
         comp(1, 0x0002, vec![100, 50], vec![]),
-        comp(5, 0x0001 | 0x0002, xy(0, 0), vec![])],
-        &[600; 6],
-        cmap_wrap(vec![cmap4(&[(0x41, 0x44, -63, None),
+        comp(5, 0x0001 | 0x0002, xy(0, 0), vec![]),
+        // E: rect + rect point-matched parent pt2
+        // (500,700) to component pt0 (0,0).
+        composite(&[(1, 0x0001 | 0x0002, xy(0, 0), vec![]),
+            (1, 0x0001, xy(2, 0), vec![])])],
+        &[600; 7],
+        cmap_wrap(vec![cmap4(&[(0x41, 0x45, -63, None),
             (0xFFFF, 0xFFFF, 1, None)])]), 1000, 0);
     let fo = Face::parse(&comps).unwrap();
     let chain = |n: u16| {
@@ -371,12 +389,17 @@ fn main() {
             cmap_wrap(vec![cmap4(&[(0x41, 0x41, -63, None),
                 (0xFFFF, 0xFFFF, 1, None)])]), 1000, 0)
     };
-    check!("composite scale/point/byte/depth/self",
-        // Uniform-scale flag (0.5 here): bytes skipped,
-        // scale NOT applied -- full-size rect, offset kept.
-        summ(&fo.rasterise(0x41, 10.0)) == (5, 7, 1, -7, 8925, 35)
-        // Point-matching args: offset treated as (0,0).
+    check!("composite scale/point/byte/depth/self (r32)",
+        // Round 32: uniform scale 0.5 applied (before:
+        // skipped, full-size). Rect 100..350 x 0..350
+        // units at 10px: left 1, top -4, 3x4.
+        summ(&fo.rasterise(0x41, 10.0)) == (3, 4, 1, -4, 2228, 12)
+        // Point-match with no accumulated parent
+        // points: zero offset (invalid glyph).
         && summ(&fo.rasterise(0x42, 10.0)) == rect_sum()
+        // Round 32: point matching honoured: second
+        // rect at (500,700)..(1000,1400).
+        && summ(&fo.rasterise(0x45, 10.0)) == (10, 14, 0, -14, 17850, 140)
         // Byte args are signed offsets.
         && summ(&fo.rasterise(0x43, 10.0)) == (5, 8, 1, -8, 8920, 40)
         // Self-composite terminates empty (depth cap).
@@ -393,7 +416,7 @@ fn main() {
     let fs = Face::parse(&square).unwrap();
     let at_cap = fs.rasterise(0x41, 1024.0).unwrap();
     let over_cap = fs.rasterise(0x41, 1026.0).unwrap();
-    let nan_b = fc.rasterise(0x41, f32::NAN).unwrap();
+    let nan_b = fc.rasterise(0x41, f32::NAN);
     check!("raster caps / px 0, negative, NaN, small",
         (at_cap.w, at_cap.h, at_cap.left, at_cap.top) == (512, 512, 0, -512)
         && at_cap.alpha.iter().map(|x| *x as u32).sum::<u32>() == 66846720
@@ -401,12 +424,14 @@ fn main() {
         && (over_cap.w, over_cap.h, over_cap.left, over_cap.top)
             == (0, 0, 0, -513)
         && summ(&fc.rasterise(0x41, 0.0)) == (0, 0, 0, 0, 0, 0)
-        // Negative px mirrors both axes and still renders.
-        && summ(&fc.rasterise(0x41, -10.0)) == (5, 7, -5, 0, 8925, 35)
-        // NaN px: 1x1 transparent at (i32::MAX, i32::MAX)
-        // from the min/max sentinels.
-        && (nan_b.w, nan_b.h, nan_b.left, nan_b.top, nan_b.alpha.clone())
-            == (1, 1, i32::MAX, i32::MAX, vec![0])
+        // Round 32: negative/NaN/inf px rejected
+        // (before: negative mirrored; NaN gave a 1x1
+        // bitmap at (i32::MAX, i32::MAX) and the width
+        // subtraction overflowed with checks on).
+        && fc.rasterise(0x41, -10.0).is_none()
+        && nan_b.is_none()
+        && fc.rasterise(0x41, f32::INFINITY).is_none()
+        && fc.rasterise(0x41, 8193.0).is_none()
         && summ(&fs.rasterise(0x41, 1.0)) == (1, 1, 0, -1, 63, 1)
         && summ(&fs.rasterise(0x41, 9.0)) == (5, 5, 0, -5, 5159, 25));
 
@@ -426,9 +451,9 @@ fn main() {
     check!("loca short/long/fmt7/reversed",
         summ(&Face::parse(&long_loca).unwrap().rasterise(0x41, 10.0))
             == rect_sum()
-        // Any nonzero loca_fmt is treated as long format.
-        && summ(&Face::parse(&fmt7).unwrap().rasterise(0x41, 10.0))
-            == rect_sum()
+        // Round 32: loca format other than 0/1 rejected
+        // (before: any nonzero treated as long).
+        && Face::parse(&fmt7).is_none()
         && summ(&Face::parse(&reversed).unwrap().rasterise(0x41, 10.0))
             == (0, 0, 0, 0, 0, 0));
 
@@ -766,6 +791,122 @@ fn main() {
         && oversize == Err("font pack over 64 MiB cap")
         && font_pack_status() == Some((3, true))
         && pack_generation() == gen0 + 2);
+
+
+    // 20. Round 32 regressions + Jeff method:
+    //     limit-1/limit/limit+1 (px 8191/8192/8193,
+    //     num_h, gid at num_glyphs), seeded-random
+    //     in-range + above/below, storage-type
+    //     extremes (u32::MAX gid/cp, i32 px bounds),
+    //     halfway points (px 4096, units 32768).
+    let mut magic_true = std_glyf();
+    magic_true[0..4].copy_from_slice(b"true");
+    let mut magic_otto = std_glyf();
+    magic_otto[0..4].copy_from_slice(b"OTTO");
+    let mut head_past_eof = std_glyf();
+    head_past_eof[20..24].copy_from_slice(&0x00FF_FFFFu32.to_be_bytes());
+    let units1 = glyf_font(vec![vec![], rect(0, 0, 500, 700)],
+        &[600, 600], cmap_a(), 1, 0);
+    let units_max = glyf_font(vec![vec![], rect(0, 0, 500, 700)],
+        &[600, 600], cmap_a(), 65535, 0);
+    let numh0 = glyf_font_ex(vec![vec![], rect(0, 0, 500, 700)],
+        &[600, 600], cmap_a(), 1000, 0, Some(0), Some(2));
+    let numh_over = glyf_font_ex(vec![vec![], rect(0, 0, 500, 700)],
+        &[600, 600], cmap_a(), 1000, 0, Some(3), Some(2));
+    let gid_overflow = glyf_font_ex(vec![vec![], rect(0, 0, 500, 700)],
+        &[600, 600],
+        cmap_wrap(vec![cmap12(&[(0x41, 0x43, u32::MAX - 1)])]),
+        1000, 0, Some(2), Some(2));
+    let gid_at_limit = glyf_font_ex(vec![vec![], rect(0, 0, 500, 700)],
+        &[600, 600],
+        cmap_wrap(vec![cmap12(&[(0x41, 0x41, 2), (0x42, 0x42, 1)])]),
+        1000, 0, Some(2), Some(2));
+    // x/y scale (0.5, 0.25) and 2x2 scale (0.5 diag).
+    let xy_scale = glyf_font(vec![vec![], rect(0, 0, 500, 700),
+        composite(&[(1, 0x0001 | 0x0002 | 0x0040, xy(0, 0),
+            vec![0x20, 0x00, 0x10, 0x00])]),
+        composite(&[(1, 0x0001 | 0x0002 | 0x0080, xy(0, 0),
+            vec![0x20, 0x00, 0, 0, 0, 0, 0x20, 0x00])])],
+        &[600; 4],
+        cmap_wrap(vec![cmap4(&[(0x41, 0x42, -63, None),
+            (0xFFFF, 0xFFFF, 1, None)])]), 1000, 0);
+    let fxy = Face::parse(&xy_scale).unwrap();
+    // Composite branching cap: 2000 components.
+    let many_comps: Vec<(u16, u16, Vec<u8>, Vec<u8>)> =
+        (0..2000).map(|_| comp_xy(1, 0, 0)).collect();
+    let branch = glyf_font(vec![vec![], rect(0, 0, 500, 700),
+        composite(&many_comps)], &[600; 3],
+        cmap_wrap(vec![cmap4(&[(0x41, 0x41, -63, None),
+            (0xFFFF, 0xFFFF, 1, None)])]), 1000, 0);
+    // Type2 point cap: 40000 rlineto ops.
+    let mut many_lines = Vec::new();
+    cs_nums(&mut many_lines, &[0, 0]); many_lines.push(21);
+    for _ in 0..40000 {
+        cs_nums(&mut many_lines, &[10, 0]); many_lines.push(5);
+    }
+    many_lines.push(14);
+    let lines_font = cff1(many_lines);
+    let lines_bmp = Face::parse(&lines_font).unwrap().rasterise(0x41, 10.0);
+    // Seeded random: mutated fonts, random cp/px.
+    let mut seed = 0x1234_5678u32;
+    let mut rnd = move || {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed
+    };
+    let mut random_ok = true;
+    for _ in 0..500 {
+        let mut font = if rnd() % 2 == 0 { std_glyf() } else { std_cff() };
+        let flips = rnd() % 8;
+        for _ in 0..flips {
+            let at = (rnd() as usize) % font.len().max(1);
+            if at < font.len() { font[at] = rnd() as u8; }
+        }
+        let cp = [0, 0x20, 0x41, 0x10FFFF, 0x110000, u32::MAX,
+            rnd() % 0x110000][(rnd() % 7) as usize];
+        let px = [0.0, -0.0, 1.0, 4096.0, 8191.0, 8192.0, 8193.0,
+            -1.0, f32::NAN, f32::INFINITY,
+            (rnd() % 20000) as f32 / 100.0][(rnd() % 11) as usize];
+        let r = std::panic::catch_unwind(|| {
+            if let Some(face) = Face::parse(&font) {
+                if let Some(a) = face.advance_px(cp, px) {
+                    if !a.is_finite() { return false; }
+                }
+                if let Some(b) = face.rasterise(cp, px) {
+                    return b.w <= 512 && b.h <= 512
+                        && b.alpha.len() == (b.w * b.h) as usize
+                        && b.advance.is_finite();
+                }
+            }
+            true
+        });
+        if !matches!(r, Ok(true)) { random_ok = false; break; }
+    }
+    check!("r32 validation/caps/jeff boundaries+random+extremes",
+        Face::parse(&magic_true).is_some()
+        && Face::parse(&magic_otto).is_some()
+        && Face::parse(&head_past_eof).is_none()
+        && Face::parse(&units1).is_some()
+        && Face::parse(&units_max).is_some()
+        && Face::parse(&numh0).is_none()
+        && Face::parse(&numh_over).is_none()
+        // cmap-12 gid addition saturates, then the
+        // num_glyphs gate makes it uncovered.
+        && Face::parse(&gid_overflow).unwrap().glyph_id(0x43) == 0
+        && Face::parse(&gid_at_limit).unwrap().glyph_id(0x41) == 0
+        && Face::parse(&gid_at_limit).unwrap().glyph_id(0x42) == 1
+        && fc.glyph_id(u32::MAX) == 0
+        && fc.glyph_id(0x10FFFF) == 0
+        && fc.advance_px(0x41, 8191.0).is_some()
+        && fc.advance_px(0x41, 4096.0) == Some(2457.6)
+        // x/y and 2x2 composite scales applied.
+        && summ(&fxy.rasterise(0x41, 10.0)) == (3, 2, 0, -2, 1114, 6)
+        && summ(&fxy.rasterise(0x42, 10.0)) == (3, 4, 0, -4, 2228, 12)
+        // Caps: branching composite still renders the
+        // rect; 40000 Type2 lines stay bounded.
+        && summ(&Face::parse(&branch).unwrap().rasterise(0x41, 10.0))
+            == rect_sum()
+        && lines_bmp.map(|b| b.w <= 512 && b.h <= 512
+            && b.alpha.len() == (b.w * b.h) as usize) == Some(true)
+        && random_ok);
 
     unsafe {
         println!("{}/{} passed", PASS, PASS + FAIL);

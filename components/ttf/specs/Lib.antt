@@ -1,0 +1,84 @@
+-- specs/Lib.antt -- float contract vocabulary
+-- (round 32, idiom copied from bundle2-touch /
+-- pcm specs). fin sign m e is (-1)^sign * m * 2^e,
+-- m odd or zero; fin_le x y is `le x y ≡ true`, so
+-- NaN makes every fin_le false, as in the source.
+
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from RattleIeee.Float use Float, fin
+from RattleIeee.Compare use le, lt
+from RattleIntegers.Integer use pos
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin1 : Float
+fin1 = fin false 1 (pos 0)
+
+-- 2 = 1 * 2^1
+abbrev pub fin2 : Float
+fin2 = fin false 1 (pos 1)
+
+abbrev pub fin_neg2 : Float
+fin_neg2 = fin true 1 (pos 1)
+
+-- 8192 = 1 * 2^13 (the px cap)
+abbrev pub fin8192 : Float
+fin8192 = fin false 1 (pos 13)
+
+-- 1000000 = 15625 * 2^6 (the coordinate bound)
+abbrev pub fin1000000 : Float
+fin1000000 = fin false 15625 (pos 6)
+
+abbrev pub fin_neg1000000 : Float
+fin_neg1000000 = fin true 15625 (pos 6)
+
+-- 1000000000 = 1953125 * 2^9 (the advance bound)
+abbrev pub fin1000000000 : Float
+fin1000000000 = fin false 1953125 (pos 9)
+
+-- 10000000000 = 9765625 * 2^10 (the pixel bound)
+abbrev pub fin10000000000 : Float
+fin10000000000 = fin false 9765625 (pos 10)
+
+abbrev pub fin_neg10000000000 : Float
+fin_neg10000000000 = fin true 9765625 (pos 10)
+
+-- 16 = 1 * 2^4 (compose entry bound)
+abbrev pub fin16 : Float
+fin16 = fin false 1 (pos 4)
+
+abbrev pub fin_neg16 : Float
+fin_neg16 = fin true 1 (pos 4)
+
+-- 16384 = 1 * 2^14 (small signed bound)
+abbrev pub fin16384 : Float
+fin16384 = fin false 1 (pos 14)
+
+abbrev pub fin_neg16384 : Float
+fin_neg16384 = fin true 1 (pos 14)
+
+-- 16777216 = 1 * 2^24 (small_f32 cap)
+abbrev pub fin16777216 : Float
+fin16777216 = fin false 1 (pos 24)
+
+-- 4294967296 = 1 * 2^32 (i32_f32 bound)
+abbrev pub fin4294967296 : Float
+fin4294967296 = fin false 1 (pos 32)
+
+abbrev pub fin_neg4294967296 : Float
+fin_neg4294967296 = fin true 1 (pos 32)
+
+-- 100000 = 3125 * 2^5 (CFF number-pair bound)
+abbrev pub fin100000 : Float
+fin100000 = fin false 3125 (pos 5)
+
+abbrev pub fin_neg100000 : Float
+fin_neg100000 = fin true 3125 (pos 5)
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true

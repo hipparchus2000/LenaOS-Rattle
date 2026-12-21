@@ -526,3 +526,19 @@ wireguard 1 parse, ext4 5 syntax, revocation 17 errors, dequant
   14 errors, NOT proved. Differential 41/41, host 6/6.
   Duplicated dequant copies in matmul/whisper still old semantics.
 - LenaOS `cargo check -p kernel` exit 0, 16 warnings.
+
+## Round 31–32 update (21 Dec 2026)
+
+Round 31: 71 → 76/124 proved (fat-read-path, tls-server,
+bundle2-wireguard, ext4-read, revocation); pushed Rattle
+7918178 -> bcb747e, LenaOS 7f27b96 -> 6ffff5b.
+Round 32: 76 → **80/124 proved (64.5%)** — setup and
+bundle2-selftest proved attempt 2, desktop-apps and http-client
+attempt 3; first-attempt pass 0/6. opus-silk-synth (3 errors)
+and ttf (1 error) remain unproved, float hard tail with
+dequant/transformer/matmul; TLSF last. Preflight round 32:
+124 components, 1022 clauses, 0 errors, 90 warnings, PASS
+(lint, not proof). Demo binary rebuilt 860,616 bytes,
+sha256 b78c953faafc664736643c48d564a3ed72d149ce6e08aeebc03c4378a1c35ec2
+verified local = VM, runs ending png_len=82 tz_ok=true
+http_init=true. Unproved demo, not an OS image.
