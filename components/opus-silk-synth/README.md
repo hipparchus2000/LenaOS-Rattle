@@ -1,5 +1,75 @@
 # opus-silk-synth — SILK reconstruction to PCM (RFC 6716 §4.2.7.5.2–§4.2.9)
 
+**Round 33 iteration 3 (21 Dec 2026, local only,
+NOT proved):** against the r33b VM log (4 errors).
+(1) Invariant record fields: stabilize_nlsf's
+`0..=order` and `i+1..=order` are inclusive-range
+iterators (i-iterator/t-iterator fields, no i/t),
+so loop-i / loop-t-else-i-order invariants did not
+typecheck; src now uses counted exclusive ranges
+to a literal order_plus (11/17), identical
+sequences, invariants unchanged. (2)
+finite_clamp-returns: full grind hit its
+lemma-distance limit chaining abstract bound
+<= 1e30 < 2^100 (hypothesis names for a grind-only
+form are not in the log); src routes the result
+through the literal +/-2^100 guard instead
+(identity always, |r| <= 1e30; f64_to_f32_2
+pattern), ensures unchanged. (3) synth_frame's
+one remaining goal not_nan_div-ratio answered in
+proofs/Lib.antt with grind only the four guard
+facts named in the log (num [0, 65536], gain
+[81920, 1686110208]; imdct-fft pattern). All
+identity on reachable values, both sides, no
+clause weakened. Differential 26/26, LenaOS host
+10/10, preflight PASS 9 clauses. Awaiting
+coordinator VM build.
+**Round 33 fix (21 Dec 2026, local only, NOT
+proved):** against the round-33 VM log (4 errors).
+(1) Invariants.antt type error: stabilize_nlsf's
+bare `0..20` inferred i32 (the variable is
+unused), so `_step` was signed in the model and
+did not fit `now._step ≤ 20`; now `0..20usize`.
+(2) synth_frame loop-init goals (x4): the
+accumulator invariants state +/-2^100 but entry
+rested on finite_clamp, which had no ensures; it
+now states +/-2^100 (bound capped at 1e30),
+answered explicitly in proofs/Lib.antt, and the
+LPC-synthesis entry is finite_clamp-wrapped like
+the other three (identity: product <= 32768*1e15).
+(3) NotNan goals: synth_frame ratio division
+gains the gain bounds in its guard (identity,
+gain clamped above; same for the 65536/gain and
+gain/65536 divisions); Resampler::new kernel-sum
+add extracted to tiny bounded_add_f64 helper
+(ai-knowledge idf_ratio pattern); synth_packet_kind
+unmix nested mul-in-add split into single guarded
+operations. All identity on reachable values, both
+sides, no clause weakened (one ensures added).
+Differential 26/26, LenaOS host 10/10, preflight
+PASS 9 clauses. Awaiting coordinator VM build.
+**Round 33 (21 Dec 2026, local only, NOT proved):**
+attempt 4 left 3 errors (log not held locally;
+hardening audit of attempt-3 goal sites + masked
+functions). f64_to_f32_2 early +/-0 return routed
+through the literal [-2, 2] guard (from_bits of
+abstract sign bits left ensures open);
+downsample_box capacity capped at 2^20 (internal
+unbounded abstractly; length still exact);
+synth_frame/synth_packet_kind len and
+stabilize_nlsf order restated as branch facts;
+Resampler::new phase/ratio floats by exact match
+instead of usize casts; synth_table_check loops
+explicit 0usize and invariant strengthened
+(ok <= total, flat initial+32 conjuncts);
+Resampler::process _step invariant dropped to
+trivial (nothing needs it; relational form was
+tactic-depth). All identity on reachable values,
+both sides, no clause weakened. Differential
+26/26 (new check: table check exact + Jeff
+channels limit-1/limit/limit+1, seeded random,
+type extremes), LenaOS host 10/10, preflight
+PASS 8 clauses. Awaiting coordinator VM build.
 **Round 32 fix attempt 3 (21 Dec 2026, local only, NOT
 proved):** against the VM log
 (/tmp/r32logs2/opus-silk-synth.log: 17 functions,

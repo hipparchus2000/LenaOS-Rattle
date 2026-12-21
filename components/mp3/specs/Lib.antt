@@ -1,0 +1,39 @@
+-- specs/Lib.antt — float contract vocabulary
+-- (round 33, 21 Dec 2026), copied from tts/pcm specs:
+-- AnTT numerals have no Float meaning and ≤/< on Float
+-- values resolve to the ℕ operators, so float clauses
+-- state the model's own Bool comparisons as
+-- propositions: fin_le x y is `le x y ≡ true`, so NaN
+-- makes it false, exactly as in the source. Only the
+-- vocabulary mp3 clauses use is carried.
+-- fin sign m e is (-1)^sign * m * 2^e, m odd or zero.
+
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from RattleIeee.Float use Float, fin, inf, nan
+from RattleIeee.Compare use le, lt
+from RattleIntegers.Integer use pos
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin2 : Float
+fin2 = fin false 1 (pos 1)
+
+abbrev pub fin_neg2 : Float
+fin_neg2 = fin true 1 (pos 1)
+
+-- 2^27 = 134217728, above pow43's clamped maximum.
+abbrev pub fin_2pow27 : Float
+fin_2pow27 = fin false 1 (pos 27)
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true
+
+abbrev pub is_finite : Float → Bool
+is_finite (fin _ _ _) = true
+is_finite (inf _) = false
+is_finite (nan _ _ _) = false

@@ -19,14 +19,57 @@ from RattleSpecs.ThisTarget use usize_bits
 -- with_powers, usize_bits unfolded). No clause
 -- weakened: both ensures are unchanged, the
 -- invariant is stronger where it matters.
+-- Round 33 (4 errors): the stabilize_nlsf
+-- invariant type error was src (bare 0..20 infers
+-- i32; now 0..20usize). synth_frame's loop-init
+-- goals rested on finite_clamp, which had no
+-- ensures: it now states +/-2^100 (bound capped
+-- at 1e30), answered explicitly below with the
+-- specs abbrevs unfolded, and the LPC-synthesis
+-- accumulator entry is finite_clamp-wrapped like
+-- the other three. The NotNan goals
+-- (synth_frame ratio division, Resampler::new
+-- kernel sum, synth_packet_kind unmix) are fixed
+-- in src: gain bounds restated in the division
+-- guards, the kernel sum add extracted to the
+-- tiny bounded_add_f64 helper, and the unmix
+-- nested mul-in-add split into single guarded
+-- operations. No clause weakened.
+-- Round 33 iteration 3 (4 errors, r33b log): the
+-- two stabilize_nlsf invariant fields were
+-- inclusive-range iterators (no i/t field); src
+-- now uses counted exclusive ranges to a literal
+-- order_plus (11/17), same sequences, both sides.
+-- finite_clamp-returns hit grind's lemma-distance
+-- limit chaining abstract bound <= 1e30 < 2^100;
+-- src now routes the result through the literal
+-- +/-2^100 guard (identity: |r| <= 1e30 always,
+-- f64_to_f32_2 pattern), so the ensures facts are
+-- in branch reach. synth_frame's one remaining
+-- goal, not_nan_div-ratio, is answered below with
+-- grind only the four guard facts named in the
+-- log (num in [0, 65536], gain in [81920,
+-- 1686110208]; imdct-fft pattern) -- the full
+-- synth_frame context is what defeated the
+-- default tactic, not the goal. No clause
+-- weakened.
 from Rattle.opus_silk_synth.specs use
-  fin_le, fin_neg2, fin2
+  fin_le, fin_neg2, fin2,
+  fin_neg_2pow100, fin_2pow100
 from Rattle.opus_silk_synth.crate.needs use
+  finite_clamp-returns-goal,
   f64_to_f32_2-returns-goal,
   synth_table_check-loop-r-preserved-goal,
   synth_table_check-loop-r-2-preserved-goal,
   synth_table_check-loop-r-3-preserved-goal,
-  synth_table_check-loop-r-4-preserved-goal
+  synth_table_check-loop-r-4-preserved-goal,
+  synth_frame-not_nan_div-ratio-goal
+
+pub finite_clamp-returns {𝓁}
+  : finite_clamp-returns-goal {𝓁}
+unfolding fin_le fin_neg_2pow100 fin_2pow100
+finite_clamp-returns known =
+  grind (with_powers) steps 12800000
 
 pub f64_to_f32_2-returns {𝓁}
   : f64_to_f32_2-returns-goal {𝓁}
@@ -57,3 +100,10 @@ pub synth_table_check-loop-r-4-preserved {𝓁}
 unfolding usize_bits
 synth_table_check-loop-r-4-preserved known =
   grind (with_powers) steps 12800000
+
+pub synth_frame-not_nan_div-ratio {𝓁}
+  : synth_frame-not_nan_div-ratio-goal {𝓁}
+synth_frame-not_nan_div-ratio known =
+  grind only (known.if-num-ge0, known.if-num-le,
+    known.if-gain_q16-ge-then-num-le,
+    known.if-gain_q16-le-then-gain_q16-ge)

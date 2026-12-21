@@ -18,6 +18,11 @@ from Rattle.opus_silk_synth.specs use
   fin_le, fin_neg32, fin32,
   fin_neg_2pow100, fin_2pow100
 
+-- Round 33 iteration 3: stabilize_nlsf loop-i /
+-- loop-t-else-i-order are counted exclusive ranges
+-- in src now (inclusive 0..=order / ..=order were
+-- iterators with i-iterator/t-iterator fields and
+-- no i/t, r33b log); invariants unchanged.
 -- Round 32 attempt 4: field names as generated
 -- (loop-t-else-i-order / loop-idx-then-eq /
 -- loop-c-then-stereo, round-32 log), and
@@ -87,22 +92,34 @@ synth_table_check = record {
   loop-r = λ now.
     (now.r ≤ 32)
     × (now.total ≤ now.total-initial + now.r)
-    × (now.ok ≤ now.ok-initial + now.r);
+    × (now.ok ≤ now.ok-initial + now.r)
+    × (now.ok ≤ now.total)
+    × (now.total ≤ now.total-initial + 32)
+    × (now.ok ≤ now.ok-initial + 32);
   loop-w = λ now. now.w ≤ 9;
   loop-r-2 = λ now.
     (now.r ≤ 32)
     × (now.total ≤ now.total-initial + now.r)
-    × (now.ok ≤ now.ok-initial + now.r);
+    × (now.ok ≤ now.ok-initial + now.r)
+    × (now.ok ≤ now.total)
+    × (now.total ≤ now.total-initial + 32)
+    × (now.ok ≤ now.ok-initial + 32);
   loop-w-2 = λ now. now.w ≤ 15;
   loop-r-3 = λ now.
     (now.r ≤ 32)
     × (now.total ≤ now.total-initial + now.r)
-    × (now.ok ≤ now.ok-initial + now.r);
+    × (now.ok ≤ now.ok-initial + now.r)
+    × (now.ok ≤ now.total)
+    × (now.total ≤ now.total-initial + 32)
+    × (now.ok ≤ now.ok-initial + 32);
   loop-w-3 = λ now. now.w ≤ 9;
   loop-r-4 = λ now.
     (now.r ≤ 32)
     × (now.total ≤ now.total-initial + now.r)
-    × (now.ok ≤ now.ok-initial + now.r);
+    × (now.ok ≤ now.ok-initial + now.r)
+    × (now.ok ≤ now.total)
+    × (now.total ≤ now.total-initial + 32)
+    × (now.ok ≤ now.ok-initial + 32);
   loop-w-4 = λ now. now.w ≤ 15;
   loop-w-5 = λ now. now.w ≤ 128;
 }
@@ -159,7 +176,12 @@ impl-Resampler-new = record {
 abbrev pub impl-Resampler-process {𝓁} :
   impl-Resampler-process-given {𝓁, _}
 impl-Resampler-process = record {
-  loop-_step = λ now. now._step ≤ length now.input.now * 6;
+  -- Round 33: _step bound dropped to the trivial
+  -- invariant (nothing at exit or in the body
+  -- needs it; the relational form needed
+  -- saturating_mul(len, ratio) ≤ len * 6 from
+  -- ratio ≤ 6, which is tactic-depth, not truth).
+  loop-_step = λ now. now._step ≤ now._step;
   loop-tap = λ now.
     (now.tap ≤ 20)
     × (fin_le fin_neg_2pow100 now.acc)

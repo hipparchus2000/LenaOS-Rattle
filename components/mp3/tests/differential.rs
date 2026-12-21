@@ -1,26 +1,31 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
-// expected results are the MPEG Layer III header/frame-length
-// rules worked by hand (sync/version/layer/bitrate/sample-rate
-// tables, 144/72 coefficients, side-info sizes, 1152/576
-// samples per frame) on hand-built zeroed and bit-crafted
-// frames, plus as-is behaviour. Findings pinned: format fixed
-// by the first frame (probe can report a skipped Xing frame's
-// channels while decode uses the first audio frame's; later
-// mono/stereo/MPEG-2 frames are mapped onto the first format),
-// probe average bitrate is the truncated per-frame mean and
-// duration truncates, info-frame main data still feeds the
-// reservoir, an over-reaching reservoir back-pointer yields a
-// silent frame, reserved Huffman tables 4/14 decode as table
-// 0, CRC/private/emphasis bits are ignored, junk after the
-// first frame gets that frame rejected by the confirming-sync
-// check, an oversized ID3v2 tag falls back to scanning from
-// byte 0. NOT run against Rattle.
-//   { echo 'pub mod mp3 {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-mp3 \
-//     && timeout 60 /tmp/diff-mp3
+// Differential vectors for src/lib.rt. Round 33 prep
+// (UNVERIFIED as Rattle until the proved build runs on the
+// VM). Expected results are the MPEG Layer III header/frame-
+// length rules worked by hand (sync/version/layer/bitrate/
+// sample-rate tables, 144/72 coefficients, side-info sizes,
+// 1152/576 samples per frame) on hand-built zeroed and
+// bit-crafted frames. Round 33 bug fixes pinned below:
+// probe format from the first audio frame (was: a skipped
+// Xing frame's), per-frame duration + byte-weighted average
+// bitrate (was: first-header pricing, per-frame mean),
+// oversized ID3v2 claims the file (was: scan tag payload
+// from byte 0), trailing ID3v1 stripped (was: syncs in tag
+// text counted as frames), part2_3_length past the available
+// main data is a silent granule (was: invented zero bits
+// decoded as loud audio), Decoder believing after an info
+// frame like probe. Limits kept pinned: later mono/stereo/
+// MPEG-2 frames map onto the first format, info-frame main
+// data feeds the reservoir, over-reaching back-pointer is
+// silence, reserved Huffman tables 4/14 as table 0, CRC/
+// private/emphasis bits ignored (CRC validation is source-
+// documented as unsupported), junk after the first frame
+// gets that frame rejected by the confirming-sync check.
+// Boundary method (Jeff): limit-1/limit/limit+1, ~3 seeded-
+// random in range, 2 above, 2 below, storage-type extremes
+// and halfway points (bitrate/rate indices, ID3 sizes,
+// reservoir back-pointer, part2_3_length, header space).
+//   { echo 'pub mod mp3 {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!|^#!\[targets' src/lib.rt | sed -e 's/, Drop)/)/g'; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on tests/differential.rs -o /tmp/diff-mp3 && timeout 60 /tmp/diff-mp3
 // (Delete tests/lib.rs afterwards; it is generated.)
 #[path = "lib.rs"]
 mod lib;
@@ -161,8 +166,8 @@ fn main() {
         && probe(&frame_ext(3, 9, 128, 0, 44100, 0, 0, 1, false))
             .is_some());
 
-    // Probe arithmetic: duration and average bitrate truncate;
-    // average is the plain per-frame mean.
+    // Probe arithmetic: duration truncates to ms; average
+    // bitrate is byte-weighted, rounded (round 33).
     let two = [st(), st()].concat();
     let vbr = [st(), frame(3, 2, 40, 0, 44100, 0),
                frame(3, 2, 40, 0, 44100, 0)].concat();
@@ -192,14 +197,15 @@ fn main() {
         && decode(&[]).unwrap_err()
             == "no MPEG Layer III frames found");
 
-    // ID3v2: normal, footer flag, masked synchsafe high bits,
-    // and oversized tag falling back to scanning from byte 0.
+    // ID3v2: normal, footer flag, masked synchsafe high bits;
+    // round 33: an oversized tag claims the file (no scan of
+    // the tag payload from byte 0).
     let mut id3 = b"ID3\x04\x00\x00\x00\x00\x00\x05hello".to_vec();
     id3.extend(&two);
     let mut id3f = b"ID3\x04\x00\x10\x00\x00\x00\x05hello0123456789"
         .to_vec();
     id3f.extend(&two);
-    let mut id3hi = b"ID3\x04\x00\x00\xff\xff\xff\x85hello".to_vec();
+    let mut id3hi = b"ID3\x04\x00\x00\x80\x80\x80\x85hello".to_vec();
     id3hi.extend(&two);
     let mut id3big = b"ID3\x04\x00\x00\x7f\x7f\x7f\x7f".to_vec();
     id3big.extend(&two);
@@ -212,7 +218,7 @@ fn main() {
     check!("id3/junk prefix", info_of(&id3).3 == 52
         && decode(&id3).unwrap().0.len() == 4608
         && info_of(&id3f).3 == 52 && info_of(&id3hi).3 == 52
-        && info_of(&id3big).3 == 52
+        && probe(&id3big).is_none() && decode(&id3big).is_err()
         && info_of(&junk).3 == 52 && info_of(&tag).3 == 52);
 
     // Xing/Info/VBRI skipped (mono Xing at offset 21, VBRI at
@@ -235,12 +241,12 @@ fn main() {
         && probe(&with_tag(st(), 36, b"Xing")).is_none()
         && decode(&with_tag(st(), 36, b"Xing")).is_err());
 
-    // Finding: probe reports the skipped Xing frame's format,
-    // decode the first audio frame's.
+    // Round 33: probe reports the first audio frame's format,
+    // agreeing with decode (was: the skipped Xing frame's).
     let d = [with_tag(st(), 36, b"Xing"), mono()].concat();
     let dec = decode(&d).unwrap();
-    check!("finding: xing format vs decode format",
-        info_of(&d) == (44100, 2, 128, 26)
+    check!("round33: xing format agrees with decode",
+        info_of(&d) == (44100, 1, 128, 26)
         && (dec.0.len(), dec.1, dec.2) == (1152, 44100, 1));
 
     // Finding: later frames map onto the first frame's format.
@@ -312,8 +318,10 @@ fn main() {
             decode(&crafted(0, 0, 0, 200, 100, 210, t,
                             false, 0, false, 0xa5)).unwrap().0
                 == t0 })
+        // Round 33: part2_3_length 4095 past the 3048 main
+        // bits is a silent granule, not invented zero bits.
         && decode(&[extremes.clone(), extremes].concat())
-            .map(|x| x.0.len()) == Ok(4608));
+            .map(|x| (x.0.len(), nz(&x.0))) == Ok((4608, 0)));
 
     // Reservoir: back-pointer into the previous frame's main
     // data (and into a Xing frame's), over-reach is silence.
@@ -332,7 +340,7 @@ fn main() {
     check!("reservoir",
         sum(&decode(&[prev.clone(), back.clone()].concat())
             .unwrap().0) == 2025250
-        && sum(&decode(&[prev, no_back].concat()).unwrap().0)
+        && sum(&decode(&[prev.clone(), no_back].concat()).unwrap().0)
             == 4063438
         && sum(&decode(&[xing, back].concat()).unwrap().0)
             == 2025250
@@ -374,6 +382,167 @@ fn main() {
         && decode(&data).is_err()
         && decode(&[ff.clone(), ff].concat())
             .map(|x| (x.0.len(), nz(&x.0))) == Ok((4608, 0)));
+
+    // ---- Round 33 additions (Jeff boundary method) ----
+    // Mixed-rate duration priced per frame: 1152/32000 =
+    // 36 ms + 1152/48000 = 24 ms = 60 (first-header pricing
+    // gave 72); byte-weighted average stays 128 kbps.
+    let mixed_rate = [frame(3, 9, 128, 2, 32000, 0),
+                      frame(3, 9, 128, 1, 48000, 0)].concat();
+    check!("round33: mixed-rate duration",
+        info_of(&mixed_rate) == (32000, 2, 128, 60));
+    // Xing then audio then junk: probe and Decoder both
+    // believe after the info frame (Decoder used to reject
+    // the audio frame on the confirming-sync check).
+    let mut xaj = with_tag(st(), 36, b"Xing");
+    xaj.extend(&st());
+    xaj.extend(b"junkjunk");
+    check!("round33: xing+audio+junk believed",
+        info_of(&xaj).3 == 26
+        && decode(&xaj).map(|x| x.0.len()) == Ok(2304));
+    // ID3v1 tag text containing a whole small frame: stripped,
+    // not counted (was: +72 ms and +576 samples).
+    let small = frame(0, 1, 8, 2, 8000, 3); // 72 bytes
+    let mut tag2 = two.clone();
+    let mut id3v1b = vec![0u8; 128];
+    id3v1b[..3].copy_from_slice(b"TAG");
+    id3v1b[3..3 + small.len()].copy_from_slice(&small);
+    tag2.extend(id3v1b);
+    check!("round33: id3v1 frame not counted",
+        info_of(&tag2).3 == 52
+        && decode(&tag2).map(|x| x.0.len()) == Ok(4608));
+    // ID3v2 size boundaries: 0/1/127/128/16383-byte tags skip
+    // exactly; a tag claiming exactly the rest, or one byte
+    // more, leaves no audio.
+    let id3_of = |size: usize, audio: bool| {
+        let mut v = b"ID3\x04\x00\x00".to_vec();
+        v.push(((size >> 21) & 0x7f) as u8);
+        v.push(((size >> 14) & 0x7f) as u8);
+        v.push(((size >> 7) & 0x7f) as u8);
+        v.push((size & 0x7f) as u8);
+        v.extend(vec![0u8; size]);
+        if audio { v.extend(&two); }
+        v
+    };
+    check!("round33: id3v2 size boundaries",
+        [0usize, 1, 127, 128, 16383].iter().all(|&n| {
+            info_of(&id3_of(n, true)).3 == 52 })
+        && probe(&id3_of(834, false)).is_none()
+        && probe(&id3_of(835, false)).is_none());
+    // Reservoir back-pointer boundary: previous main data is
+    // 381 bytes, so 380/381 reach, 382 over-reaches to
+    // silence for that frame; 511 is the field maximum.
+    let back_at = |mdb: u32| {
+        let b = crafted(0, 0, mdb, 200, 100, 210, 1,
+                        false, 0, false, 0x00);
+        nz(&decode(&[prev.clone(), b].concat()).unwrap().0)
+    };
+    check!("round33: reservoir boundary",
+        back_at(380) > 0 && back_at(381) > 0
+        && back_at(382) == nz(&decode(&prev).unwrap().0)
+        && back_at(511) == nz(&decode(&prev).unwrap().0));
+    // part2_3_length boundary (mono: 396 main bytes = 3168
+    // bits, two granules): 1584+1584 fits exactly and
+    // sounds; 3169 in the first granule overruns to silence.
+    let mono_part = |part: u32| {
+        decode(&crafted(3, 0, 0, part, 100, 210, 1,
+                        false, 0, false, 0xa5)).unwrap().0
+    };
+    check!("round33: part2_3 boundary",
+        nz(&mono_part(1584)) > 0
+        && nz(&mono_part(3168)) > 0
+        && nz(&mono_part(3169)) == 0
+        && nz(&mono_part(4095)) == 0);
+    // Whole header space: every version/bitrate/rate/mode
+    // single zeroed frame probes and decodes to silence at
+    // the exact length (504 combinations).
+    let mut hdr_ok = true;
+    for &(ver, table) in &[(3u32, &m1[..]), (2, &lsf[..]),
+                           (0, &lsf[..])] {
+        let rates: [u32; 3] = match ver {
+            3 => [44100, 48000, 32000],
+            2 => [22050, 24000, 16000],
+            _ => [11025, 12000, 8000],
+        };
+        for (i, &kbps) in table.iter().enumerate() {
+            for sr in 0..3u32 {
+                for mode in 0..4u32 {
+                    let f = frame(ver, i as u32 + 1, kbps, sr,
+                                  rates[sr as usize], mode);
+                    let spf = if ver == 3 { 1152 } else { 576 };
+                    let ch = if mode == 3 { 1 } else { 2 };
+                    hdr_ok &= probe(&f).map(|x| (x.sample_rate,
+                        x.channels, x.bitrate_kbps))
+                        == Some((rates[sr as usize], ch, kbps))
+                        && decode(&f).map(|x| (x.0.len(), nz(&x.0)))
+                            == Ok((spf * ch as usize, 0));
+                }
+            }
+        }
+    }
+    check!("round33: whole header space", hdr_ok);
+    // Seeded-random mutated streams: never panic (overflow
+    // checks on in the recipe), and whenever both probe and
+    // decode succeed their formats agree.
+    let mut seed2 = 0x9e3779b9u32;
+    let mut rnd = move || {
+        seed2 ^= seed2 << 13; seed2 ^= seed2 >> 17;
+        seed2 ^= seed2 << 5; seed2
+    };
+    let mut fuzz_ok = true;
+    for trial in 0..2000u32 {
+        let mut data = Vec::new();
+        for _ in 0..(1 + rnd() % 4) {
+            let ver = [0u32, 2, 3][(rnd() % 3) as usize];
+            let br = 1 + rnd() % 14;
+            let sr = rnd() % 3;
+            let kbps = if ver == 3 { m1[(br - 1) as usize] }
+                       else { lsf[(br - 1) as usize] };
+            let rate = match ver {
+                3 => [44100, 48000, 32000][sr as usize],
+                2 => [22050, 24000, 16000][sr as usize],
+                _ => [11025, 12000, 8000][sr as usize],
+            };
+            let mut f = frame(ver, br, kbps, sr, rate, rnd() % 4);
+            for b in f.iter_mut().skip(4) { *b = rnd() as u8; }
+            if trial % 11 == 0 && f.len() > 40 {
+                f[36..40].copy_from_slice(b"Xing");
+            }
+            data.extend_from_slice(&f);
+        }
+        if trial % 5 == 0 {
+            for _ in 0..rnd() % 200 { data.push(rnd() as u8); }
+        }
+        if let (Some(p), Ok(d)) = (probe(&data), decode(&data)) {
+            fuzz_ok &= p.sample_rate == d.1 && p.channels == d.2
+                && !d.0.is_empty();
+        }
+    }
+    check!("round33: seeded fuzz format agreement", fuzz_ok);
+    // Round 33 goal-shape pins: extreme gain (255/0),
+    // linbits table 31, joint MS+intensity and short
+    // blocks decode deterministically without panic
+    // under overflow checks (saturating gain maths,
+    // bounded DSP helpers); PCM is clipped i16.
+    let extreme = [
+        crafted(1, 3, 0, 700, 100, 255, 1, false, 0,
+                false, 0xa5),
+        crafted(1, 3, 0, 700, 100, 0, 1, false, 0,
+                false, 0xa5),
+        crafted(3, 0, 0, 1584, 100, 255, 1, true, 2,
+                false, 0xa5),
+    ]
+    .concat();
+    let d1 = decode(&extreme).unwrap().0;
+    let d2 = decode(&extreme).unwrap().0;
+    check!("round33: extreme gain deterministic",
+        d1 == d2 && d1.len() == 3 * 2304 && nz(&d1) > 0);
+    // Long-stream probe arithmetic: 500 CBR frames,
+    // duration 500 * 26122 us, byte-weighted average
+    // rounds back to the nominal 128 kbps.
+    let long: Vec<u8> = (0..500).flat_map(|_| st()).collect();
+    check!("round33: long stream probe",
+        info_of(&long) == (44100, 2, 128, 13061));
 
     unsafe {
         println!("mp3 differential: {}/{} passed",
