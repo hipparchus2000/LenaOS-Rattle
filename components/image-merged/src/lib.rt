@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 //! image-merged: image+vp8 merged (round 3) to break dependency cycle.
 
 pub mod image {

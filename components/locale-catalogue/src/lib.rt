@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: e2d3b3ac-0857-5d9b-a6b4-9ca0fe0b2463 component=locale-catalogue area=locale-catalogue
 pub mod locale {
 //! Locale type — Rattle translation, as-is, of the `Locale`
@@ -549,9 +550,9 @@ pub fn format_message(loc: Locale, key: &str, args: &[&str]) -> String {
 #[total]
 pub fn plural_category(loc: Locale, n: u64) -> &'static str
     ensures {
-        result.now ≡ [ 122, 101, 114, 111 ] ⊎ result.now ≡ [ 111, 110, 101 ] ⊎
-        result.now ≡ [ 116, 119, 111 ] ⊎ result.now ≡ [ 102, 101, 119 ] ⊎
-        result.now ≡ [ 109, 97, 110, 121 ] ⊎ result.now ≡ [ 111, 116, 104, 101, 114 ]
+        result ≡ [ 122, 101, 114, 111 ] ⊎ result ≡ [ 111, 110, 101 ] ⊎
+        result ≡ [ 116, 119, 111 ] ⊎ result ≡ [ 102, 101, 119 ] ⊎
+        result ≡ [ 109, 97, 110, 121 ] ⊎ result ≡ [ 111, 116, 104, 101, 114 ]
     }
 {
     match loc {

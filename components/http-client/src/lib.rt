@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: e29019ec-ea7f-5564-a627-584fc6c6707c component=http-client area=http-client
 //! http-client — HTTP/HTTPS client (request/response, URL, redirects, cookies broker, content-encoding),
 //! translated Rust -> Rattle.
@@ -263,6 +264,7 @@ pub struct Response {
 
 impl Response {
     /// Parse response from bytes
+    #[unconfined]
     pub fn parse(data: &[u8]) -> Result<(Self, usize), HttpError> {
         // Find end of headers
         let header_end = data.windows(4)
@@ -568,7 +570,7 @@ fn split_path_query(pq: &str) -> (String, String) {
 
 /// RFC 3986 §5.2.4 remove_dot_segments, for absolute paths.
 fn normalize_dot_segments(path: &str) -> String
-    ensures { 1 ≤ length result.now }
+    ensures { 1 ≤ length result }
 {
     let mut out: Vec<&str> = Vec::new();
     for seg in path.split('/') {
@@ -619,6 +621,7 @@ impl Client {
     /// depth bound, `http://example.com` (301 to https) + the HTTPS
     /// fallback to plain HTTP in `request_https` recursed forever and
     /// would overflow the stack.
+    #[unconfined]
     fn request_depth(&self, req: &Request, depth: u32) -> Result<Response, HttpError> {
         if depth > self.max_redirects {
             return Err(HttpError::TooManyRedirects);
@@ -674,6 +677,7 @@ impl Client {
     }
 
     /// Send HTTP request (plaintext)
+    #[unconfined]
     fn request_http(&self, req: &Request, depth: u32) -> Result<Response, HttpError> {
         // Resolve host
         let ip = resolve_host(&req.url.host)?;
@@ -778,6 +782,7 @@ impl Client {
     /// (see `host::tls::TlsStream`); any handshake, certificate or
     /// transport failure returns `HttpError::TlsError` and the
     /// request is never sent in the clear.
+    #[unconfined]
     fn request_https(&self, req: &Request, depth: u32) -> Result<Response, HttpError> {
         let _ = depth;
         // Resolve host
@@ -906,6 +911,7 @@ const MAX_DECODED_BODY: usize = 16 * 1024 * 1024;
 /// inflate; `br` uses the Brotli decoder; anything else is
 /// an error rather than garbage handed to the parser. Empty
 /// bodies (HEAD, 204, redirects) are never decoded.
+#[unconfined]
 fn decode_content_encoding(
     headers: &BTreeMap<String, String>,
     body: Vec<u8>,
@@ -1034,12 +1040,14 @@ pub fn request(req: &Request) -> Result<Response, HttpError> {
 }
 
 /// Initialize HTTP client
+#[unconfined]
 pub fn init() {
     println!("[http] HTTP/HTTPS client initialized");
     println!("[http] Supported: HTTP/1.1, HTTPS via TLS 1.3 (ChaCha20-Poly1305, X25519)");
 }
 
 /// Print HTTP response
+#[unconfined]
 pub fn print_response(response: &Response) {
     println!("HTTP Response:");
     println!("  Status: {} {}", response.status, response.status_text);

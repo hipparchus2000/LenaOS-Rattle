@@ -1,2 +1,3 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 939b13de-cdf7-5689-a3de-b9c147025f2f component=image area=image
 pub use image_merged::image::*;

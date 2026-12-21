@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 641bb45d-3f5d-5b0c-9f07-ba859d4ccd15 component=html area=html
 //! HTML parser + DOM + selector engine, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -1289,7 +1290,7 @@ fn normalize_head_body(root: &mut Element, orphans: &mut Vec<Node>) {
 /// Parse HTML document
 pub fn parse(input: &[u8]) -> Result<Document, BrowserError>
     ensures { (d : types.Document) → result ≡ Ok d → d.root.tag ≡ [ 104, 116, 109, 108 ] }
-    ensures { (d : types.Document) → result ≡ Ok d → length (d.now.root).children ≡ 2 }
+    ensures { (d : types.Document) → result ≡ Ok d → length (d.root).children ≡ 2 }
 {
     // A UTF-8 BOM is an encoding signature, not content.
     let input = input.strip_prefix(&[0xEF, 0xBB, 0xBF])
@@ -1302,13 +1303,14 @@ pub fn parse(input: &[u8]) -> Result<Document, BrowserError>
 }
 
 /// Initialize HTML parser
+#[unconfined]
 pub fn init() {
     println!("[html] HTML parser initialized");
 }
 
 /// Create a simple test document
 pub fn create_test_document() -> Document
-    ensures { (d : types.Document) → result ≡ d → length (d.now.root).children ≡ 2 }
+    ensures { (d : types.Document) → result ≡ d → length (d.root).children ≡ 2 }
 {
     let mut html = Element::new("html");
     let mut head = Element::new("head");
@@ -1404,7 +1406,7 @@ pub fn set_attr(elem: &mut Element, name: &str, value: &str) {
 
 /// All text under an element, recursively.
 pub fn text_content(elem: &Element) -> String
-    ensures { length (elem.now.children) ≡ 0 → length result.now ≡ 0 }
+    ensures { length (elem.now.children) ≡ 0 → length result ≡ 0 }
 {
     let mut out = String::new();
     for child in &elem.children {
@@ -1518,7 +1520,7 @@ fn escape_attr(s: &str) -> String {
 /// parsing it wrapped in `<html><body>...</body></html>` and taking
 /// the body's children.
 pub fn parse_fragment(html: &str) -> Vec<Node>
-    ensures { length (html.now) ≡ 0 → length result.now ≡ 0 }
+    ensures { length (html.now) ≡ 0 → length result ≡ 0 }
 {
     let wrapped = std::format!("<html><body>{}</body></html>", html);
     match parse(wrapped.as_bytes()) {

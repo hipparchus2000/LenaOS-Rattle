@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: c11e4c84-dab2-54d9-a982-7abe93c9a140 component=gguf area=gguf
 //! GGUF v3 header reader (metadata + tensor table, no tensor
 //! data), translated Rust -> Rattle.
@@ -159,7 +160,7 @@ pub enum MetaValue {
 impl MetaValue {
     /// Short printable form for the summary listing.
     pub fn short(&self) -> String
-        ensures { 1 ≤ length result.now }
+        ensures { 1 ≤ length result }
     {
         match self {
             MetaValue::Uint(v) => std::format!("{}", v),

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 33773b78-10ea-59d5-8324-79d11cbc76a4 component=install area=install
 //! GPT/FAT32/exFAT installer, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -258,6 +259,7 @@ fn write_gpt(
 /// boot/FSInfo/FAT/root-cluster areas are written; the rest of the
 /// partition keeps whatever bytes it had (unreachable through the
 /// fresh FAT, same as mkfs without a full wipe).
+#[unconfined]
 fn format_fat32(idx: usize, start_lba: u64, total_sectors: u64) -> Result<(), String> {
     if total_sectors > 0xFFFF_FFFF {
         return Err(String::from("partition over FAT32's 2 TiB ceiling; exFAT formatting not implemented"));
@@ -409,6 +411,7 @@ fn exfat_boot_checksum(region: &[u8]) -> u32 {
 /// driver's whole-FAT cache cap. Only the boot regions, FAT,
 /// bitmap, up-case table and root cluster are written; the rest
 /// of the heap keeps old bytes, unreachable through the bitmap.
+#[unconfined]
 fn format_exfat(idx: usize, start_lba: u64, total_sectors: u64, label: &str) -> Result<(), String> {
     if total_sectors < 32_768 {
         return Err(String::from("exFAT partition too small (need at least 16 MiB)"));
@@ -596,6 +599,7 @@ const COPY_LIST: &[(&str, &str, bool)] = &[
 ];
 
 /// Install onto device `idx`. See module docs.
+#[unconfined]
 pub fn install(idx: usize, exfat_data: bool) -> Result<(), String> {
     if idx == 0 {
         return Err(String::from(
@@ -735,6 +739,7 @@ pub fn install(idx: usize, exfat_data: bool) -> Result<(), String> {
 }
 
 /// `install` shell command.
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let mut parts = rest.split_whitespace();
     match (parts.next(), parts.next(), parts.next()) {

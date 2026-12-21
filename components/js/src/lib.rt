@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: e11253f0-838a-526d-96a0-79f5926869bb component=js area=js
 //! JavaScript engine (tree-walking interpreter), translated
 //! Rust -> Rattle. SLICES 1-12 of the JS programme, COMPLETE:
@@ -1458,7 +1459,7 @@ pub struct JsRegex {
 
 impl JsRegex {
     pub fn compile(pattern: &str, flags: &str) -> Result<JsRegex, ()>
-        ensures { (r : types.JsRegex) → result ≡ Ok r → length (r.now.group_names) ≡ r.group_count }
+        ensures { (r : types.JsRegex) → result ≡ Ok r → length (r.group_names) ≡ r.group_count }
     {
         let mut p = Parser {
             chars: pattern.chars().collect(),
@@ -1498,7 +1499,7 @@ impl JsRegex {
     /// Canonical flag string, in `d g i m s u y` order (only the
     /// flags this engine tracks are emitted).
     pub fn flags_string(&self) -> String
-        ensures { length result.now ≤ 5 }
+        ensures { length result ≤ 5 }
     {
         let mut out = String::new();
         if self.global {
@@ -5294,6 +5295,7 @@ impl JsContext {
     /// the top of eval_statement / eval_expr, so every loop iteration
     /// and every nested call pays. Deliberately NOT a JS `Throw`:
     /// a runaway loop inside a try/catch must not be caught and resume.
+    #[unconfined]
     pub fn tick(&mut self) -> Result<(), JsErr> {
         self.steps += 1;
         if self.steps == 1 {
@@ -7316,6 +7318,7 @@ impl JsContext {
     }
 
     /// Log output: appended to the buffer and printed to serial.
+    #[unconfined]
     pub fn log(&mut self, msg: &str) {
         self.output.push_str(msg);
         self.output.push('\n');
@@ -9332,6 +9335,7 @@ impl Parser {
         Ok(Statement::Decl(is_const, is_var, decls))
     }
 
+    #[unconfined]
     fn parse_function_decl(&mut self, is_async: bool) -> Result<Statement, BrowserError> {
         self.next(); // consume 'function'
         // Stage 63: `function* name() {}` — a generator

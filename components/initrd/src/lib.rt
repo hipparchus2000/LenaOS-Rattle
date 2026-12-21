@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: ba42267a-6422-59ae-9782-b078c9deffd7 component=initrd area=initrd
 //! Initial RAM disk (initrd) in-memory filesystem,
 //! translated Rust -> Rattle.
@@ -426,7 +427,7 @@ impl InitRamFs {
     }
 
     pub fn fs_read(&self, inode: INode, offset: u64, buf: &mut [u8]) -> FsResult<usize>
-        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.now.old) }
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.new.old) }
     {
         let inodes = self.inodes.borrow();
         let data = inodes.get(&inode.as_u64())
@@ -544,6 +545,7 @@ pub fn create_basic_initrd() -> Rc<InitRamFs> {
 }
 
 /// Print initrd contents
+#[unconfined]
 pub fn print_initrd(initrd: &InitRamFs) {
     fn print_dir(initrd: &InitRamFs, inode: INode, prefix: &str) {
         if let Ok(entries) = initrd.fs_read_dir(inode) {

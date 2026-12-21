@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 3f6da6d3-bba4-53c5-983b-1fb32014840b component=fs-boot-disk area=fs-boot-disk
 //! fs-boot-disk — boot-disk mounts (GPT/superfloppy, /data, /linux ext4), write policy, file API,
 //! translated Rust -> Rattle.
@@ -195,6 +196,7 @@ pub fn drives_report() -> std::vec::Vec<std::string::String> {
 /// Flush the ext4 mount and mark it clean (shutdown/reboot/
 /// `drives sync`). Write operations already sync themselves;
 /// this is belt-and-braces.
+#[unconfined]
 pub fn sync_linux() {
     if let Some(MountedFs::Ext4(fs)) = LINUX_FS.lock().clone() {
         match fs.sync() {
@@ -263,6 +265,7 @@ const ESP_TYPE_GUID: [u8; 16] = [
 /// is_esp). A superfloppy FAT32/exFAT volume at sector 0
 /// returns an empty vec and mounts as before — every
 /// pre-Stage-75 image is that shape.
+#[unconfined]
 fn gpt_partitions(
     disk: &Arc<host::storage::boot_disk::BootDisk>,
 ) -> Vec<(u64, u64, bool)> {
@@ -310,6 +313,7 @@ fn gpt_partitions(
 
 /// Mount one partition/volume (FAT32 or exFAT by signature)
 /// and register it in the VFS at `mount_point`.
+#[unconfined]
 fn mount_volume(
     disk: &Arc<host::storage::boot_disk::BootDisk>,
     start_lba: u64,
@@ -363,6 +367,7 @@ fn mount_volume(
 /// Returns true if the root mount succeeded; a data
 /// partition that fails to mount logs and is skipped, never
 /// blocking the boot.
+#[unconfined]
 pub fn mount_boot_disk() -> bool {
     let disk = match host::storage::boot_disk::get_boot_disk() {
         Some(d) => d,
@@ -530,7 +535,7 @@ pub fn effective_caller() -> WriteCaller {
 /// case-insensitive), backslashes to slashes, `.`/`..` resolved
 /// lexically so `/home/../users.txt` cannot sneak past.
 pub fn normalize_path(path: &str) -> std::string::String
-    ensures { 1 ≤ length result.now }
+    ensures { 1 ≤ length result }
 {
     use std::string::String;
     let mut parts: Vec<String> = Vec::new();
@@ -620,6 +625,7 @@ pub fn write_allowed_for(caller: WriteCaller, path: &str) -> bool {
     }
 }
 
+#[unconfined]
 fn check_write(path: &str) -> bool {
     let caller = effective_caller();
     if write_allowed_for(caller, path) {
@@ -636,6 +642,7 @@ fn check_write(path: &str) -> bool {
 
 /// Read a whole file from the boot disk, e.g. "/hello.html".
 /// Returns None if the disk is not mounted or the file is not found.
+#[unconfined]
 pub fn read_file(path: &str) -> Option<Vec<u8>> {
     let (fs, rel) = fs_for(path)?;
     match fs.read_file(&rel) {
@@ -653,6 +660,7 @@ pub fn read_file(path: &str) -> Option<Vec<u8>> {
 /// disk is not mounted or the file cannot be opened. FAT32 only in
 /// this stage: exFAT has no PagedFile cursor yet, so it returns None
 /// there (callers fall back to `read_file`).
+#[unconfined]
 pub fn open_paged(path: &str) -> Option<PagedFile> {
     let (fs, rel) = fs_for(path)?;
     let MountedFs::Fat32(fs) = fs else {
@@ -669,6 +677,7 @@ pub fn open_paged(path: &str) -> Option<PagedFile> {
 }
 
 /// Create or overwrite a whole file on the boot disk.
+#[unconfined]
 pub fn write_file(path: &str, data: &[u8]) -> bool {
     if !host::platform::permissions::guard_write(path) {
         println!("[boot_disk] write_file {} denied by app permissions", path);
@@ -709,6 +718,7 @@ pub fn write_file(path: &str, data: &[u8]) -> bool {
 }
 
 /// Delete a file on the boot disk.
+#[unconfined]
 pub fn delete_file(path: &str) -> bool {
     if !host::platform::permissions::guard_delete(path) {
         println!("[boot_disk] delete_file {} denied by app permissions", path);
@@ -733,6 +743,7 @@ pub fn delete_file(path: &str) -> bool {
 /// Rename or move a file or directory. Cross-mount rename
 /// (/ <-> /data) is copy-then-delete for files; directories
 /// refuse cross-mount (no recursive copy — honest limit).
+#[unconfined]
 pub fn rename_file(src: &str, dst: &str) -> Result<(), host::fs::FsError> {
     if !host::platform::permissions::guard_delete(src)
         || !host::platform::permissions::guard_write(dst)
@@ -769,6 +780,7 @@ pub fn rename_file(src: &str, dst: &str) -> Result<(), host::fs::FsError> {
 }
 
 /// Create a directory on the boot disk.
+#[unconfined]
 pub fn create_dir(path: &str) -> Result<(), host::fs::FsError> {
     if !host::platform::permissions::guard_write(path) || !check_write(path) {
         return Err(host::fs::FsError::InvalidArgument);
@@ -789,6 +801,7 @@ pub fn create_dir(path: &str) -> Result<(), host::fs::FsError> {
 /// Copy a file. Cross-mount copies stream through the
 /// reader/writer pair (Stage 77), so / <-> /data works for
 /// files of any size without holding them in heap.
+#[unconfined]
 pub fn copy_file(src: &str, dst: &str) -> Result<(), host::fs::FsError> {
     if !host::platform::permissions::guard_write(dst) || !check_write(dst) {
         return Err(host::fs::FsError::InvalidArgument);
@@ -944,6 +957,7 @@ impl StreamWriter {
 }
 
 /// Open a boot-disk file for streaming reads (either filesystem).
+#[unconfined]
 pub fn open_reader(path: &str) -> Option<StreamReader> {
     match open_reader_quiet(path) {
         Some(r) => Some(r),
@@ -965,6 +979,7 @@ pub fn open_reader_quiet(path: &str) -> Option<StreamReader> {
 }
 
 /// Create a streaming writer for a known-size boot-disk file.
+#[unconfined]
 pub fn create_writer(path: &str, size: u64) -> Option<StreamWriter> {
     if !host::platform::permissions::guard_write(path) {
         println!("[boot_disk] create_writer {} denied by app permissions", path);
@@ -991,6 +1006,7 @@ pub fn create_writer(path: &str, size: u64) -> Option<StreamWriter> {
 /// Stream-copy `src` to `dst` on the boot disk in 64 KiB chunks
 /// (Stage 76). Returns bytes copied. The destination is replaced
 /// atomically-ish (new chain + entry swap) by the writer.
+#[unconfined]
 pub fn copy_file_streaming(src: &str, dst: &str) -> Option<u64> {
     let mut reader = open_reader(src)?;
     let size = reader.size();
@@ -1068,6 +1084,7 @@ fn probe_ext4(
 /// tests attach the ext4 image as the second drive. GPT and MBR
 /// partition tables and whole-device filesystems are recognised.
 /// Returns true when /linux is mounted.
+#[unconfined]
 pub fn mount_second_drive() -> bool {
     if linux_mounted() {
         return true;

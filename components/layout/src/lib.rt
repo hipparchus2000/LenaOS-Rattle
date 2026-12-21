@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 02a14405-6d98-59a6-866a-07e24140575a component=layout area=layout
 //! Layout engine, translated Rust -> Rattle, SLICES 1-12 of the
 //! layout programme.
@@ -2534,6 +2535,7 @@ pub fn parse(input: &str) -> Result<Stylesheet, BrowserError>
     parse_viewport(input, 1024.0, 768.0)
 }
 
+#[unconfined]
 pub fn parse_viewport(input: &str, vw: f32, vh: f32) -> Result<Stylesheet, BrowserError> {
     // XHTML style blocks wrap CSS in CDATA; legacy HTML uses
     // <!-- --> (CDO/CDC tokens, ignored at the top level).

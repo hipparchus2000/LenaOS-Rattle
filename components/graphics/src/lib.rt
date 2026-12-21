@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 64f675ce-0ea4-55e8-b396-ade909d2cab6 component=graphics area=graphics
 //! Graphics subsystem (framebuffer info types, the
 //! software GraphicsContext canvas with shapes/blit/
@@ -443,6 +444,7 @@ static GRAPHICS_CONTEXT: Mutex<Option<GraphicsContext>> = Mutex::new(None);
 // (source: } closing lazy_static!)
 
 /// Initialize graphics subsystem
+#[unconfined]
 pub fn init() {
     println!("[graphics] Initializing graphics subsystem...");
     
@@ -471,6 +473,7 @@ pub fn set_context(ctx: GraphicsContext) {
 /// so this used to report "1024x768, 0 KB" while `vesa` reported
 /// the live 1280x800 mode. Report the live VESA framebuffer when
 /// it is up; fall back to the context otherwise.
+#[unconfined]
 pub fn print_info() {
     let vesa = host::drivers::vesa::driver().lock();
     if vesa.is_initialized() {

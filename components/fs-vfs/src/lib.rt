@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: c6c6b018-0df1-59c9-bd05-ab61d493e2fd component=fs-vfs area=fs-vfs
 //! fs-vfs — virtual filesystem layer (types, mount table, open),
 //! translated Rust -> Rattle.
@@ -336,6 +337,7 @@ pub use host::fat32; // sibling boundary (D3)
 pub mod boot_disk {} // sibling converted separately (fs-boot-disk)
 
 /// Initialize VFS
+#[unconfined]
 pub fn init() {
     println!("[vfs] Initializing virtual file system...");
 
@@ -349,6 +351,7 @@ pub fn init() {
 }
 
 /// Mount a filesystem
+#[unconfined]
 pub fn mount(path: &str, fs: Arc<dyn FileSystem + Drop>) -> FsResult<()> {
     let mut mounts = MOUNTS.lock();
     
@@ -370,6 +373,7 @@ pub fn mount(path: &str, fs: Arc<dyn FileSystem + Drop>) -> FsResult<()> {
 }
 
 /// Unmount a filesystem
+#[unconfined]
 pub fn unmount(path: &str) -> FsResult<()> {
     let mut mounts = MOUNTS.lock();
     
@@ -383,6 +387,7 @@ pub fn unmount(path: &str) -> FsResult<()> {
 }
 
 /// Open a file
+#[unconfined]
 pub fn open(path: &str, _flags: OpenFlags) -> FsResult<FileHandle> {
     let mounts = MOUNTS.lock();
     
@@ -464,6 +469,7 @@ impl OpenFlags {
 }
 
 /// Print VFS statistics
+#[unconfined]
 pub fn print_stats() {
     let mounts = MOUNTS.lock();
     
