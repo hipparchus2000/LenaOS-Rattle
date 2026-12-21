@@ -578,3 +578,18 @@ e6661a17989e4f7c92198aed27575cb62badee73bccef8ce2984ae34511fd7c6
 verified local = VM, runs ending r34 vorbis_ilog=4 tls_now=true
 smb=false drive=false exfat_hash=65 fat_name_err=true.
 Unproved demo, not an OS image.
+
+
+## Round 35 update — 21 December 2026
+
+Proved **95/124 (76.6%)**, up from 91/124. Newly proved exit 0 VM:
+bundle2-vnc (attempt 2), bluetooth (attempt 3), permissions
+(attempt 4), piper (attempt 6). First-attempt pass 0/6.
+pdf prepared/hardened, proved build blocked by image-merged
+theorem failure (dependency), not pdf goals. html blocked:
+recursive Element abstract in specs, no Model pattern; clauses
+intact. Preflight 124, 1172 clauses, 0 errors, 64 warnings.
+Binary 1,251,576 bytes, sha256
+75f4154a34809f048eba7987ed2ac7a1a49cae8ae72dbc7733d9f924713fe277
+verified local=VM, runs r35 vnc_bpp=4 piper_sig=0.5
+bt_addr=06:05:04:03:02:01 perm_caps=1. Unproved demo.
