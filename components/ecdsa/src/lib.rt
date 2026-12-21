@@ -161,7 +161,6 @@ impl Curve {
 #[total]
 fn hex(s: &str) -> Vec<u8>
 requires { length (s.now) mod 2 ≡ 0 }
-
 ensures { length result ≡ length (s.now) / 2 }
 {
     let b = s.as_bytes();
@@ -390,6 +389,8 @@ pub fn public_from_private_p256(private_key: &[u8; 32]) -> Option<([u8; 32], [u8
 /// Generate a fresh P-256 keypair: (private scalar, qx, qy).
 pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32])
 ensures { length result.0 ≡ 32 }
+ensures { length result.1 ≡ 32 }
+ensures { length result.2 ≡ 32 }
 {
     loop {
         let mut private_key = [0u8; 32];

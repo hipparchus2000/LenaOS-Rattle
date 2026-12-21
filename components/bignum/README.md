@@ -92,3 +92,35 @@ public numbers the source clones freely.
    clause that had to weaken (a weakening is a finding).
 4. Re-run `tests/differential.rs` (strip recipe in its
    header) against the Rattle build.
+
+## Round 14 (21 Dec 2026, local only, no VM)
+
+Proved sha-family patterns applied: all loops counted (no
+`while`/`.rev()`/`iter_mut`/`.get()`), saturating index
+arithmetic (to_be_bytes/bit_len/add capacity), numeric
+bounds `requires` (from_be_bytes input < 2^58 bytes →
+result < 2^56 limbs; mul limb-sum < 2^57; divmod/rem/
+modpow self < 2^57, divisor/modulus < 2^56 — chosen so
+modpow's internal mul/rem bounds discharge from rem's
+ensures alone), set_bit disjunctive ensures, divmod
+rem-pad guard so sub_assign's length requires discharges
+by construction, `proofs/Invariants.antt` for every loop
+function, default tactic `with_lists` (as sha256). No
+clause weakened. Preflight clean; differential 22/22
+re-run against stripped Rust.
+
+Expected remaining tactic goals: mul carry-absorbed
+assert (product fits self+other limbs); sub_assign
+debug_assert (self ≥ other is a value relation, not
+implied by length requires); divmod rem-length invariant
+preservation and final rem ≤ divisor limbs (value
+argument); divmod/modpow assert!(!is_zero) from requires
++ is_zero ensures; tuple projections `result.0/.1`;
+invariant record/field naming (`impl-BigUint-*-given`,
+`loop-_step`, args paths) to confirm against the real
+toolchain. Findings for LenaOS merge: to_be_bytes old
+isize form wrapped for len > isize::MAX (unreachable,
+allocation fails first); sub length-only precondition
+cannot be discharged by ecdsa callers from clauses
+(params p.sub(3), Fp::add s.sub(p)) — needs a limb-value
+specs vocabulary or lower-bound ensures.

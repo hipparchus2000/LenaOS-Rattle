@@ -1,0 +1,169 @@
+from RattleGenerated.Prelude use ThisTarget, ℤ
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bignum.crate.given use
+  impl-BigUint-from_be_bytes-given, impl-BigUint-to_be_bytes-given,
+  impl-BigUint-normalize-given, impl-BigUint-cmp_abs-given,
+  impl-BigUint-add-given, impl-BigUint-mul-given,
+  impl-BigUint-shl_one_in_place-given, impl-BigUint-inc_in_place-given,
+  impl-BigUint-sub_assign-given, impl-BigUint-divmod-given,
+  impl-BigUint-modpow-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub impl-BigUint-from_be_bytes {𝓁} :
+  impl-BigUint-from_be_bytes-given {𝓁, _}
+impl-BigUint-from_be_bytes = record {
+  -- i walks down from the byte length in steps of 4 (last
+  -- step shorter, landing on 0); one limb pushed per step,
+  -- so limbs*4 ≤ bytes consumed + 3. The mod clause is
+  -- what makes the short final chunk arithmetic close.
+  loop-_step = λ now.
+    (now.i ≤ length now.args.bytes.now)
+    × (length now.limbs * 4 ≤ length now.args.bytes.now - now.i + 3)
+    × (((length now.args.bytes.now - now.i) mod 4 ≡ 0) ⊎ (now.i ≡ 0))
+    × (length now.args.bytes.now < 288230376151711744);
+  loop-_step-measure = λ now. length now.args.bytes - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.i) × (now.i ≤ length now.args.bytes.now);
+}
+
+abbrev pub impl-BigUint-to_be_bytes {𝓁} :
+  impl-BigUint-to_be_bytes-given {𝓁, _}
+impl-BigUint-to_be_bytes = record {
+  -- out is allocated at exactly len and only written in
+  -- place; that is the whole ensures clause.
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.now.limbs)
+    × (length now.out ≡ now.args.len);
+  loop-b = λ now.
+    (now.b ≤ 4)
+    × (now.i < length now.args.self.now.limbs)
+    × (length now.out ≡ now.args.len);
+}
+
+abbrev pub impl-BigUint-normalize {𝓁} :
+  impl-BigUint-normalize-given {𝓁, _}
+impl-BigUint-normalize = record {
+  loop-_step = λ now.
+    length now.self.old.limbs ≤ length now.args.self.old.limbs;
+}
+
+abbrev pub impl-BigUint-cmp_abs {𝓁} : impl-BigUint-cmp_abs-given {𝓁, _}
+impl-BigUint-cmp_abs = record {
+  -- Reached only when the limb counts are equal (the
+  -- unequal case returns above the loop).
+  loop-step = λ now.
+    (now.step ≤ length now.args.self.now.limbs)
+    × (length now.args.self.now.limbs
+       ≡ length now.args.other.now.limbs);
+}
+
+abbrev pub impl-BigUint-add {𝓁} : impl-BigUint-add-given {𝓁, _}
+impl-BigUint-add = record {
+  -- One limb pushed per step; carry is a single bit;
+  -- n = max(self, other) ≤ self + other, which is what
+  -- the ensures bound (sum + 1 after the final carry)
+  -- needs.
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.out ≡ now.i)
+    × (now.carry ≤ 1)
+    × (now.n ≤ length now.args.self.now.limbs
+              + length now.args.other.now.limbs);
+}
+
+abbrev pub impl-BigUint-mul {𝓁} : impl-BigUint-mul-given {𝓁, _}
+impl-BigUint-mul = record {
+  -- out is allocated at self+other limbs and only written
+  -- in place. carry < 2^32: cur ≤ (2^32-1) + (2^32-1)^2
+  -- + carry ≤ 2^64 - 1, so cur >> 32 ≤ 2^32 - 1. The
+  -- counted carry loop k stays within out by its range;
+  -- that the carry is absorbed before the end (the
+  -- assert after it) is a value fact -- the product fits
+  -- in self+other limbs -- and is the expected remaining
+  -- tactic goal here.
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.now.limbs)
+    × (length now.out ≡ length now.args.self.now.limbs
+                       + length now.args.other.now.limbs);
+  loop-j = λ now.
+    (now.j ≤ length now.args.other.now.limbs)
+    × (now.i < length now.args.self.now.limbs)
+    × (length now.out ≡ length now.args.self.now.limbs
+                       + length now.args.other.now.limbs)
+    × (now.carry < 4294967296);
+  loop-k = λ now.
+    (now.k ≤ length now.out)
+    × (length now.out ≡ length now.args.self.now.limbs
+                       + length now.args.other.now.limbs)
+    × (now.carry < 4294967296);
+}
+
+abbrev pub impl-BigUint-shl_one_in_place {𝓁} :
+  impl-BigUint-shl_one_in_place-given {𝓁, _}
+impl-BigUint-shl_one_in_place = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.old.limbs)
+    × (length now.self.old.limbs ≡ length now.args.self.old.limbs)
+    × (now.carry ≤ 1);
+}
+
+abbrev pub impl-BigUint-inc_in_place {𝓁} :
+  impl-BigUint-inc_in_place-given {𝓁, _}
+impl-BigUint-inc_in_place = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.old.limbs)
+    × (length now.self.old.limbs ≡ length now.args.self.old.limbs)
+    × (now.carry ≤ 1);
+}
+
+abbrev pub impl-BigUint-sub_assign {𝓁} :
+  impl-BigUint-sub_assign-given {𝓁, _}
+impl-BigUint-sub_assign = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.old.limbs)
+    × (length now.self.old.limbs ≡ length now.args.self.old.limbs)
+    × ((now.borrow ≡ 0) ⊎ (now.borrow ≡ 1));
+}
+
+abbrev pub impl-BigUint-divmod {𝓁} : impl-BigUint-divmod-given {𝓁, _}
+impl-BigUint-divmod = record {
+  -- rem < divisor at the top of each step (value fact),
+  -- so after shift-and-bring-down rem < 2*divisor + 1
+  -- and its limb count is at most divisor's + 1; quo
+  -- only ever gets bits below nbits ≤ 32*limbs(self)
+  -- set, so its limb count stays within self's (via
+  -- set_bit's disjunctive ensures). Preservation of the
+  -- rem bound needs the value argument, not just the
+  -- length clauses of shl/inc/sub_assign: expected
+  -- remaining tactic goal until a limb-value specs
+  -- vocabulary exists. The bounds clauses discharge
+  -- set_bit's requires.
+  loop-step = λ now.
+    (now.step ≤ now.nbits)
+    × (now.nbits ≤ length now.args.self.now.limbs * 32)
+    × (length now.rem.limbs
+       ≤ length now.args.divisor.now.limbs + 1)
+    × (length now.quo.limbs ≤ length now.args.self.now.limbs)
+    × (length now.args.self.now.limbs < 144115188075855872)
+    × (length now.args.divisor.now.limbs < 72057594037927936);
+  loop-step-measure = λ now. now.nbits - now.step;
+}
+
+abbrev pub impl-BigUint-modpow {𝓁} : impl-BigUint-modpow-given {𝓁, _}
+impl-BigUint-modpow = record {
+  -- result and base are remainders mod modulus, so their
+  -- limb counts stay within modulus's (< 2^56); that
+  -- discharges mul's sum bound (< 2^57) and rem's input
+  -- bound at every step, from length clauses alone.
+  loop-step = λ now.
+    (now.step ≤ now.exp_bits)
+    × (length now.result.limbs
+       ≤ length now.args.modulus.now.limbs)
+    × (length now.base.limbs
+       ≤ length now.args.modulus.now.limbs)
+    × (1 ≤ length now.args.modulus.now.limbs)
+    × (length now.args.modulus.now.limbs < 72057594037927936);
+  loop-step-measure = λ now. now.exp_bits - now.step;
+}

@@ -3,8 +3,8 @@
 // (independent implementation; A/B below are SHA-512-derived
 // constants, products/quotients/powers are Python's), NOT
 // from this translation. Stripped-Rust run recipe:
-//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]' \
-//     src/lib.rt > tests/lib.rs
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^#!\[targets' \
+//     src/lib.rt | sed 's/, Drop)\]/)]/' > tests/lib.rs
 //   rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-bignum && /tmp/diff-bignum
 // (rustc on this machine: ~/.cargo/bin/rustc.) The -O matters
 // for two pins below: sub() precondition violations wrap in

@@ -8,7 +8,19 @@
 //! (`requires`/`ensures` over AnTT propositions, `result`,
 //! `self.old`/`self.new`, `length`), as in components/sha256
 //! and per docs/CONTRACT-FIXES.md; exact AnTT syntax to be
-//! confirmed against the real toolchain. Clauses here are
+//! confirmed against the real toolchain. Round 14 (local,
+//! no VM): proved sha-family patterns applied -- every loop
+//! counted (no `while`, no `.rev()`, no `iter_mut`, no
+//! `.get().copied()`), saturating index arithmetic where a
+//! bound would otherwise cascade, numeric bounds `requires`
+//! where allocation/index arithmetic needs them (limb
+//! counts < 2^56, sums < 2^57, byte input < 2^58, in the
+//! sha 2^61 style), loop invariants in proofs/Invariants.antt,
+//! and `with_lists` as the default tactic (as sha256). No
+//! clause was weakened; several were strengthened (result
+//! limb bound from from_be_bytes). Semantics preserved for
+//! every allocatable input; the differential tests pin it.
+//! Clauses here are
 //! deliberately length/field-level only: the arithmetic
 //! value relations (result = self + other, divmod identity,
 //! modpow congruence) need a specs vocabulary for the limb
@@ -102,17 +114,28 @@ impl BigUint {
     }
 
     /// Big-endian bytes (leading zero bytes tolerated).
+    /// The byte bound (2^58) makes the result usable as a
+    /// divmod/modpow operand (< 2^56 limbs) without a
+    /// further assumption at the call site.
     #[total]
     pub fn from_be_bytes(bytes: &[u8]) -> Self
+        requires { length (bytes.now) < 288230376151711744 }
         ensures { length result.limbs * 4 ≤ length (bytes.now) + 3 }
+        ensures { length result.limbs < 72057594037927936 }
     {
         let mut limbs = Vec::new();
         let mut i = bytes.len();
-        while i > 0 {
+        // Counted (round 14): at most one limb per byte, so
+        // bytes.len() steps always suffice; i reaches 0
+        // after ceil(len/4) of them and the rest break.
+        for _step in 0..bytes.len() {
+            if i == 0 {
+                break;
+            }
             let start = i.saturating_sub(4);
             let mut limb: u32 = 0;
-            for &b in &bytes[start..i] {
-                limb = (limb << 8) | b as u32;
+            for j in start..i {
+                limb = (limb << 8) | bytes[j] as u32;
             }
             limbs.push(limb);
             i = start;
@@ -128,13 +151,19 @@ impl BigUint {
         ensures { length result ≡ len }
     {
         let mut out = vec![0u8; len];
-        for (i, &limb) in self.limbs.iter().enumerate() {
+        // Counted, no isize casts (round 14): byte idx from
+        // the low end lands at len-1-idx when idx < len.
+        // Saturating idx arithmetic only bites at limb
+        // counts no allocation could reach; the old isize
+        // form wrapped for len > isize::MAX (finding for
+        // the LenaOS merge, unreachable in practice).
+        for i in 0..self.limbs.len() {
+            let limb = self.limbs[i];
             for b in 0..4 {
-                let pos = len as isize - 1 - (i * 4 + b) as isize;
-                if pos < 0 {
-                    break;
+                let idx = i.saturating_mul(4).saturating_add(b);
+                if idx < len {
+                    out[len - 1 - idx] = (limb >> (8 * b)) as u8;
                 }
-                out[pos as usize] = (limb >> (8 * b)) as u8;
             }
         }
         out
@@ -153,9 +182,15 @@ impl BigUint {
         ensures { length self.now.limbs ≡ 0 → result ≡ 0 }
         ensures { result ≤ length self.now.limbs * 32 }
     {
-        match self.limbs.last() {
-            None => 0,
-            Some(&top) => (self.limbs.len() - 1) * 32 + (32 - top.leading_zeros() as usize),
+        if self.limbs.is_empty() {
+            0
+        } else {
+            let top = self.limbs[self.limbs.len() - 1];
+            // Saturating (round 14): exact for every
+            // allocatable limb count.
+            (self.limbs.len() - 1)
+                .saturating_mul(32)
+                .saturating_add(32 - top.leading_zeros() as usize)
         }
     }
 
@@ -163,7 +198,8 @@ impl BigUint {
     pub fn bit(&self, i: usize) -> bool
         ensures { i ≥ length self.now.limbs * 32 → result ≡ false }
     {
-        let limb = self.limbs.get(i / 32).copied().unwrap_or(0);
+        let idx = i / 32;
+        let limb = if idx < self.limbs.len() { self.limbs[idx] } else { 0 };
         (limb >> (i % 32)) & 1 != 0
     }
 
@@ -171,7 +207,11 @@ impl BigUint {
     fn normalize(&mut self)
         ensures { length self.new.limbs ≤ length self.old.limbs }
     {
-        while self.limbs.last() == Some(&0) {
+        // Counted (round 14): at most one pop per limb.
+        for _step in 0..self.limbs.len() {
+            if self.limbs.is_empty() || self.limbs[self.limbs.len() - 1] != 0 {
+                break;
+            }
             self.limbs.pop();
         }
     }
@@ -182,7 +222,10 @@ impl BigUint {
         if self.limbs.len() != other.limbs.len() {
             return self.limbs.len().cmp(&other.limbs.len());
         }
-        for i in (0..self.limbs.len()).rev() {
+        // Counted descending (round 14; no .rev() in the
+        // proved components): step 0 is the top limb.
+        for step in 0..self.limbs.len() {
+            let i = self.limbs.len() - 1 - step;
             if self.limbs[i] != other.limbs[i] {
                 return self.limbs[i].cmp(&other.limbs[i]);
             }
@@ -195,11 +238,11 @@ impl BigUint {
         ensures { length result.limbs ≤ length self.now.limbs + length (other.now.limbs) + 1 }
     {
         let n = self.limbs.len().max(other.limbs.len());
-        let mut out = Vec::with_capacity(n + 1);
+        let mut out = Vec::with_capacity(n.saturating_add(1));
         let mut carry: u64 = 0;
         for i in 0..n {
-            let a = self.limbs.get(i).copied().unwrap_or(0) as u64;
-            let b = other.limbs.get(i).copied().unwrap_or(0) as u64;
+            let a = if i < self.limbs.len() { self.limbs[i] } else { 0 } as u64;
+            let b = if i < other.limbs.len() { other.limbs[i] } else { 0 } as u64;
             let cur = a + b + carry;
             out.push(cur as u32);
             carry = cur >> 32;
@@ -224,26 +267,38 @@ impl BigUint {
     /// self * other (schoolbook, u64 intermediates — cannot overflow).
     #[total]
     pub fn mul(&self, other: &Self) -> Self
+        requires { length self.now.limbs + length (other.now.limbs) < 144115188075855872 }
         ensures { length result.limbs ≤ length self.now.limbs + length (other.now.limbs) }
     {
         if self.is_zero() || other.is_zero() {
             return Self::zero();
         }
         let mut out = vec![0u32; self.limbs.len() + other.limbs.len()];
-        for (i, &a) in self.limbs.iter().enumerate() {
+        for i in 0..self.limbs.len() {
+            let a = self.limbs[i];
             let mut carry: u64 = 0;
-            for (j, &b) in other.limbs.iter().enumerate() {
+            for j in 0..other.limbs.len() {
+                let b = other.limbs[j];
                 let cur = out[i + j] as u64 + a as u64 * b as u64 + carry;
                 out[i + j] = cur as u32;
                 carry = cur >> 32;
             }
-            let mut k = i + other.limbs.len();
-            while carry != 0 {
+            // Counted carry propagation (round 14): the old
+            // `while carry != 0` indexed out[k] unbounded.
+            // The product of the two operands fits in
+            // self+other limbs, so the carry is absorbed
+            // before k reaches the end; the assert keeps
+            // the old out-of-bounds panic as an explicit
+            // proof obligation instead of an index panic.
+            for k in (i + other.limbs.len())..out.len() {
+                if carry == 0 {
+                    break;
+                }
                 let cur = out[k] as u64 + carry;
                 out[k] = cur as u32;
                 carry = cur >> 32;
-                k += 1;
             }
+            assert!(carry == 0, "mul carry must fit in self+other limbs");
         }
         let mut v = Self { limbs: out };
         v.normalize();
@@ -256,9 +311,9 @@ impl BigUint {
         ensures { length self.new.limbs ≤ length self.old.limbs + 1 }
     {
         let mut carry = 0u32;
-        for limb in self.limbs.iter_mut() {
-            let next = *limb >> 31;
-            *limb = (*limb << 1) | carry;
+        for i in 0..self.limbs.len() {
+            let next = self.limbs[i] >> 31;
+            self.limbs[i] = (self.limbs[i] << 1) | carry;
             carry = next;
         }
         if carry != 0 {
@@ -272,9 +327,9 @@ impl BigUint {
         ensures { length self.new.limbs ≤ length self.old.limbs + 1 }
     {
         let mut carry: u64 = 1;
-        for limb in self.limbs.iter_mut() {
-            let s = *limb as u64 + carry;
-            *limb = s as u32;
+        for i in 0..self.limbs.len() {
+            let s = self.limbs[i] as u64 + carry;
+            self.limbs[i] = s as u32;
             carry = s >> 32;
             if carry == 0 {
                 break;
@@ -288,7 +343,9 @@ impl BigUint {
     /// Set bit i (growing the limbs if needed).
     #[total]
     fn set_bit(&mut self, i: usize)
+        requires { i < 2305843009213693952 }
         ensures { length self.new.limbs ≥ length self.old.limbs }
+        ensures { length self.new.limbs ≡ length self.old.limbs ⊎ length self.new.limbs ≡ i / 32 + 1 }
     {
         let idx = i / 32;
         if self.limbs.len() <= idx {
@@ -303,10 +360,17 @@ impl BigUint {
         requires { length (other.now.limbs) ≤ length self.old.limbs }
         ensures { length self.new.limbs ≤ length self.old.limbs }
     {
+        // NOTE (round 14): this debug_assert is NOT implied
+        // by the length-only requires above -- self >= other
+        // is a value relation with no specs vocabulary yet.
+        // If the proved build treats debug_assert as an
+        // obligation, this is the expected remaining goal;
+        // it must not be deleted to make the proof pass
+        // (the differential tests pin the debug panic).
         debug_assert!(self.cmp_abs(other) != core::cmp::Ordering::Less);
         let mut borrow: i64 = 0;
         for i in 0..self.limbs.len() {
-            let b = other.limbs.get(i).copied().unwrap_or(0) as i64;
+            let b = if i < other.limbs.len() { other.limbs[i] } else { 0 } as i64;
             let d = self.limbs[i] as i64 - b - borrow;
             if d < 0 {
                 self.limbs[i] = (d + (1i64 << 32)) as u32;
@@ -326,6 +390,8 @@ impl BigUint {
     #[total]
     pub fn divmod(&self, divisor: &Self) -> (Self, Self)
         requires { length (divisor.now.limbs) ≥ 1 }
+        requires { length self.now.limbs < 144115188075855872 }
+        requires { length (divisor.now.limbs) < 72057594037927936 }
         ensures { length result.0.limbs ≤ length self.now.limbs }
         ensures { length result.1.limbs ≤ length (divisor.now.limbs) }
     {
@@ -336,12 +402,26 @@ impl BigUint {
         let mut rem = Self::zero();
         let mut quo = Self::zero();
         let nbits = self.bit_len();
-        for i in (0..nbits).rev() {
+        // Counted descending (round 14): step 0 is the
+        // top bit. nbits ≤ 32 * limbs(self) < 2^62 by the
+        // requires above, so set_bit's bound discharges.
+        for step in 0..nbits {
+            let i = nbits - 1 - step;
             rem.shl_one_in_place();
             if self.bit(i) {
                 rem.inc_in_place();
             }
             if rem.cmp_abs(divisor) != core::cmp::Ordering::Less {
+                // rem >= divisor in value and both are
+                // normalised, so rem already has at least
+                // divisor's limb count and this resize never
+                // fires; it makes sub_assign's length
+                // requires discharge by construction instead
+                // of by a value argument the clauses cannot
+                // yet state (round 14). Value unchanged.
+                if rem.limbs.len() < divisor.limbs.len() {
+                    rem.limbs.resize(divisor.limbs.len(), 0);
+                }
                 rem.sub_assign(divisor);
                 quo.set_bit(i);
             }
@@ -352,6 +432,8 @@ impl BigUint {
     #[total]
     pub fn rem(&self, divisor: &Self) -> Self
         requires { length (divisor.now.limbs) ≥ 1 }
+        requires { length self.now.limbs < 144115188075855872 }
+        requires { length (divisor.now.limbs) < 72057594037927936 }
         ensures { length result.limbs ≤ length (divisor.now.limbs) }
     {
         self.divmod(divisor).1
@@ -361,15 +443,23 @@ impl BigUint {
     #[total]
     pub fn modpow(&self, exp: &Self, modulus: &Self) -> Self
         requires { length (modulus.now.limbs) ≥ 1 }
+        requires { length self.now.limbs < 144115188075855872 }
+        requires { length (modulus.now.limbs) < 72057594037927936 }
         ensures { length result.limbs ≤ length (modulus.now.limbs) }
     {
         assert!(!modulus.is_zero(), "modpow with zero modulus");
         if modulus.cmp_abs(&Self::one()) == core::cmp::Ordering::Equal {
             return Self::zero();
         }
+        // result and base stay ≤ modulus limbs (< 2^56)
+        // by rem's ensures, so every mul sum is < 2^57 and
+        // every rem input is < 2^57: the bounds requires
+        // of mul/rem discharge from the loop invariant.
         let mut result = Self::one();
         let base = self.rem(modulus);
-        for i in (0..exp.bit_len()).rev() {
+        let exp_bits = exp.bit_len();
+        for step in 0..exp_bits {
+            let i = exp_bits - 1 - step;
             result = result.mul(&result).rem(modulus);
             if exp.bit(i) {
                 result = result.mul(&base).rem(modulus);
