@@ -1,5 +1,15 @@
 # login-screen — pixel login card, key handling, login attempt
 
+**Round 29 (21 Dec 2026, not yet re-proved)** — after a
+failed login the card queries `users::lockout_remaining_secs`
+(host stub here) and shows the retry wait when locked.
+Differential 114/114; preflight PASS, 3 clauses.
+Round 29 proved attempt: 2 tactic goals, one each in
+draw/redraw_fields -- the new `(lockout_secs + 59) / 60`
+overflow goal; saturating_add(59) at both sites
+(identity in-domain, lockout capped at 3600s).
+Awaiting VM rerun.
+
 **UNVERIFIED — round 28 proved attempt failed with
 3 errors (21 Dec 2026); fix iteration done locally,
 awaiting VM rerun.** The tactic goals were: draw/

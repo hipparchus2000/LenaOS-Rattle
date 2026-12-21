@@ -33,7 +33,7 @@
 // bug (77/78 pre-fix), fixed in lib.rt only.
 //   { echo 'pub mod login_screen {'; \
 //     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
-//       src/lib.rt | sed -E 's/, Drop\)/)/g; s/self\.0\.lock\(\)/self.0.lock().unwrap()/g; s/(DRAWS|CALLS|CLIPBOARD|VERDICT|ATTEMPTS)\.lock\(\)/\1.lock().unwrap()/g'; \
+//       src/lib.rt | sed -E 's/, Drop\)/)/g; s/self\.0\.lock\(\)/self.0.lock().unwrap()/g; s/(DRAWS|CALLS|CLIPBOARD|VERDICT|ATTEMPTS|LOCKOUT)\.lock\(\)/\1.lock().unwrap()/g'; \
 //     echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     -C overflow-checks=on \
@@ -70,6 +70,7 @@ fn reset_all() {
     host::bundle2::wallpaper::reset();
     host::platform::reset_clipboard();
     host::desktop::reset();
+    host::users::reset();
     let _ = log();
 }
 // 801536: card at (200,150) 40768; input x=320 w=240;
@@ -147,6 +148,18 @@ fn main() {
     check!("failure clears password, focus password",
         has(&l, "text \"\" 328 322") && has(&l, "draw_rect 320 315 240 24 4284907242"));
     check!("still visible after failure", is_visible());
+    // Round 29: locked account shows the retry wait
+    // instead of the bare failure.
+    host::users::set_lockout_secs(1800);
+    type_str("secret");
+    let _ = log();
+    check!("locked attempt fails",
+        handle_key(b'\n') == LoginAction::LoginFailed);
+    let l = log();
+    check!("lockout message shown",
+        has(&l, "Account locked: try again in 30 min")
+        && !has(&l, "incorrect_login"));
+    host::users::reset();
     // typing clears the error
     handle_key(b'x');
     let l = log();

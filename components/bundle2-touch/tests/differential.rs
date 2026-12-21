@@ -1,8 +1,17 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
+// Differential vectors for src/lib.rt. Round 29 prep
+// (UNVERIFIED as Rattle until the proved build runs).
 // Sequential main: global state shared, order matters.
-//   { echo 'pub mod bundle2_touch {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-bundle2-touch && timeout 60 /tmp/diff-bundle2-touch
-// Delete tests/lib.rs afterwards.
+// Jeff boundary method: limit-1/limit/limit+1, seeded-
+// random in-range, 2 above/2 below, storage-type
+// boundaries and halfway points.
+// Strip (ensures/requires/total/unconfined/Drop/targets
+// out, std Mutex lock().unwrap() except the TOUCH spin
+// Mutex; strip.py as in bundle2-podcast header):
+//   python3 strip.py bundle2_touch TOUCH src/lib.rt tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O
+//     -C overflow-checks=on tests/differential.rs
+//     -o /tmp/diff-bundle2-touch && timeout 60 it.
+// Delete tests/lib.rs afterwards (generated).
 #[path = "lib.rs"]
 mod lib;
 pub use lib::bundle2_touch;
@@ -65,6 +74,87 @@ fn main() {
     handle_command("osk","on"); check!("cmd osk on", osk_on());
     handle_command("osk","off"); check!("cmd osk off", !osk_on());
     handle_command("touch","bogus");
+
+
+    // Round 29 Jeff boundaries: limit-1/limit/limit+1,
+    // seeded-random in-range, 2 above/2 below, storage
+    // extremes (u32/i32/usize) and halfway points.
+    check!("usage range u32 MAX no panic",
+        parse_report_descriptor(&[0x05,0x0D,0x1B,0xFF,0xFF,0xFF,0xFF,0x2B,0xFF,0xFF,0xFF,0xFF]).is_none());
+    check!("usage range min=max-1/max/max+1", {
+        let mk=|mx:u32| { let mut d=vec![0x05,0x0D,0x19,0x42,0x29]; d.push(mx as u8); d };
+        parse_report_descriptor(&mk(0x41)).is_none()
+            && parse_report_descriptor(&mk(0x42)).is_none()
+            && parse_report_descriptor(&mk(0x43)).is_none()
+    });
+    check!("report_count u32 MAX returns, no hang",
+        parse_report_descriptor(&[0x75,1,0x97,0xFF,0xFF,0xFF,0xFF,0x81,0x02]).is_none());
+    check!("report_size/count MAX saturating offsets", {
+        // tip/x/y usages then a huge constant-free input
+        let d:&[u8]=&[0x05,0x0D,0x09,0x42,0x05,0x01,0x09,0x30,0x09,0x31,
+                      0x77,0xFF,0xFF,0xFF,0xFF,0x97,0xFF,0xFF,0xFF,0xFF,0x81,0x02];
+        parse_report_descriptor(d).is_some()
+    });
+    check!("gesture i32 extremes no panic", {
+        let mut g=GestureTracker::new();
+        g.feed(true,i32::MIN,i32::MIN,0);
+        matches!(g.feed(true,i32::MAX,i32::MAX,10),Gesture::Drag(..)|Gesture::Swipe(..))
+            && g.feed(false,i32::MAX,i32::MAX,20)==Gesture::Up
+    });
+    check!("gesture halfway extremes", {
+        let mut g=GestureTracker::new();
+        g.feed(true,-1073741824,1073741824,0);
+        matches!(g.feed(true,1073741824,-1073741824,10),Gesture::Drag(..)|Gesture::Swipe(..))
+    });
+    check!("osk_hit kw zero none", osk_hit(85,800,42,500,false,false).is_none());
+    check!("osk_hit width boundaries no panic", {
+        let mut ok=true;
+        for w in [i32::MIN,-1,0,1,79,80,81,89,90,91,170,171,1060,1061,i32::MAX] {
+            let _=osk_hit(w,800,w/2,500,false,false);
+            let _=osk_rect(w,i32::MIN);
+            if osk_button_rect(w,w).2!=56 { ok=false; }
+        }
+        ok
+    });
+    check!("map extremes and NaN margin", {
+        let c=Calibration{margin_x:f32::NAN,margin_y:f32::INFINITY,..Default::default()};
+        let (x,y)=map_point(&c,u32::MAX,0,u32::MAX,1,i32::MAX,i32::MIN);
+        x>=0 && y==0
+            && map_point(&Calibration::default(),0,0,0,0,i32::MIN,i32::MIN)==(0,0)
+    });
+    check!("decode field extremes", {
+        let mk=|off:usize,sz:usize| TouchLayout{report_id:0,
+            tip:Field{bit_offset:off,bit_size:sz,logical_max:1},
+            x:Field{bit_offset:0,bit_size:1,logical_max:1},
+            y:Field{bit_offset:0,bit_size:1,logical_max:1}};
+        decode_report(&mk(usize::MAX,1),&[255]).is_none()
+            && decode_report(&mk(usize::MAX-1,32),&[255]).is_none()
+            && decode_report(&mk(0,0),&[255]).is_none()
+            && decode_report(&mk(0,33),&[255]).is_none()
+            && decode_report(&mk(0,32),&[255,255,255,255]).is_some()
+    });
+    check!("draw_osk tiny/extreme no panic", {
+        let mut d=host::drivers::vesa::VesaDriver::new(10,10);
+        draw_osk(&mut d,10,10); draw_osk(&mut d,i32::MIN,i32::MIN);
+        draw_osk(&mut d,i32::MAX,i32::MAX); true
+    });
+    check!("seeded random descriptors/maps no panic, map in range", {
+        let mut st=0x2545f491u32; let mut ok=true;
+        let mut rnd=move||{ st=st.wrapping_mul(1664525).wrapping_add(1013904223); st>>8 };
+        for _ in 0..300 {
+            let len=(rnd()%80) as usize;
+            let mut d=Vec::new();
+            for _ in 0..len { d.push((rnd()%256) as u8); }
+            if let Some(l)=parse_report_descriptor(&d) {
+                let _=decode_report(&l,&d);
+            }
+            let (w,h)=(200+(rnd()%2000) as i32,200+(rnd()%1500) as i32);
+            let (px,py)=map_point(&Calibration::default(),rnd()%5000,rnd()%5000,4999,4999,w,h);
+            if px<0||px>=w||py<0||py>=h { ok=false; }
+            let _=osk_hit(w,h,(rnd()%3000) as i32-500,(rnd()%2000) as i32-500,rnd()%2==0,rnd()%2==0);
+        }
+        ok
+    });
 
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }

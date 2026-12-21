@@ -1,0 +1,36 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_touch.crate.given use
+  parse_report_descriptor-given, draw_osk-given
+from Prim.Native.Nat use ◌≤◌
+from native.List use length
+
+-- Round 29: the descriptor scan is counted by
+-- desc.len(); each step consumes at least the prefix
+-- byte and every advance is saturating or guarded by
+-- a length check, so i never passes the descriptor.
+-- Fix iteration: every inner loop field stated
+-- (the record must be complete): item-data bytes
+-- k <= size, usage-range steps _ui <= 64, offset
+-- scans oi/oi2 over offsets, field scan idx over
+-- the capped fields count. Loop variables renamed
+-- unique (_ui, oi2) so field names are plain.
+abbrev pub parse_report_descriptor {𝓁} :
+  parse_report_descriptor-given {𝓁, _}
+parse_report_descriptor = record {
+  loop-_step = λ now. now.i ≤ length now.desc.now;
+  loop-k = λ now. now.k ≤ now.size;
+  loop-_ui = λ now. now._ui ≤ 64;
+  loop-oi = λ now. now.oi ≤ length now.offsets;
+  loop-idx = λ now. now.idx ≤ now.fields;
+  loop-oi2 = λ now. now.oi2 ≤ length now.offsets;
+}
+
+-- Fix iteration: draw_osk's three counted loops
+-- (rows, keys in the ASCII row, control labels).
+abbrev pub draw_osk {𝓁} : draw_osk-given {𝓁, _}
+draw_osk = record {
+  loop-r = λ now. now.r ≤ 4;
+  loop-i = λ now. now.i ≤ now.nkeys;
+  loop-li = λ now. now.li ≤ 6;
+}
