@@ -72,10 +72,11 @@ impl Sha1 {
     #[total]
     pub fn update(&mut self, mut data: &[u8])
         requires { self.old.buf_len < 64 }
+        requires { self.old.len + length (data.now) < 2305843009213693952 }
         ensures { self.new.buf_len < 64 }
         ensures { self.new.len ≡ self.old.len + length (data.now) }
     {
-        self.len = self.len.wrapping_add(data.len() as u64);
+        self.len += data.len() as u64;
         if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
             self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
@@ -100,7 +101,10 @@ impl Sha1 {
     }
 
     #[total]
-    fn compress(&mut self, block: &[u8; 64]) {
+    fn compress(&mut self, block: &[u8; 64])
+        ensures { self.new.buf_len ≡ self.old.buf_len }
+        ensures { self.new.len ≡ self.old.len }
+    {
         let mut w = [0u32; 80];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -149,10 +153,15 @@ impl Sha1 {
     #[total]
     pub fn finalize(mut self) -> [u8; DIGEST_SIZE]
         requires { self.buf_len < 64 }
+        requires { self.len + 256 < 2305843009213693952 }
     {
         let bit_len = self.len.wrapping_mul(8);
         self.update(&[0x80]);
-        while self.buf_len != 56 {
+        // Counted padding (round 11): same bytes as the old
+        // while buf_len != 56 loop, but termination is the
+        // count, so the proof needs only buf_len < 64.
+        let pad = if self.buf_len <= 56 { 56 - self.buf_len } else { 120 - self.buf_len };
+        for _i in 0..pad {
             self.update(&[0]);
         }
         // Length appended manually (update() would count it).
@@ -174,7 +183,9 @@ impl Default for Sha1 {
 }
 
 #[total]
-pub fn hash(data: &[u8]) -> [u8; DIGEST_SIZE] {
+pub fn hash(data: &[u8]) -> [u8; DIGEST_SIZE]
+    requires { length (data.now) + 256 < 2305843009213693952 }
+{
     let mut h = Sha1::new();
     h.update(data);
     h.finalize()

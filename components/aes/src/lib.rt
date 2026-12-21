@@ -143,7 +143,8 @@ impl AesGcm {
         _aad: &[u8],
         plaintext: &mut [u8],
     ) -> [u8; TAG_SIZE]
-        ensures { length (plaintext.now.new) ≡ length (plaintext.now.old) }
+        requires { 0 < self.now.key_len × self.now.key_len ≤ 32 }
+        ensures { length (plaintext.new) ≡ length (plaintext.old) }
         ensures { length result ≡ types.TAG_SIZE }
     {
         // Simplified implementation - in production, use a proper AES implementation
@@ -172,8 +173,9 @@ impl AesGcm {
         ciphertext: &mut [u8],
         tag: &[u8; TAG_SIZE],
     ) -> bool
+        requires { 0 < self.now.key_len × self.now.key_len ≤ 32 }
         ensures { result ≡ false → ciphertext.new ≡ ciphertext.old }
-        ensures { length (ciphertext.now.new) ≡ length (ciphertext.now.old) }
+        ensures { length (ciphertext.new) ≡ length (ciphertext.old) }
     {
         // Make a copy for tag verification
         let ciphertext_copy: Vec<u8> = ciphertext.iter().copied().collect();

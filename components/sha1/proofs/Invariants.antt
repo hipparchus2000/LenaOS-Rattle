@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.sha1.crate.given use impl-Sha1-update-given, impl-Sha1-finalize-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+abbrev pub impl-Sha1-update {𝓁} : impl-Sha1-update-given {𝓁, _}
+impl-Sha1-update = record {
+  loop-data = λ now. (now.self.old.buf_len < 64) × (now.self.old.len ≡ now.args.self.old.len + length now.args.data.now);
+  loop-data-measure = λ now. length now.data;
+}
+abbrev pub impl-Sha1-finalize {𝓁} : impl-Sha1-finalize-given {𝓁, _}
+impl-Sha1-finalize = record {
+  loop-_i = λ now. (now.self.buf_len < 64) × (now.self.len + (now._i-end - now._i) + 128 < 2305843009213693952);
+  loop-_i-measure = λ now. now._i-end - now._i;
+  loop-i = λ now. now.i ≤ 5;
+}
