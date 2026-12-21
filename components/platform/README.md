@@ -40,3 +40,10 @@ Round 8 (21 Dec 2026): volatile/MMIO helpers removed;
 phys_read and acpi_suspend are validate-then-refuse host stubs
 (kernel counterpart keeps phys reads + S3 trampoline). Proved
 build reaches tactic goals only (14 functions).
+
+Round 9 (21 Dec 2026): tactic-goal bounds fixed in code —
+clipboard_len min(65536), Locale/KeyboardLayout next()
+modulo before +1, format_int separator without subtraction,
+u32_at/u64_at/scan_sleep_package checked offsets, ipp_attr
+and l2cap_frame truncate to u16 length fields instead of
+wrapping (supersedes the ipp_attr/l2cap findings above).

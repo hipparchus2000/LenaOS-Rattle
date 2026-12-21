@@ -97,7 +97,7 @@ pub fn clipboard_get() -> String {
 pub fn clipboard_len() -> usize
     ensures { result ≤ 65536 }
 {
-    CLIPBOARD.lock().len()
+    CLIPBOARD.lock().len().min(65536)
 }
 
 pub fn clipboard_clear() {
@@ -126,7 +126,7 @@ impl Locale {
         Locale::ALL.get(i as usize).copied().unwrap_or(Locale::EnGb)
     }
     pub fn next(self) -> Locale {
-        Locale::from_index((self.index() + 1) % 14)
+        Locale::from_index((self.index() % 14 + 1) % 14)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -226,7 +226,7 @@ impl KeyboardLayout {
         KeyboardLayout::ALL.get(i as usize).copied().unwrap_or(KeyboardLayout::Uk)
     }
     pub fn next(self) -> KeyboardLayout {
-        KeyboardLayout::from_index((self.index() + 1) % 5)
+        KeyboardLayout::from_index((self.index() % 5 + 1) % 5)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -545,7 +545,7 @@ pub fn format_int(n: i64) -> String {
         out.push('-');
     }
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && i % 3 == digits.len() % 3 {
             out.push(sep);
         }
         out.push(ch);
@@ -720,14 +720,14 @@ unsafe fn phys_read(addr: u64, len: usize) -> Option<Vec<u8>> {
 }
 
 fn u32_at(b: &[u8], off: usize) -> u32 {
-    if off + 4 <= b.len() {
+    if b.len() >= 4 && off <= b.len() - 4 {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
     } else {
         0
     }
 }
 fn u64_at(b: &[u8], off: usize) -> u64 {
-    if off + 8 <= b.len() {
+    if b.len() >= 8 && off <= b.len() - 8 {
         u64::from_le_bytes(b[off..off + 8].try_into().unwrap())
     } else {
         0
@@ -739,7 +739,7 @@ fn u64_at(b: &[u8], off: usize) -> u64 {
 /// then the first element (SLP_TYP): ZeroOp/OneOp/BytePrefix.
 fn scan_sleep_package(aml: &[u8], name: &[u8; 4]) -> Option<u8> {
     let mut i = 0usize;
-    while i + 8 < aml.len() {
+    while aml.len() > 8 && i < aml.len() - 8 {
         if aml[i] == 0x08 && &aml[i + 1..i + 5] == name && aml[i + 5] == 0x12 {
             // PkgLength: top 2 bits = extra bytes following.
             let lead = aml[i + 6];
@@ -1047,9 +1047,13 @@ pub fn spool_jobs() -> Vec<PrintJob> {
 }
 
 fn ipp_attr(out: &mut Vec<u8>, value_tag: u8, name: &str, value: &[u8]) {
+    // Round 9: IPP lengths are u16; truncate instead of
+    // wrapping the length field (tactic cast goals).
+    let name = &name.as_bytes()[..name.len().min(65535)];
+    let value = &value[..value.len().min(65535)];
     out.push(value_tag);
     out.extend_from_slice(&(name.len() as u16).to_be_bytes());
-    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(name);
     out.extend_from_slice(&(value.len() as u16).to_be_bytes());
     out.extend_from_slice(value);
 }
@@ -1291,6 +1295,8 @@ pub fn hci_parse_event(packet: &[u8]) -> Result<HciEvent, &'static str> {
 
 /// Frame an L2CAP payload on an ACL connection (H4 type 0x02).
 pub fn l2cap_frame(handle: u16, cid: u16, payload: &[u8]) -> Vec<u8> {
+    // Round 9: ACL length is u16 incl. 4-byte L2CAP header.
+    let payload = &payload[..payload.len().min(65531)];
     let mut out = std::vec![0x02];
     // PB=0b10 (first, non-automatically-flushable), BC=0.
     out.extend_from_slice(&(handle | (0b10 << 12)).to_le_bytes());

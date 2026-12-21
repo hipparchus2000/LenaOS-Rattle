@@ -143,3 +143,9 @@ Round 8 (21 Dec 2026): pointer casts removed — sys_write/sys_read
 validate the user range, supervisor copies; from_number clause
 fixed to types.Syscall.Unknown; closure-free getpid/gettid,
 atomic yield counter. Proved build reaches tactic goals only.
+
+Round 9 (21 Dec 2026): narrowing casts clamped — arg1 to
+i32 range in syscall_handler, pid/tid via clamp_i64 instead
+of truncating to negative. These were the 3 remaining
+tactic cast goals; also real truncation bugs to merge to
+LenaOS Rust.

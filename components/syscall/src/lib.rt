@@ -321,10 +321,14 @@ pub extern "C" fn syscall_handler(
 ) -> i64 {
     let syscall = Syscall::from_number(num);
 
+    // Round 9: clamp before narrowing casts — arg1 is a
+    // full u64 from the caller, `as i32` truncated it
+    // (tactic cast goals, and a real fd/exit-code bug).
+    let arg1_i32 = if arg1 > 2147483647 { 2147483647i32 } else { arg1 as i32 };
     match syscall {
-        Syscall::Exit => sys_exit(arg1 as i32),
-        Syscall::Write => sys_write(arg1 as i32, arg2, arg3 as usize),
-        Syscall::Read => sys_read(arg1 as i32, arg2, arg3 as usize),
+        Syscall::Exit => sys_exit(arg1_i32),
+        Syscall::Write => sys_write(arg1_i32, arg2, arg3 as usize),
+        Syscall::Read => sys_read(arg1_i32, arg2, arg3 as usize),
         Syscall::GetPid => sys_getpid(),
         Syscall::GetTid => sys_gettid(),
         Syscall::Yield => sys_yield(),
@@ -391,6 +395,12 @@ fn sys_read(_fd: i32, buf_addr: u64, count: usize) -> i64 {
     -1
 }
 
+/// Round 9: pid/tid are u64 in the host model; clamp
+/// instead of truncating into a negative i64.
+fn clamp_i64(v: u64) -> i64 {
+    if v > 9223372036854775807 { 9223372036854775807i64 } else { v as i64 }
+}
+
 /// Get process ID
 #[unconfined]
 fn sys_getpid() -> i64 {
@@ -402,7 +412,7 @@ fn sys_getpid() -> i64 {
     };
     let threads = host::process::THREADS.lock();
     match threads.get(&tid) {
-        Some(t) => t.pid.as_u64() as i64,
+        Some(t) => clamp_i64(t.pid.as_u64()),
         None => -1,
     }
 }
@@ -411,7 +421,7 @@ fn sys_getpid() -> i64 {
 #[unconfined]
 fn sys_gettid() -> i64 {
     match host::process::scheduler::current_thread() {
-        Some(t) => t.as_u64() as i64,
+        Some(t) => clamp_i64(t.as_u64()),
         None => -1,
     }
 }
