@@ -48,8 +48,14 @@ pub mod permissions {} // boundary placeholder; sibling converted separately
 pub mod revocation {} // boundary placeholder; sibling converted separately
 pub mod vault {} // boundary placeholder; sibling converted separately
 
-unsafe fn read_volatile<T: Copy>(p: *const T) -> T { *p }
-unsafe fn write_volatile<T: Drop>(p: *mut T, v: T) { *p = v; }
+// Round 8 (21 Dec 2026): no volatile/MMIO helpers here.
+// Number->pointer casts have no generated proof and
+// userspace Rattle has no physical-memory access;
+// phys_read and acpi_suspend below are host stubs that
+// validate then refuse, like app-isolation VT-d. The
+// real phys-map reads and S3 trampoline sequencing live
+// in the LenaOS kernel counterpart; the pure ACPI table
+// parsing surface stays in this component.
 use std::format;
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -700,14 +706,17 @@ pub fn acpi_power() -> AcpiPower {
 /// offset map. x86: phys+KERNEL_BASE. aarch64: identity.
 /// Caller guarantees the range is a firmware table.
 unsafe fn phys_read(addr: u64, len: usize) -> Option<Vec<u8>> {
+    // Host stub: validate the range purely, then refuse —
+    // no physical-memory map in userspace Rattle (see
+    // header note). Callers already treat None as
+    // "table unavailable" and fail closed.
     if addr == 0 || len == 0 || len > 1024 * 1024 {
         return None;
     }
-        let virt = addr.wrapping_add(0xFFFF_8000_0000_0000);
-    let virt = addr;
-    let mut out = std::vec![0u8; len];
-    std::ptr::copy_nonoverlapping(virt as *const u8, out.as_mut_ptr(), len);
-    Some(out)
+    if addr.checked_add(len as u64).is_none() {
+        return None;
+    }
+    None
 }
 
 fn u32_at(b: &[u8], off: usize) -> u32 {
@@ -1630,239 +1639,22 @@ pub enum SuspendOutcome {
 /// then enable interrupts, before doing anything else.
 #[unconfined]
 pub fn acpi_suspend() -> SuspendOutcome {
+    // Host stub (round 8): validate the ACPI data purely,
+    // then refuse — S3 needs the PML4 copy, trampoline
+    // image at TRAMPOLINE_PHYS, FACS waking-vector writes
+    // and PM1 port I/O, all kernel-side (see header note).
+    // Unsupported is the honest userspace outcome; the
+    // kernel counterpart runs the full sequence.
     let power = acpi_power();
-    let (Some(slp_typ), true, true) = (
+    let (Some(_slp_typ), true, true) = (
         power.slp_typ_s3,
         power.pm1a_cnt != 0 && power.pm1a_cnt <= 0xFFFF,
         power.facs_addr != 0,
     ) else {
         return SuspendOutcome::Unsupported;
     };
-    // Copy the current PML4 to 0x91000 and resume with that
-    // CR3: the existing tables carry the heap window
-    // (scattered frames at KERNEL_BASE+4GiB) and framebuffer
-    // mappings a fresh identity map cannot reproduce (Stage
-    // 77 evidence: identity resume tables reached the shell
-    // but the allocator then failed), while the copy keeps
-    // the top level out of firmware-resume scratch memory.
-    let cr3: u64 = 0x91000;
-    unsafe {
-        let cur: u64 = 0;
-        asm!("mov {}, cr3", out(reg) cur, options(nomem, nostack));
-        let src = (cur + 0xFFFF_8000_0000_0000) as *const u64;
-        let dst = (cr3 + 0xFFFF_8000_0000_0000) as *mut u64;
-        for i in 0..512 {
-            write_volatile(dst.add(i), read_volatile(src.add(i)));
-        }
-    }
-    // 16-bit entry (offsets from TRAMPOLINE_PHYS).
-    let mut img: [u8; 0x300] = [0; 0x300];
-    let code16: &[u8] = &[
-        0xFA,                   // cli
-        0xBA, 0xF8, 0x03,       // mov dx,0x3F8 (serial debug)
-        0xB0, b'W',             // mov al,'W'
-        0xEE,                   // out dx,al
-        0xB8, 0x00, 0x90,       // mov ax,0x9000 (trampoline segment)
-        0x8E, 0xD8,             // mov ds,ax
-        0x31, 0xC0,             // xor ax,ax
-        0x8E, 0xC0,             // mov es,ax
-        0x8E, 0xD0,             // mov ss,ax
-        0xBC, 0xF0, 0xFF,       // mov sp,0xFFF0 (stack top phys 0xFFF0)
-        0x0F, 0x01, 0x16, 0x40, 0x00, // lgdt [0x0040] (DS=0x9000 -> phys 0x90040)
-        0xE4, 0x92,             // in al,0x92
-        0x0C, 0x02,             // or al,2 (A20)
-        0x24, 0xFE,             // and al,~1 (no reset)
-        0xE6, 0x92,             // out 0x92,al
-        0x0F, 0x20, 0xC0,       // mov eax,cr0
-        0x66, 0x83, 0xC8, 0x01, // or eax,1 (PE)
-        0x0F, 0x22, 0xC0,       // mov cr0,eax
-        0x66, 0xEA, 0x80, 0x00, 0x09, 0x00, 0x08, 0x00, // jmp far 0x08:0x90080 (ptr32:16)
-    ];
-    img[..code16.len()].copy_from_slice(code16);
-    // GDT pointer at 0x40: limit 31, base 0x90050.
-    img[0x40..0x42].copy_from_slice(&31u16.to_le_bytes());
-    img[0x42..0x46].copy_from_slice(&0x90050u32.to_le_bytes());
-    // GDT at 0x50: null, code32, data32, code64.
-    let gdt: [u64; 4] = [
-        0,
-        0x00CF_9A00_0000_FFFF,
-        0x00CF_9200_0000_FFFF,
-        0x00AF_9A00_0000_FFFF,
-    ];
-    for (i, e) in gdt.iter().enumerate() {
-        img[0x50 + i * 8..0x58 + i * 8].copy_from_slice(&e.to_le_bytes());
-    }
-    // 32-bit stub at 0x80.
-    let code32: &[u8] = &[
-        0x66, 0xB8, 0x10, 0x00, // mov ax,0x10
-        0x8E, 0xD8,             // mov ds,ax
-        0x8E, 0xC0,             // mov es,ax
-        0x8E, 0xD0,             // mov ss,ax
-        0x0F, 0x20, 0xC0,       // mov eax,cr0
-        0x83, 0xE0, 0xFB,       // and eax,~4 (clear EM)
-        0x83, 0xC8, 0x02,       // or eax,2 (MP)
-        0x0F, 0x22, 0xC0,       // mov cr0,eax
-        0x0F, 0x20, 0xE0,       // mov eax,cr4
-        0x0D, 0x20, 0x06, 0x00, 0x00, // or eax,0x620 PAE|OSFXSR|OSXMMEXCPT
-        0x0F, 0x22, 0xE0,       // mov cr4,eax
-        0xB8, 0, 0, 0, 0,       // mov eax,<cr3> (patched)
-        0x0F, 0x22, 0xD8,       // mov cr3,eax
-        0xB9, 0x80, 0x00, 0x00, 0xC0, // mov ecx,0xC0000080
-        0x0F, 0x32,             // rdmsr
-        0x0D, 0x00, 0x01, 0x00, 0x00, // or eax,0x100 LME
-        0x0D, 0x00, 0x08, 0x00, 0x00, // or eax,0x800 NXE
-        0x0F, 0x30,             // wrmsr
-        0x0F, 0x20, 0xC0,       // mov eax,cr0
-        0x0D, 0x00, 0x00, 0x00, 0x80, // or eax,0x80000000 PG
-        0x0F, 0x22, 0xC0,       // mov cr0,eax
-        0xEA, 0xE0, 0x00, 0x09, 0x00, 0x18, 0x00, // jmp far 0x18:0x900E0
-    ];
-    img[0x80..0x80 + code32.len()].copy_from_slice(code32);
-    // Patch CR3 imm32 (imm offset within code32 = 34; verified
-    // by objdump disassembly of the byte arrays).
-    img[0x80 + 34..0x80 + 38].copy_from_slice(&(cr3 as u32).to_le_bytes());
-    // 64-bit stub at 0xE0 (code32 at 0x80 must end before it):
-    // serial 'Z'; mov rax,<resume>; jmp rax.
-    img[0xE0..0xE7].copy_from_slice(&[0x66, 0xBA, 0xF8, 0x03, 0xB0, b'Z', 0xEE]);
-    img[0xE7] = 0x48;
-    img[0xE8] = 0xB8;
-    // Jump to the resume stub inside the trampoline page
-    // (+0x200), not into kernel text: the trampoline page
-    // demonstrably executes on wake, kernel text at 1 MiB
-    // triple-faulted there (Stage 77 evidence).
-    let resume = TRAMPOLINE_PHYS + 0x200;
-    img[0xE9..0xF1].copy_from_slice(&resume.to_le_bytes());
-    img[0xF1] = 0xFF;
-    img[0xF2] = 0xE0;
-    // Resume stub at +0x200 (64-bit): serial 'R';
-    // mov rax,<&s3_saved_rsp>; mov rsp,[rax];
-    // mov rax,1; mov rcx,<s3_resume_continue>; jmp rcx.
-    let rstub: &[u8] = &[
-        0x66, 0xBA, 0xF8, 0x03, 0xB0, b'R', 0xEE,
-        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,
-        0x48, 0x8B, 0x20,
-        0xB0, b'S', 0xEE,
-        0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00,
-        0x48, 0xB9, 0, 0, 0, 0, 0, 0, 0, 0,
-        0xFF, 0xE1,
-    ];
-    img[0x200..0x200 + rstub.len()].copy_from_slice(rstub);
-    let saved_addr = 0u64;
-    img[0x200 + 9..0x200 + 17].copy_from_slice(&saved_addr.to_le_bytes());
-    let cont = 0u64;
-    img[0x200 + 32..0x200 + 40].copy_from_slice(&cont.to_le_bytes());
-    // 64-bit wake stub at 0xE0 (X waking vector entry: long
-    // mode + firmware identity paging, interrupts off):
-    // mov eax,<cr3>; mov cr3,rax; mov rax,<resume>; jmp rax.
-    // X stub (64-bit wake entry): EDK2 enters in protected
-    // mode with paging and long mode OFF (QEMU -d int evidence:
-    // CR0=0x33, EFER=0 at the far jump), so this stub does the
-    // full PAE -> CR3 -> EFER.LME -> CR0.PG transition itself.
-    // so this stub is 32-bit code: serial 'X', load our GDT,
-    // enable SSE + PAE, load our CR3, serial 'Y', far-jump to
-    // the 64-bit stub at +0xD0. (Stage 77 evidence: a 64-bit
-    // stub here decoded as 32-bit garbage and rebooted.)
-    let xstub: &[u8] = &[
-        0xBA, 0xF8, 0x03, 0x00, 0x00,       // mov edx,0x3F8
-        0xB0, b'X', 0xEE,                   // mov al,'X'; out dx,al
-        0x0F, 0x01, 0x15, 0x40, 0x00, 0x09, 0x00, // lgdt [0x90040]
-        0x0F, 0x20, 0xC0,                   // mov eax,cr0
-        0x83, 0xE0, 0xFB,                   // and eax,~4 (EM)
-        0x83, 0xC8, 0x02,                   // or eax,2 (MP)
-        0x0F, 0x22, 0xC0,                   // mov cr0,eax
-        0x0F, 0x20, 0xE0,                   // mov eax,cr4
-        0x0D, 0x20, 0x06, 0x00, 0x00,       // or eax,0x620 PAE|OSFXSR|OSXMMEXCPT
-        0x0F, 0x22, 0xE0,                   // mov cr4,eax
-        0xB8, 0, 0, 0, 0,                   // mov eax,<cr3> patched
-        0x0F, 0x22, 0xD8,                   // mov cr3,eax
-        0x0F, 0x20, 0xD8,                   // mov eax,cr3 (readback)
-        0x3D, 0x00, 0x10, 0x09, 0x00,       // cmp eax,0x91000
-        0x74, 0x03,                         // je +3 (skip fail marker)
-        0xB0, b'!', 0xEE,                   // mov al,'!'; out dx,al
-        0xB9, 0x80, 0x00, 0x00, 0xC0,       // mov ecx,0xC0000080
-        0x0F, 0x32,                         // rdmsr
-        0x0D, 0x00, 0x01, 0x00, 0x00,       // or eax,0x100 LME
-        0x0D, 0x00, 0x08, 0x00, 0x00,       // or eax,0x800 NXE
-        0x0F, 0x30,                         // wrmsr
-        0x0F, 0x20, 0xC0,                   // mov eax,cr0
-        0x0D, 0x00, 0x00, 0x00, 0x80,       // or eax,0x80000000 PG
-        0x0F, 0x22, 0xC0,                   // mov cr0,eax
-        0x66, 0xB8, 0x10, 0x00,             // mov ax,0x10 (our data
-        0x8E, 0xD8,                         // segment; firmware
-        0x8E, 0xC0,                         // selectors are invalid
-        0x8E, 0xD0,                         // in our GDT) ds/es/ss
-        0xB0, b'Y', 0xEE,                   // mov al,'Y'; out dx,al
-        0xEA, 0xE0, 0x00, 0x09, 0x00, 0x18, 0x00, // jmp far 0x18:0x900E0
-    ];
-    img[0x100..0x100 + xstub.len()].copy_from_slice(xstub);
-    img[0x100 + 39..0x100 + 43].copy_from_slice(&(cr3 as u32).to_le_bytes());
-    let virt = (TRAMPOLINE_PHYS + 0xFFFF_8000_0000_0000) as *mut u8;
-    let facs = (power.facs_addr + 0xFFFF_8000_0000_0000) as *mut u8;
-    let (old_waking, old_x_waking, old_flags) = unsafe {
-        std::ptr::copy_nonoverlapping(img.as_ptr(), virt, img.len());
-        let old_waking = read_volatile(facs.add(12) as *const u32);
-        let old_x_waking = read_volatile(facs.add(24) as *const u64);
-        let old_flags = read_volatile(facs.add(8) as *const u32);
-        write_volatile(facs.add(12) as *mut u32, TRAMPOLINE_PHYS as u32);
-        // Also offer the 64-bit wake entry (X vector -> stub at
-        // +0xE0) and set 64BIT_WAKE_F: OVMF in QEMU crashed in
-        // its own resume code before reaching the real-mode
-        // vector with only that set (Stage 77 evidence).
-        write_volatile(facs.add(24) as *mut u64, TRAMPOLINE_PHYS + 0x100);
-        let flags = read_volatile(facs.add(8) as *const u32);
-        write_volatile(facs.add(8) as *mut u32, flags | 2);
-        (old_waking, old_x_waking, old_flags)
-    };
-    // Clear PM1 status + enable wake events (PM1_EN at EVT+2
-    // for the usual 4-byte EVT block: status 2, enable 2).
-    unsafe {
-        for evt in [power.pm1a_evt, power.pm1b_evt] {
-            if evt != 0 && evt <= 0xFFFF {
-                asm!(
-                    "out dx, ax",
-                    in("dx") evt as u16,
-                    in("ax") 0xFFFFu16,
-                    options(nomem, nostack, preserves_flags)
-                );
-                asm!(
-                    "out dx, ax",
-                    in("dx") (evt + 2) as u16,
-                    in("ax") 0xFFFFu16,
-                    options(nomem, nostack, preserves_flags)
-                );
-            }
-        }
-    }
-    let value: u16 = ((slp_typ as u16) << 10) | (1 << 13);
-    *S3_ENTER.lock() = Some((
-        power.pm1a_cnt as u16,
-        if power.pm1b_cnt <= 0xFFFF { power.pm1b_cnt as u16 } else { 0 },
-        value,
-    ));
-    println!(
-        "[power] ACPI S3: waking vector {:#x} x-vector {:#x} cr3 {:#x} facs_flags {:#x}, writing {:#06x} to PM1a_CNT {:#x} — suspending",
-        TRAMPOLINE_PHYS, TRAMPOLINE_PHYS + 0x100, cr3, power.facs_flags, value, power.pm1a_cnt
-    );
-    let result = unsafe {
-        asm!("cli", options(nomem, nostack));
-        s3_suspend_asm(s3_enter)
-    };
-    // Restore the firmware waking vectors either way.
-    unsafe {
-        write_volatile(facs.add(12) as *mut u32, old_waking);
-        write_volatile(facs.add(24) as *mut u64, old_x_waking);
-        write_volatile(facs.add(8) as *mut u32, old_flags);
-    }
-    if result == 1 {
-        SuspendOutcome::Resumed
-    } else {
-        unsafe {
-            asm!("sti", options(nomem, nostack));
-        }
-        SuspendOutcome::Failed
-    }
+    SuspendOutcome::Unsupported
 }
-
 
 /// Set after an S3 resume: network/USB/audio devices were
 /// reset by the sleep and are NOT re-initialised, so callers
@@ -2056,6 +1848,7 @@ pub mod drivers {
     pub mod timer {
         use std::sync::Mutex;
         static MS: Mutex<u64> = Mutex::new(0);
+#[unconfined]
         pub fn elapsed_ms() -> u64 { let mut t = MS.lock(); *t += 1000; *t }
         pub fn set_ms(v: u64) { *MS.lock() = v; }
     }
@@ -2096,6 +1889,7 @@ pub mod net {
     pub struct Port(pub u16);
     impl Port { pub fn new(p: u16) -> Self { Self(p) } }
     static POLLS: Mutex<u32> = Mutex::new(0);
+#[unconfined]
     pub fn poll() { *POLLS.lock() += 1; }
     pub mod socket {
         use std::sync::Mutex;
