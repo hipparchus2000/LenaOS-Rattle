@@ -1,5 +1,12 @@
 #![targets("x86_64-linux")]
+#![total(derives)]
 // LENAOS-LINK: e2d3b3ac-0857-5d9b-a6b4-9ca0fe0b2463 component=locale-catalogue area=locale-catalogue
+//! PROVED 21 Dec 2026 (round 25): bazel proved target
+//! //locale-catalogue/proved:locale_catalogue exit 0 on the
+//! Rattle VM. Changes from the unproved translation:
+//! plural_category clause result -> result.now, counted
+//! index() scans, #![total(derives)]. No clause weakened;
+//! differential run_all PASS (see README.md).
 pub mod locale {
 //! Locale type — Rattle translation, as-is, of the `Locale`
 //! (and adjacent `KeyboardLayout`) definitions in LenaOS
@@ -41,7 +48,18 @@ impl Locale {
     pub fn index(self) -> u32
         ensures { result < 14 }
     {
-        Locale::ALL.iter().position(|l| *l == self).unwrap_or(0) as u32
+        // Counted scan (round 25): same first-match position
+        // in ALL as iter().position(...).unwrap_or(0), without
+        // a closure contract; ALL lists every variant, so the
+        // 0 fallback is unreachable as before.
+        for i in 0..14usize {
+            if let Some(l) = Locale::ALL.get(i) {
+                if *l == self {
+                    return i as u32;
+                }
+            }
+        }
+        0
     }
 
     /// Out-of-range index falls back to EnGb (never panics).
@@ -189,7 +207,15 @@ impl KeyboardLayout {
     pub fn index(self) -> u32
         ensures { result < 5 }
     {
-        KeyboardLayout::ALL.iter().position(|l| *l == self).unwrap_or(0) as u32
+        // Counted scan (round 25), as Locale::index above.
+        for i in 0..5usize {
+            if let Some(l) = KeyboardLayout::ALL.get(i) {
+                if *l == self {
+                    return i as u32;
+                }
+            }
+        }
+        0
     }
 
     /// Out-of-range index falls back to Uk (note: Locale's
@@ -550,9 +576,9 @@ pub fn format_message(loc: Locale, key: &str, args: &[&str]) -> String {
 #[total]
 pub fn plural_category(loc: Locale, n: u64) -> &'static str
     ensures {
-        result ≡ [ 122, 101, 114, 111 ] ⊎ result ≡ [ 111, 110, 101 ] ⊎
-        result ≡ [ 116, 119, 111 ] ⊎ result ≡ [ 102, 101, 119 ] ⊎
-        result ≡ [ 109, 97, 110, 121 ] ⊎ result ≡ [ 111, 116, 104, 101, 114 ]
+        result.now ≡ [ 122, 101, 114, 111 ] ⊎ result.now ≡ [ 111, 110, 101 ] ⊎
+        result.now ≡ [ 116, 119, 111 ] ⊎ result.now ≡ [ 102, 101, 119 ] ⊎
+        result.now ≡ [ 109, 97, 110, 121 ] ⊎ result.now ≡ [ 111, 116, 104, 101, 114 ]
     }
 {
     match loc {
