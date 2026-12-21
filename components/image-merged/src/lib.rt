@@ -221,7 +221,7 @@ pub fn decode_animation(data: &[u8]) -> Option<Animation> {
 
 #[total]
 fn is_svg(data: &[u8]) -> bool
-    ensures { length (data.now) ≡ 0 ⇒ result ≡ false }
+    ensures { length (data.now) ≡ 0 → result ≡ false }
 {
     // Optional BOM / whitespace / XML prolog / doctype / comments
     // before the <svg root.

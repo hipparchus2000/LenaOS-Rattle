@@ -115,7 +115,7 @@ pub fn sin_cos_f64(x: f64) -> (f64, f64) {
 /// i.e. this FFT can do it.
 #[total]
 pub fn fft_smooth(mut m: usize) -> bool
-    ensures { m ≡ 0 ⇒ result ≡ false }
+    ensures { m ≡ 0 → result ≡ false }
 {
     if m == 0 {
         return false;
@@ -149,7 +149,7 @@ impl FftPlan {
 
     #[total]
     pub fn size(&self) -> usize
-        ensures { result ≡ self.m }
+        ensures { result ≡ self.now.m }
     {
         self.m
     }
