@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.folder_model.crate.given use folder_count-given
+from Prim.Native.Nat use ◌≤◌
+
+-- Round 28: the sole ensures (folder_count result ≤ 64)
+-- needs the counted-loop bound: entries seen so far is
+-- at most the loop index, and the index stops at the
+-- fixed table size. Confirmed by the round-28 VM goal
+-- dump: folder_count was not among the 17 errors.
+-- The 17 failing functions were fixed by restructuring
+-- (insert-in-loop, restated bound guards, byte-level
+-- parsing, saturating counters) so no bound needs
+-- carrying across a loop or call; hence no further
+-- invariants here.
+abbrev pub folder_count {𝓁} : folder_count-given {𝓁, _}
+folder_count = record {
+  loop-i = λ now.
+    (now.i ≤ 64)
+    × (now.n ≤ now.i);
+}
