@@ -2,7 +2,7 @@
 
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Offline conversion, no server. Differential tests against
-contract-stripped Rust: **40/40 passed 20 Dec 2026**.
+contract-stripped Rust: **64/64 passed 21 Dec 2026**.
 Preflight (`tools/preflight/preflight.py bundle2`): 1 clause,
 0 errors/warnings — contract lint only, not proof.
 
@@ -19,6 +19,27 @@ fakes, not cryptography), D4 ensures
 `{ result.len() == bytes.len() * 2 }`. Sibling bundle2 modules are boundaries;
 each is converted as its own component in this slice.
 
+## Round-20 proved-log fixes (21 Dec 2026, local, unproved)
+
+First proved build reported 6 errors. `poll()` is
+`#[unconfined]` (calls `ensure_network`, which may do
+IO). `b64_encode`'s invariant preservation was
+unprovable with the module-level B64 const (its byte
+values are abstract in the model, so a pushed char
+could be 2 UTF-8 bytes): it uses a local B64 const
+like `hex_encode`'s HEX, and the invariant also
+bounds g ≤ len + 1. `b64_decode` and host
+`ConnectionId::new` mask before checked casts, same
+values as Rust's truncating casts (vals elements are
+< 64 in reality but the model only knows < 256).
+`tcp_recv_available` clamps total to the 1 MiB cap by
+construction (no-op: 256 pages × 4096 = the cap), so
+the invariant is preserved by the min. Host
+`start_dhcp`'s locked u32 counter saturates instead
+of overflowing (saturating, not #[unconfined]: the
+lock itself raised no IO goal). No contract
+weakened; differential unchanged.
+
 ## Findings pinned, not fixed
 
 - b64_decode stops at the first '=' and ignores everything after it, and accepts unpadded/short final groups (a 2-char group yields 1 byte, 3-char yields 2); a single trailing char is the only length error.
@@ -32,4 +53,4 @@ translation is verbatim.
 
 ## Files
 - `src/lib.rt` — translation.
-- `tests/differential.rs` — 40 checks, strip recipe in header.
+- `tests/differential.rs` — 64 checks, strip recipe in header.

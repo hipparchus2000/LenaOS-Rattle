@@ -1,0 +1,78 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2.crate.given use
+  hex_encode-given, hex_decode-given, b64_encode-given,
+  b64_decode-given, read_kv-given, write_kv-given,
+  tcp_send_all-given, tcp_recv_available-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌, ◌%◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub hex_encode {𝓁} : hex_encode-given {𝓁, _}
+hex_encode = record {
+  loop-i = λ now.
+    (now.i ≤ length now.bytes.now)
+    × (length now.out ≡ now.i * 2);
+}
+
+abbrev pub hex_decode {𝓁} : hex_decode-given {𝓁, _}
+hex_decode = record {
+  loop-j = λ now. length now.out ≡ now.j;
+}
+
+abbrev pub b64_encode {𝓁} : b64_encode-given {𝓁, _}
+b64_encode = record {
+  -- Four ASCII pushes per group. Round 23: the
+  -- pushes go through b64_byte (ensures result
+  -- < 128 in src/lib.rt), because in the round-22
+  -- log the table-lookup characters were only
+  -- known < 256 / IsChar, so a push could
+  -- abstractly append 2+ UTF-8 bytes and the
+  -- length clause was not preserved by the facts
+  -- in reach. Round 22: the old second clause
+  -- g ≤ length data + 1 was the unprovable part of
+  -- loop-g-preserved (round-21 log, the only goal):
+  -- preserving it needs g ≤ length data, which
+  -- follows from g < div_ceil(len, 3), but div_ceil
+  -- is an opaque specs abbrev the tactic does not
+  -- unfold. The clause was also unnecessary: the
+  -- ensures (length % 4 ≡ 0) follows from the length
+  -- clause alone, and wrap in (g + 1) % 2^64 is
+  -- excluded in context by g < g-end with the
+  -- div_ceil result < address_space. g ≤ g-end is
+  -- preserved directly from the loop test. This is
+  -- proof-internal; the contract is unchanged.
+  loop-g = λ now.
+    (length now.out ≡ now.g * 4)
+    × (now.g ≤ now.g-end);
+}
+
+abbrev pub b64_decode {𝓁} : b64_decode-given {𝓁, _}
+b64_decode = record {
+  loop-ci = λ now. now.ci ≤ length now.sb.now;
+  loop-g = λ now. length now.out ≤ now.g * 3;
+}
+
+abbrev pub read_kv {𝓁} : read_kv-given {𝓁, _}
+read_kv = record {
+  loop-li = λ now. length now.out ≤ now.li;
+}
+
+abbrev pub write_kv {𝓁} : write_kv-given {𝓁, _}
+write_kv = record {
+  loop-i = λ now. now.i ≤ length now.kv.now;
+}
+
+abbrev pub tcp_send_all {𝓁} : tcp_send_all-given {𝓁, _}
+tcp_send_all = record {
+  loop-g = λ now. now.g * 1200 ≤ length now.data.now + 1199;
+}
+
+abbrev pub tcp_recv_available {𝓁} :
+  tcp_recv_available-given {𝓁, _}
+tcp_recv_available = record {
+  -- total is clamped to the cap by construction in
+  -- src/lib.rt (round-20 log), so this is preserved
+  -- by the min, not by counting pages.
+  loop-_page = λ now. now.total ≤ 1048576;
+}

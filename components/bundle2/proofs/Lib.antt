@@ -1,3 +1,29 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Round 23: b64_encode-loop-g-preserved was the
+-- only round-22 goal. The invariant itself is
+-- unchanged (length out = g * 4, g <= g-end); what
+-- changed is src/lib.rt: pushes now go through
+-- b64_byte, whose ensures result < 128 makes each
+-- push append exactly one UTF-8 byte (in the
+-- round-22 context the table-lookup characters
+-- were only known < 256 / IsChar, so push length
+-- was abstract). Full `grind`, not grind_qf: the
+-- preserved goal also has to see through the
+-- (g + 1) % address_space wrap exclusion
+-- (g < g-end < address_space) and the utf8.encode
+-- length of an ASCII character. b64_byte's own
+-- returns goal is the range arithmetic. No clause
+-- is weakened; b64_encode's ensures is unchanged.
+from Rattle.bundle2.crate.needs use
+  b64_byte-returns-goal,
+  b64_encode-loop-g-preserved-goal
+
+pub b64_byte-returns {𝓁} : b64_byte-returns-goal {𝓁}
+b64_byte-returns known = grind
+
+pub b64_encode-loop-g-preserved {𝓁}
+  : b64_encode-loop-g-preserved-goal {𝓁}
+b64_encode-loop-g-preserved known = grind

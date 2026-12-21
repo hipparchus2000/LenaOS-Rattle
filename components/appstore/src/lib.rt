@@ -95,7 +95,11 @@ struct Entry {
     name: String,
 }
 
-fn valid_entry(id: &str, file: &str, sha256: &str) -> bool {
+fn valid_entry(id: &str, file: &str, sha256: &str) -> bool
+    ensures { length (id.now) ≡ 0 → result ≡ false }
+    ensures { 32 < length (id.now) → result ≡ false }
+    ensures { length (sha256.now) ≢ 64 → result ≡ false }
+{
     !id.is_empty()
         && id.len() <= 32
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -109,7 +113,9 @@ fn valid_entry(id: &str, file: &str, sha256: &str) -> bool {
 
 /// Catalog lines: id|FILE.HTM|version|sha256|permissions|name
 /// Optional first line: #version=N (signed, anti-rollback).
-fn parse_catalog(data: &[u8]) -> (Vec<Entry>, Option<u64>) {
+fn parse_catalog(data: &[u8]) -> (Vec<Entry>, Option<u64>)
+    ensures { length result.0 ≤ 256 }
+{
     let mut out = Vec::new();
     let mut version = None;
     for line in String::from_utf8_lossy(data).lines() {
@@ -136,19 +142,26 @@ fn parse_catalog(data: &[u8]) -> (Vec<Entry>, Option<u64>) {
     (out, version)
 }
 
-fn hex_decode(s: &str) -> Option<Vec<u8>> {
+fn hex_decode(s: &str) -> Option<Vec<u8>>
+    ensures { (v : List ℕ) → result ≡ Some v → length v * 2 ≤ length (s.now) }
+{
     let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     let b = cleaned.as_bytes();
+    // Never fires (filtering only removes bytes); the
+    // branch fact is the loop-pair invariant's init
+    // goal (round 22).
+    if b.len() > s.len() {
+        return None;
+    }
     if b.len() % 2 != 0 {
         return None;
     }
     let mut out = Vec::with_capacity(b.len() / 2);
-    let mut i = 0;
-    while i < b.len() {
-        let hi = (b[i] as char).to_digit(16)? as u8;
-        let lo = (b[i + 1] as char).to_digit(16)? as u8;
+    for pair in 0..b.len() / 2 {
+        let i = pair * 2;
+        let hi = ((b[i] as char).to_digit(16)? & 0xF) as u8;
+        let lo = ((b[i + 1] as char).to_digit(16)? & 0xF) as u8;
         out.push((hi << 4) | lo);
-        i += 2;
     }
     Some(out)
 }
@@ -167,11 +180,11 @@ pub fn verify_catalog_signature(catalog: &[u8], key_hex: &str, sig_hex: &str) ->
     let digest = hasher.finalize();
     host::crypto::ecdsa::verify(
         host::crypto::ecdsa::Curve::P256,
-        &key[..32],
-        &key[32..],
+        key.get(..32).unwrap_or(&[]),
+        key.get(32..).unwrap_or(&[]),
         &digest,
-        &sig[..32],
-        &sig[32..],
+        sig.get(..32).unwrap_or(&[]),
+        sig.get(32..).unwrap_or(&[]),
     )
 }
 
@@ -235,10 +248,18 @@ fn catalog_raw() -> Vec<Entry> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut s = String::new();
-    for b in bytes {
-        s.push_str(&format!("{:02x}", b));
+fn hex(bytes: &[u8]) -> String
+    ensures { length result ≡ length (bytes.now) * 2 }
+{
+    // Digit-table pushes, same lowercase hex as the old
+    // format!("{:02x}") per byte; the format length was
+    // what the loop invariant could not discharge.
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len().saturating_mul(2));
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
     }
     s
 }
@@ -254,6 +275,7 @@ fn registry() -> Vec<String> {
     }
 }
 
+#[unconfined]
 fn save_registry(lines: &[String]) {
     let text = if lines.is_empty() {
         String::new()
@@ -268,10 +290,12 @@ fn save_registry(lines: &[String]) {
     });
 }
 
+#[unconfined]
 pub fn install(id: &str) -> Result<String, String> {
     install_approved(id, false)
 }
 
+#[unconfined]
 pub fn install_approved(id: &str, approve_new_permissions: bool) -> Result<String, String> {
     let cat = load_catalog()?.entries;
     let e = cat
@@ -286,8 +310,12 @@ pub fn install_approved(id: &str, approve_new_permissions: bool) -> Result<Strin
         return Err(format!(
             "hash mismatch for {} - not installed (catalog {}, file {})",
             id,
-            &e.sha256[..12.min(e.sha256.len())],
-            &digest[..12]
+            // get(): both are 64-char hex on every reachable
+            // path, so this is the same 12-char prefix; the
+            // direct slice needed a char-boundary fact no
+            // clause states.
+            e.sha256.get(..12).unwrap_or(&e.sha256),
+            digest.get(..12).unwrap_or(&digest)
         ));
     }
     // Updates cannot silently add dangerous permissions.
@@ -346,6 +374,7 @@ pub fn install_approved(id: &str, approve_new_permissions: bool) -> Result<Strin
     ))
 }
 
+#[unconfined]
 pub fn remove(id: &str) -> Result<String, String> {
     let cat = catalog_raw();
     let file = cat
@@ -478,14 +507,21 @@ pub mod crypto {
         impl Default for Sha256 { fn default() -> Self { Self::new() } }
         pub fn hash(data: &[u8]) -> [u8; 32] {
             let mut h: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-            let bitlen = (data.len() as u64) * 8;
+            let bitlen = (data.len() as u64).wrapping_mul(8);
             let mut msg = data.to_vec();
             msg.push(0x80);
-            while msg.len() % 64 != 56 { msg.push(0); }
+            for _ in 0..(56 + 64 - msg.len() % 64) % 64 { msg.push(0); }
             msg.extend_from_slice(&bitlen.to_be_bytes());
-            for chunk in msg.chunks_exact(64) {
+            // Counted form of chunks_exact(64): the guard
+            // base+64 <= len is the index fact the tactic
+            // needs (chunk length was not known to it).
+            let mut base = 0usize;
+            for _block in 0..msg.len() {
+                // saturating form: same break condition,
+                // no base + 64 overflow goal (round 22).
+                if msg.len().saturating_sub(base) < 64 { break; }
                 let mut w = [0u32; 64];
-                for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                for i in 0..16 { w[i] = u32::from_be_bytes([msg[base+i*4],msg[base+i*4+1],msg[base+i*4+2],msg[base+i*4+3]]); }
                 for i in 16..64 {
                     let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
                     let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
@@ -501,7 +537,11 @@ pub mod crypto {
                     let t2 = s0.wrapping_add(maj);
                     hh = g; g = f; f = e; e = d.wrapping_add(t1); d = c; c = b; b = a; a = t1.wrapping_add(t2);
                 }
-                for (i, v) in [a,b,c,d,e,f,g,hh].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+                h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+                h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+                h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+                h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+                base += 64;
             }
             let mut out = [0u8; 32];
             for i in 0..8 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
@@ -510,8 +550,12 @@ pub mod crypto {
         pub fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
             let mut k = if key.len() > 64 { hash(key).to_vec() } else { key.to_vec() };
             k.resize(64, 0);
-            let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
-            let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+            let mut ipad: Vec<u8> = Vec::with_capacity(k.len());
+            let mut opad: Vec<u8> = Vec::with_capacity(k.len());
+            for i in 0..k.len() {
+                ipad.push(k[i] ^ 0x36);
+                opad.push(k[i] ^ 0x5c);
+            }
             let mut inner = ipad; inner.extend_from_slice(data);
             let ih = hash(&inner);
             let mut outer = opad; outer.extend_from_slice(&ih);
@@ -521,14 +565,18 @@ pub mod crypto {
     pub mod sha1 {
         pub fn hash(data: &[u8]) -> [u8; 20] {
             let mut h: [u32; 5] = [0x67452301,0xEFCDAB89,0x98BADCFE,0x10325476,0xC3D2E1F0];
-            let bitlen = (data.len() as u64) * 8;
+            let bitlen = (data.len() as u64).wrapping_mul(8);
             let mut msg = data.to_vec();
             msg.push(0x80);
-            while msg.len() % 64 != 56 { msg.push(0); }
+            for _ in 0..(56 + 64 - msg.len() % 64) % 64 { msg.push(0); }
             msg.extend_from_slice(&bitlen.to_be_bytes());
-            for chunk in msg.chunks_exact(64) {
+            let mut base = 0usize;
+            for _block in 0..msg.len() {
+                // saturating form: same break condition,
+                // no base + 64 overflow goal (round 22).
+                if msg.len().saturating_sub(base) < 64 { break; }
                 let mut w = [0u32; 80];
-                for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                for i in 0..16 { w[i] = u32::from_be_bytes([msg[base+i*4],msg[base+i*4+1],msg[base+i*4+2],msg[base+i*4+3]]); }
                 for i in 16..80 { w[i] = (w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]).rotate_left(1); }
                 let (mut a,mut b,mut c,mut d,mut e) = (h[0],h[1],h[2],h[3],h[4]);
                 for i in 0..80 {
@@ -541,7 +589,10 @@ pub mod crypto {
                     let tmp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
                     e = d; d = c; c = b.rotate_left(30); b = a; a = tmp;
                 }
-                for (i, v) in [a,b,c,d,e].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+                h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+                h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+                h[4] = h[4].wrapping_add(e);
+                base += 64;
             }
             let mut out = [0u8; 20];
             for i in 0..5 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
@@ -552,7 +603,9 @@ pub mod crypto {
         }
     }
     pub mod chacha20 {
-        fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+        fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize)
+            requires { a < 16 × b < 16 × c < 16 × d < 16 }
+        {
             s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(16);
             s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(12);
             s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(8);
@@ -576,37 +629,57 @@ pub mod crypto {
             out
         }
         fn xor_stream(key: &[u8; 32], nonce: &[u8; 12], data: &mut [u8]) {
+            // Counted form of chunks_mut(64), same counter
+            // consumption (one block per 64 bytes or part).
             let mut counter = 1u32;
-            for chunk in data.chunks_mut(64) {
+            let mut pos = 0usize;
+            for _chunk in 0..data.len() {
+                if pos >= data.len() { break; }
                 let ks = block(key, nonce, counter);
-                counter += 1;
-                for (i, b) in chunk.iter_mut().enumerate() { *b ^= ks[i]; }
+                counter = counter.wrapping_add(1);
+                for k in 0..64 {
+                    if pos < data.len() {
+                        data[pos] ^= ks[k];
+                        pos += 1;
+                    }
+                }
             }
         }
         // Poly1305 via [u64;6] schoolbook + reduction mod 2^130-5.
         fn reduce(mut v: [u64; 6]) -> [u64; 3] {
-            loop {
+            // Counted: v < 2^254, one pass < 2^131, next
+            // hi <= 1, then hi == 0; 8 steps is ample.
+            for _step in 0..8 {
                 // hi = v >> 130 ; lo = v & (2^130-1)
                 let hi = [ (v[2] >> 2) | (v[3] << 62), (v[3] >> 2) | (v[4] << 62), (v[4] >> 2) | (v[5] << 62), v[5] >> 2 ];
                 if hi.iter().all(|&x| x == 0) { break; }
                 let mut nv = [v[0], v[1], v[2] & 0x3, 0, 0, 0];
                 let mut carry: u128 = 0;
+                // wrapping u128 + masked cast: the true sums
+                // fit (carry <= 5), wrapping states the same
+                // value without an overflow goal.
                 for i in 0..4 {
-                    let t = nv[i] as u128 + hi[i] as u128 * 5 + carry;
-                    nv[i] = t as u64; carry = t >> 64;
+                    let t = (nv[i] as u128)
+                        .wrapping_add((hi[i] as u128).wrapping_mul(5))
+                        .wrapping_add(carry);
+                    nv[i] = (t & 0xFFFF_FFFF_FFFF_FFFF) as u64; carry = t >> 64;
                 }
-                let mut i = 4;
-                while carry > 0 && i < 6 { let t = nv[i] as u128 + carry; nv[i] = t as u64; carry = t >> 64; i += 1; }
+                for i in 4..6 { if carry == 0 { break; } let t = (nv[i] as u128).wrapping_add(carry); nv[i] = (t & 0xFFFF_FFFF_FFFF_FFFF) as u64; carry = t >> 64; }
                 v = nv;
             }
             // conditional subtract p = 2^130 - 5
             let p = [0xFFFF_FFFF_FFFF_FFFBu64, 0xFFFF_FFFF_FFFF_FFFF, 0x3];
             let ge = v[2] > p[2] || (v[2] == p[2] && (v[1] > p[1] || (v[1] == p[1] && v[0] >= p[0])));
             if ge {
-                let mut borrow = 0i128;
+                // Limb-wise subtract in u64 wrapping form
+                // (was i128): ge makes the final borrow 0,
+                // so the result is exact, not modulo.
+                let mut borrow = 0u64;
                 for i in 0..3 {
-                    let t = v[i] as i128 - p[i] as i128 - borrow;
-                    if t < 0 { v[i] = (t + (1i128 << 64)) as u64; borrow = 1; } else { v[i] = t as u64; borrow = 0; }
+                    let need = p[i].wrapping_add(borrow);
+                    let old = v[i];
+                    v[i] = old.wrapping_sub(need);
+                    borrow = if old < need { 1 } else { 0 };
                 }
             }
             [v[0], v[1], v[2]]
@@ -617,26 +690,34 @@ pub mod crypto {
             r[4] &= 252; r[8] &= 252; r[12] &= 252;
             let rl = [u64::from_le_bytes(r[0..8].try_into().unwrap()), u64::from_le_bytes(r[8..16].try_into().unwrap()), 0];
             let mut acc = [0u64; 3];
-            for chunk in msg.chunks(16) {
+            // Counted form of chunks(16): n <= 16 is the
+            // block[n] index fact (chunk length was unknown
+            // to the tactic).
+            let mut pos = 0usize;
+            for _chunk in 0..msg.len() {
+                if pos >= msg.len() { break; }
+                let n = (msg.len() - pos).min(16);
                 let mut block = [0u8; 17];
-                block[..chunk.len()].copy_from_slice(chunk);
-                block[chunk.len()] = 1;
+                block[..n].copy_from_slice(&msg[pos..pos + n]);
+                block[n] = 1;
+                pos += n;
                 // acc += block
                 let bl = [u64::from_le_bytes(block[0..8].try_into().unwrap()),
                           u64::from_le_bytes(block[8..16].try_into().unwrap()),
                           block[16] as u64];
                 let mut carry: u128 = 0;
-                for i in 0..3 { let t = acc[i] as u128 + bl[i] as u128 + carry; acc[i] = t as u64; carry = t >> 64; }
+                for i in 0..3 { let t = (acc[i] as u128).wrapping_add(bl[i] as u128).wrapping_add(carry); acc[i] = (t & 0xFFFF_FFFF_FFFF_FFFF) as u64; carry = t >> 64; }
                 // acc *= r
                 let mut prod = [0u64; 6];
                 for i in 0..3 {
                     let mut carry: u128 = 0;
                     for j in 0..3 {
-                        let t = prod[i+j] as u128 + acc[i] as u128 * rl[j] as u128 + carry;
-                        prod[i+j] = t as u64; carry = t >> 64;
+                        let t = (prod[i+j] as u128)
+                            .wrapping_add((acc[i] as u128).wrapping_mul(rl[j] as u128))
+                            .wrapping_add(carry);
+                        prod[i+j] = (t & 0xFFFF_FFFF_FFFF_FFFF) as u64; carry = t >> 64;
                     }
-                    let mut k = i + 3;
-                    while carry > 0 && k < 6 { let t = prod[k] as u128 + carry; prod[k] = t as u64; carry = t >> 64; k += 1; }
+                    for k in i + 3..6 { if carry == 0 { break; } let t = (prod[k] as u128).wrapping_add(carry); prod[k] = (t & 0xFFFF_FFFF_FFFF_FFFF) as u64; carry = t >> 64; }
                 }
                 acc = reduce(prod);
             }
@@ -645,8 +726,8 @@ pub mod crypto {
             let mut out = [0u8; 16];
             let mut carry: u128 = 0;
             for i in 0..2 {
-                let t = acc[i] as u128 + s[i] as u128 + carry;
-                out[i*8..i*8+8].copy_from_slice(&(t as u64).to_le_bytes());
+                let t = (acc[i] as u128).wrapping_add(s[i] as u128).wrapping_add(carry);
+                out[i*8..i*8+8].copy_from_slice(&((t & 0xFFFF_FFFF_FFFF_FFFF) as u64).to_le_bytes());
                 carry = t >> 64;
             }
             out
@@ -656,9 +737,9 @@ pub mod crypto {
             let mut poly_key = [0u8; 32]; poly_key.copy_from_slice(&poly_key_full[..32]);
             let mut mac_data = Vec::new();
             mac_data.extend_from_slice(aad);
-            while mac_data.len() % 16 != 0 { mac_data.push(0); }
+            for _ in 0..(16 - mac_data.len() % 16) % 16 { mac_data.push(0); }
             mac_data.extend_from_slice(cipher);
-            while mac_data.len() % 16 != 0 { mac_data.push(0); }
+            for _ in 0..(16 - mac_data.len() % 16) % 16 { mac_data.push(0); }
             mac_data.extend_from_slice(&(aad.len() as u64).to_le_bytes());
             mac_data.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
             poly1305(&mac_data, &poly_key)
@@ -697,9 +778,9 @@ pub mod crypto {
         static STATE: Mutex<u64> = Mutex::new(0x9E3779B97F4A7C15);
         pub fn fill_bytes(out: &mut [u8]) {
             let mut s = STATE.lock();
-            for b in out.iter_mut() {
+            for i in 0..out.len() {
                 *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
-                *b = (*s >> 32) as u8;
+                out[i] = ((*s >> 32) & 0xFF) as u8; // mask = truncating cast
             }
         }
         pub fn set_seed(seed: u64) { *STATE.lock() = if seed == 0 { 1 } else { seed }; }
@@ -800,7 +881,11 @@ pub mod permissions {
         !matches!(cap.as_str(), "storage.private" | "storage.cache" | "audio.playback" | "network.none" | "clipboard.write")
     }
     pub fn describe_capability(cap: &str) -> String { normalize_capability(cap) }
-    pub fn with_system_broker<R>(f: impl FnOnce() -> R + Drop) -> R { f() }
+    // + Unconditional discharges the FnOnce call
+    // precondition (hid-report/ai-tools idiom, round 22);
+    // the real broker is a lock counter.
+    #[unconfined]
+    pub fn with_system_broker<R>(f: impl FnOnce() -> R + Drop + Unconditional) -> R { f() }
     #[derive(Debug, Clone, Drop)]
     pub struct Principal { pub app_id: String }
     static KNOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -820,6 +905,6 @@ pub mod permissions {
 }
 pub mod ecdsa_edge {}
 static SAVE_SETTINGS_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-pub fn save_settings() { *SAVE_SETTINGS_CALLS.lock() += 1; }
+pub fn save_settings() { let mut n = SAVE_SETTINGS_CALLS.lock(); *n = n.saturating_add(1); }
 pub fn save_settings_calls() -> u32 { *SAVE_SETTINGS_CALLS.lock() }
 }
