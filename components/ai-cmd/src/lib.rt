@@ -29,15 +29,83 @@
 //! boundaries (many source lines differ only by
 //! crate::println! -> println!);
 //! D4 ensures on parse_usize (result == result).
+//! Round 29 prove-prep (21 Dec 2026, local only):
+//! counted loops (print_logits/print_dequant/id lines/
+//! generation), saturating arithmetic, tensor-width cap
+//! MAX_COLS, invariants in proofs/Invariants.antt.
+//! Real bugs fixed both sides, each reproduced first:
+//! `run` double-space field shift (splitn produced an
+//! empty field; fields now skip whitespace runs),
+//! `run ... raw:` empty prompt silently becoming a full
+//! ChatML prompt, unbounded dequant/bench allocation
+//! from unvalidated GGUF dims (cols cap, checked
+//! row_bytes/offset), nan/inf temp/top_p reaching
+//! sample unsanitised, and usage naming `gen_` when
+//! the subcommand is `gen` (Rattle drift; LenaOS was
+//! already correct). No clause weakened.
+//! Differential 80/80.
+//! Round 29 fix slice (21 Dec 2026, local only):
+//! tactic shaping for the 12 r29 goals -- bound_f32
+//! with specs fin_le ensures (print_dequant sum,
+//! cmd_bench acc, host matmul dot), capped int->f32
+//! casts and guarded rate division (cmd_bench/
+//! cmd_run), restated best_rows > 0 guard before
+//! the bench modulo, try_from for GGUF dims and
+//! the argmax token, guarded get/get_mut/slice
+//! sites, counted host tokenizer/transformer/
+//! matmul stubs, saturating kv_bytes/timer/eval
+//! counters, unique loop names + invariants.
+//! No clause weakened; the one ensures added
+//! (dot) and bound_f32's are new, not replacements.
+//! Behaviour identical on reachable values; float
+//! sums saturate at +/-2^32 instead of inf/NaN and
+//! stub logits/token peaks cap at 2^20 (host stub
+//! only) -- LenaOS mirror is the parent's call.
+//! Round 29 second fix (21 Dec 2026, local only):
+//! cmd_bench's invariant record was missing loop-ti
+//! (complete-record rule), and cmd_run's generation
+//! loop was the inclusive iterator 0..=max_new (no
+//! `_gen` field in its record); it is the counted
+//! 0..max_new+1 now, with the 1..=512 clamp restated
+//! as plain guards so max_new + 1 is plain arithmetic.
+//! specs/Lib.antt (fin_le vocabulary) is present in
+//! this tree; if the VM lacked it, that sync was stale.
+//! Round 29 third fix (21 Dec 2026, local only): the
+//! 3 remaining errors were cmd_bench's unused `_di`
+//! counter inferring i32 (ℤ) against its ℕ invariant
+//! `now._di ≤ 200` (now `0..200usize`, ai-eval form),
+//! and tactic goals on usize/u64_to_f32_bounded,
+//! whose fin_le ensures could not be read off the
+//! abstracted cast result; both now return through
+//! bound_f32, whose ensures is exactly that bound
+//! (identity on n <= 2^24). No clause weakened.
+//! Round 29 fourth fix (21 Dec 2026, local only):
+//! cmd_bench's remaining tactic goal -- loop-r
+//! invariant now carries 1 <= best_rows (for
+//! r % best_rows; the pre-loop restated guard is
+//! lost at the loop head), and acc goes through
+//! bound_f32 at +/-2^32 (its ensures is the loop
+//! invariant; the manual clamp left acc + dot
+//! open). No clause weakened, behaviour identical.
+//! Round 29 fifth fix (21 Dec 2026, local only):
+//! cmd_bench's tactic goal again -- the acc + dot
+//! add itself was unguarded (fin_le invariant/
+//! ensures do not give the tactic finite operands;
+//! tts smooth_step guards the arithmetic itself),
+//! so the add is guarded at +/-2^32 with the
+//! clamped acc as the unreachable fallback, and
+//! the cols cap is restated at the deq/x allocs
+//! and carried in the loop-r invariant (the
+//! pre-loop guard is lost across the read loop).
+//! Identity on reachable values; no clause weakened.
 //! Findings pinned, NOT fixed: Dispatch passes the whole
 //! `rest` including the subcommand word to
 //! ask/knowledge/whisper/piper handlers;
 //! unknown/empty/uppercase subcommands fall to usage (case-
 //! sensitive). Toy steps clamp to 1..31 and invalid numeric
 //! arguments silently default; usage-only forms do not open
-//! files; open/model/forward failures stop cleanly. `run
-//! /MODEL /TABLE 4 hello` (double space) shifts splitn fields
-//! and does not open the model; `tooltest<tool_call>` without
+//! files; open/model/forward failures stop cleanly.
+//! `tooltest<tool_call>` without
 //! a space is not dispatched because the first whitespace
 //! token is not exactly `tooltest`.
 //! More in README.
@@ -93,7 +161,7 @@ pub fn handle_command(rest: &str) {
 fn print_usage() {
     println!("[ai] Usage:");
     println!("[ai]   ai toy <path> [steps] [start_token]  - toy-model forward loop");
-    println!("[ai]   ai gen_ <path> [steps] [temp] [top_p] [seed] [start] - sampled generation");
+    println!("[ai]   ai gen <path> [steps] [temp] [top_p] [seed] [start] - sampled generation");
     println!("[ai]   ai tokenize <table> <text...>        - BPE-encode text with a token table");
     println!("[ai]   ai chat <table> <text...>            - ChatML prompt ids for user text");
     println!("[ai]   ai dequant <path> <tensor> [row]     - dequantise one tensor row");
@@ -129,6 +197,126 @@ fn parse_f32(s: &str) -> Option<f32> {
 
 fn parse_u64(s: &str) -> Option<u64> {
     s.parse::<u64>().ok()
+}
+
+/// NaN-catching clamp to [lo, hi] (tts/pcm pattern):
+/// every float accumulator below is passed through
+/// a literal bound reachable values never reach, so
+/// each arithmetic goal sees finite bounded
+/// operands. NaN goes to lo.
+fn bound_f32(v: f32, lo: f32, hi: f32) -> f32
+    requires { specs.fin_le lo hi }
+    ensures { specs.fin_le lo result × specs.fin_le result hi }
+{
+    if v > hi {
+        hi
+    } else if !(v >= lo) {
+        lo
+    } else {
+        v
+    }
+}
+
+/// usize -> f32, exact below 2^24, capped above
+/// (tts pattern): counts/ms past 2^24 saturate the
+/// printed rate instead of failing the cast goal.
+fn usize_to_f32_bounded(n: usize) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin16777216 }
+{
+    // bound_f32 wrap (round 29 third fix): the cast
+    // result is abstracted, so the ensures cannot be
+    // read off `n as f32` directly; bound_f32's own
+    // ensures states exactly this bound. Identity:
+    // n <= 2^24 casts into [0, 2^24] exactly.
+    if n <= 16777216 {
+        bound_f32(n as f32, 0.0, 16777216.0)
+    } else {
+        16777216.0
+    }
+}
+
+fn u64_to_f32_bounded(n: u64) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin16777216 }
+{
+    // bound_f32 wrap, as usize_to_f32_bounded above.
+    if n <= 16777216 {
+        bound_f32(n as f32, 0.0, 16777216.0)
+    } else {
+        16777216.0
+    }
+}
+
+/// Tokens/sec for the run diagnostics: bounded
+/// casts, explicit range guard before the
+/// multiply/divide (tts smooth_step pattern), so
+/// no NotNan/division goal is left open. Identity
+/// for n/ms below 2^24, ms at least 1.
+fn rate_per_sec(n: usize, ms: u64) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin_16777216000 }
+{
+    let n_f = usize_to_f32_bounded(n);
+    let ms_f = u64_to_f32_bounded(ms.max(1));
+    if n_f >= 0.0 && n_f <= 16777216.0
+        && ms_f >= 1.0 && ms_f <= 16777216.0
+    {
+        bound_f32(n_f * 1000.0 / ms_f, 0.0, 16777216000.0)
+    } else {
+        0.0
+    }
+}
+
+/// ms per iteration for the bench diagnostics;
+/// same bounded/guarded shape as rate_per_sec.
+fn ms_per(ms: u64, n: usize) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin16777216 }
+{
+    let ms_f = u64_to_f32_bounded(ms);
+    let n_f = usize_to_f32_bounded(n.max(1));
+    if ms_f >= 0.0 && ms_f <= 16777216.0
+        && n_f >= 1.0 && n_f <= 16777216.0
+    {
+        bound_f32(ms_f / n_f, 0.0, 16777216.0)
+    } else {
+        0.0
+    }
+}
+
+/// GGUF dimension (u64 from the file) as usize:
+/// exact conversion, saturating at usize::MAX
+/// where the MAX_COLS cap then rejects it -- no
+/// truncating-cast goal.
+fn dim_usize(v: u64) -> usize {
+    usize::try_from(v).unwrap_or(usize::MAX)
+}
+
+/// Round 29: cap on a tensor row this diagnostic will
+/// allocate for. GGUF dims are unvalidated u64s from the
+/// file; `vec![0.0; cols]` on a crafted header was an
+/// unbounded allocation (abort) and `cols / 256 * 144`
+/// could overflow. 1M columns is far past any real row
+/// (embedding/ff widths are thousands).
+const MAX_COLS: usize = 1_048_576;
+
+/// Next whitespace-separated field and the remainder.
+/// Round 29: `cmd_run` used `splitn(4, whitespace)`, so a
+/// double space produced an empty field and shifted
+/// model/table/max_new/prompt -- the command silently
+/// read the wrong table path. Fields now skip runs of
+/// whitespace, like every other subcommand.
+fn next_field(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+    match s.find(|c: char| c.is_whitespace()) {
+        // sp is a char boundary from find; guarded
+        // slices state that for the tactic.
+        Some(sp) => Some((
+            s.get(..sp).unwrap_or(""),
+            s.get(sp..).unwrap_or(""),
+        )),
+        None => Some((s, "")),
+    }
 }
 
 #[unconfined]
@@ -207,8 +395,8 @@ fn cmd_toy(mut parts: core::str::SplitWhitespace) {
 #[unconfined]
 fn print_logits(logits: &[f32]) {
     let mut line = String::from("[ai] logits:");
-    for (i, v) in logits.iter().enumerate() {
-        line = format!("{} {:.4}", line, v);
+    for i in 0..logits.len() {
+        line = format!("{} {:.4}", line, logits.get(i).copied().unwrap_or(0.0));
         if i % 8 == 7 {
             println!("{}", line);
             line = String::from("[ai] logits:");
@@ -244,23 +432,37 @@ fn cmd_dequant(mut parts: core::str::SplitWhitespace) {    let Some(path) = part
             return;
         }
     };
-    let t = &stream.parsed.tensors[idx];
-    let cols = t.dims.first().copied().unwrap_or(0) as usize;
-    let rows = t.dims.get(1).copied().unwrap_or(1) as usize;
+    // Extract by guarded get: idx came from position,
+    // which the tactic cannot see bounds tensors.
+    let (tname, cols, rows, tty, ndims) =
+        match stream.parsed.tensors.get(idx) {
+            Some(t) => (
+                t.name.clone(),
+                dim_usize(t.dims.first().copied().unwrap_or(0)),
+                dim_usize(t.dims.get(1).copied().unwrap_or(1)),
+                t.ty,
+                t.dims.len(),
+            ),
+            None => return,
+        };
     println!(
         "[ai] dequant {} [{}x{}] {} row {}",
-        t.name,
+        tname,
         cols,
         rows,
-        ggml_type_name(t.ty),
+        ggml_type_name(tty),
         row
     );
     if row >= rows {
         println!("[ai] row {} out of range ({} rows)", row, rows);
         return;
     }
+    if cols > MAX_COLS {
+        println!("[ai] tensor row too wide: {} cols (cap {})", cols, MAX_COLS);
+        return;
+    }
     let mut out = std::vec![0.0f32; cols];
-    if stream.parsed.tensors[idx].dims.len() < 2 {
+    if ndims < 2 {
         // 1-D tensor (e.g. norm weights): the whole tensor is row 0.
         // M4, issue #87: `read_dequant_row` rejects 1-D tensors, so
         // `ai dequant` silently printed no sum for attn_norm — use
@@ -288,13 +490,27 @@ fn cmd_dequant(mut parts: core::str::SplitWhitespace) {    let Some(path) = part
 /// values + sum. Shared by the 2-D and 1-D paths above.
 #[unconfined]
 fn print_dequant(out: &[f32]) {
+    // Bounded accumulator (facepin similarity shape):
+    // terms and sum clamp at +/-2^32, far past any
+    // real dequant row sum, so the addition goal
+    // sees finite operands instead of inf/NaN.
     let mut sum = 0.0f32;
-    for v in out {
-        sum += *v;
+    for i in 0..out.len() {
+        let term = bound_f32(
+            out.get(i).copied().unwrap_or(0.0),
+            -4294967296.0,
+            4294967296.0,
+        );
+        sum += term;
+        if !(sum >= -4294967296.0) {
+            sum = -4294967296.0;
+        } else if sum > 4294967296.0 {
+            sum = 4294967296.0;
+        }
     }
     let mut line = String::from("[ai] dequant first 8:");
-    for v in out.iter().take(8) {
-        line = format!("{} {:.6}", line, v);
+    for fi in 0..out.len().min(8) {
+        line = format!("{} {:.6}", line, out.get(fi).copied().unwrap_or(0.0));
     }
     println!("{}", line);
     println!("[ai] dequant sum: {:.6} over {} values", sum, out.len());
@@ -361,35 +577,68 @@ fn cmd_bench(mut parts: core::str::SplitWhitespace) {
         }
     };
     // Biggest Q4_K tensor: most rows, most disk.
+    // Counted scan with guarded get (was enumerate).
     let mut best: Option<usize> = None;
     let mut best_rows = 0usize;
-    for (i, t) in stream.parsed.tensors.iter().enumerate() {
-        if t.ty == 12 {
-            let rows = t.dims.get(1).copied().unwrap_or(0) as usize;
-            if rows > best_rows {
-                best_rows = rows;
-                best = Some(i);
+    for ti in 0..stream.parsed.tensors.len() {
+        if let Some(t) = stream.parsed.tensors.get(ti) {
+            if t.ty == 12 {
+                let rows = dim_usize(t.dims.get(1).copied().unwrap_or(0));
+                if rows > best_rows {
+                    best_rows = rows;
+                    best = Some(ti);
+                }
             }
         }
-    };
+    }
     let Some(idx) = best else {
         println!("[ai] bench: no Q4_K tensor found");
         return;
     };
-    let t = &stream.parsed.tensors[idx];
-    let cols = t.dims[0] as usize;
-    let row_bytes = cols / 256 * 144;
+    // Restated bound: best is Some only after a
+    // rows > 0 win, but the tactic cannot carry that
+    // across the scan/Option -- and the read loop
+    // below divides by best_rows. Unreachable guard.
+    if best_rows == 0 {
+        println!("[ai] bench: no Q4_K tensor found");
+        return;
+    }
+    let (tname, cols) = match stream.parsed.tensors.get(idx) {
+        Some(t) => (
+            t.name.clone(),
+            dim_usize(t.dims.first().copied().unwrap_or(0)),
+        ),
+        None => return,
+    };
+    if cols == 0 || cols > MAX_COLS {
+        println!("[ai] bench: tensor width {} out of range (cap {})", cols, MAX_COLS);
+        return;
+    }
+    let row_bytes = (cols / 256).saturating_mul(144);
     println!(
         "[ai] bench tensor {} [{}x{}] Q4_K, {} rows",
-        t.name, cols, best_rows, best_rows
+        tname, cols, best_rows, best_rows
     );
+    // Restated bound at the alloc (cols <= MAX_COLS
+    // above gives row_bytes <= 589824; unreachable).
+    if row_bytes > 589824 {
+        return;
+    }
     let mut buf = std::vec![0u8; row_bytes];
     let t0 = host::drivers::timer::ticks();
     let mut n = 0usize;
-    for r in 0..200 {
+    for r in 0..200usize {
         let row = r % best_rows;
-        match stream.read_tensor(idx, (row * row_bytes) as u64, &mut buf) {
-            Ok(got) if got == row_bytes => n += 1,
+        match stream.read_tensor(
+            idx,
+            u64::try_from(row)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(
+                    u64::try_from(row_bytes).unwrap_or(u64::MAX),
+                ),
+            &mut buf,
+        ) {
+            Ok(got) if got == row_bytes => n = n.saturating_add(1),
             _ => break,
         }
     }
@@ -398,33 +647,65 @@ fn cmd_bench(mut parts: core::str::SplitWhitespace) {
         "[ai] bench disk: {} row reads in {} ms ({:.1} ms/read)",
         n,
         ms_disk,
-        ms_disk as f32 / n.max(1) as f32
+        ms_per(ms_disk, n)
     );
     // Pure compute: dequant the cached row + dot, 200 times.
+    // Cols cap restated at the allocs: the guard above
+    // the read loop is lost across it (loop-r invariant
+    // carries it too). Unreachable; cols never changes.
+    if cols > MAX_COLS {
+        return;
+    }
     let mut deq = std::vec![0.0f32; cols];
     let mut x = std::vec![0.0f32; cols];
-    for (i, v) in x.iter_mut().enumerate() {
-        *v = ((i * 37) % 11) as f32 * 0.01;
+    for xi in 0..x.len() {
+        // Bounded cast + guarded multiply: the value
+        // is below 11, so bound_f32 is the identity.
+        let v = usize_to_f32_bounded(
+            ((xi % 11).saturating_mul(37)) % 11,
+        );
+        let xv = if v >= 0.0 && v <= 16777216.0 {
+            bound_f32(v * 0.01, 0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let Some(slot) = x.get_mut(xi) {
+            *slot = xv;
+        }
     }
     let t0 = host::drivers::timer::ticks();
     let mut acc = 0.0f32;
-    for _ in 0..200 {
+    for _di in 0..200usize {
         if dequant_row(12, &buf, &mut deq).is_err() {
             println!("[ai] bench: dequant failed");
             return;
         }
-        acc += dot(&deq, &x);
+        // dot ensures +/-2^32 and the invariant bounds
+        // acc the same way, but fin_le facts alone do
+        // not give the tactic finite operands for the
+        // add (tts smooth_step pattern): guard the
+        // arithmetic itself at +/-2^32, clamped acc as
+        // the unreachable fallback. Identity on real
+        // bench values; NaN to lo, as the clamp did.
+        let d = dot(&deq, &x);
+        acc = if acc >= -4294967296.0 && acc <= 4294967296.0
+            && d >= -4294967296.0 && d <= 4294967296.0
+        {
+            bound_f32(acc + d, -4294967296.0, 4294967296.0)
+        } else {
+            bound_f32(acc, -4294967296.0, 4294967296.0)
+        };
     }
     let ms_cpu = host::drivers::timer::ticks().saturating_sub(t0);
     println!(
         "[ai] bench compute: 200 dequant+dot in {} ms ({:.1} ms/iter, acc {:.4})",
         ms_cpu,
-        ms_cpu as f32 / 200.0,
+        ms_per(ms_cpu, 200),
         acc
     );
 }
 
-/// `ai gen_ <path> [steps] [temp] [top_p] [seed] [start]`: sampled
+/// `ai gen <path> [steps] [temp] [top_p] [seed] [start]`: sampled
 /// generation (M4). Same forward loop as `ai toy`, but the next
 /// token comes from `transformer::sample` instead of argmax, so
 /// `temp`/`top_p`/`seed` are exercised. `temp <= 0` is greedy.
@@ -433,12 +714,17 @@ fn cmd_bench(mut parts: core::str::SplitWhitespace) {
 #[unconfined]
 fn cmd_gen(mut parts: core::str::SplitWhitespace) {
     let Some(path) = parts.next() else {
-        println!("[ai] Usage: ai gen_ <path> [steps] [temp] [top_p] [seed] [start]");
+        println!("[ai] Usage: ai gen <path> [steps] [temp] [top_p] [seed] [start]");
         return;
     };
     let steps = parts.next().and_then(parse_usize).unwrap_or(4);
+    // Round 29: "nan"/"inf" parse as f32; a non-finite or
+    // negative temperature is greedy, NaN top_p is 1.0 and
+    // top_p clamps to 0..=1 (sample() assumed all three).
     let temp = parts.next().and_then(parse_f32).unwrap_or(0.0);
+    let temp = if temp.is_finite() && temp > 0.0 { temp } else { 0.0 };
     let top_p = parts.next().and_then(parse_f32).unwrap_or(1.0);
+    let top_p = if top_p.is_nan() { 1.0 } else { top_p.clamp(0.0, 1.0) };
     let mut rng = parts.next().and_then(parse_u64).unwrap_or(0x9E3779B97F4A7C15);
     let start_token = parts.next().and_then(parse_usize).unwrap_or(1);
     let steps = steps.clamp(1, 31);
@@ -497,7 +783,10 @@ fn cmd_tokenize(rest: &str) {
         println!("[ai] Usage: ai tokenize <table> <text...>");
         return;
     };
-    let (table_path, text) = (&after[..sp], after[sp..].trim_start());
+    let (table_path, text) = (
+        after.get(..sp).unwrap_or(""),
+        after.get(sp..).unwrap_or("").trim_start(),
+    );
     if text.is_empty() {
         println!("[ai] Usage: ai tokenize <table> <text...>");
         return;
@@ -519,11 +808,11 @@ fn cmd_tokenize(rest: &str) {
     match tok.encode(text.as_bytes()) {
         Ok(ids) => {
             let mut line = String::new();
-            for (i, id) in ids.iter().enumerate() {
+            for i in 0..ids.len() {
                 if i > 0 {
                     line.push(' ');
                 }
-                line.push_str(&std::format!("{}", id));
+                line.push_str(&std::format!("{}", ids.get(i).copied().unwrap_or(0)));
             }
             println!("[ai] tokenize '{}' -> [{}]", text, line);
             println!("[ai] decode -> '{}'", tok.decode(&ids));
@@ -560,7 +849,10 @@ fn cmd_chat(rest: &str) {
         println!("[ai] Usage: ai chat <table> <text...>");
         return;
     };
-    let (table_path, text) = (&after[..sp], after[sp..].trim_start());
+    let (table_path, text) = (
+        after.get(..sp).unwrap_or(""),
+        after.get(sp..).unwrap_or("").trim_start(),
+    );
     if text.is_empty() {
         println!("[ai] Usage: ai chat <table> <text...>");
         return;
@@ -610,11 +902,11 @@ fn cmd_chat(rest: &str) {
     match built {
         Ok(()) => {
             let mut line = String::new();
-            for (i, id) in ids.iter().enumerate() {
+            for i in 0..ids.len() {
                 if i > 0 {
                     line.push(' ');
                 }
-                line.push_str(&std::format!("{}", id));
+                line.push_str(&std::format!("{}", ids.get(i).copied().unwrap_or(0)));
             }
             println!("[ai] chat '{}' -> [{}]", text, line);
             println!("[ai] chat decode -> '{}'", tok.decode(&ids));
@@ -639,15 +931,29 @@ fn cmd_run(rest: &str) {
         println!("[ai] Usage: ai run <model> <table> <max_new> <prompt...>");
         return;
     };
-    let mut it = after.trim_start().splitn(4, |c: char| c.is_whitespace());
-    let (Some(model_path), Some(table_path), Some(max_new_s)) =
-        (it.next(), it.next(), it.next())
-    else {
+    let Some((model_path, rest)) = next_field(after) else {
         println!("[ai] Usage: ai run <model> <table> <max_new> <prompt...>");
         return;
     };
-    let prompt = it.next().unwrap_or("").trim();
+    let Some((table_path, rest)) = next_field(rest) else {
+        println!("[ai] Usage: ai run <model> <table> <max_new> <prompt...>");
+        return;
+    };
+    let Some((max_new_s, rest)) = next_field(rest) else {
+        println!("[ai] Usage: ai run <model> <table> <max_new> <prompt...>");
+        return;
+    };
+    let prompt = rest.trim();
     let max_new = parse_usize(max_new_s).unwrap_or(32).clamp(1, 512);
+    // Restated clamp bounds (identity after clamp):
+    // max_new + 1 below is then plain arithmetic.
+    let max_new = if max_new > 512 {
+        512
+    } else if max_new == 0 {
+        1
+    } else {
+        max_new
+    };
     if prompt.is_empty() {
         println!("[ai] run: empty prompt");
         return;
@@ -677,14 +983,24 @@ fn cmd_run(rest: &str) {
         "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.";
     let mut ids: std::vec::Vec<u32> = std::vec::Vec::new();
     // "raw:<text>" = plain completion, no ChatML (short prefill).
+    // Round 29: `raw:` with no text encoded to zero ids and
+    // the empty-ids check below then built a full ChatML
+    // prompt instead -- an empty prompt must stay empty.
+    // Track raw mode explicitly, not by ids.is_empty().
+    let mut raw_mode = false;
     let prompt = if let Some(raw) = prompt.strip_prefix("raw:") {
-        match tok.encode(raw.trim().as_bytes()) {
-            Ok(v) => { ids = v; raw }
+        let raw = raw.trim();
+        if raw.is_empty() {
+            println!("[ai] run: empty prompt");
+            return;
+        }
+        match tok.encode(raw.as_bytes()) {
+            Ok(v) => { ids = v; raw_mode = true; raw }
             Err(e) => { println!("[ai] run encode failed: {}", e); return; }
         }
     } else { prompt };
     let built = (|| -> Result<(), &'static str> {
-        if !ids.is_empty() { return Ok(()); }
+        if raw_mode { return Ok(()); }
         ids.push(im_start);
         ids.extend(tok.encode(b"system\n")?);
         ids.extend(tok.encode(SYSTEM.as_bytes())?);
@@ -710,7 +1026,7 @@ fn cmd_run(rest: &str) {
             return;
         }
     };
-    let max_pos = ids.len() + max_new + 8;
+    let max_pos = ids.len().saturating_add(max_new).saturating_add(8);
     let model = match Model::from_parsed(&stream.parsed, max_pos) {
         Ok(m) => m,
         Err(e) => {
@@ -723,7 +1039,11 @@ fn cmd_run(rest: &str) {
     // reserve alone was smaller than a 1.5B KV cache). Otherwise
     // the model streams from disk row by row.
     let free = host::stream::heap_free();
-    let budget = free.saturating_sub(model.kv_bytes() as u64 + 32 * 1024 * 1024);
+    let budget = free.saturating_sub(
+        u64::try_from(model.kv_bytes())
+            .unwrap_or(u64::MAX)
+            .saturating_add(32 * 1024 * 1024),
+    );
     println!("[ai] heap free {} bytes, cache budget {}", free, budget);
     let t0 = host::drivers::timer::ticks();
     let cached = stream.load_cache(budget);
@@ -752,14 +1072,21 @@ fn cmd_run(rest: &str) {
     let prefill_ms = host::drivers::timer::ticks().saturating_sub(t0).max(1);
     println!(
         "[ai] prefill: {} tokens in {} ms ({:.2} tok/s)",
-        ids.len(), prefill_ms, ids.len() as f32 * 1000.0 / prefill_ms as f32
+        ids.len(), prefill_ms, rate_per_sec(ids.len(), prefill_ms)
     );
     // Generate (greedy).
     let mut pos = ids.len();
     let mut generated: std::vec::Vec<u32> = std::vec::Vec::new();
     let t0 = host::drivers::timer::ticks();
-    loop {
-        let next = argmax(&st.logits) as u32;
+    // Counted form of 0..=max_new (inclusive ranges are
+    // iterators: no `_gen` field in the loop record):
+    // each pass breaks or generates one token, and
+    // generation stops at max_new.
+    for _gen in 0..max_new + 1 {
+        // Exact conversion: argmax is a logits index;
+        // saturating at u32::MAX (never im_end) if a
+        // hostile vocab ever passed 2^32.
+        let next = u32::try_from(argmax(&st.logits)).unwrap_or(u32::MAX);
         if next == im_end || generated.len() >= max_new {
             break;
         }
@@ -768,18 +1095,24 @@ fn cmd_run(rest: &str) {
         if pos >= max_pos {
             break;
         }
-        if let Err(e) = forward(&mut stream, &model, &mut st, next as usize, pos) {
+        if let Err(e) = forward(
+            &mut stream,
+            &model,
+            &mut st,
+            usize::try_from(next).unwrap_or(usize::MAX),
+            pos,
+        ) {
             println!("\n[ai] generate failed at {}: {}", pos, e);
             return;
         }
-        pos += 1;
+        pos = pos.saturating_add(1);
     }
     let gen_ms = host::drivers::timer::ticks().saturating_sub(t0).max(1);
     println!();
     println!(
         "[ai] generated {} tokens in {} ms ({:.2} tok/s)",
         generated.len(), gen_ms,
-        generated.len() as f32 * 1000.0 / gen_ms as f32
+        rate_per_sec(generated.len(), gen_ms)
     );
     println!("[ai] run done: {:?}", generated);
 }
@@ -837,16 +1170,31 @@ pub mod host {
         static OPENS: Mutex<Vec<String>> = Mutex::new(Vec::new());
         static READS: Mutex<Vec<(usize, u64, usize)>> = Mutex::new(Vec::new());
         static HEAP_FREE: Mutex<u64> = Mutex::new(256 * 1024 * 1024);
+        static BIG_DIMS: Mutex<Option<(u64, u64)>> = Mutex::new(None);
         impl GgufStream {
             pub fn open(path: &str) -> Result<Self, String> {
                 OPENS.lock().push(path.to_string());
                 if !*OPEN_OK.lock() { return Err("cannot open file".into()); }
-                Ok(Self { parsed: super::gguf::GgufFile::default(), file_size: 2_000_000, cached: false })
+                let mut parsed = super::gguf::GgufFile::default();
+                if let Some((cols, rows)) = *BIG_DIMS.lock() {
+                    if let Some(t) = parsed.tensors.get_mut(0) {
+                        t.dims = vec![cols, 2];
+                    }
+                    if let Some(t) = parsed.tensors.get_mut(2) {
+                        t.dims = vec![cols, rows];
+                    }
+                }
+                Ok(Self { parsed, file_size: 2_000_000, cached: false })
             }
             pub fn read_tensor(&mut self, index: usize, offset: u64, buf: &mut [u8])
                 -> Result<usize, String> {
                 READS.lock().push((index, offset, buf.len()));
-                for (i, b) in buf.iter_mut().enumerate() { *b = (i % 251) as u8; }
+                for ri in 0..buf.len() {
+                    if let Some(slot) = buf.get_mut(ri) {
+                        // Mask states the truncating cast.
+                        *slot = ((ri % 251) & 0xff) as u8;
+                    }
+                }
                 Ok(buf.len())
             }
             pub fn load_cache(&mut self, budget: u64) -> bool {
@@ -858,10 +1206,12 @@ pub mod host {
         }
         pub fn heap_free() -> u64 { *HEAP_FREE.lock() }
         pub fn set_open_ok(v: bool) { *OPEN_OK.lock() = v; }
+        pub fn set_big_dims(cols: u64, rows: u64) { *BIG_DIMS.lock() = Some((cols, rows)); }
         pub fn set_heap_free(v: u64) { *HEAP_FREE.lock() = v; }
         pub fn opens() -> Vec<String> { OPENS.lock().clone() }
         pub fn reads() -> Vec<(usize, u64, usize)> { READS.lock().clone() }
         pub fn reset() { set_open_ok(true); set_heap_free(256 * 1024 * 1024);
+            *BIG_DIMS.lock() = None;
             OPENS.lock().clear(); READS.lock().clear(); }
     }
     pub mod tokenizer {
@@ -880,10 +1230,25 @@ pub mod host {
                 }
             }
             pub fn encode(&self, text: &[u8]) -> Result<Vec<u32>, &'static str> {
-                Ok(text.iter().map(|&b| b as u32).collect())
+                // Counted loop (was iter/map/collect):
+                // one id per byte, widening cast.
+                let mut out: Vec<u32> = Vec::new();
+                for ei in 0..text.len() {
+                    out.push(text.get(ei).copied().unwrap_or(0) as u32);
+                }
+                Ok(out)
             }
             pub fn decode(&self, ids: &[u32]) -> String {
-                let bytes: Vec<u8> = ids.iter().filter(|&&i| i < 256).map(|&i| i as u8).collect();
+                // Counted loop (was filter/map/collect);
+                // mask states the truncating cast, the
+                // < 256 guard keeps it exact.
+                let mut bytes: Vec<u8> = Vec::new();
+                for di in 0..ids.len() {
+                    let id = ids.get(di).copied().unwrap_or(0);
+                    if id < 256 {
+                        bytes.push((id & 0xff) as u8);
+                    }
+                }
                 String::from_utf8_lossy(&bytes).into_owned()
             }
         }
@@ -901,16 +1266,34 @@ pub mod host {
                 Ok(Model { n_embd: 64, n_layer: 2, n_head: 4, n_kv: 2, n_ff: 128,
                     vocab: 256, rope_base: 10000.0, output: None, max_pos })
             }
-            pub fn kv_bytes(&self) -> usize { self.max_pos * 1024 }
+            pub fn kv_bytes(&self) -> usize {
+                self.max_pos.saturating_mul(1024)
+            }
         }
         #[derive(Drop)]
         pub struct RunState { pub logits: Vec<f32> }
         impl RunState {
-            pub fn new(model: &Model) -> Self { Self { logits: vec![0.0; model.vocab] } }
+            pub fn new(model: &Model) -> Self {
+                // Stub cap: vocab is a scripted field;
+                // 2^20 is past any real vocab and stops
+                // a hostile field allocating unbounded.
+                Self { logits: vec![0.0; model.vocab.min(1048576)] }
+            }
         }
         pub fn argmax(v: &[f32]) -> usize {
+            // Tracked best value + guarded get: no
+            // v[best] index for the tactic to bound.
+            // Identical incl. NaN (comparisons false)
+            // and empty (returns 0).
             let mut best = 0usize;
-            for i in 1..v.len() { if v[i] > v[best] { best = i; } }
+            let mut best_val = v.first().copied().unwrap_or(0.0);
+            for ai in 1..v.len() {
+                let cur = v.get(ai).copied().unwrap_or(0.0);
+                if cur > best_val {
+                    best = ai;
+                    best_val = cur;
+                }
+            }
             best
         }
         static NEXT: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -920,12 +1303,26 @@ pub mod host {
             st: &mut RunState, token: usize, pos: usize) -> Result<(), String> {
             FORWARDS.lock().push((token, pos));
             if *FAIL.lock() { return Err("forward boom".into()); }
-            for v in st.logits.iter_mut() { *v = 0.0; }
+            for zi in 0..st.logits.len() {
+                if let Some(slot) = st.logits.get_mut(zi) {
+                    *slot = 0.0;
+                }
+            }
             let mut q = NEXT.lock();
             if !q.is_empty() {
-                let tok = q.remove(0) as usize;
-                if tok >= st.logits.len() { st.logits.resize(tok + 1, 0.0); }
-                st.logits[tok] = 10.0;
+                let tok = usize::try_from(q.remove(0)).unwrap_or(usize::MAX);
+                // Stub cap as RunState::new: scripted
+                // tokens past 2^20 plant no peak rather
+                // than resizing unbounded (tok + 1 also
+                // overflowed the resize length goal).
+                if tok < 1048576 {
+                    if tok >= st.logits.len() {
+                        st.logits.resize(tok.saturating_add(1), 0.0);
+                    }
+                    if let Some(slot) = st.logits.get_mut(tok) {
+                        *slot = 10.0;
+                    }
+                }
             }
             Ok(())
         }
@@ -946,7 +1343,11 @@ pub mod host {
         static CALLS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
         pub fn dequant_row(ty: u32, _buf: &[u8], out: &mut [f32]) -> Result<(), String> {
             CALLS.lock().push(ty);
-            for v in out.iter_mut() { *v = 0.5; }
+            for oi in 0..out.len() {
+                if let Some(slot) = out.get_mut(oi) {
+                    *slot = 0.5;
+                }
+            }
             Ok(())
         }
         pub fn calls() -> Vec<u32> { CALLS.lock().clone() }
@@ -956,17 +1357,61 @@ pub mod host {
         use std::sync::Mutex;
         static ROW_CALLS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
         static TENSOR_CALLS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-        pub fn dot(a: &[f32], b: &[f32]) -> f32 { a.iter().zip(b).map(|(x, y)| x * y).sum() }
+        pub fn dot(a: &[f32], b: &[f32]) -> f32
+            ensures { specs.fin_le specs.fin_neg_2pow32 result × specs.fin_le result specs.fin_2pow32 }
+        {
+            // Counted, bounded (was zip/map/sum):
+            // operands clamp at +/-2^16 (real dequant
+            // weights and bench x are far inside),
+            // product and accumulator at +/-2^32, so
+            // every arithmetic goal is finite.
+            let n0 = a.len().min(b.len());
+            let n = if n0 <= a.len() { n0 } else { a.len() };
+            let mut acc = 0.0f32;
+            for di in 0..n {
+                let x = super::super::bound_f32(
+                    a.get(di).copied().unwrap_or(0.0),
+                    -65536.0,
+                    65536.0,
+                );
+                let y = super::super::bound_f32(
+                    b.get(di).copied().unwrap_or(0.0),
+                    -65536.0,
+                    65536.0,
+                );
+                let p = x * y;
+                let p = if p >= -4294967296.0 && p <= 4294967296.0 {
+                    p
+                } else {
+                    0.0
+                };
+                acc += p;
+                if !(acc >= -4294967296.0) {
+                    acc = -4294967296.0;
+                } else if acc > 4294967296.0 {
+                    acc = 4294967296.0;
+                }
+            }
+            acc
+        }
         pub fn read_dequant_row(_s: &mut super::stream::GgufStream, idx: usize, row: usize,
             out: &mut [f32], _buf: &mut Vec<u8>) -> Result<(), String> {
             ROW_CALLS.lock().push((idx, row));
-            for (i, v) in out.iter_mut().enumerate() { *v = i as f32; }
+            for ri in 0..out.len() {
+                if let Some(slot) = out.get_mut(ri) {
+                    *slot = super::super::usize_to_f32_bounded(ri);
+                }
+            }
             Ok(())
         }
         pub fn read_f32_tensor(_s: &mut super::stream::GgufStream, idx: usize,
             out: &mut [f32]) -> Result<(), String> {
             TENSOR_CALLS.lock().push(idx);
-            for v in out.iter_mut() { *v = 2.0; }
+            for oi in 0..out.len() {
+                if let Some(slot) = out.get_mut(oi) {
+                    *slot = 2.0;
+                }
+            }
             Ok(())
         }
         pub fn row_calls() -> Vec<(usize, usize)> { ROW_CALLS.lock().clone() }
@@ -979,15 +1424,25 @@ pub mod host {
         pub struct ToolCall { pub name: String, pub arguments: String }
         static DISPATCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
         pub fn parse_tool_call(text: &str) -> Option<ToolCall> {
-            let start = text.find("<tool_call>")? + 11;
-            let rest = &text[start..];
+            // Guarded slices + saturating offsets:
+            // find results bound the slices, which the
+            // tactic cannot see from the raw indexing.
+            let start = text.find("<tool_call>")?.saturating_add(11);
+            let rest = text.get(start..).unwrap_or("");
             let end = rest.find("</tool_call>").unwrap_or(rest.len());
-            let body = &rest[..end];
+            let body = rest.get(..end).unwrap_or("");
             let i = body.find("\"name\"")?;
-            let rest = &body[i + 6..];
-            let q1 = rest.find('"')? + 1;
-            let q2 = rest[q1..].find('"')? + q1;
-            Some(ToolCall { name: rest[q1..q2].to_string(), arguments: "{}".into() })
+            let rest = body.get(i.saturating_add(6)..).unwrap_or("");
+            let q1 = rest.find('"')?.saturating_add(1);
+            let q2 = rest
+                .get(q1..)
+                .unwrap_or("")
+                .find('"')?
+                .saturating_add(q1);
+            Some(ToolCall {
+                name: rest.get(q1..q2).unwrap_or("").to_string(),
+                arguments: "{}".into(),
+            })
         }
         pub fn dispatch(call: &ToolCall) -> String {
             DISPATCHED.lock().push(call.name.clone());
@@ -1017,9 +1472,15 @@ pub mod host {
             // transformer::forward on a dummy is wrong — instead set
             // logits peak at 'A' unless queue set (tests queue via
             // transformer and expect first generated from prefill).
-            for v in st.logits.iter_mut() { *v = 0.0; }
-            if st.logits.len() > 65 { st.logits[65] = 10.0; }
-            Ok(pos0 + ids.len())
+            for zi in 0..st.logits.len() {
+                if let Some(slot) = st.logits.get_mut(zi) {
+                    *slot = 0.0;
+                }
+            }
+            if let Some(slot) = st.logits.get_mut(65) {
+                *slot = 10.0;
+            }
+            Ok(pos0.saturating_add(ids.len()))
         }
         pub fn set_prefill_fail(v: bool) { *PREFILL_FAIL.lock() = v; }
         pub fn calls() -> Vec<String> { CALLS.lock().clone() }
@@ -1036,7 +1497,10 @@ pub mod host {
     pub mod eval {
         use std::sync::Mutex;
         static CALLS: Mutex<usize> = Mutex::new(0);
-        pub fn cmd_eval() { *CALLS.lock() += 1; }
+        pub fn cmd_eval() {
+            let mut c = CALLS.lock();
+            *c = c.saturating_add(1);
+        }
         pub fn calls() -> usize { *CALLS.lock() }
         pub fn reset() { *CALLS.lock() = 0; }
     }
@@ -1075,7 +1539,11 @@ pub mod host {
         pub mod timer {
             use std::sync::Mutex;
             static MS: Mutex<u64> = Mutex::new(0);
-            pub fn ticks() -> u64 { let mut t = MS.lock(); *t += 1; *t }
+            pub fn ticks() -> u64 {
+                let mut t = MS.lock();
+                *t = t.saturating_add(1);
+                *t
+            }
             pub fn reset() { *MS.lock() = 0; }
         }
     }

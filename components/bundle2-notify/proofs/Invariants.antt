@@ -1,0 +1,163 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_notify.crate.given use
+  toast_rects-given,
+  json_escape-given,
+  outbound_json-given,
+  draw_toasts-given,
+  poll-given,
+  poll_http-given,
+  stop_listening-given,
+  host-crypto-sha256-hash-given,
+  host-crypto-sha256-hmac-given,
+  host-crypto-constant_time_eq-given,
+  host-crypto-rng-fill_bytes-given,
+  host-bundle2-hex_encode-given,
+  host-bundle2-hex_decode-given,
+  host-bundle2-read_kv-given,
+  host-bundle2-kv_get-given,
+  host-bundle2-tcp_send_all-given,
+  host-bundle2-tcp_recv_available-given
+from Prim.Native.Nat use ◌+◌, ◌*◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 29 fix slice: unique loop names per
+-- function, plain slice args now.<arg>.now, Vec
+-- locals no .now, &mut slice .old (facepin /
+-- ai-stream shapes). Second fix: complete records
+-- throughout -- poll_http gains loop-ki/loop-ci/
+-- loop-si/loop-hli (STATE-guard loops carry only
+-- the trivial counter bound; bodies are guarded-get
+-- only) and draw_toasts gains its counted
+-- truncation loops loop-tci/loop-bci.
+
+-- The ensures (length result ≡ count) is exactly
+-- this invariant at loop exit.
+abbrev pub toast_rects {𝓁} : toast_rects-given {𝓁, _}
+toast_rects = record {
+  loop-i = λ now.
+    (now.i ≤ now.count)
+    × (length now.out ≡ now.i);
+}
+
+abbrev pub json_escape {𝓁} : json_escape-given {𝓁, _}
+json_escape = record {
+  loop-bi = λ now. now.bi ≤ length now.b.now;
+}
+
+abbrev pub outbound_json {𝓁} : outbound_json-given {𝓁, _}
+outbound_json = record {
+  loop-oi = λ now. now.oi ≤ length now.outbound;
+}
+
+abbrev pub draw_toasts {𝓁} : draw_toasts-given {𝓁, _}
+draw_toasts = record {
+  loop-di = λ now. now.di ≤ length now.list;
+  loop-tci = λ now.
+    (now.tci ≤ 44)
+    × (now.tci ≤ length now.title_chars);
+  loop-bci = λ now.
+    (now.bci ≤ 48)
+    × (now.bci ≤ length now.body_chars);
+}
+
+abbrev pub poll {𝓁} : poll-given {𝓁, _}
+poll = record {
+  loop-_step = λ now. now._step ≤ 8;
+}
+
+abbrev pub poll_http {𝓁} : poll_http-given {𝓁, _}
+poll_http = record {
+  loop-ei = λ now. now.ei ≤ length now.established;
+  -- STATE-guard scans: trivial counter bound only.
+  loop-ki = λ now. 0 ≤ now.ki;
+  loop-ci = λ now. 0 ≤ now.ci;
+  loop-di = λ now. now.di ≤ length now.conns;
+  loop-si = λ now. 0 ≤ now.si;
+  loop-hli = λ now. now.hli ≤ length now.header_lines;
+  loop-fi = λ now. now.fi ≤ length now.done;
+}
+
+abbrev pub stop_listening {𝓁} :
+  stop_listening-given {𝓁, _}
+stop_listening = record {
+  loop-ci = λ now. now.ci ≤ length now.conns;
+}
+
+-- Host SHA-256 is the vault round 26 proved form
+-- verbatim; same loop invariants. Counter bounds
+-- are the counted ranges; the first inner loop
+-- also carries the block-fit fact its msg
+-- indexing rests on.
+abbrev pub host-crypto-sha256-hash {𝓁} :
+  host-crypto-sha256-hash-given {𝓁, _}
+host-crypto-sha256-hash = record {
+  loop-msg = λ now. 0 ≤ length now.msg;
+  loop-_block = λ now. now.base ≤ length now.msg;
+  loop-i = λ now.
+    (now.i ≤ 16) × (now.base + 64 ≤ length now.msg);
+  loop-i-2 = λ now. now.i ≤ 64;
+  loop-i-3 = λ now. now.i ≤ 64;
+  loop-i-4 = λ now. now.i ≤ 8;
+}
+
+abbrev pub host-crypto-sha256-hmac {𝓁} :
+  host-crypto-sha256-hmac-given {𝓁, _}
+host-crypto-sha256-hmac = record {
+  loop-ki = λ now. now.ki ≤ length now.key.now;
+  loop-ii = λ now. now.ii ≤ 64;
+  loop-oi = λ now. now.oi ≤ 64;
+}
+
+abbrev pub host-crypto-constant_time_eq {𝓁} :
+  host-crypto-constant_time_eq-given {𝓁, _}
+host-crypto-constant_time_eq = record {
+  loop-ci = λ now. now.ci ≤ length now.a.now;
+}
+
+-- fill_bytes is the bundle2-facepin proved form;
+-- same invariant (&mut slice: .old).
+abbrev pub host-crypto-rng-fill_bytes {𝓁} :
+  host-crypto-rng-fill_bytes-given {𝓁, _}
+host-crypto-rng-fill_bytes = record {
+  loop-i = λ now. now.i ≤ length now.out.old;
+}
+
+-- hex_encode is the bundle2-facepin proved form;
+-- same invariant.
+abbrev pub host-bundle2-hex_encode {𝓁} :
+  host-bundle2-hex_encode-given {𝓁, _}
+host-bundle2-hex_encode = record {
+  loop-i = λ now. now.i ≤ length now.bytes.now;
+}
+
+abbrev pub host-bundle2-hex_decode {𝓁} :
+  host-bundle2-hex_decode-given {𝓁, _}
+host-bundle2-hex_decode = record {
+  loop-i = λ now. now.i * 2 ≤ length now.b.now;
+}
+
+abbrev pub host-bundle2-read_kv {𝓁} :
+  host-bundle2-read_kv-given {𝓁, _}
+host-bundle2-read_kv = record {
+  loop-li = λ now. length now.out ≤ now.li;
+}
+
+abbrev pub host-bundle2-kv_get {𝓁} :
+  host-bundle2-kv_get-given {𝓁, _}
+host-bundle2-kv_get = record {
+  loop-i = λ now. now.i ≤ length now.kv.now;
+}
+
+abbrev pub host-bundle2-tcp_send_all {𝓁} :
+  host-bundle2-tcp_send_all-given {𝓁, _}
+host-bundle2-tcp_send_all = record {
+  loop-i = λ now. now.i ≤ now.chunks;
+}
+
+abbrev pub host-bundle2-tcp_recv_available {𝓁} :
+  host-bundle2-tcp_recv_available-given {𝓁, _}
+host-bundle2-tcp_recv_available = record {
+  loop-_step = λ now. now._step ≤ 1048576;
+}

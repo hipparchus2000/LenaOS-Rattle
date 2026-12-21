@@ -1,0 +1,111 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ai_cmd.crate.given use
+  print_logits-given,
+  print_dequant-given,
+  cmd_bench-given,
+  cmd_run-given,
+  host-tokenizer-impl-Tokenizer-encode-given,
+  host-tokenizer-impl-Tokenizer-decode-given,
+  host-transformer-argmax-given,
+  host-matmul-dot-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.ai_cmd.specs use
+  fin_le, fin_neg_2pow32, fin_2pow32
+
+-- Round 29 fix slice: unique loop names per
+-- function (no -2 suffix guessing), plain slice
+-- args take now.<arg>.now (facepin similarity
+-- shape; the earlier now.args.* guess is fixed),
+-- &self method args take now.args.*.now (tokenizer
+-- component shape), Vec locals take no .now.
+-- Float accumulators carry their clamp bounds.
+-- Fifth fix: loop-r also carries the cols cap
+-- (1048576 = MAX_COLS) for the deq/x allocs after
+-- the read loop; src restates it there too.
+-- Second fix: cmd_bench record completed with
+-- loop-ti; cmd_run _gen is counted 0..max_new+1
+-- (was inclusive iterator, no _gen field).
+
+abbrev pub print_logits {𝓁} : print_logits-given {𝓁, _}
+print_logits = record {
+  loop-i = λ now.
+    (now.i ≤ length now.logits.now);
+}
+
+abbrev pub print_dequant {𝓁} : print_dequant-given {𝓁, _}
+print_dequant = record {
+  loop-i = λ now.
+    (now.i ≤ length now.out.now)
+    × (fin_le fin_neg_2pow32 now.sum)
+    × (fin_le now.sum fin_2pow32);
+  loop-fi = λ now.
+    (now.fi ≤ 8)
+    × (now.fi ≤ length now.out.now);
+}
+
+abbrev pub cmd_bench {𝓁} : cmd_bench-given {𝓁, _}
+cmd_bench = record {
+  -- Tensor scan (complete record: this field was
+  -- missing in the r29 VM build).
+  loop-ti = λ now.
+    (now.ti ≤ length now.stream.parsed.tensors);
+  -- 200 row reads: n counts the successes so far;
+  -- best_rows >= 1 carried in for r % best_rows
+  -- (the pre-loop guard alone is lost at the head).
+  loop-r = λ now.
+    (now.r ≤ 200)
+    × (now.n ≤ now.r)
+    × (1 ≤ now.best_rows)
+    × (now.cols ≤ 1048576);
+  loop-xi = λ now. now.xi ≤ length now.x;
+  -- 200 dequant+dot iterations, acc clamped.
+  loop-_di = λ now.
+    (now._di ≤ 200)
+    × (fin_le fin_neg_2pow32 now.acc)
+    × (fin_le now.acc fin_2pow32);
+}
+
+abbrev pub cmd_run {𝓁} : cmd_run-given {𝓁, _}
+cmd_run = record {
+  -- Each pass breaks or generates one token, and
+  -- generation stops at max_new (push only under
+  -- generated.len() < max_new).
+  loop-_gen = λ now.
+    (now._gen ≤ now.max_new + 1)
+    × (length now.generated ≤ now.max_new);
+}
+
+abbrev pub host-tokenizer-impl-Tokenizer-encode {𝓁} :
+  host-tokenizer-impl-Tokenizer-encode-given {𝓁, _}
+host-tokenizer-impl-Tokenizer-encode = record {
+  loop-ei = λ now.
+    (length now.out ≡ now.ei)
+    × (now.ei ≤ length now.args.text.now);
+}
+
+abbrev pub host-tokenizer-impl-Tokenizer-decode {𝓁} :
+  host-tokenizer-impl-Tokenizer-decode-given {𝓁, _}
+host-tokenizer-impl-Tokenizer-decode = record {
+  loop-di = λ now. now.di ≤ length now.args.ids.now;
+}
+
+abbrev pub host-transformer-argmax {𝓁} :
+  host-transformer-argmax-given {𝓁, _}
+host-transformer-argmax = record {
+  -- ai starts at 1; on an empty slice the loop
+  -- never runs, so the bound is length + 1.
+  loop-ai = λ now. now.ai ≤ length now.v.now + 1;
+}
+
+abbrev pub host-matmul-dot {𝓁} :
+  host-matmul-dot-given {𝓁, _}
+host-matmul-dot = record {
+  loop-di = λ now.
+    (now.di ≤ now.n)
+    × (now.n ≤ length now.a.now)
+    × (fin_le fin_neg_2pow32 now.acc)
+    × (fin_le now.acc fin_2pow32);
+}
