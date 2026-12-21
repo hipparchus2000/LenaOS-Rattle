@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Rattle.core.specs.Lemmas.Auto use with_powers
-from RattleGenerated.Prelude use usize_bits
+from RattleSpecs.ThisTarget use usize_bits
 
 -- Round 21: sin_cos_f32's requires is stated in
 -- ai-math specs vocabulary (fin_lt against

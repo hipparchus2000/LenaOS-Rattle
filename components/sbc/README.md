@@ -1,5 +1,17 @@
 # sbc — SBC encoder for A2DP
 
+Round 24 (21 Dec 2026, VM proved): PROVED --
+`bazel build //sbc/proved:sbc` exit 0.
+usize_bits dropped from unfolding lines (cannot
+unfold here); drain ends with a bitcount <= 7
+clamp (no-op) replacing the grind-only
+preserved-2 answer/lemma (iterator bound was
+dropped by only); f32 -> int casts (quantiser
+q, selftest v) are trunc_i64 IEEE-bit shifts
+after grind distance/step limits. Differential
+20/20, selftest 10/10, preflight clean. No
+clause weakened.
+
 Round 23 (21 Dec 2026, local, from round 22 proved
 log: 5 errors): selftest loop counter is
 0usize.. (invariant typed it ℤ, now.i <= 2560

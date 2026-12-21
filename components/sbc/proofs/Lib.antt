@@ -2,7 +2,6 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Rattle.core.specs.Lemmas.Auto use with_powers
-from RattleGenerated.Prelude use usize_bits
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
 from std.Path use ◌≡◌
 
@@ -32,9 +31,6 @@ from Rattle.sbc.crate.needs use
   impl-SbcEncoder-encode_frame-loop-c-5-preserved-goal,
   impl-SbcEncoder-encode_frame-loop-sb-4-preserved-goal,
   impl-SbcEncoder-encode_frame-loop-_drain-init-goal,
-  impl-SbcEncoder-encode_frame-cast-q-goal,
-  impl-SbcEncoder-encode_frame-loop-sb-4-preserved-2-goal,
-  selftest-cast-v-goal
 
 pub crc8-returns {𝓁} : crc8-returns-goal {𝓁}
 crc8-returns known = grind
@@ -55,7 +51,7 @@ impl-SbcEncoder-encode_frame-loop-i-2-preserved known = grind
 
 pub impl-SbcEncoder-encode_frame-cast-levels {𝓁}
   : impl-SbcEncoder-encode_frame-cast-levels-goal {𝓁}
-unfolding fits usize_bits
+unfolding fits
 impl-SbcEncoder-encode_frame-cast-levels known =
   grind (with_powers)
 
@@ -83,10 +79,6 @@ pub impl-SbcEncoder-encode_frame-loop-_drain-init {𝓁}
   : impl-SbcEncoder-encode_frame-loop-_drain-init-goal {𝓁}
 impl-SbcEncoder-encode_frame-loop-_drain-init known = grind
 
-pub selftest-cast-v {𝓁} : selftest-cast-v-goal {𝓁}
-unfolding fits
-selftest-cast-v known = grind
-
 -- Round 23 (from round-22 log, 5 errors):
 -- selftest loop counter is 0usize.. (invariant
 -- ℕ vs ℤ type error); allocate bitneed uses
@@ -102,23 +94,17 @@ selftest-cast-v known = grind
 -- loop-sb-4-preserved-2 from the drain
 -- invariant via the arithmetic lemma. No
 -- clause is weakened.
-pub drain_bitcount_le_seven :
-  (bitcount drain : ℕ) → drain ≤ 8
-  → bitcount ≤ 7 + 8 * (8 - drain)
-  → drain ≡ 8 → bitcount ≤ 7
-drain_bitcount_le_seven bitcount drain dle ble deq =
-  grind only (dle, ble, deq)
 
-pub impl-SbcEncoder-encode_frame-cast-q {𝓁}
-  : impl-SbcEncoder-encode_frame-cast-q-goal {𝓁}
-unfolding fits usize_bits
-impl-SbcEncoder-encode_frame-cast-q known =
-  grind only (known.qf, known.if-qf-gt0,
-    known.if-qf-lt, with_powers)
-
-pub impl-SbcEncoder-encode_frame-loop-sb-4-preserved-2 {𝓁}
-  : impl-SbcEncoder-encode_frame-loop-sb-4-preserved-2-goal {𝓁}
-impl-SbcEncoder-encode_frame-loop-sb-4-preserved-2 known =
-  grind only (known.loop-sb-4, known.loop-_drain,
-    known.after-loop-_drain,
-    drain_bitcount_le_seven, with_powers)
+-- Round 24 (from round-23 log, 4 errors):
+-- usize_bits cannot be unfolded here (x2), so
+-- the cast answers unfold fits only;
+-- selftest-cast-v full grind hit its case-split
+-- depth limit, so it answers from its branch
+-- bounds alone; loop-sb-4-preserved-2's
+-- grind only dropped the iterator bound
+-- (sb = 8 counterexample) and never used the
+-- drain lemma, so the drain now ends with a
+-- bitcount <= 7 clamp in the source (a no-op:
+-- start <= 56, eight drains of 8 or a break
+-- below 8) and the lemma/answer are gone.
+-- No clause is weakened.

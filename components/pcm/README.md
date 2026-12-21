@@ -1,5 +1,30 @@
 # pcm — PCM plumbing for voice (levels, resamplers, VAD, WAV)
 
+Round 24 follow-up (21 Dec 2026, VM proved
+build): ai-math dependency now proved (exit
+0 there), so pcm's own answers are reached:
+10 errors remain, all pcm's own -- 6 proof
+answers at grind limits (lines 83, 88, 95,
+102, 131, 137: steps/distance/instances) and
+4 function goals (interp_sample,
+resample_to_stereo48, resample_mono_to_16k,
+tone_sample). Differential 21/21,
+vad_selftest 20/20, preflight PASS.
+No clause weakened.
+
+Round 24 (21 Dec 2026): usize_bits imported
+from RattleSpecs.ThisTarget directly (the
+Prelude re-export drops its unfoldable mark --
+ai-math finding; pcm had the same latent
+unfolding lines). Proved build still blocked
+by the ai-math dependency (1 remaining
+sub_one_le lemma error there, see ai-math
+README), so pcm's own cast/loop answers are
+not yet rechecked past that dependency.
+Differential 21/21, vad_selftest 20/20 (strip
+recipe needs crate::ai_math spellings for the
+current src). No clause weakened.
+
 Round 23 (21 Dec 2026, local, from round 22 proved
 log: 13 errors): inexact int -> f32 casts (interp
 index, resample rates) go through 12-bit split

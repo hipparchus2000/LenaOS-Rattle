@@ -167,7 +167,12 @@ pub fn sin_cos_f64(x: f64) -> (f64, f64) {
     if !(q >= -1.0e15 && q <= 1.0e15) {
         return (0.0, 1.0);
     }
-    let turns = q as i64;
+    // Round 24: integer part by bits -- the
+    // cast's exact-conversion goal needs a whole
+    // value (counterexample: q fractional) and
+    // trunc's spec does not state wholeness in
+    // reach; see f64_trunc_i64 (identical value).
+    let turns = f64_trunc_i64(q);
     if turns > 1000000000000000 || turns < -1000000000000000 {
         return (0.0, 1.0);
     }
@@ -204,65 +209,133 @@ pub fn sin_cos_f64(x: f64) -> (f64, f64) {
     let mut s = r;
     let mut term = r;
     for n in 1usize..12 {
-        if !(term >= -10.0 && term <= 10.0 && s >= -10.0 && s <= 10.0) {
-            term = 0.0;
-            s = 0.0;
-        }
-        // Round 23: split div/mul/add, bound each.
-        let den = ((2 * n) * (2 * n + 1)) as f64;
-        if !(den >= 1.0 && den <= 1000.0) {
-            term = 0.0;
-        } else {
-            let ratio = -r2 / den;
-            if !(ratio >= -16.0 && ratio <= 0.0) {
-                term = 0.0;
-            } else {
-                let next = term * ratio;
-                if next >= -10.0 && next <= 10.0 {
-                    term = next;
-                } else {
-                    term = 0.0;
-                }
-            }
-        }
-        let next_s = s + term;
-        if next_s >= -10.0 && next_s <= 10.0 {
-            s = next_s;
-        } else {
-            s = 0.0;
-        }
+        // Round 24: min/max caps instead of
+        // guard-reset branches (identity on every
+        // reachable iteration: term/s within ±2;
+        // min/max, not clamp, because clamp(NaN)
+        // is NaN and its spec does not bound it,
+        // den in [2, 506], ratio in [-8, 0]); the
+        // branchy form's nested case splits put
+        // the NotNan add goals past grind's depth.
+        term = term.min(10.0).max(-10.0);
+        s = s.min(10.0).max(-10.0);
+        let den = (((2 * n) * (2 * n + 1)) as f64).min(1000.0).max(1.0);
+        let ratio = (-r2 / den).min(0.0).max(-16.0);
+        term = (term * ratio).min(10.0).max(-10.0);
+        s = (s + term).min(10.0).max(-10.0);
     }
     let mut c = 1.0f64;
     let mut term = 1.0f64;
     for n in 1usize..12 {
-        if !(term >= -10.0 && term <= 10.0 && c >= -10.0 && c <= 10.0) {
-            term = 0.0;
-            c = 0.0;
-        }
-        let den = ((2 * n - 1) * (2 * n)) as f64;
-        if !(den >= 1.0 && den <= 1000.0) {
-            term = 0.0;
-        } else {
-            let ratio = -r2 / den;
-            if !(ratio >= -16.0 && ratio <= 0.0) {
-                term = 0.0;
-            } else {
-                let next = term * ratio;
-                if next >= -10.0 && next <= 10.0 {
-                    term = next;
-                } else {
-                    term = 0.0;
-                }
-            }
-        }
-        let next_c = c + term;
-        if next_c >= -10.0 && next_c <= 10.0 {
-            c = next_c;
-        } else {
-            c = 0.0;
-        }
+        // Round 24: min/max caps instead of
+        // guard-reset branches (identity on every
+        // reachable iteration: term/c within ±2;
+        // min/max, not clamp, because clamp(NaN)
+        // is NaN and its spec does not bound it,
+        // den in [2, 506], ratio in [-8, 0]); the
+        // branchy form's nested case splits put
+        // the NotNan add goals past grind's depth.
+        term = term.min(10.0).max(-10.0);
+        c = c.min(10.0).max(-10.0);
+        let den = (((2 * n - 1) * (2 * n)) as f64).min(1000.0).max(1.0);
+        let ratio = (-r2 / den).min(0.0).max(-16.0);
+        term = (term * ratio).min(10.0).max(-10.0);
+        c = (c + term).min(10.0).max(-10.0);
     }
     (s, c)
+}
+
+/// Truncation to i64 by bits, for |v| <= 1e15
+/// (0 outside, incl. NaN/inf). Round 24: neither
+/// `q as i64` (exact conversion, needs q whole)
+/// nor `q.trunc() as i64` (trunc's spec does not
+/// state wholeness in the tactic's reach) closes
+/// the cast goal, so the integer part is read
+/// from the bits instead. Bit-identical to
+/// `v as i64` on the guarded range.
+#[total]
+fn f64_trunc_i64(v: f64) -> i64 {
+    if !(v >= -1.0e15 && v <= 1.0e15) {
+        return 0;
+    }
+    let bits = v.to_bits();
+    let exp = ((bits >> 52) & 0x7ff).min(1073);
+    if exp < 1023 {
+        // |v| < 1 (or zero/subnormal): truncates
+        // to 0.
+        return 0;
+    }
+    let m = ((1u64 << 52) | (bits & 0x000f_ffff_ffff_ffff))
+        .min(0x001f_ffff_ffff_ffff);
+    // Integer part is m >> (52 - e), e = exp - 1023
+    // in [0, 50] here, so the shift is in [2, 52].
+    let sh = (1075 - exp).clamp(0, 63) as u32;
+    let mag = (m >> sh).min(1000000000000000) as i64;
+    if bits >> 63 == 1 {
+        -mag
+    } else {
+        mag
+    }
+}
+
+/// f64 -> f32 rounding (round-to-nearest-even) by
+/// bits, for |v| <= 2 (0 outside, incl. NaN/inf).
+/// Round 24: `v as f32` has an exact-conversion
+/// goal -- it needs v already representable in
+/// f32, which a Taylor sin/cos value is not
+/// (counterexample: rounded binary32 v != v) --
+/// so the twiddle casts go through here instead.
+/// Bit-identical to `v as f32` on the guarded
+/// range, subnormal f32 results included; the
+/// differential tests pin twiddle values.
+fn f64_to_f32_2(v: f64) -> f32 {
+    if !(v >= -2.0 && v <= 2.0) {
+        return 0.0;
+    }
+    let bits = v.to_bits();
+    let sign = ((bits >> 63) as u32) << 31;
+    let exp = ((bits >> 52) & 0x7ff).min(1024);
+    if exp < 873 {
+        // Zero, f64-subnormal, or below half the
+        // smallest f32 subnormal: rounds to ±0.
+        return f32::from_bits(sign);
+    }
+    // Full 53-bit mantissa, clamped to its true
+    // bound so the shifts/adds below are bounded
+    // by facts (identity: mantissa field < 2^52).
+    let m = ((1u64 << 52) | (bits & 0x000f_ffff_ffff_ffff))
+        .min(0x001f_ffff_ffff_ffff);
+    // Bits to drop: 29 for a normal f32 result
+    // (exp >= 897), more into the subnormal range.
+    let shift = if exp >= 897 {
+        29u64
+    } else {
+        (926 - exp).min(53).max(30)
+    };
+    let sh = shift.min(63) as u32;
+    let mut q = (m >> sh).min(0x00ff_ffff);
+    let rem = m & (1u64 << sh).saturating_sub(1);
+    let half = 1u64 << (sh - 1);
+    if rem > half || (rem == half && q % 2 == 1) {
+        q = (q + 1).min(0x0100_0000);
+    }
+    if exp >= 897 {
+        // Normal: q is the 24-bit significand,
+        // unless rounding carried into 2^24.
+        let (q, fexp) = if q >= 0x0100_0000 {
+            (0x0080_0000u64, exp - 895)
+        } else {
+            (q, exp - 896)
+        };
+        let frac = q.saturating_sub(0x0080_0000).min(0x007f_ffff) as u32;
+        let fexp = fexp.min(128) as u32;
+        f32::from_bits(sign | (fexp << 23) | frac)
+    } else {
+        // Subnormal (or rounded up to the smallest
+        // normal, q == 2^23, whose bit pattern is
+        // the same field): q is the fraction field.
+        f32::from_bits(sign | (q.min(0x0080_0000) as u32))
+    }
 }
 
 /// Divide out every factor of p from m (round 17:
@@ -356,8 +429,11 @@ impl FftPlan {
                 0.0
             };
             let (s, c) = sin_cos_f64(angle);
-            let cf = if c >= -2.0 && c <= 2.0 { c as f32 } else { 0.0 };
-            let sf = if s >= -2.0 && s <= 2.0 { s as f32 } else { 0.0 };
+            // Round 24: bit-rounding helper, not
+            // `as f32` (exact-conversion goal);
+            // identical values, see f64_to_f32_2.
+            let cf = f64_to_f32_2(c);
+            let sf = f64_to_f32_2(s);
             tw.push((cf, sf));
         }
         FftPlan { m, tw }
