@@ -164,3 +164,70 @@ syscalls; no file I/O in the component.
 4. Re-run `tests/differential.rs` against the Rattle
    build; fuzz header bytes differentially against the
    Rust original (truncations and count fields especially).
+
+## Round 21 (21 Dec 2026, local, proved-log fix)
+
+Against the round-20 proved log (1 error: clauses on a
+trait-impl method). The SliceSource offset bound
+(`self.new.off ≤ length self.new.data`) moved to inherent
+`read_exact_slice`/`skip_slice` methods with the trait impl
+delegating — the trait cannot name SliceSource's fields, and
+the proposition is unchanged, still proved where the body
+lives. Also: `get_u32`'s truncating cast masked (same value),
+`Reader::take` gains a length ensures (its callers index the
+buffer), `Reader::i8` via `i8::from_le_bytes` (same value, no
+cast goal), parse loop invariants now carry
+`length metadata ≡ _mi` / `length tensors ≡ _ti` and the
+string-array loop its `si ≤ length v` bound. No clause
+weakened. Differential re-run (adapted strip: also removes
+`#[unconfined]`/`#[total]`/`Drop`): 187/187. Preflight clean.
+Expected remaining: format-length goals in `MetaValue::short`,
+`data_offset % alignment` arithmetic, Reader try_into goals
+if the take ensures does not discharge them.
+
+## Round 22 (21 Dec 2026, local, proved-log fix)
+
+Against the
+round-21 log (2 errors, contracts stage). SliceSource
+ensures now `length (self.new.data.now)` (data is a slice
+reference; same bound). Reader-value / parse_from_opts
+invariants carry the len / n_dims caps their preservation
+rests on. No clause weakened. Seeded/boundary differential
+block added (ggml ty range, u32 type boundaries/midpoints):
+197/197. Preflight clean. Theorem stage not yet reached
+in the log, so expect first theorem goals next round
+(format-length in short()/ggml_type_name, alignment
+modulo, Reader take length).
+
+## Round 23 (21 Dec 2026, local, proved-log fix)
+
+Against the round-22 log (10 errors). Invariant
+record corrected to impl-Reader-S-value (generic
+segment) and parse_from_opts takes the
+string-String-read Hidden binder the log directs.
+Empty-case ensures rest on strengthened loop
+invariants (accumulator initial value at i = 0 /
+empty table). ggml_block ensures strengthened
+(ty 5 -> None, Some block bounds 1..=256 /
+1..=292, discharging size_bytes' div_ceil).
+short()/ggml_type_name pad-if-short branch facts
+state their length ensures (format!/literal
+lengths were open goals); no push fires on a
+real name. CONTRACT BUG corrected, false as
+stated: ggml_type_name ensures claimed length
+>= 3 but "I8" (ty 24) is 2 bytes; ensures is
+>= 2 now, differential ggml-name-24 caught the
+padding form. SliceSource inherent methods gain
+the off <= len requires their ensures needs
+(false without it: a failed read leaves off
+unchanged; off is private and maintained by
+construction in LenaOS), trait impl guards the
+same condition with the same Truncated result.
+Reader f32 -> f64 cast bounded with NaN/inf
+preserved. Seeded/boundary block (dims product
+vs saturating fold, short lengths, f32 metadata
+at cast boundaries): 213/213. Preflight clean.
+Risks: Hidden-binder definition form is the
+log's directed shape but unconfirmed against
+the kernel; parse_from_opts alignment-modulo
+and Reader take-length goals may surface next.

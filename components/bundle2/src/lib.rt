@@ -17,6 +17,37 @@
 //! deterministic crypto stubs; SHA-256/BLAKE2s
 //! boundary copies real); D4 ensures clause.
 //! Findings pinned, NOT fixed: see README.
+//! Round-20 proved-log fixes (21 Dec 2026): poll is
+//! #[unconfined] (it calls ensure_network, which may do
+//! IO); b64_encode uses a local B64 const like
+//! hex_encode's HEX (the module const's byte values are
+//! abstract in the model, so push length was unprovable)
+//! and its invariant also bounds g by the input length
+//! (round 22: that bound was the unprovable clause --
+//! it needs the opaque div_ceil spec unfolded -- and
+//! unnecessary for the ensures, so the invariant now
+//! bounds g by g-end instead; see proofs/Invariants);
+//! b64_decode / ConnectionId::new mask before checked
+//! casts, same values as Rust's truncating casts;
+//! tcp_recv_available clamps total to the 1 MiB cap by
+//! construction (no-op: 256 pages * 4096 = the cap);
+//! host start_dhcp counter saturates instead of
+//! overflowing u32. No contract weakened.
+//! Round-23 proved-log fix (21 Dec 2026):
+//! b64_encode's loop-g-preserved was the only goal.
+//! In the round-22 log context the pushed
+//! characters are only known < 256 (first two) or
+//! IsChar (last two), so each push could abstractly
+//! append 2+ UTF-8 bytes and length out = g * 4 was
+//! not preserved by the facts in reach -- the local
+//! B64 literal's byte values are abstract in the
+//! model after all. b64_encode now pushes
+//! b64_byte(idx) as char, whose ensures result < 128
+//! makes every push exactly one UTF-8 byte (the
+//! '=' padding is 61). Behaviour is identical: the
+//! arithmetic below is the standard alphabet for
+//! idx in 0..64, and every call site masks to 63.
+//! Contract unchanged (length % 4 == 0).
 
 
 pub mod drive { // boundary placeholder; sibling converted as its own component
@@ -82,8 +113,11 @@ pub fn hex_encode(bytes: &[u8]) -> String
     ensures { length result ≡ length (bytes.now) * 2 }
 {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
+    // Round 18: counted loop, saturating capacity hint
+    // (len * 2 wrapped for a near-usize::MAX slice).
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for i in 0..bytes.len() {
+        let b = bytes[i];
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
@@ -104,7 +138,8 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity(b.len() / 2);
-    for i in (0..b.len()).step_by(2) {
+    for j in 0..b.len() / 2 {
+        let i = j * 2;
         out.push((nib(b[i])? << 4) | nib(b[i + 1])?);
     }
     Some(out)
@@ -112,24 +147,64 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-pub fn b64_encode(data: &[u8]) -> String {
+/// The base64 alphabet byte for a 6-bit index, by
+/// arithmetic on the four alphabet ranges instead
+/// of a table lookup. Round 23: a table element is
+/// only known < 256 in the model, so pushing it as
+/// a char could abstractly append 2 UTF-8 bytes;
+/// the ensures bound (< 128, i.e. ASCII) is what
+/// makes each b64_encode push exactly one byte.
+/// idx is clamped to 63 first (every call site
+/// already masks with & 63, so the clamp is the
+/// identity there); values are A-Z, a-z, 0-9, '+',
+/// '/' for idx 0..64 exactly as the B64 table.
+fn b64_byte(idx: usize) -> u8
+    ensures { result < 128 }
+{
+    let i = idx.min(63) as u8;
+    if i < 26 {
+        b'A' + i
+    } else if i < 52 {
+        b'a' + (i - 26)
+    } else if i < 62 {
+        b'0' + (i - 52)
+    } else if i == 62 {
+        b'+'
+    } else {
+        b'/'
+    }
+}
+
+pub fn b64_encode(data: &[u8]) -> String
+    ensures { length result % 4 ≡ 0 }
+{
     let mut out = String::new();
-    for chunk in data.chunks(3) {
+    // Round 18: counted 3-byte groups (was chunks(3)).
+    // Round 23: pushes go through b64_byte (ensures
+    // < 128) so each push appends one UTF-8 byte and
+    // the invariant length out = g * 4 is preserved
+    // by the facts in reach; b64_decode keeps the
+    // module B64 const (position only needs its
+    // length, 64).
+    for g in 0..data.len().div_ceil(3) {
+        let chunk = &data[g * 3..(g * 3 + 3).min(data.len())];
         let n = chunk.len();
         let v = ((chunk[0] as u32) << 16)
             | if n > 1 { (chunk[1] as u32) << 8 } else { 0 }
             | if n > 2 { chunk[2] as u32 } else { 0 };
-        out.push(B64[(v >> 18) as usize & 63] as char);
-        out.push(B64[(v >> 12) as usize & 63] as char);
-        out.push(if n > 1 { B64[(v >> 6) as usize & 63] as char } else { '=' });
-        out.push(if n > 2 { B64[v as usize & 63] as char } else { '=' });
+        out.push(b64_byte((v >> 18) as usize & 63) as char);
+        out.push(b64_byte((v >> 12) as usize & 63) as char);
+        out.push(if n > 1 { b64_byte((v >> 6) as usize & 63) as char } else { '=' });
+        out.push(if n > 2 { b64_byte(v as usize & 63) as char } else { '=' });
     }
     out
 }
 
 pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
     let mut vals: Vec<u8> = Vec::new();
-    for c in s.trim().bytes() {
+    let sb = s.trim().as_bytes();
+    for ci in 0..sb.len() {
+        let c = sb[ci];
         if c == b'=' {
             break;
         }
@@ -137,7 +212,8 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
         vals.push(v);
     }
     let mut out = Vec::new();
-    for chunk in vals.chunks(4) {
+    for g in 0..vals.len().div_ceil(4) {
+        let chunk = &vals[g * 4..(g * 4 + 4).min(vals.len())];
         if chunk.len() < 2 {
             return None;
         }
@@ -145,12 +221,17 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
             | ((chunk[1] as u32) << 12)
             | if chunk.len() > 2 { (chunk[2] as u32) << 6 } else { 0 }
             | if chunk.len() > 3 { chunk[3] as u32 } else { 0 };
-        out.push((v >> 16) as u8);
+        // Mask before the checked casts: vals elements
+        // are < 64 in reality, but the model only knows
+        // Vec<u8> elements are < 256, so v >> 16 etc.
+        // were unprovable < 256 (round-20 log). The masks
+        // are exactly Rust's truncating `as u8` values.
+        out.push(((v >> 16) & 0xff) as u8);
         if chunk.len() > 2 {
-            out.push((v >> 8) as u8);
+            out.push(((v >> 8) & 0xff) as u8);
         }
         if chunk.len() > 3 {
-            out.push(v as u8);
+            out.push((v & 0xff) as u8);
         }
     }
     Some(out)
@@ -162,7 +243,9 @@ pub fn read_kv(path: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(data) = host::fs::boot_disk::read_file(path) {
         let text = String::from_utf8_lossy(&data);
-        for line in text.lines() {
+        let lines: Vec<&str> = text.lines().collect();
+        for li in 0..lines.len() {
+            let line = lines[li];
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -181,7 +264,8 @@ pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 pub fn write_kv(path: &str, kv: &[(String, String)]) -> bool {
     let mut text = String::new();
-    for (k, v) in kv {
+    for i in 0..kv.len() {
+        let (k, v) = &kv[i];
         text.push_str(&format!("{}={}\n", k, v));
     }
     // System service writing its own config file (write policy:
@@ -223,7 +307,8 @@ pub fn fmt_ipv4(ip: host::net::Ipv4Address) -> String {
 /// Send all bytes on a TCP connection, chunked under the IP layer's
 /// 1500-byte packet cap (the stack has no segmentation of its own).
 pub fn tcp_send_all(id: host::net::tcp::ConnectionId, data: &[u8]) -> bool {
-    for chunk in data.chunks(1200) {
+    for g in 0..data.len().div_ceil(1200) {
+        let chunk = &data[g * 1200..(g * 1200 + 1200).min(data.len())];
         if host::net::tcp::send(id, chunk).is_err() {
             return false;
         }
@@ -232,14 +317,29 @@ pub fn tcp_send_all(id: host::net::tcp::ConnectionId, data: &[u8]) -> bool {
 }
 
 /// Drain whatever is currently buffered on a TCP connection.
-pub fn tcp_recv_available(id: host::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize {
+pub fn tcp_recv_available(id: host::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize
+    ensures { result ≤ 1048576 }
+{
+    // Round 18 bug fix: the drain loop was unbounded -- a
+    // peer that always fills the 4 KiB buffer (or a receive
+    // that always reports full) looped forever, growing
+    // `into` without limit. Cap one call at 256 pages
+    // (1 MiB); every caller polls, so the rest is drained
+    // on the next tick. Also clamp n to the buffer before
+    // slicing (a lying receive panicked on buf[..n]).
     let mut buf = [0u8; 4096];
-    let mut total = 0;
-    loop {
+    let mut total = 0usize;
+    for _page in 0..256 {
         match host::net::tcp::receive(id, &mut buf) {
             Ok(n) if n > 0 => {
+                let n = n.min(buf.len());
                 into.extend_from_slice(&buf[..n]);
-                total += n;
+                // Clamp to the cap by construction: the
+                // invariant total ≤ 1048576 alone does not
+                // survive adding another page abstractly
+                // (round-20 log). No-op in reality: at
+                // most 256 pages of 4096 = 1048576.
+                total = total.saturating_add(n).min(1048576);
                 if n < buf.len() {
                     break;
                 }
@@ -289,6 +389,7 @@ pub fn ensure_network() -> bool {
     host::net::dhcp::start_dhcp()
 }
 
+#[unconfined]
 pub fn poll() {
     if (notify::paired() || smb::enabled() || wireguard::enabled() || vnc::enabled())
         && !host::net::get_config().is_configured()
@@ -469,7 +570,13 @@ pub mod host {
             use std::sync::Mutex;
             static RESULT: Mutex<bool> = Mutex::new(true);
             static CALLS: Mutex<u32> = Mutex::new(0);
-            pub fn start_dhcp() -> bool { *CALLS.lock() += 1; *RESULT.lock() }
+            pub fn start_dhcp() -> bool {
+                // Saturating counter: plain += 1 on the
+                // locked u32 has an overflow goal
+                // (round-20 log).
+                { let mut c = CALLS.lock(); *c = c.saturating_add(1); }
+                *RESULT.lock()
+            }
             pub fn set_result(v: bool) { *RESULT.lock() = v; }
             pub fn calls() -> u32 { *CALLS.lock() }
             pub fn reset() { set_result(true); *CALLS.lock() = 0; }
@@ -480,7 +587,7 @@ pub mod host {
             use std::sync::Mutex;
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
             pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
-            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
+            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add((seq & 0xffff) as u16)), seq } } }
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum TcpState { Established, Closed, LastAck }
             static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());

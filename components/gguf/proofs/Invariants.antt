@@ -1,0 +1,66 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.gguf.crate.given use
+  impl-TensorInfo-n_elements-given,
+  impl-GgufFile-get-given,
+  impl-GgufFile-total_tensor_bytes-given,
+  impl-Reader-S-value-given, parse_from_opts-given
+from Rattle.std.contracts use string-String-read-Hidden
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 23: the empty-case ensures rest on the
+-- accumulator still being its initial value when
+-- the loop never ran (i ≡ 0), and on the loop
+-- being unreachable when the table is empty.
+abbrev pub impl-TensorInfo-n_elements {𝓁} :
+  impl-TensorInfo-n_elements-given {𝓁, _}
+impl-TensorInfo-n_elements = record {
+  loop-i = λ now.
+    (now.i ≤ length now.self.now.dims)
+    × (now.i ≡ 0 → now.acc ≡ 1)
+    × (length now.self.now.dims ≡ 0 → now.acc ≡ 1);
+}
+
+abbrev pub impl-GgufFile-get {𝓁} :
+  impl-GgufFile-get-given {𝓁, _}
+impl-GgufFile-get = record {
+  loop-i = λ now. now.i ≤ length now.self.now.metadata;
+}
+
+abbrev pub impl-GgufFile-total_tensor_bytes {𝓁} :
+  impl-GgufFile-total_tensor_bytes-given {𝓁, _}
+impl-GgufFile-total_tensor_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ length now.self.now.tensors)
+    × (now.i ≡ 0 → now.total ≡ 0)
+    × (length now.self.now.tensors ≡ 0 → now.total ≡ 0);
+}
+
+-- Round 23: Reader is generic over S, so the given
+-- name carries the -S- segment (round-22 log).
+abbrev pub impl-Reader-S-value {𝓁} :
+  impl-Reader-S-value-given {𝓁, _}
+impl-Reader-S-value = record {
+  loop-_i = λ now. (now._i ≤ 10000000) × (now.len ≤ 10000000);
+  loop-_i-2 = λ now. (now._i ≤ 10000000) × (now.len ≤ 10000000);
+  loop-_i-3 = λ now. (now._i ≤ 10000000) × (now.len ≤ 10000000);
+}
+
+-- Round 23: parse_from_opts-given hides a
+-- string-String-read type; the definition takes
+-- it too, as the round-22 log directs.
+abbrev pub parse_from_opts {𝓁} :
+  ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+  → parse_from_opts-given {𝓁, _}
+parse_from_opts = record {
+  loop-_mi = λ now.
+    (now._mi ≤ 100000) × (length now.metadata ≡ now._mi)
+    × (now.metadata_kv_count ≤ 100000);
+  loop-si = λ now. now.si ≤ length now.v.now;
+  loop-_ti = λ now.
+    (now._ti ≤ 100000) × (length now.tensors ≡ now._ti)
+    × (now.tensor_count ≤ 100000);
+  loop-_di = λ now. (now._di ≤ 8) × (now.n_dims ≤ 8);
+}

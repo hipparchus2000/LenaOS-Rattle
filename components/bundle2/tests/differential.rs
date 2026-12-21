@@ -1,6 +1,6 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: global state shared, order matters.
-//   { echo 'pub mod bundle2 {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+//   { echo 'pub mod bundle2 {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' src/lib.rt | sed -e 's/, Drop)/)/g' -e 's/\.lock()/.lock().unwrap()/g'; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-bundle2 && timeout 60 /tmp/diff-bundle2
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
@@ -65,6 +65,74 @@ fn main() {
     check!("poll pumps services", host::calls().iter().filter(|c|*c=="notify::poll").count()==1 && host::calls().iter().filter(|c|*c=="drive::poll").count()==1);
     help_lines();
 
+    // Round 18 boundary: hex/b64 lengths around group sizes.
+    for n in [0usize, 1, 2, 3, 4, 5, 6] {
+        let data: Vec<u8> = (0..n as u8).collect();
+        check!("hex roundtrip boundary", hex_decode(&hex_encode(&data)) == Some(data.clone()));
+        check!("b64 roundtrip boundary", b64_decode(&b64_encode(&data)) == Some(data));
+        check!("b64 len multiple of 4", b64_encode(&vec![0u8; n]).len() % 4 == 0);
+    }
+    // Round 18: tcp drain capped at 1 MiB per call
+    // (limit-1 / limit / limit+1 around the cap).
+    host::net::reset_all();
+    let id = host::net::tcp::ConnectionId::new(7);
+    host::net::tcp::inject(40007, 7, &vec![9u8; 1048576 + 4096]);
+    let mut into: Vec<u8> = Vec::new();
+    check!("tcp drain capped at 1MiB", tcp_recv_available(id, &mut into) == 1048576);
+    check!("tcp drain remainder next call", tcp_recv_available(id, &mut into) == 4096);
+    check!("tcp drain empty", tcp_recv_available(id, &mut into) == 0);
+
+    // Round 22 (Jeff testing addition): seeded deterministic
+    // b64_encode samples against an independent reference.
+    // Lengths: 3 in-range random-ish (7, 32, 100), 2 below
+    // and 2 above the 3-byte group boundary (1, 2 / 4, 5),
+    // plus 0 and 255/256/257; byte values cover u8 type
+    // boundaries 0/255 and midpoints 127/128 explicitly,
+    // the rest from a fixed-seed LCG (reproducible).
+    {
+        let alpha = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let reference = |data: &[u8]| -> String {
+            let mut out = String::new();
+            for chunk in data.chunks(3) {
+                let v = ((chunk[0] as u32) << 16)
+                    | if chunk.len() > 1 { (chunk[1] as u32) << 8 } else { 0 }
+                    | if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+                out.push(alpha[(v >> 18) as usize & 63] as char);
+                out.push(alpha[(v >> 12) as usize & 63] as char);
+                out.push(if chunk.len() > 1 { alpha[(v >> 6) as usize & 63] as char } else { '=' });
+                out.push(if chunk.len() > 2 { alpha[v as usize & 63] as char } else { '=' });
+            }
+            out
+        };
+        let mut seed: u32 = 0x5eed_0022;
+        let mut next_byte = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 24) as u8 };
+        for n in [0usize, 1, 2, 4, 5, 7, 32, 100, 255, 256, 257] {
+            let mut data: Vec<u8> = (0..n).map(|_| next_byte()).collect();
+            if n >= 4 { data[0] = 0; data[1] = 255; data[2] = 127; data[3] = 128; }
+            check!("b64 seeded vs reference", b64_encode(&data) == reference(&data));
+            check!("b64 seeded roundtrip", b64_decode(&b64_encode(&data)) == Some(data));
+        }
+    }
+    // Round 23: b64_byte arithmetic alphabet -- every
+    // 6-bit index (range boundaries 0/25/26/51/52/61/
+    // 62/63 included) in each of the four output
+    // positions, against the table alphabet. Data
+    // bytes are built so the position under test
+    // carries exactly idx.
+    {
+        let alpha = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for idx in 0usize..64 {
+            let want = alpha[idx] as char;
+            let e1 = b64_encode(&[((idx as u8) << 2), 0, 0]);
+            check!("b64 alphabet pos1", e1.chars().nth(0) == Some(want));
+            let e2 = b64_encode(&[(idx >> 4) as u8, ((idx & 15) as u8) << 4, 0]);
+            check!("b64 alphabet pos2", e2.chars().nth(1) == Some(want));
+            let e3 = b64_encode(&[0, (idx >> 2) as u8, ((idx & 3) as u8) << 6]);
+            check!("b64 alphabet pos3", e3.chars().nth(2) == Some(want));
+            let e4 = b64_encode(&[0, 0, idx as u8]);
+            check!("b64 alphabet pos4", e4.chars().nth(3) == Some(want));
+        }
+    }
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }
