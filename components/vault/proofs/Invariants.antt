@@ -1,0 +1,36 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.vault.crate.given use
+  host-crypto-sha256-hash-given, host-crypto-sha1-hash-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 26: host SHA-256/SHA-1 are the proved
+-- appstore forms verbatim; same loop invariants.
+-- Counter bounds are the counted ranges; the first
+-- inner loop also carries the block-fit fact its
+-- msg indexing rests on.
+abbrev pub host-crypto-sha256-hash {𝓁} :
+  host-crypto-sha256-hash-given {𝓁, _}
+host-crypto-sha256-hash = record {
+  loop-msg = λ now. 0 ≤ length now.msg;
+  loop-_block = λ now. now.base ≤ length now.msg;
+  loop-i = λ now.
+    (now.i ≤ 16) × (now.base + 64 ≤ length now.msg);
+  loop-i-2 = λ now. now.i ≤ 64;
+  loop-i-3 = λ now. now.i ≤ 64;
+  loop-i-4 = λ now. now.i ≤ 8;
+}
+
+abbrev pub host-crypto-sha1-hash {𝓁} :
+  host-crypto-sha1-hash-given {𝓁, _}
+host-crypto-sha1-hash = record {
+  loop-msg = λ now. 0 ≤ length now.msg;
+  loop-_block = λ now. now.base ≤ length now.msg;
+  loop-i = λ now.
+    (now.i ≤ 16) × (now.base + 64 ≤ length now.msg);
+  loop-i-2 = λ now. now.i ≤ 80;
+  loop-i-3 = λ now. now.i ≤ 80;
+  loop-i-4 = λ now. now.i ≤ 5;
+}
