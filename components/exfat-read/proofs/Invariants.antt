@@ -1,0 +1,183 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.exfat_read.crate.given use
+  name_hash-given,
+  set_checksum-given,
+  utf16_to_string-given,
+  string_to_units-given,
+  impl-ExFatFs-new-given,
+  impl-ExFatFs-read_chain_full-given,
+  impl-ExFatFs-read_chain_bytes-given,
+  impl-ExFatFs-upcase_units-given,
+  impl-ExFatFs-scan_dir_bytes-given,
+  impl-ExFatFs-find_in_dir-given,
+  impl-ExFatFs-resolve-given,
+  impl-ExFatFs-list_dir-given,
+  impl-ExFatFs-2-fs_read-given,
+  impl-ExFatFs-2-fs_read_dir-given,
+  impl-ExFatPagedFile-ensure_window-given,
+  impl-ExFatPagedFile-read-given,
+  impl-ExFatPagedFile-read_exact-given
+from Prim.Native.Nat use ◌+◌, ◌/◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 30 prove-prep: every loop is a counted range
+-- loop with a name unique in its function; invariants
+-- are counter bounds plus the length relations the
+-- ensures need (chain out length, upcase length, scan
+-- out cap, component cap). &self method slice args are
+-- now.args.<arg>.now, &mut slice args now.args.<arg>.old,
+-- &mut self fields now.self.old.<field>.
+
+abbrev pub name_hash {𝓁} : name_hash-given {𝓁, _}
+name_hash = record {
+  loop-nh_i = λ now. now.nh_i ≤ length now.name_units.now;
+}
+
+abbrev pub set_checksum {𝓁} : set_checksum-given {𝓁, _}
+set_checksum = record {
+  loop-sc_i = λ now. now.sc_i ≤ length now.entry_bytes.now;
+}
+
+abbrev pub utf16_to_string {𝓁} :
+  utf16_to_string-given {𝓁, _}
+utf16_to_string = record {
+  loop-u16_i = λ now. now.u16_i ≤ length now.units.now;
+}
+
+abbrev pub string_to_units {𝓁} :
+  string_to_units-given {𝓁, _}
+string_to_units = record {
+  loop-stu_i = λ now.
+    (now.stu_i ≤ now.n) × (now.n ≤ 4096)
+    × (length now.out ≤ now.stu_i + now.stu_i);
+}
+
+abbrev pub impl-ExFatFs-new {𝓁} :
+  impl-ExFatFs-new-given {𝓁, _}
+impl-ExFatFs-new = record {
+  loop-fat_ci = λ now. now.fat_ci ≤ now.fat_chunks;
+  loop-fat_ei = λ now.
+    (now.fat_ei ≤ now.nbytes / 4)
+    × (now.nbytes ≤ length now.chunk);
+  loop-root_step = λ now.
+    (now.root_step ≤ length now.root_bytes)
+    × (now.off ≤ length now.root_bytes + 8192);
+  loop-label_k = λ now. now.label_k ≤ 11;
+  loop-up_step = λ now.
+    (now.up_step ≤ now.nwords)
+    × (now.idx ≤ now.nwords)
+    × (length now.upcase ≤ 65536);
+  loop-up_run_i = λ now.
+    (now.up_run_i ≤ now.count)
+    × (length now.upcase ≡ now.start + now.up_run_i)
+    × (now.start + now.count ≤ 65536);
+  loop-up_first_i = λ now.
+    (now.up_first_i ≤ 128)
+    × (length now.upcase ≡ 65536);
+}
+
+abbrev pub impl-ExFatFs-read_chain_full {𝓁} :
+  impl-ExFatFs-read_chain_full-given {𝓁, _}
+impl-ExFatFs-read_chain_full = record {
+  loop-chain_step = λ now.
+    (now.chain_step ≤ now.cc + 2)
+    × (length now.out ≤ now.args.max_bytes);
+}
+
+abbrev pub impl-ExFatFs-read_chain_bytes {𝓁} :
+  impl-ExFatFs-read_chain_bytes-given {𝓁, _}
+impl-ExFatFs-read_chain_bytes = record {
+  loop-contig_step = λ now.
+    (now.contig_step ≤ now.nclusters)
+    × (length now.out ≤ now.args.len);
+  loop-chain_b_step = λ now.
+    (now.chain_b_step ≤ now.cc + 2)
+    × (length now.out ≤ now.args.len);
+}
+
+abbrev pub impl-ExFatFs-upcase_units {𝓁} :
+  impl-ExFatFs-upcase_units-given {𝓁, _}
+impl-ExFatFs-upcase_units = record {
+  loop-up_u_i = λ now.
+    (length now.out ≡ now.up_u_i)
+    × (now.up_u_i ≤ length now.args.units.now);
+}
+
+abbrev pub impl-ExFatFs-scan_dir_bytes {𝓁} :
+  impl-ExFatFs-scan_dir_bytes-given {𝓁, _}
+impl-ExFatFs-scan_dir_bytes = record {
+  loop-scan_step = λ now.
+    (now.scan_step ≤ length now.args.bytes.now + 1)
+    × (now.i ≤ length now.args.bytes.now + 8192)
+    × (length now.out ≤ 131072);
+  loop-scan_k = λ now.
+    (now.scan_k ≤ now.set_len)
+    × (now.taken ≤ now.name_len);
+  loop-scan_j = λ now.
+    (now.scan_j ≤ 15) × (now.taken ≤ now.name_len);
+}
+
+abbrev pub impl-ExFatFs-find_in_dir {𝓁} :
+  impl-ExFatFs-find_in_dir-given {𝓁, _}
+impl-ExFatFs-find_in_dir = record {
+  loop-find_i = λ now. now.find_i ≤ length now.entries;
+}
+
+abbrev pub impl-ExFatFs-resolve {𝓁} :
+  impl-ExFatFs-resolve-given {𝓁, _}
+impl-ExFatFs-resolve = record {
+  loop-split_i = λ now.
+    (now.split_i ≤ 4097) × (length now.comps ≤ 128);
+  loop-resolve_idx = λ now.
+    (now.resolve_idx ≤ length now.comps)
+    × (length now.comps ≤ 128);
+}
+
+abbrev pub impl-ExFatFs-list_dir {𝓁} :
+  impl-ExFatFs-list_dir-given {𝓁, _}
+impl-ExFatFs-list_dir = record {
+  loop-list_i = λ now.
+    (length now.names ≡ now.list_i)
+    × (now.list_i ≤ length now.entries);
+}
+
+abbrev pub impl-ExFatFs-2-fs_read {𝓁} :
+  impl-ExFatFs-2-fs_read-given {𝓁, _}
+impl-ExFatFs-2-fs_read = record {
+  loop-fs_skip_step = λ now.
+    now.fs_skip_step ≤ now.skip;
+}
+
+abbrev pub impl-ExFatFs-2-fs_read_dir {𝓁} :
+  impl-ExFatFs-2-fs_read_dir-given {𝓁, _}
+impl-ExFatFs-2-fs_read_dir = record {
+  loop-rd_i = λ now.
+    (length now.out ≡ now.rd_i)
+    × (now.rd_i ≤ length now.entries);
+}
+
+abbrev pub impl-ExFatPagedFile-ensure_window {𝓁} :
+  impl-ExFatPagedFile-ensure_window-given {𝓁, _}
+impl-ExFatPagedFile-ensure_window = record {
+  loop-ew_step = λ now.
+    (now.ew_step ≤ now.args.index)
+    × (now.self.old.cur_index ≤ now.args.index);
+}
+
+abbrev pub impl-ExFatPagedFile-read {𝓁} :
+  impl-ExFatPagedFile-read-given {𝓁, _}
+impl-ExFatPagedFile-read = record {
+  loop-paged_step = λ now.
+    (now.paged_step ≤ length now.args.buf.old)
+    × (now.out ≤ length now.args.buf.old);
+}
+
+abbrev pub impl-ExFatPagedFile-read_exact {𝓁} :
+  impl-ExFatPagedFile-read_exact-given {𝓁, _}
+impl-ExFatPagedFile-read_exact = record {
+  loop-exact_step = λ now.
+    (now.exact_step ≤ length now.args.buf.old)
+    × (now.filled ≤ length now.args.buf.old);
+}

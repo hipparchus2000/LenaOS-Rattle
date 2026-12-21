@@ -177,3 +177,49 @@ over an image.
 4. Re-run `tests/differential.rs` against the Rattle
    build; fuzz malformed images (entry sets, geometry,
    upcase tables) differentially against the Rust original.
+
+## Round 30 prove-prep (21 Dec 2026, local only)
+
+Counted loops with unique names, `proofs/Invariants.antt`,
+saturating/checked arithmetic, caps (path 4096/128
+components, bitmap need+one cluster, upcase 262144,
+chain length vs volume bytes, fs_read skip and paged
+index bounded by cluster_count). Bugs fixed both sides
+(LenaOS `fs/exfat/mod.rs`, host regression
+`tests/rattle_round30_exfat_dequant_host_test.rs`):
+absurd bitmap/upcase DataLength refused before
+allocating (was a process abort), `nclusters` u32
+truncation, cyclic fs_read/paged walks, paged index
+u64→u32 truncation. Checksum non-verification and trait
+`fs_read` ignoring NoFatChain remain pinned findings
+(policy/API call for Jeff). Differential 56/56 stripped,
+overflow-checks on (Jeff boundary + seeded random +
+type extremes). Preflight clean, 10 clauses. Not yet
+proved; VM was busy with another stream.
+
+## Round 30 proved (21 Dec 2026, VM)
+
+**PROVED**: `bazel build //exfat-read/proved:exfat_read`
+exit 0 on attempt 4 (attempt 1: 2 errors — specs
+`charCount []` constructor form, clause `Vec u8` →
+`List ℕ`; attempt 2: 12 errors / ~19 goals; attempt 3:
+5 errors / 4 goals). Fixes, no clause weakened:
+surrogate-pair cp arithmetic (`*1024+` for `<<10|`),
+string_to_units cast guard + bytes-slice signature
+(str-slice char-boundary obligation is not provable
+from byte bounds), checked `bytes_per_cluster`, FAT
+chunk/index guards, contiguous-chain exact-length
+check, resolve/read_file/paged guards, invariant
+strengthening (fat_ei vs nbytes/chunk, upcase run
+length, scan taken cap, `impl-ExFatFs-2-` naming for
+the second impl block). New bug found by the cast
+goals, verified pre-fix in differential + host test:
+INode above u32::MAX truncated to a low cluster in
+every trait op (2^32+5 read/wrote cluster 5, 2^32+2
+was the root for lookup/create/remove/read_dir) —
+now InvalidArgument both sides (LenaOS
+`fs/exfat/mod.rs` all six sites; host regression
+`huge-inode-refused`, 10/10). Differential 57/57
+stripped, overflow-checks on. Checksum
+non-verification and trait `fs_read` ignoring
+NoFatChain remain pinned findings for Jeff.

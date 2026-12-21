@@ -4,15 +4,15 @@
 // transcription) and from an independent per-element
 // reference implementation below, not from the component.
 // Run against contract-stripped Rust:
-//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
-//     src/lib.rt > tests/lib.rs
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[(targets|total)' \
+//     src/lib.rt | sed -e 's/, Drop)/)/g' > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-dequant \
-//     && /tmp/diff-dequant
+//     -C overflow-checks=on tests/differential.rs \
+//     -o /tmp/diff-dequant && timeout 60 /tmp/diff-dequant
 // (Delete tests/lib.rs afterwards; it is generated.)
-// Panic pins assume a release build (debug_assert off), as
-// in the recipe: short blocks / short xsums panic on
-// indexing rather than returning Err -- as-is behaviour.
+// Round 30: short blocks are a no-op and short xsums is
+// Err (were panic pins, inverted); BF16 has one message;
+// MAX_COLS boundary checks below (Jeff method).
 #[path = "lib.rs"]
 mod lib;
 use lib::*;
@@ -307,7 +307,7 @@ fn main() {
     check("random-rows-vs-ref", ok);
 
     // Errors: unknown type, known-but-unimplemented, BF16's
-    // three messages, length mismatches. As-is strings.
+    // one message (round 30), length mismatches.
     let mut out = [0.0f32; 32];
     check("err-unknown", dequant_row(31, &[0; 32], &mut out) == Err("unknown ggml type")
         && dequant_dot(999, &[], &[]) == Err("unknown ggml type")
@@ -324,11 +324,13 @@ fn main() {
         let mut o = [0.0f32; 2];
         dequant_row(30, &[0; 4], &mut o) == Err("BF16 weights not supported")
             && dequant_dot(30, &[0; 4], &[1.0, 1.0])
-                == Err("ggml type known but no dequantiser implemented")
+                == Err("BF16 weights not supported")
             && dequant_dot_scalar(30, &[0; 4], &[1.0, 1.0])
-                == Err("ggml type known but no dequantiser implemented")
+                == Err("BF16 weights not supported")
+            && dequant_dot_xsums(30, &[0; 4], &[1.0, 1.0], &[])
+                == Err("BF16 weights not supported")
             && dequant_dot_multiacc(30, &[0; 4], &[1.0, 1.0], &[])
-                == Err("multiacc: type not implemented")
+                == Err("BF16 weights not supported")
     });
     check("err-lengths", {
         let mut o = [0.0f32; 33];
@@ -347,13 +349,18 @@ fn main() {
             && dequant_dot_scalar(ty, &[], &[]) == Ok(0.0)
     }));
 
-    // Block fns: short input panics (release), over-long is
-    // silently truncated and extra out untouched. As-is.
-    check("block-short-panics",
-        panics(|| dequant_q4k_block(&[0; 143], &mut [0.0; 256]))
-        && panics(|| dequant_q6k_block(&[0; 210], &mut [0.0; 255]))
-        && panics(|| dequant_q4_0_block(&[0; 17], &mut [0.0; 32]))
-        && panics(|| dequant_q8_0_block(&[0; 34], &mut [0.0; 31])));
+    // Block fns: short input is a no-op (round 30; was a
+    // panic), over-long truncated, extra out untouched.
+    check("block-short-noop", {
+        let mut o = [7.0f32; 256];
+        dequant_q4k_block(&[0; 143], &mut o);
+        let a = o.iter().all(|&v| v == 7.0);
+        dequant_q6k_block(&[0; 210], &mut o[..255]);
+        let b = o.iter().all(|&v| v == 7.0);
+        dequant_q4_0_block(&[0; 17], &mut o[..32]);
+        dequant_q8_0_block(&[0; 34], &mut o[..31]);
+        a && b && o.iter().all(|&v| v == 7.0)
+    });
     check("block-overlong-truncates", {
         let mut blk = vec![0u8; 200];
         blk[0..2].copy_from_slice(&f16b(0x3c00));
@@ -437,13 +444,14 @@ fn main() {
     }
     check("dot-paths-consistent", ok);
 
-    // xsums contract: too short panics (not Err); ignored
-    // for types without a min/base term; wrong values are
-    // used as given (caller contract, silently).
-    check("xsums-short-panics",
-        panics(|| { dequant_dot_xsums(2, &[0; 18], &[1.0; 32], &[]).unwrap(); })
-        && panics(|| { dequant_dot_xsums(12, &[0; 144], &[1.0; 256], &[0.0; 7]).unwrap(); })
-        && panics(|| { dequant_dot_multiacc(3, &[0; 20], &[1.0; 32], &[]).unwrap(); }));
+    // xsums contract: too short is Err (round 30; was a
+    // panic); ignored for types without a min/base term;
+    // wrong values used as given (caller contract).
+    check("xsums-short-err",
+        dequant_dot_xsums(2, &[0; 18], &[1.0; 32], &[]) == Err("xsums too short")
+        && dequant_dot_xsums(12, &[0; 144], &[1.0; 256], &[0.0; 7]) == Err("xsums too short")
+        && dequant_dot_xsums(12, &[0; 144], &[1.0; 256], &[0.0; 8]).is_ok()
+        && dequant_dot_multiacc(3, &[0; 20], &[1.0; 32], &[]) == Err("xsums too short"));
     check("xsums-ignored-types",
         dequant_dot_xsums(8, &[0; 34], &[1.0; 32], &[]).is_ok()
         && dequant_dot_xsums(14, &[0; 210], &[1.0; 256], &[]).is_ok()
@@ -477,6 +485,48 @@ fn main() {
         dot_scalar(&a, &ones) == 1.0 && dot(&a, &ones) == expect
             && sum_f32(&a) == expect
     });
+    // Round 30 Jeff boundary method: MAX_COLS = 1048576
+    // limit-1/limit/limit+1 (row_bytes, no big allocs),
+    // seeded-random in-range, 2 above/2 below in spirit
+    // (0, 1, MAX-1, MAX, MAX+1, 2*MAX, usize::MAX type
+    // extreme + halfway 524288), ty extremes 0/30/31/
+    // u32::MAX, dot length mismatch, f16 extremes.
+    check("max-cols-boundary",
+        row_bytes(0, 1048575) == Some(4194300)
+        && row_bytes(0, 1048576) == Some(4194304)
+        && row_bytes(0, 1048577).is_none()
+        && row_bytes(0, 2097152).is_none()
+        && row_bytes(0, usize::MAX).is_none()
+        && row_bytes(0, 524288) == Some(2097152)
+        && row_bytes(12, 1048576) == Some(589824)
+        && row_bytes(12, 1048832).is_none()
+        && row_bytes(u32::MAX, 32).is_none()
+        && row_bytes(0, 0) == Some(0) && row_bytes(0, 1) == Some(4));
+    check("max-cols-seeded-random", {
+        let mut s = 0x12345678u32;
+        let mut ok = true;
+        for _ in 0..64 {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            let cols = ((s >> 8) as usize) % 1048577;
+            ok &= row_bytes(0, cols) == Some(cols * 4);
+            ok &= row_bytes(2, cols - cols % 32)
+                == Some((cols - cols % 32) / 32 * 18);
+        }
+        ok
+    });
+    check("dot-mismatch-prefix",
+        dot(&[1.0, 2.0, 3.0], &[10.0, 20.0]) == 50.0
+        && dot_scalar(&[1.0], &[10.0, 20.0]) == 10.0
+        && dot(&[], &[1.0]) == 0.0 && dot(&[1.0], &[]) == 0.0);
+    check("f16-extremes",
+        f16_to_f32(0x0001) == 5.960464477539063e-8
+        && f16_to_f32(0x03FF) > 0.0 && f16_to_f32(0x03FF) < 0.00006104
+        && f16_to_f32(0x7BFF) == 65504.0
+        && f16_to_f32(0x7C00) == f32::INFINITY
+        && f16_to_f32(0xFC00) == f32::NEG_INFINITY
+        && f16_to_f32(0x7E00).is_nan()
+        && f16_to_f32(0x8000).to_bits() == 0x80000000
+        && f16_to_f32(0xFFFF).is_nan());
     check("helper-spots", f16_to_f32(0x3c00) == 1.0
         && ggml_block(12) == Some((256, 144))
         && ggml_block(31).is_none());

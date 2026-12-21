@@ -10,10 +10,11 @@
 // 0xBEEF, NameHash 0x1234, upcase TableChecksum 0xDEADBEEF)
 // and the volume still mounts and reads, because the source
 // verifies none of them. NOT run against Rattle.
-//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
-//     src/lib.rt > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs \
-//     -o /tmp/diff-exfat && /tmp/diff-exfat
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[(targets|total)' \
+//     src/lib.rt | sed -e 's/, Drop)/)/g' -e 's/#\[derive(Drop)\]//' > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O \
+//     -C overflow-checks=on tests/differential.rs \
+//     -o /tmp/diff-exfat && timeout 60 /tmp/diff-exfat
 // (Delete tests/lib.rs afterwards; it is generated.)
 //
 // Layout: 512-byte sectors, 1 sector/cluster, FAT at sector
@@ -238,8 +239,9 @@ fn main() {
         && fs.fs_read(INode::new(0), 0, &mut buf) == Err(FsError::InvalidArgument)
         && fs.fs_read(INode::new(1), 0, &mut buf) == Err(FsError::InvalidArgument)
         && fs.fs_read(INode::new(999), 0, &mut buf) == Err(FsError::IoError)
-        && fs.fs_read(INode::new(999), 512, &mut buf).unwrap() == 0
-        && fs.fs_read(INode::new((1u64 << 32) + 5), 0, &mut buf).unwrap() == 64);
+        && fs.fs_read(INode::new(999), 512, &mut buf).unwrap() == 0);
+    // (INode 2^32+5 truncating to cluster 5 was pinned
+    // here; fixed round 30 prove, see huge-inode-refused.)
     let md_root = fs.fs_read_metadata(INode::new(2)).unwrap();
     let md_sub = fs.fs_read_metadata(INode::new(6)).unwrap();
     let md_none = fs.fs_read_metadata(INode::new(999)).unwrap();
@@ -500,12 +502,73 @@ fn main() {
     check("upcase-mandatory-and-custom", mount_err(img) == Some(FsError::InvalidFilesystem)
         && mount(img2).read_file("/hello.txt").is_ok()
         && mount(img3).read_file("/CAF\u{c9}.TXT").unwrap() == b"cafe");
-    // NOTE: an absurd bitmap/upcase DataLength (e.g. 2^62)
-    // aborts the process: read_chain_bytes does
-    // Vec::with_capacity(len) before checking the chain, and
-    // allocation failure is not a catchable panic. That pin
-    // is by construction only — running it would abort this
-    // test (verified once during conversion, 20 Dec 2026).
+    // Round 30: absurd bitmap/upcase DataLength was a
+    // process abort (Vec::with_capacity(len) before any
+    // chain check); now refused before allocating.
+    // Jeff boundary: bitmap need 16, cap 16+512=528;
+    // upcase cap 262144; type extremes 2^62/u64::MAX.
+    let mut img = base_image();
+    write_root(&mut img, 24, &(1u64 << 62).to_le_bytes());
+    let mut img2 = base_image();
+    write_root(&mut img2, 24, &529u64.to_le_bytes());
+    let mut img3 = base_image();
+    write_root(&mut img3, 32 + 24, &u64::MAX.to_le_bytes());
+    let mut img4 = base_image();
+    write_root(&mut img4, 32 + 24, &262145u64.to_le_bytes());
+    check("absurd-system-length-refused",
+        mount_err(img) == Some(FsError::InvalidFilesystem)
+        && mount_err(img2) == Some(FsError::InvalidFilesystem)
+        && mount_err(img3) == Some(FsError::InvalidFilesystem)
+        && mount_err(img4) == Some(FsError::InvalidFilesystem));
+    // Path/component caps and huge fs_read offset (was a
+    // cyclic-chain walk): boundary 4096/4097, 128/129
+    // components, offset u64::MAX, halfway 2^63.
+    let fs = mount(base_image());
+    let long_path = format!("/{}", "a".repeat(4095));
+    let long_path2 = format!("/{}", "a".repeat(4096));
+    let deep_ok = "/a".repeat(128);
+    let deep_bad = "/a".repeat(129);
+    let mut buf = [0u8; 16];
+    check("path-and-offset-caps",
+        fs.read_file(&long_path) == Err(FsError::NotFound)
+        && fs.read_file(&long_path2) == Err(FsError::InvalidArgument)
+        && fs.read_file(&deep_ok) == Err(FsError::NotFound)
+        && fs.read_file(&deep_bad) == Err(FsError::InvalidArgument)
+        && fs.fs_read(INode::new(5), u64::MAX, &mut buf) == Ok(0)
+        && fs.fs_read(INode::new(5), 1u64 << 63, &mut buf) == Ok(0)
+        && fs.fs_lookup(fs.fs_root(), &"a".repeat(1025))
+            == Err(FsError::InvalidArgument));
+    // Round 30 prove: INode above u32::MAX must not
+    // truncate to a low cluster (2^32+5 was cluster 5,
+    // hello.txt; 2^32+2 was the root). Jeff boundary:
+    // u32::MAX itself is a (nonexistent) cluster, not
+    // InvalidArgument from the width guard.
+    let fs = mount(base_image());
+    let mut buf = [0u8; 16];
+    check("huge-inode-refused",
+        fs.fs_read(INode::new(4294967301), 0, &mut buf)
+            == Err(FsError::InvalidArgument)
+        && fs.fs_read(INode::new(u64::MAX), 0, &mut buf)
+            == Err(FsError::InvalidArgument)
+        && fs.fs_lookup(INode::new(4294967298), "hello.txt")
+            == Err(FsError::InvalidArgument)
+        && fs.fs_read_dir(INode::new(4294967298))
+            == Err(FsError::InvalidArgument));
+    // Seeded-random malformed geometry: mount must error
+    // or mount, never panic (overflow-checks on).
+    check("seeded-random-geometry-no-panic", {
+        let mut s = 0x9E3779B9u32;
+        let mut ok = true;
+        for _ in 0..128 {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            let mut img = base_image();
+            let field = 72 + ((s >> 16) % 40) as usize;
+            img[field] = (s >> 24) as u8;
+            let _ = ExFatFs::new(img, 512, 1 << 30);
+            ok = true;
+        }
+        ok
+    });
 
     println!("{pass}/{} passed", pass);
 }
