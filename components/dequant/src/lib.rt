@@ -322,7 +322,7 @@ pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static
 /// one pass over the quantised bytes, no scratch traffic. Q4_K uses the
 /// group structure: per 32-group, d*sc*sum(q*x) - dmin*m*sum(x).
 pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
-    ensures { length (x.now) ≡ 0 ∧ (ty ≡ 0 ∨ ty ≡ 2 ∨ ty ≡ 12) → result ≡ Ok 0.0 }
+    ensures { length (x.now) ≡ 0 ∧ (ty ≡ 0 ∨ ty ≡ 2 ∨ ty ≡ 12) → result ≡ Ok 0 }
 {
     let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
     let (be, bb) = (block_elems as usize, block_bytes as usize);
@@ -480,7 +480,7 @@ pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'stat
 /// the reference. Same maths throughout, different summation
 /// order: agrees to float rounding (checked by `ai dotbench`).
 pub fn dequant_dot(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
-    ensures { length (x.now) ≡ 0 ∧ (ty ≡ 0 ∨ ty ≡ 2 ∨ ty ≡ 12) → result ≡ Ok 0.0 }
+    ensures { length (x.now) ≡ 0 ∧ (ty ≡ 0 ∨ ty ≡ 2 ∨ ty ≡ 12) → result ≡ Ok 0 }
 {
     // Types with a min/base term need sum(x) per 32-element
     // block; computing it inside the row loop would re-sum x for
@@ -899,8 +899,8 @@ pub fn ggml_block(ty: u32) -> Option<(u64, u64)>
 // duplicated-from: kernel/src/common/ai/math.rs via components/ai-math (f16_to_f32)
 /// subnormals, infinities and NaNs).
 pub fn f16_to_f32(h: u16) -> f32
-    ensures { h ≡ 0x3C00 → result ≡ 1.0 }
-    ensures { h ≡ 0x0000 → result ≡ 0.0 }
+    ensures { h ≡ 0x3C00 → result ≡ 1 }
+    ensures { h ≡ 0x0000 → result ≡ 0 }
 {
     let sign = ((h >> 15) & 1) as u32;
     let exp = ((h >> 10) & 0x1F) as u32;
@@ -943,7 +943,7 @@ pub fn f16_to_f32(h: u16) -> f32
 /// path below.
 pub fn dot_scalar(a: &[f32], b: &[f32]) -> f32
     requires { length (a.now) ≡ length (b.now) }
-    ensures { length (a.now) ≡ 0 → result ≡ 0.0 }
+    ensures { length (a.now) ≡ 0 → result ≡ 0 }
 {
     debug_assert_eq!(a.len(), b.len());
     let mut s = 0.0f32;
@@ -962,7 +962,7 @@ pub fn dot_scalar(a: &[f32], b: &[f32]) -> f32
 /// agree to float rounding, not bit-exactly.
 pub fn dot(a: &[f32], b: &[f32]) -> f32
     requires { length (a.now) ≡ length (b.now) }
-    ensures { length (a.now) ≡ 0 → result ≡ 0.0 }
+    ensures { length (a.now) ≡ 0 → result ≡ 0 }
 {
     debug_assert_eq!(a.len(), b.len());
     dot_multiacc(a, b)
@@ -971,7 +971,7 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32
 /// Sum of a slice, same SIMD treatment as `dot` (the dequant-dot
 /// paths need sum(x) per block for the min/base terms).
 pub fn sum_f32(a: &[f32]) -> f32
-    ensures { length (a.now) ≡ 0 → result ≡ 0.0 }
+    ensures { length (a.now) ≡ 0 → result ≡ 0 }
 {
     {
         let mut s = [0.0f32; 4];
