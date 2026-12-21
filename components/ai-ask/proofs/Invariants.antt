@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ai_ask.crate.given use
+  host-knowledge-entropy_of_logits-given
+from Prim.Native.Nat use ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.ai_ask.specs use
+  fin_le, fin0, fin_10m, fin_200m, fin_neg_200m
+
+-- Round 33 fix: host entropy mirrors ai-knowledge's
+-- shaped entropy_of_logits, including its loop
+-- invariants (sum/weighted are bound_f32-clamped at
+-- every assignment, so these bounds are its ensures;
+-- slice field takes .now).
+
+abbrev pub host-knowledge-entropy_of_logits {𝓁} :
+  host-knowledge-entropy_of_logits-given {𝓁, _}
+host-knowledge-entropy_of_logits = record {
+  loop-ei = λ now. now.ei ≤ length now.logits.now;
+  loop-ej = λ now.
+    (now.ej ≤ length now.logits.now)
+    × (fin_le fin0 now.sum)
+    × (fin_le now.sum fin_10m)
+    × (fin_le fin_neg_200m now.weighted)
+    × (fin_le now.weighted fin0);
+}

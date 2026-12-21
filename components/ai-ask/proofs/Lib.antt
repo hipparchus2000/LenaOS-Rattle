@@ -1,3 +1,35 @@
+-- Round 33 fix (from the 28-error proved log): the
+-- four float goals below are the same shapes
+-- ai-knowledge needed grind answers for after the
+-- identical bound/guard shaping (entropy sub-d/sub-h,
+-- EntropyAcc sum adds with a possible +inf addend).
+-- Everything else was fixed in src (unconfined IO
+-- coverage, Unconditional callback bounds, saturating
+-- counters/deadline/kv_bytes/timer, guarded slices,
+-- bounded rate/diff/accumulator helpers, shaped host
+-- entropy/tools/tokenizer/transformer/matmul).
+-- No clause weakened.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.ai_ask.crate.needs use
+  host-knowledge-entropy_of_logits-not_nan_sub-d-goal,
+  host-knowledge-entropy_of_logits-not_nan_sub-h-goal,
+  host-knowledge-impl-EntropyAcc-push_logits-not_nan_add-sum_h-goal,
+  host-knowledge-impl-EntropyAcc-push_logits-not_nan_add-sum_top-goal
+
+pub host-knowledge-entropy_of_logits-not_nan_sub-d {𝓁}
+  : host-knowledge-entropy_of_logits-not_nan_sub-d-goal {𝓁}
+host-knowledge-entropy_of_logits-not_nan_sub-d known = grind
+
+pub host-knowledge-entropy_of_logits-not_nan_sub-h {𝓁}
+  : host-knowledge-entropy_of_logits-not_nan_sub-h-goal {𝓁}
+host-knowledge-entropy_of_logits-not_nan_sub-h known = grind
+
+pub host-knowledge-impl-EntropyAcc-push_logits-not_nan_add-sum_h {𝓁}
+  : host-knowledge-impl-EntropyAcc-push_logits-not_nan_add-sum_h-goal {𝓁}
+host-knowledge-impl-EntropyAcc-push_logits-not_nan_add-sum_h known = grind
+
+pub host-knowledge-impl-EntropyAcc-push_logits-not_nan_add-sum_top {𝓁}
+  : host-knowledge-impl-EntropyAcc-push_logits-not_nan_add-sum_top-goal {𝓁}
+host-knowledge-impl-EntropyAcc-push_logits-not_nan_add-sum_top known = grind
