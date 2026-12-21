@@ -1,3 +1,18 @@
+-- proofs/Lib.antt — x25519 proof answers.
+--
+-- Round 15 (21 Dec 2026, local only, no VM): default
+-- tactic auto -> with_lists (as sha256/bignum; every
+-- value here is a list model), plus explicit answers for
+-- clamp_private_key's three returns goals from the round
+-- 14 proved log. Those goals are stated over specs.nth
+-- while the body's hypotheses are get_elem?/set facts, so
+-- the answers unfold nth and grind with the list lemmas
+-- and bit_and_step (key[0] & 248 is a multiple of 8;
+-- (key[31] & 127) | 64 lies in [64, 128)). If the
+-- unfolding spelling or lemma names are wrong this is
+-- the expected next error, not a clause weakening: the
+-- clamp ensures are unchanged.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic
+

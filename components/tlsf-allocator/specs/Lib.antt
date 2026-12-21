@@ -199,13 +199,20 @@ BlockStart h mem a =
   h.start ≤ a × a < h.end × a % 16 ≡ 0
   × ReachBlock h mem h.start a (h.total / 32 + 1)
 
+-- Round 15: the block fits inside the window. Tiling gives
+-- this at every construction site, but consumers (alloc's
+-- base + need split point, dealloc's coalesce bounds) could
+-- not recover it from BlockStart alone, so alloc's
+-- overflow_add-base goal had nothing to consume.
 abbrev pub IsFreeBlockAt : Heap → (ℕ → ℕ) → ℕ → Type 0
 IsFreeBlockAt h mem a =
   BlockStart h mem a × mem a % 2 ≡ 0 × headerFooter mem a
+  × a + blockSize mem a ≤ h.end
 
 abbrev pub IsAllocatedBlockAt : Heap → (ℕ → ℕ) → ℕ → Type 0
 IsAllocatedBlockAt h mem a =
   BlockStart h mem a × blockAllocated mem a × headerFooter mem a
+  × a + blockSize mem a ≤ h.end
 
 -- ------------------------------------------------------------------
 -- Separation frame (round 10). The allocator owns, and may
@@ -320,11 +327,20 @@ ListChain h mem head prev fl sl (suc fuel) =
      × mem (head + 16) ≡ prev
      × ListChain h mem (mem (head + 8)) head fl sl fuel)
 
+-- Round 15: head ≡ 0 is the empty list and contains
+-- nothing. The previous form counted b ≡ 0 as contained in
+-- an empty list (head ≡ target with both 0), which made
+-- InsertableFreeBlock's disjointness clause false at init:
+-- it quantifies over every coherent mem, and mem 0 is
+-- arbitrary there, so b + blockSize mem b ≤ base failed
+-- for b ≡ 0. That left init's insert_free-requires goal
+-- unprovable because it was false as stated.
 abbrev pub ChainContains : (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
 ChainContains mem head target zero = ⊥
 ChainContains mem head target (suc fuel) =
-  head ≡ target
-  ⊎ ((head ≡ 0 → ⊥) × ChainContains mem (mem (head + 8)) target fuel)
+  (head ≡ 0 → ⊥)
+  × (head ≡ target
+     ⊎ ChainContains mem (mem (head + 8)) target fuel)
 
 abbrev pub ChainLength : (ℕ → ℕ) → ℕ → ℕ → ℕ
 ChainLength mem head zero = 0

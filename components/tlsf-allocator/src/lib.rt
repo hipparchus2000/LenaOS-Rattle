@@ -233,7 +233,9 @@ impl Heap {
     /// the precondition where a block is actually inserted.
     fn mapping_insert(size: usize) -> (usize, usize)
         requires { 32 ≤ size }
-        ensures { result ≡ specs.mappingInsert size }
+        ensures {
+            result ≡ specs.mappingInsert size × result.1 < 8
+                   × (size < 2147483648 → result.0 < 26) }
     {
         // floor(log2(size)); size ≥ 32 so e ≥ 5.
         let e = 63 - (size as u64).leading_zeros() as usize;
@@ -252,7 +254,8 @@ impl Heap {
     /// `need ≤ total ≤ 2^31 - 16`.
     fn mapping_search(need: usize) -> (usize, usize)
         requires { need ≤ 2147483648 }
-        ensures { result ≡ specs.mappingSearch need }
+        ensures {
+            result ≡ specs.mappingSearch need × result.1 < 8 }
     {
         if need <= MIN_BLOCK {
             return (0, 0);

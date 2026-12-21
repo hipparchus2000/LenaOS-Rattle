@@ -338,3 +338,57 @@ grind-limit errors and remove_free's overflow/mapping goals
 should reduce if grind consumes the new bounds; the 28
 by-hand sites will not move until the BY_HAND vocabulary is
 available. No LenaOS merge-back: no body or behaviour change.
+
+## Round 15 (21 Dec 2026, local; round-14 proved log read)
+
+Round-14 log: 46 errors = 28 raw-pointer no-rule + 9
+"goals proofs/ doesn't answer" + 8 "tactic doesn't prove"
++ 1 grind-limit (`mask_round_down`). The tactic sections
+are the real failing subset: remove_free/insert_free have
+none, so their overflow/in_bounds/shl goals already
+discharge under the default tactic once round 14's bounds
+landed. No other component answers a by-hand raw-pointer
+goal; every `proofs/Invariants.antt` in the tree gives
+loop invariants only, and BY_HAND.md is not in this repo.
+
+Done, strengthening or bug-fixing, bodies untouched:
+
+- **`ChainContains` empty-list bug fixed**: `head ≡ 0`
+  counted as containing `target ≡ 0`, making
+  `InsertableFreeBlock`'s disjointness clause false at
+  init (it quantifies over every coherent ghost `mem`,
+  and `mem 0` is arbitrary). Init's
+  `insert_free-requires` goal was false as stated.
+- **`IsFreeBlockAt`/`IsAllocatedBlockAt` window bound**
+  (`a + blockSize ≤ end`, from tiling): alloc's
+  `overflow_add-base` split point had nothing to consume.
+- **`mapping_insert`/`mapping_search` ensures bounds**
+  (`result.1 < 8`; `size < 2^31 → result.0 < 26`), single
+  conjoined clause so `ensures.value` keeps its shape.
+- **`mask_round_down` grind facts**: `with_powers` +
+  power monotonicity/positivity instead of
+  `grind only (bit_and_step)`, which abstracted `2^k` to
+  `2^64 - 1` ignoring `k ≤ 28`.
+- **Explicit tactic answers** for the round-14
+  tactic-failing goals that are ghost-witness/arithmetic
+  work (init ×3, dealloc/histogram/validate early
+  returns, find_block in_bounds ×3, alloc ×6). Main-walk
+  `returns` goals needing the by-hand read/write ensures
+  are deliberately not answered.
+- **`proofs/Invariants.antt` created**: loop invariants +
+  measures for live_histogram and validate only (addr ≤
+  end; list_count ≤ free_count ≤ 2^31, the bound
+  validate's `list_count + 1` overflow goal needs).
+  largest_free/find_block_fallback `loop-cur` omitted:
+  `cur` advances through a raw read whose value is
+  unconstrained until the by-hand ensures exist, so no
+  honest invariant/measure over it is provable yet.
+
+Expected movement: the grind-limit error and some tactic
+errors (init possibly whole, if its three answers land)
+should reduce; the 28 by-hand sites, the 9 unanswered
+errors and the main `returns` goals will not move until
+the BY_HAND owned-bytes vocabulary is available to write
+`(e : Entry …) → …-goal e` proofs against. Preflight:
+PASS, 0 errors/warnings. No LenaOS merge-back: no body
+or behaviour change (contract clauses only).

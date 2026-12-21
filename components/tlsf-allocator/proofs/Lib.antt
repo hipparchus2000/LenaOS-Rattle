@@ -29,7 +29,23 @@ from Rattle.tlsf_allocator.crate.needs use
   impl-Heap-mapping_search-overflow_add-rounded-goal,
   impl-Heap-mapping_search-overflow_sub-rounded-2-goal,
   impl-Heap-mapping_search-mapping_insert-requires-goal,
-  impl-Heap-mapping_search-returns-goal
+  impl-Heap-mapping_search-returns-goal,
+  impl-Heap-init-returns-then-end-start-goal,
+  impl-Heap-init-insert_free-requires-goal,
+  impl-Heap-init-returns-goal,
+  impl-Heap-dealloc-returns-then-total-eq0-goal,
+  impl-Heap-dealloc-returns-then-user-end-goal,
+  impl-Heap-live_histogram-returns-then-total-eq0-goal,
+  impl-Heap-validate-returns-then-total-eq0-goal,
+  impl-Heap-find_block-in_bounds-self-sl_bitmap-2-goal,
+  impl-Heap-find_block-in_bounds-self-heads-goal,
+  impl-Heap-find_block-in_bounds-self-heads-2-goal,
+  impl-Heap-alloc-overflow_add-base-goal,
+  impl-Heap-alloc-returns-then-not-is_power_of_two-goal,
+  impl-Heap-alloc-returns-then-need-total-goal,
+  impl-Heap-alloc-returns-else-or_else-goal,
+  impl-Heap-alloc-remove_free-requires-goal,
+  impl-Heap-alloc-insert_free-requires-goal
 
 pub ruleset default_tactic = (with_powers)
 
@@ -51,10 +67,22 @@ bit_and_seven n = omega only (bit_and-two-pow-sub-one 3 n)
 -- contract clause is weakened.
 pub mask_round_down : (k x : ℕ) → x < 2 ^ 64 → k ≤ 28
   → bit_and x (2 ^ 64 - 2 ^ k) ≡ (x / 2 ^ k) * 2 ^ k
-mask_round_down k x below kle = grind only (bit_and_step)
+-- Round 15: grind only (bit_and_step) abstracted 2 ^ k to
+-- 2 ^ 64 - 1, ignoring k ≤ 28 (round-14 log). Give it the
+-- power monotonicity/positivity facts so 2 ^ k ≤ 2 ^ 28 is
+-- in reach, and the full with_powers set rather than only.
+mask_round_down k x below kle =
+  grind (with_powers, bit_and_step, two-pow-le-two-pow,
+    two-pow-pos)
 
 pub log2_ge_five : (n : ℕ) → 32 ≤ n → 5 ≤ log2 n
 log2_ge_five n above = grind (lt-log2_self, two-pow-lt-two-pow)
+
+-- Round 15, for mapping_insert's new fl < 26 bound:
+-- size < 2 ^ 31 puts floor_log2 at most 30.
+pub log2_lt_31 : (n : ℕ) → n < 2147483648 → log2 n < 31
+log2_lt_31 n below = grind (with_powers, log2_self-le,
+  lt-log2_self, two-pow-lt-two-pow, two-pow-le-two-pow)
 
 pub allZero_replicate : (n : ℕ) → AllZero (replicate n 0)
 unfolding replicate
@@ -88,7 +116,7 @@ impl-Heap-mapping_insert-overflow_sub-sl known =
 pub impl-Heap-mapping_insert-returns {𝓁}
   : impl-Heap-mapping_insert-returns-goal {𝓁}
 impl-Heap-mapping_insert-returns known =
-  grind (with_powers, log2_ge_five, bit_and_seven,
+  grind (with_powers, log2_ge_five, log2_lt_31, bit_and_seven,
     known.leading_zeros.ensures.value.above_one)
 
 pub impl-Heap-mapping_search-overflow_sub-step {𝓁}
@@ -120,3 +148,102 @@ impl-Heap-mapping_search-returns known =
   grind (with_powers, log2_ge_five, log2_self-le, mask_round_down,
     known.leading_zeros.ensures.value.above_one,
     known.mapping_insert.ensures.value)
+
+-- Round 15: explicit answers for the goals the default
+-- tactic (with_powers alone) failed in the round-14 log,
+-- where the missing ingredient is spec unfolding plus the
+-- lemmas above, not the raw-pointer by-hand vocabulary.
+-- Early returns (dealloc/histogram/validate) and init are
+-- ghost-witness constructions over the specs abbrevs;
+-- find_block's bounds come from ListCoherence's bitmap
+-- ranges (fl_bitmap < 2^26, sl_bitmap < 256) together with
+-- the trailing_zeros ensures in known; alloc's split point
+-- from IsFreeBlockAt's new window bound. Goals that need
+-- the read/write by-hand ensures (largest_free, fallback,
+-- validate/histogram main walks, alloc/dealloc main
+-- returns) are deliberately not answered here: no tactic
+-- over the ghost mem can prove them while the owned-bytes
+-- connection is unstated, and a failing answer would only
+-- restate that.
+pub impl-Heap-init-returns-then-end-start {𝓁}
+  : impl-Heap-init-returns-then-end-start-goal {𝓁}
+impl-Heap-init-returns-then-end-start known =
+  grind (with_powers, allZero_replicate, allZeroRows_replicate)
+
+pub impl-Heap-init-insert_free-requires {𝓁}
+  : impl-Heap-init-insert_free-requires-goal {𝓁}
+impl-Heap-init-insert_free-requires known =
+  grind (with_powers, allZero_replicate, allZeroRows_replicate)
+
+pub impl-Heap-init-returns {𝓁} : impl-Heap-init-returns-goal {𝓁}
+impl-Heap-init-returns known =
+  grind (with_powers, allZero_replicate, allZeroRows_replicate,
+    known.insert_free.ensures.value)
+
+pub impl-Heap-dealloc-returns-then-total-eq0 {𝓁}
+  : impl-Heap-dealloc-returns-then-total-eq0-goal {𝓁}
+impl-Heap-dealloc-returns-then-total-eq0 known =
+  grind (with_powers)
+
+pub impl-Heap-dealloc-returns-then-user-end {𝓁}
+  : impl-Heap-dealloc-returns-then-user-end-goal {𝓁}
+impl-Heap-dealloc-returns-then-user-end known =
+  grind (with_powers)
+
+pub impl-Heap-live_histogram-returns-then-total-eq0 {𝓁}
+  : impl-Heap-live_histogram-returns-then-total-eq0-goal {𝓁}
+impl-Heap-live_histogram-returns-then-total-eq0 known =
+  grind (with_powers)
+
+pub impl-Heap-validate-returns-then-total-eq0 {𝓁}
+  : impl-Heap-validate-returns-then-total-eq0-goal {𝓁}
+impl-Heap-validate-returns-then-total-eq0 known =
+  grind (with_powers, allZero_replicate, allZeroRows_replicate)
+
+pub impl-Heap-find_block-in_bounds-self-sl_bitmap-2 {𝓁}
+  : impl-Heap-find_block-in_bounds-self-sl_bitmap-2-goal {𝓁}
+impl-Heap-find_block-in_bounds-self-sl_bitmap-2 known =
+  grind (with_powers, known.trailing_zeros.ensures.value,
+    known.mapping_search.ensures.value)
+
+pub impl-Heap-find_block-in_bounds-self-heads {𝓁}
+  : impl-Heap-find_block-in_bounds-self-heads-goal {𝓁}
+impl-Heap-find_block-in_bounds-self-heads known =
+  grind (with_powers, known.trailing_zeros.ensures.value,
+    known.mapping_search.ensures.value)
+
+pub impl-Heap-find_block-in_bounds-self-heads-2 {𝓁}
+  : impl-Heap-find_block-in_bounds-self-heads-2-goal {𝓁}
+impl-Heap-find_block-in_bounds-self-heads-2 known =
+  grind (with_powers, known.mapping_search.ensures.value)
+
+pub impl-Heap-alloc-overflow_add-base {𝓁}
+  : impl-Heap-alloc-overflow_add-base-goal {𝓁}
+impl-Heap-alloc-overflow_add-base known =
+  grind (with_powers, known.find_block.ensures.value)
+
+pub impl-Heap-alloc-returns-then-not-is_power_of_two {𝓁}
+  : impl-Heap-alloc-returns-then-not-is_power_of_two-goal {𝓁}
+impl-Heap-alloc-returns-then-not-is_power_of_two known =
+  grind (with_powers)
+
+pub impl-Heap-alloc-returns-then-need-total {𝓁}
+  : impl-Heap-alloc-returns-then-need-total-goal {𝓁}
+impl-Heap-alloc-returns-then-need-total known =
+  grind (with_powers)
+
+pub impl-Heap-alloc-returns-else-or_else {𝓁}
+  : impl-Heap-alloc-returns-else-or_else-goal {𝓁}
+impl-Heap-alloc-returns-else-or_else known =
+  grind (with_powers, known.find_block.ensures.value)
+
+pub impl-Heap-alloc-remove_free-requires {𝓁}
+  : impl-Heap-alloc-remove_free-requires-goal {𝓁}
+impl-Heap-alloc-remove_free-requires known =
+  grind (with_powers, known.find_block.ensures.value)
+
+pub impl-Heap-alloc-insert_free-requires {𝓁}
+  : impl-Heap-alloc-insert_free-requires-goal {𝓁}
+impl-Heap-alloc-insert_free-requires known =
+  grind (with_powers, known.find_block.ensures.value,
+    known.remove_free.ensures.value)

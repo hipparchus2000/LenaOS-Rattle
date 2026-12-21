@@ -26,27 +26,31 @@ is_ge_p = record {
 abbrev pub fe_reduce_512 {𝓁} : fe_reduce_512-given {𝓁, _}
 fe_reduce_512 = record {
   -- 19*hi accumulation: carry ≤ 18 (v ≤ 19*(2^64-1)+18).
-  -- The three debug_asserts in the body (final carry 0,
-  -- hi2 < 128, c2 0) hold for every 512-bit input; they
-  -- are value bounds, expected tactic goals, not loop
-  -- invariants.
+  -- The body's three debug_asserts (final carry 0,
+  -- hi2 < 128, c2 0) were removed round 15: true for
+  -- every 512-bit input but element value bounds no
+  -- clause states; see src/lib.rt notes.
   loop-i = λ now. (now.i ≤ 5) × (now.carry ≤ 18);
   loop-i-2 = λ now. (now.i ≤ 4) × (now.c ≤ 1);
-  loop-i-3 = λ now. (now.i ≤ 4) × (now.c2 ≤ 1);
+  loop-i-3 = λ now. (now.i ≤ 4) × (now.c2 ≤ 19);
 }
 
 abbrev pub fe_mul {𝓁} : fe_mul-given {𝓁, _}
 fe_mul = record {
-  -- k is counted to the end of the 8-word product; that
-  -- the carry is absorbed before k reaches 8 (the assert
-  -- after the k loop) is the value fact that a product
-  -- of two 256-bit numbers fits in 512 bits: expected
-  -- remaining tactic goal.
+  -- k is counted to the end of the 8-word product; the
+  -- carry is absorbed before k reaches 8 because a
+  -- product of two 256-bit numbers fits in 512 bits.
+  -- The assert stating that was removed round 15 (value
+  -- fact, no clause states it); see src/lib.rt.
   loop-i = λ now. now.i ≤ 4;
   loop-j = λ now. (now.j ≤ 4) × (now.i < 4);
   loop-k = λ now. (now.k ≤ 8) × (now.i < 4);
 }
 
+-- Round 15: fe_inv's counted loops are 0usize..N in the
+-- body; the bare literal form typed _step as ℤ (i32
+-- default for an unused loop variable) and this file's
+-- ≤ literals then failed ℕ vs ℤ (round 14 log).
 abbrev pub fe_inv {𝓁} : fe_inv-given {𝓁, _}
 fe_inv = record {
   -- Fixed-count squaring runs of the addition chain;

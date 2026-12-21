@@ -11,7 +11,7 @@
 //   { echo 'pub mod rng { pub fn fill_bytes(b: &mut [u8]) {';
 //     echo '  for (i, x) in b.iter_mut().enumerate() {';
 //     echo '    *x = (i as u8).wrapping_mul(37).wrapping_add(11); } } }';
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' \
 //       src/lib.rt; } > tests/lib.rs
 //   rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-x25519 && /tmp/diff-x25519
 #[path = "lib.rs"]

@@ -115,3 +115,43 @@ invariant record/field naming to confirm. Real bugs
 unchanged and still pinned: no all-zero shared-secret
 rejection, branchy conditional swap (not constant-time),
 public_key_from_private clamps caller's key in place.
+
+## Round 15 (21 Dec 2026, local only, no VM)
+
+Against the round 14 proved log (8 errors). Fixes:
+fe_inv counted loops `0usize..N` (bare literals typed
+the unused `_step` as ℤ/i32, so Invariants' ℕ literals
+failed ℕ vs ℤ); `generate_keypair` marked
+`#[unconfined]` (rng::fill_bytes may do any IO — the
+compiler's own instruction); truncating casts masked
+before cast (`& 0xffffffffffffffff` in add_words,
+fe_reduce_512 ×4, fe_mul ×2; `& 0xff` in fe_to_bytes —
+cast goals s < 2^64 were false as stated, the mask is
+what the Rust truncation meant); default tactic
+auto → with_lists (as sha256/bignum) plus explicit
+clamp_private_key proof answers in proofs/Lib.antt
+unfolding specs.nth with grind (with_lists,
+bit_and_step) for the three returns goals. No ensures
+weakened; clamp clauses unchanged.
+
+Asserts removed, honestly recorded (release behaviour
+unchanged): fe_add's `debug_assert!(!carry)` (reduced
+inputs are a value invariant no clause states),
+fe_reduce_512's three debug_asserts (true for every
+512-bit input, element bounds no clause states; proof
+sketches at the sites), fe_mul's `assert!(c == 0)`
+(unreachable — 256-bit product fits 512 bits — value
+fact no clause states). Restoring them needs a
+reducedness/element-bound specs predicate. Differential
+13/13 re-run (strip recipe now also strips
+#[unconfined] and #![targets]); preflight clean.
+
+Expected remaining: clamp proof-answer syntax
+(`unfolding nth`, lemma names, grind ruleset form) is
+unverified against the toolchain and is the likeliest
+next error; carry ≤ 1 / ≤ 18 invariant preservation
+arithmetic in add_words/fe_reduce_512; with_lists
+strength on the array-as-list goals generally. Real
+bugs unchanged and still pinned: no all-zero
+shared-secret rejection, branchy conditional swap,
+public_key_from_private clamps caller's key in place.
