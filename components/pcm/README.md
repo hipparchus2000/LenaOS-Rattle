@@ -1,5 +1,58 @@
 # pcm — PCM plumbing for voice (levels, resamplers, VAD, WAV)
 
+Round 23 (21 Dec 2026, local, from round 22 proved
+log: 13 errors): inexact int -> f32 casts (interp
+index, resample rates) go through 12-bit split
+helpers, bit-identical single rounding, exact
+halves in a small proof context; vad tone
+generation extracted to tone_sample (sin_cos
+requires and cast-v hit grind depth/nesting
+limits inside vad_selftest); coef normalisation
+is an indexed loop with an element guard instead
+of iter_mut (div NotNan and loop-c-init length
+goals); remaining cast answers carry with_powers,
+grind only with named hypotheses, steps raised
+where the log suggested, and fits/usize_bits/
+replicate unfolding. Seeded boundary samples at
+the 2^24 rate edge added; 21/21, vad_selftest
+20/20. No clause weakened.
+
+Round 22 (21 Dec 2026, local, from round 21 proved
+log: 15 errors): one `unfolding` line per proof
+definition; sin_cos requires answers now full
+`grind` (grind_qf lemma distance on two of three);
+explicit grind answers for cast Defined and
+specs-vocabulary loop goals; NaN-catching clamps
+(rms acc, FIR sum/acc); bounded lets for rms
+denominator, interp interpolation, FIR sinc
+denominator/coef sum, vad_selftest tone cast;
+resample_mono stereo duplicate is a counted loop
+(iterator preserved goal needed an unstateable
+remainder relation). Seeded boundary differential
+samples added; 20/20. No clause weakened.
+
+
+Round 21 (21 Dec 2026, local, from round 20 proved log:
+9 errors): missing loop-s invariant added (stereo
+duplicate iterator); decimate invariants added;
+specs/Lib.antt added (fin-constant idiom copied from
+ai-math) for rms/decimate bound ensures and loop
+invariants; literal guards/manual clamps replacing
+clamp() (opaque ensures, open cast goals) in a shared
+interp_sample; rms accumulator saturation clamp at
+2^100 (unreachable in memory) and mean-square guard;
+pcm_checksum via to_le_bytes (negative i16 `as u16`
+was a false FitsUnsigned goal); FIR element guards,
+sum-normalisation guard, i32 mono mix (exact);
+deinterleave saturating accumulator + manual average
+clamp; wav data_len masked to 31 bits before the u32
+cast (same wrapped value); vad_selftest get() slices
+and rms_u64 helper; rates above 480 MHz / 160 MHz
+now yield empty (was garbage resampling); explicit
+unfolding proofs for the three sin_cos_f32 requires
+goals. No clause weakened; rms ensures added.
+Differential 19/19, vad_selftest 20/20.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the

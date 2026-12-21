@@ -1,0 +1,109 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.pcm.crate.given use
+  rms-given, peak-given, pcm_checksum-given,
+  resample_to_stereo48-given, deinterleave_mono-given,
+  resample_mono_to_16k-given, vad_trim-given,
+  wav_encode_mono-given,
+  decimate48_stereo_to_16k_mono-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.pcm.specs use
+  fin_le, fin0, fin_2pow100, fin_neg32768, fin32768,
+  fin_2pow24, fin_neg_2pow24
+
+abbrev pub rms {𝓁} : rms-given {𝓁, _}
+rms = record {
+  -- acc in [0, 2^100]: each step adds v*v >= 0 and
+  -- the body's saturation clamp caps acc at 2^100
+  -- (unreachable: needs > 2^70 samples).
+  loop-i = λ now.
+    (now.i ≤ length now.samples.now)
+    × (fin_le fin0 now.acc)
+    × (fin_le now.acc fin_2pow100);
+}
+
+abbrev pub peak {𝓁} : peak-given {𝓁, _}
+peak = record {
+  -- best is a max of unsigned_abs of i16 values, so the
+  -- ensures result ≤ 32768 is this invariant at exit.
+  loop-i = λ now.
+    (now.i ≤ length now.samples.now) × (now.best ≤ 32768);
+}
+
+abbrev pub pcm_checksum {𝓁} : pcm_checksum-given {𝓁, _}
+pcm_checksum = record {
+  loop-i = λ now. now.i ≤ length now.samples.now;
+  loop-b = λ now. now.b ≤ 2;
+}
+
+abbrev pub resample_to_stereo48 {𝓁} :
+  resample_to_stereo48-given {𝓁, _}
+resample_to_stereo48 = record {
+  -- Two pushes per output frame.
+  loop-i = λ now.
+    (now.i ≤ now.out_frames)
+    × (length now.out ≡ now.i * 2);
+}
+
+abbrev pub decimate48_stereo_to_16k_mono {𝓁} :
+  decimate48_stereo_to_16k_mono-given {𝓁, _}
+decimate48_stereo_to_16k_mono = record {
+  -- mono grows one entry per frame; coef loop is the
+  -- 31 taps with sum clamped to [-100, 100] in the
+  -- body; the FIR inner loop acc is clamped to
+  -- +/-10^7 in the body (true bound is about
+  -- 31 * 2 * 32768).
+  loop-f = λ now.
+    (now.f ≤ now.frames) × (length now.mono ≡ now.f);
+  loop-i = λ now.
+    (now.i ≤ 31)
+    × (fin_le fin_neg32768 now.sum)
+    × (fin_le now.sum fin32768);
+  -- Round 23: indexed normalisation loop
+  -- (was iter_mut); c counts the 31 taps and
+  -- coef keeps its length through the sets.
+  loop-c = λ now.
+    (now.c ≤ 31) × (length now.coef ≡ 31);
+  loop-o = λ now. now.o ≤ now.frames;
+  loop-i-2 = λ now.
+    (now.i ≤ 31)
+    × (fin_le fin_neg_2pow24 now.acc)
+    × (fin_le now.acc fin_2pow24)
+    × (length now.mono ≡ now.frames);
+}
+
+abbrev pub deinterleave_mono {𝓁} : deinterleave_mono-given {𝓁, _}
+deinterleave_mono = record {
+  loop-i = λ now.
+    (now.i ≤ now.frames) × (length now.out ≡ now.i);
+  loop-c = λ now. now.c ≤ now.channels;
+}
+
+abbrev pub resample_mono_to_16k {𝓁} :
+  resample_mono_to_16k-given {𝓁, _}
+resample_mono_to_16k = record {
+  -- Round 22: counted stereo-duplicate loop
+  -- (was an iterator loop whose preserved goal
+  -- needed an iterator-remainder relation);
+  -- stereo grows by two per input sample.
+  loop-idx = λ now.
+    (now.idx ≤ length now.mono.now)
+    × (length now.stereo ≡ now.idx * 2);
+  loop-i = λ now.
+    (now.i ≤ now.out_len) × (length now.out ≡ now.i);
+}
+
+abbrev pub vad_trim {𝓁} : vad_trim-given {𝓁, _}
+vad_trim = record {
+  loop-i = λ now. now.i ≤ now.frames;
+}
+
+abbrev pub wav_encode_mono {𝓁} : wav_encode_mono-given {𝓁, _}
+wav_encode_mono = record {
+  -- 44-byte header, then 2 bytes per sample.
+  loop-i = λ now.
+    (now.i ≤ length now.samples.now)
+    × (length now.out ≡ 44 + now.i * 2);
+}

@@ -1,0 +1,123 @@
+-- specs/Lib.antt — float contract vocabulary (round 7, 21 Dec 2026).
+--
+-- AnTT numerals have no Float meaning and ≤/< on Float values
+-- resolve to the ℕ operators, so float clauses cannot write
+-- `result ≤ 1` or `x ≡ 0.0`. The constants below are the exact
+-- IEEE values in the model's normal form: `fin sign m e` is
+-- (-1)^sign * m * 2^e with m odd (or zero), which is the form
+-- float_of_bits and the arithmetic operations produce, so
+-- `result ≡ specs.fin0` is exact equality with +0.0 (it does
+-- not cover -0.0; clauses using it are stated for +0.0 only).
+-- Comparisons are the model's own Bool comparisons stated as
+-- propositions: fin_le x y is `le x y ≡ true`, so NaN makes
+-- every fin_le/fin_lt/fin_eq false, exactly as in the source.
+
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from RattleIeee.Float use Float, binary32, fin, inf, nan
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Arithmetic use add
+from RattleIntegers.Integer use pos
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin1 : Float
+fin1 = fin false 1 (pos 0)
+
+abbrev pub fin_neg1 : Float
+fin_neg1 = fin true 1 (pos 0)
+
+abbrev pub fin5 : Float
+fin5 = fin false 5 (pos 0)
+
+abbrev pub fin_neg5 : Float
+fin_neg5 = fin true 5 (pos 0)
+
+-- 80 = 5 * 2^4
+abbrev pub fin80 : Float
+fin80 = fin false 5 (pos 4)
+
+abbrev pub fin_neg80 : Float
+fin_neg80 = fin true 5 (pos 4)
+
+abbrev pub fin_2pow31 : Float
+fin_2pow31 = fin false 1 (pos 31)
+
+abbrev pub fin_neg_2pow31 : Float
+fin_neg_2pow31 = fin true 1 (pos 31)
+
+abbrev pub fin_inf : Float
+fin_inf = inf false
+
+abbrev pub fin_neg_inf : Float
+fin_neg_inf = inf true
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true
+
+abbrev pub fin_eq : Float → Float → Type 0
+fin_eq x y = eq x y ≡ true
+
+-- binary32 addition, for clauses like x < result + 1.0f32.
+abbrev pub add32 : Float → Float → Float
+add32 x y = add binary32 x y
+
+abbrev pub is_finite : Float → Bool
+is_finite (fin _ _ _) = true
+is_finite (inf _) = false
+is_finite (nan _ _ _) = false
+
+-- Round 17 additions: -0.0 (sign set, zero mantissa),
+-- 2 = 1 * 2^1, and the sin_cos_f32 argument bound
+-- 2^33 = 1 * 2^33 (2^33 / TAU < 2^31, so the
+-- floor_f32(x / TAU) call inside sin_cos_f32 meets
+-- floor's requires with margin).
+abbrev pub fin_neg0 : Float
+fin_neg0 = fin true 0 (pos 0)
+
+abbrev pub fin2 : Float
+fin2 = fin false 1 (pos 1)
+
+abbrev pub fin_2pow33 : Float
+fin_2pow33 = fin false 1 (pos 33)
+
+abbrev pub fin_neg_2pow33 : Float
+fin_neg_2pow33 = fin true 1 (pos 33)
+
+-- Round 21 additions for proved-build goal shaping:
+-- result bounds for sqrt/sin_cos callers (pcm rms and
+-- FIR) and loop invariants. 32768 = 1 * 2^15,
+-- 4 = 1 * 2^2, 2^30 for the rms mean-square bound.
+abbrev pub fin_neg2 : Float
+fin_neg2 = fin true 1 (pos 1)
+
+abbrev pub fin4 : Float
+fin4 = fin false 1 (pos 2)
+
+abbrev pub fin_neg4 : Float
+fin_neg4 = fin true 1 (pos 2)
+
+abbrev pub fin32768 : Float
+fin32768 = fin false 1 (pos 15)
+
+abbrev pub fin_2pow30 : Float
+fin_2pow30 = fin false 1 (pos 30)
+
+-- pcm round 21: rms accumulator bound 2^100 (f64
+-- headroom: each sample contributes at most 2^30)
+-- and the negative i16 bound.
+abbrev pub fin_neg32768 : Float
+fin_neg32768 = fin true 1 (pos 15)
+
+abbrev pub fin_2pow100 : Float
+fin_2pow100 = fin false 1 (pos 100)
+
+abbrev pub fin_2pow24 : Float
+fin_2pow24 = fin false 1 (pos 24)
+
+abbrev pub fin_neg_2pow24 : Float
+fin_neg_2pow24 = fin true 1 (pos 24)

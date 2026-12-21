@@ -7,14 +7,14 @@
 // unchanged. Findings pinned: VAD frame size unenforced and
 // threshold unchecked (NaN never triggers, negative triggers
 // on silence), FIR decimator edge overshoot, deinterleave
-// truncation/channel clamp/absurd-count panic, WAV header
+// truncation/channel clamp, WAV header
 // validation absent (rate 0, byte-rate wrap).
 // NOT run against Rattle.
 //   { echo 'pub mod ai_math {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
 //       ../ai-math/src/lib.rt; echo '}'; \
 //     echo 'pub mod pcm {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
 //       src/lib.rt; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     tests/differential.rs -o /tmp/diff-pcm \
@@ -106,11 +106,12 @@ fn main() {
     let neg = [(-1i16).to_le_bytes(), 0i16.to_le_bytes()].concat();
     let r = std::panic::catch_unwind(
         || deinterleave_mono(&[0, 0], usize::MAX / 2 + 1));
-    check!("finding: deinterleave clamp/truncate/partial/panic",
+    // Round 17: absurd channel count yields empty, no panic.
+    check!("deinterleave clamp/truncate/partial/absurd-empty",
         deinterleave_mono(&[1, 0, 2, 0], 0) == vec![1, 2]
         && deinterleave_mono(&neg, 2) == vec![0]
         && deinterleave_mono(&[1, 0, 2], 1) == vec![1]
-        && r.is_err());
+        && r.map(|v| v.len()).ok() == Some(0));
 
     // Resample mono to 16k: identity, FIR path at 48k,
     // linear at 44.1k, empty/rate-0.
@@ -225,6 +226,63 @@ fn main() {
     check!("finding: wav rate unchecked",
         u32::from_le_bytes(wav0[24..28].try_into().unwrap()) == 0
         && wav_max[28..32] == [254, 255, 255, 255]);
+
+    // Round 22 seeded samples (Jeff's testing
+    // addition): fixed-seed LCG sample buffers at
+    // i16 storage extremes/midpoints and random
+    // in-range values; rms/peak against the f64
+    // definition, resample lengths against the
+    // rate formula at boundary rates.
+    let mut seed = 0x9E3779B9u32;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 16) as i32
+    };
+    let mut seeded_ok = true;
+    for trial in 0..3 {
+        let n = [1usize, 17, 1024][trial];
+        let buf: Vec<i16> = (0..n).map(|i| match i % 7 {
+            0 => i16::MIN, 1 => i16::MAX, 2 => 0,
+            3 => -16384, 4 => 16384,
+            _ => (rnd() % 65536 - 32768) as i16,
+        }).collect();
+        let expect = (buf.iter().map(|&s| (s as f64) * (s as f64))
+            .sum::<f64>() / n as f64).sqrt();
+        seeded_ok &= (rms(&buf) as f64 - expect).abs() < 0.05;
+        seeded_ok &= peak(&buf) == buf.iter()
+            .map(|s| (*s as i32).unsigned_abs()).max().unwrap();
+    }
+    // Rate boundaries: 0, 1, capture, 48k, above cap.
+    seeded_ok &= resample_mono_to_16k(&[1000; 100], 0).is_empty()
+        && resample_mono_to_16k(&[1000; 16000], 16000).len() == 16000
+        && resample_mono_to_16k(&[1000; 48000], 48000).len() == 16000
+        && resample_to_stereo48(&[1000; 100], 480000001).is_empty()
+        && resample_to_stereo48(&[1000; 48000], 48000).len() == 96000;
+    check!("seeded-boundary-samples", seeded_ok);
+
+    // Round 23: rate/index boundaries at the
+    // f32 exactness edge (2^24 - 1, 2^24,
+    // 2^24 + 1) through the split-cast helpers,
+    // and decimate DC at short lengths through
+    // the indexed coef normalisation.
+    let mut r23 = true;
+    for rate in [16777215u32, 16777216, 16777217] {
+        // step = rate/48000 > 349: a 48000-sample
+        // ramp yields 137 frames, first sample is
+        // the ramp start, values stay in range.
+        let ramp: Vec<i16> = (0..48000)
+            .map(|i| (i % 2000) as i16 - 1000).collect();
+        let out = resample_to_stereo48(&ramp, rate);
+        r23 &= out.len() == 274 && out[0] == -1000
+            && out.iter().all(|&v| (-1000..1000).contains(&v));
+        let out16 = resample_mono_to_16k(&ramp, rate);
+        r23 &= out16.len() == 45 && out16[0] == -1000;
+    }
+    r23 &= decimate48_stereo_to_16k_mono(&vec![4000i16; 12])
+            == vec![2571, 4495]
+        && decimate48_stereo_to_16k_mono(&vec![-4000i16; 12])
+            == vec![-2571, -4495];
+    check!("round23-boundary-samples", r23);
 
     // Golden self-test, whole.
     check!("vad_selftest 20/20", vad_selftest() == (20, 20));

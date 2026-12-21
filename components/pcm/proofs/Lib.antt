@@ -1,3 +1,137 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleGenerated.Prelude use usize_bits
+
+-- Round 21: sin_cos_f32's requires is stated in
+-- ai-math specs vocabulary (fin_lt against
+-- +/-2^33); the call sites now carry literal bounds
+-- (|x| <= 100 in the FIR, |ang| <= 100000 in the
+-- selftest), and these answers unfold the specs
+-- abbrevs so the tactic can use those branch facts.
+-- Round 22: one `unfolding` line per definition
+-- listing every name (round 21 wrote one per name:
+-- a syntax error), and full `grind` instead of
+-- grind_qf, which hit its lemma-distance limit on
+-- two of the three (round-21 log). Explicit
+-- answers added for the stable-label goals the
+-- default tactic left open: cast Defined goals
+-- (bounded operands, but grind_qf does not reach
+-- the conversion lemmas) and loop preserved/init
+-- goals whose invariants are in specs vocabulary
+-- (fin_le), named on the unfolding line. The
+-- decomposed NotNan goals are left to the default
+-- tactic. No clause is weakened.
+from Rattle.ai_math.specs use
+  fin_lt, fin_neg_2pow33, fin_2pow33
+from Rattle.pcm.specs use
+  fin_le, fin0, fin_2pow100, fin_neg32768, fin32768,
+  fin_2pow24, fin_neg_2pow24
+from RattleSep.Proofs.Ieee.Class use fits
+from native.List use elements, replicate
+from Rattle.pcm.crate.needs use
+  decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires-goal,
+  decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires-goal,
+  rms-loop-i-preserved-goal,
+  rms-cast-result-goal,
+  rms_u64-cast-result-goal,
+  interp_sample-cast-idx-goal,
+  interp_sample-cast-result-goal,
+  interp_sample-cast-result-else-v-ge-goal,
+  decimate48_stereo_to_16k_mono-loop-i-preserved-goal,
+  decimate48_stereo_to_16k_mono-loop-c-init-goal,
+  decimate48_stereo_to_16k_mono-loop-c-preserved-goal,
+  decimate48_stereo_to_16k_mono-loop-i-2-preserved-goal,
+  decimate48_stereo_to_16k_mono-cast-acc-goal
+
+-- Round 23 (from round-22 log, 13 errors):
+-- int -> f32 casts that can be inexact (interp
+-- index, resample rates) now go through 12-bit
+-- split helpers in src, bit-identical, so those
+-- cast goals are exact halves in a small
+-- context; vad tone generation is extracted to
+-- tone_sample for the same reason (sin_cos
+-- requires + cast-v depth/nesting limits);
+-- coef normalisation is an indexed loop with an
+-- element guard (div NotNan + loop-c-init).
+-- Remaining answers carry with_powers (the
+-- counterexamples abstracted 2 ^ are_powers.*
+-- terms), grind only with named hypotheses
+-- where grind hit depth/step limits, and the
+-- unfolding names the log suggested (fits,
+-- usize_bits, replicate). No clause weakened.
+pub decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires {𝓁}
+  : decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires-goal {𝓁}
+unfolding fin_lt fin_neg_2pow33 fin_2pow33
+decimate48_stereo_to_16k_mono-sin_cos_f32-s-requires known =
+  grind
+
+pub decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires {𝓁}
+  : decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires-goal {𝓁}
+unfolding fin_lt fin_neg_2pow33 fin_2pow33
+decimate48_stereo_to_16k_mono-sin_cos_f32-cw-requires known =
+  grind
+
+pub rms-loop-i-preserved {𝓁} : rms-loop-i-preserved-goal {𝓁}
+unfolding fin_le fin0 fin_2pow100
+rms-loop-i-preserved known = grind
+
+pub rms-cast-result {𝓁} : rms-cast-result-goal {𝓁}
+unfolding fits usize_bits
+rms-cast-result known =
+  grind (with_powers) steps 12800000
+
+pub rms_u64-cast-result {𝓁} : rms_u64-cast-result-goal {𝓁}
+unfolding fits usize_bits
+rms_u64-cast-result known =
+  grind only (known.rms-r, known.if-r-ge0,
+    known.if-r-le, with_powers)
+
+pub interp_sample-cast-idx {𝓁}
+  : interp_sample-cast-idx-goal {𝓁}
+unfolding fits usize_bits
+interp_sample-cast-idx known =
+  grind only (known.pos, known.if-pos-ge0,
+    known.if-pos-le, with_powers)
+
+pub interp_sample-cast-result {𝓁}
+  : interp_sample-cast-result-goal {𝓁}
+unfolding fits usize_bits
+interp_sample-cast-result known =
+  grind only (known.v, known.a, known.if-v-ge,
+    known.if-v-le, with_powers) steps 12800000
+
+pub interp_sample-cast-result-else-v-ge {𝓁}
+  : interp_sample-cast-result-else-v-ge-goal {𝓁}
+unfolding fits
+interp_sample-cast-result-else-v-ge known = grind
+
+pub decimate48_stereo_to_16k_mono-loop-i-preserved {𝓁}
+  : decimate48_stereo_to_16k_mono-loop-i-preserved-goal {𝓁}
+unfolding fin_le fin_neg32768 fin32768
+decimate48_stereo_to_16k_mono-loop-i-preserved known = grind
+
+-- coef is a 31-element array; length through the
+-- index assignments is a native.List set-length
+-- fact (elements ruleset, as in x25519).
+pub decimate48_stereo_to_16k_mono-loop-c-init {𝓁}
+  : decimate48_stereo_to_16k_mono-loop-c-init-goal {𝓁}
+decimate48_stereo_to_16k_mono-loop-c-init known =
+  grind (elements, with_powers)
+
+pub decimate48_stereo_to_16k_mono-loop-c-preserved {𝓁}
+  : decimate48_stereo_to_16k_mono-loop-c-preserved-goal {𝓁}
+decimate48_stereo_to_16k_mono-loop-c-preserved known =
+  grind (elements, with_powers)
+
+pub decimate48_stereo_to_16k_mono-loop-i-2-preserved {𝓁}
+  : decimate48_stereo_to_16k_mono-loop-i-2-preserved-goal {𝓁}
+unfolding fin_le fin_neg_2pow24 fin_2pow24
+decimate48_stereo_to_16k_mono-loop-i-2-preserved known = grind
+
+pub decimate48_stereo_to_16k_mono-cast-acc {𝓁}
+  : decimate48_stereo_to_16k_mono-cast-acc-goal {𝓁}
+unfolding fits usize_bits replicate
+decimate48_stereo_to_16k_mono-cast-acc known =
+  grind (with_powers)
