@@ -778,5 +778,38 @@ fn main() {
         && find_roots(b"no such issuer").is_empty()
         && find_roots(&cert(EC384LEAF).issuer)[0].path_len == Some(0));
 
+    // ---- round 24: seeded + boundary hostname samples ----
+    // Reference matcher written independently from the
+    // documented semantics (wildcard = one left-most label,
+    // literal "*.x" host matches, ASCII case-insensitive).
+    fn ref_match(pattern: &str, host: &str) -> bool {
+        if let Some(suffix) = pattern.strip_prefix("*.") {
+            if pattern.eq_ignore_ascii_case(host) { return true; }
+            match host.split_once('.') {
+                Some((first, rest)) => !first.is_empty() && rest.eq_ignore_ascii_case(suffix),
+                None => false,
+            }
+        } else {
+            pattern.eq_ignore_ascii_case(host)
+        }
+    }
+    let mut seed: u64 = 0x5eed_2026_1221;
+    let mut rnd = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1); (seed >> 33) as usize };
+    let alphabet: &[u8] = b"abAB.*-";
+    let mut seeded_ok = true;
+    for _ in 0..2000 {
+        let plen = rnd() % 10;
+        let hlen = rnd() % 10;
+        let pattern: String = (0..plen).map(|_| alphabet[rnd() % alphabet.len()] as char).collect();
+        let host: String = (0..hlen).map(|_| alphabet[rnd() % alphabet.len()] as char).collect();
+        if hostname_matches(&pattern, &host) != ref_match(&pattern, &host) { seeded_ok = false; break; }
+    }
+    check("hostname-seeded", seeded_ok);
+    check("hostname-boundaries",
+        hostname_matches("", "") && !hostname_matches("", "a")
+        && !hostname_matches("a", "") && !hostname_matches("*.", ".") && hostname_matches("*.", "a.")
+        && !hostname_matches("*.", "") && hostname_matches("*.a", "b.a")
+        && !hostname_matches("*.a", ".a") && !hostname_matches("*.a", "b.c.a"));
+
     println!("{pass} checks passed");
 }
