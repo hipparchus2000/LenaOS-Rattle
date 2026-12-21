@@ -1,0 +1,49 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_selftest.crate.given use
+  host-fs-boot_disk-is_system_path-given,
+  host-bundle2-hex_encode-given,
+  host-crypto-sha256-hash-given,
+  host-crypto-rng-fill_bytes-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from native.List use length
+
+-- Round 32: only the loop invariants carried over from
+-- components already proved with the identical host form
+-- (facepin round 27: is_system_path, hex_encode,
+-- fill_bytes; vault round 26 / podcast round 28: SHA-256).
+-- The other counted loops (BLAKE2s as in wireguard round
+-- 31, fake_hash/fake_xor as in music round 27, HMAC pads,
+-- TLS stub) proved without invariant records there.
+
+abbrev pub host-fs-boot_disk-is_system_path {𝓁} :
+  host-fs-boot_disk-is_system_path-given {𝓁, _}
+host-fs-boot_disk-is_system_path = record {
+  loop-si = λ now.
+    (now.si ≤ length now.segs)
+    × (length now.parts ≤ now.si);
+}
+
+abbrev pub host-bundle2-hex_encode {𝓁} :
+  host-bundle2-hex_encode-given {𝓁, _}
+host-bundle2-hex_encode = record {
+  loop-i = λ now. now.i ≤ length now.bytes.now;
+}
+
+abbrev pub host-crypto-sha256-hash {𝓁} :
+  host-crypto-sha256-hash-given {𝓁, _}
+host-crypto-sha256-hash = record {
+  loop-msg = λ now. 0 ≤ length now.msg;
+  loop-_block = λ now. now.base ≤ length now.msg;
+  loop-i = λ now.
+    (now.i ≤ 16) × (now.base + 64 ≤ length now.msg);
+  loop-i-2 = λ now. now.i ≤ 64;
+  loop-i-3 = λ now. now.i ≤ 64;
+  loop-i-4 = λ now. now.i ≤ 8;
+}
+
+abbrev pub host-crypto-rng-fill_bytes {𝓁} :
+  host-crypto-rng-fill_bytes-given {𝓁, _}
+host-crypto-rng-fill_bytes = record {
+  loop-i = λ now. now.i ≤ length now.out.old;
+}
