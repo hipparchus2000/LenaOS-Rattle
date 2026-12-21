@@ -33,6 +33,26 @@ pub const PRESETS: [&str; 8] = [
     "coastal", "glass", "dusk", "ocean", "forest", "sunset", "slate", "rose",
 ];
 
+/// Largest wallpaper/canvas area that gets a pixel
+/// buffer (8192x8192, as graphics MAX_PIXELS), and
+/// largest single dimension. The dim cap also keeps
+/// every u32 -> f32 cast exact (< 2^24).
+pub const MAX_PIXELS: u64 = 67108864;
+pub const MAX_DIM: u32 = 16384;
+
+/// Counted preset lookup (was iter().position /
+/// contains): index of `name` in PRESETS, if any.
+fn preset_index(name: &str) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → i < 8 }
+{
+    for i in 0..PRESETS.len() {
+        if PRESETS[i] == name {
+            return Some(i);
+        }
+    }
+    None
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Drop)]
 pub enum Wallpaper {
     Off,
@@ -101,14 +121,22 @@ static STATE: Mutex<State> = Mutex::new(State {
 #[unconfined]
 pub fn init() {
     let kv = read_kv(CONFIG);
+    // strip_prefix, not &v[5..] slicing: the slice
+    // index fits goal was unprovable from the
+    // starts_with fact (round-25 baseline log).
     let choice = match kv_get(&kv, "wallpaper") {
         Some("off") => Wallpaper::Off,
-        Some(v) if v.starts_with("file:") => Wallpaper::File(String::from(&v[5..])),
-        Some(v) if v.starts_with("preset:") && PRESETS.contains(&&v[7..]) => {
-            Wallpaper::Preset(String::from(&v[7..]))
-        }
-        // Default: coastal (sea gradient matching the default
-        // coastal dock icons).
+        Some(v) => match v.strip_prefix("file:") {
+            Some(p) => Wallpaper::File(String::from(p)),
+            None => match v.strip_prefix("preset:") {
+                Some(n) if preset_index(n).is_some() => {
+                    Wallpaper::Preset(String::from(n))
+                }
+                // Default: coastal (sea gradient matching
+                // the default coastal dock icons).
+                _ => Wallpaper::Preset(String::from("coastal")),
+            },
+        },
         _ => Wallpaper::Preset(String::from("coastal")),
     };
     let icon_theme = kv_get(&kv, "icon_theme")
@@ -148,6 +176,7 @@ pub fn set_icon_theme(theme: IconTheme) {
 }
 
 /// Settings "Change" button for the dock icon theme row.
+#[unconfined]
 pub fn cycle_icon_theme() {
     set_icon_theme(icon_theme().next());
 }
@@ -166,7 +195,7 @@ fn persist(choice: &Wallpaper) {
 
 #[unconfined]
 pub fn set_preset(name: &str) -> bool {
-    if !PRESETS.contains(&name) {
+    if preset_index(name).is_none() {
         return false;
     }
     let c = Wallpaper::Preset(String::from(name));
@@ -214,14 +243,18 @@ pub fn set_file(path: &str) -> Result<(u32, u32), String> {
 }
 
 /// Settings "Change" button: cycle presets, then off, then back.
+#[unconfined]
 pub fn cycle() {
     let next = match choice() {
         Wallpaper::Preset(n) => {
-            let i = PRESETS.iter().position(|p| *p == n).unwrap_or(0);
-            if i + 1 < PRESETS.len() {
-                Wallpaper::Preset(String::from(PRESETS[i + 1]))
-            } else {
-                Wallpaper::Off
+            match preset_index(&n) {
+                Some(i) if i + 1 < PRESETS.len() => {
+                    Wallpaper::Preset(String::from(PRESETS[i + 1]))
+                }
+                Some(_) => Wallpaper::Off,
+                // Unknown stored name: original fell
+                // back to index 0, so next is glass.
+                None => Wallpaper::Preset(String::from(PRESETS[1])),
             }
         }
         _ => Wallpaper::Preset(String::from(PRESETS[0])),
@@ -236,19 +269,162 @@ pub fn cycle() {
 
 // ---- rendering ----
 
-fn lerp(a: u8, b: u8, t: f32) -> u8 {
-    (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)) as u8
+/// Clamp a normalised coordinate / blend factor to
+/// [0, 1]; NaN maps to 0 (the `!(v >= 0.0)` form
+/// catches NaN, the ai-math guard idiom). Values
+/// already in [0, 1] are unchanged.
+fn unit(v: f32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    if !(v >= 0.0) {
+        0.0
+    } else if v > 1.0 {
+        1.0
+    } else {
+        v
+    }
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+/// Dimension/coordinate as f32, clamped to
+/// [0, MAX_DIM] so the cast is exact. Callers
+/// guard the result range before dividing (the
+/// fin_le ensures form was a grind goal the
+/// tactic could not close, round 25).
+fn dim_f32(v: u32) -> f32 {
+    if v > MAX_DIM {
+        16384.0
+    } else {
+        v as f32
+    }
+}
+
+/// Truncation of a clamped float via its bits
+/// (sbc trunc_i64 idiom): the float -> int cast
+/// Defined goal was unprovable, the bit form has
+/// no cast goal. Caller clamps v to [0, cap]
+/// first; the mask states the result bound.
+fn trunc_bits(v: f32) -> u32 {
+    let bits = v.to_bits();
+    let exp = ((bits >> 23) & 0xff) as i64 - 127;
+    let mant = ((bits & 0x007f_ffff) | 0x0080_0000) as u64;
+    let mag = if exp < 0 {
+        0
+    } else if exp >= 23 {
+        mant.wrapping_shl((exp - 23) as u32)
+    } else {
+        mant >> (23 - exp) as u32
+    };
+    (mag & 0x7fff) as u32
+}
+
+/// Float coordinate truncated to a bounded u32
+/// (NaN/negative -> 0, over MAX_DIM -> MAX_DIM).
+fn trunc_dim(v: f32) -> u32
+    ensures { result ≤ 16384 }
+{
+    if !(v >= 0.0) {
+        0
+    } else if v > 16384.0 {
+        MAX_DIM
+    } else {
+        trunc_bits(v).min(MAX_DIM)
+    }
+}
+
+/// Float channel truncated to u8 (NaN/negative
+/// -> 0, over 255 -> 255).
+fn trunc_u8(v: f32) -> u8 {
+    if !(v >= 0.0) {
+        0
+    } else if v > 255.0 {
+        255
+    } else {
+        (trunc_bits(v) & 0xff) as u8
+    }
+}
+
+/// a / b for dimensions, as a unit ratio
+/// (0 when b is 0); ensures bound for callers.
+fn ratio_dim(a: u32, b: u32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    let af = dim_f32(a);
+    let bf = dim_f32(b);
+    if !(af >= 0.0 && af <= 16384.0) {
+        return 0.0;
+    }
+    if !(bf >= 1.0 && bf <= 16384.0) {
+        return 0.0;
+    }
+    unit(af / bf)
+}
+
+/// Product of two [0, 1] factors, guarded; the
+/// ensures bound is what callers' NotNan goals
+/// need (round 25).
+fn mul_unit(a: f32, b: f32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
+{
+    let a = unit(a);
+    let b = unit(b);
+    let p = a * b;
+    if p >= 0.0 && p <= 1.0 { p } else { 0.0 }
+}
+
+fn lerp(a: u8, b: u8, t: f32) -> u8 {
+    // Guarded steps (round 25): t sanitised first,
+    // result clamped to [0, 255] before the cast so
+    // the float -> u8 conversion is defined; the
+    // clamp is the identity on true lerp values
+    // (a, b in [0, 255], t in [0, 1]).
+    let af = a as f32;
+    if !(af >= 0.0 && af <= 255.0) {
+        return a;
+    }
+    let bf = b as f32;
+    if !(bf >= 0.0 && bf <= 255.0) {
+        return a;
+    }
+    let d0 = bf - af;
+    if !(d0 >= -255.0 && d0 <= 255.0) {
+        return a;
+    }
+    let p = d0 * unit(t);
+    if !(p >= -255.0 && p <= 255.0) {
+        return a;
+    }
+    let v = af + p;
+    trunc_u8(v)
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> u32
+    ensures { result / 16777216 ≡ 255 }
+{
+    // Arithmetic byte packing (graphics idiom):
+    // disjoint bytes, same value, division ensures
+    // is arithmetic the tactic can close.
+    4278190080 + (r as u32) * 65536 + (g as u32) * 256 + (b as u32)
+}
+
+/// One colour channel scaled by the light/shade
+/// factor, clamped to [0, 255] before the cast.
+fn shade_channel(c: u8, f: f32) -> u8 {
+    let f = if f >= 0.0 && f <= 2.0 { f } else { 1.0 };
+    let cf = c as f32;
+    if !(cf >= 0.0 && cf <= 255.0) {
+        return c;
+    }
+    trunc_u8(cf * f)
 }
 
 /// Preset colour at normalised (x,y) in 0..1. Pure function —
 /// selftest checks corners/midpoints differ and stay in gamut.
+/// Coordinates outside [0, 1] are clamped (NaN -> 0).
 pub fn preset_pixel(name: &str, x: f32, y: f32) -> u32
     ensures { result / 16777216 ≡ 255 }
 {
+    let x = unit(x);
+    let y = unit(y);
     let (top, mid, bot): ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) = match name {
         // Coastal: Aberystwyth sea — deep slate-blue up top,
         // sea-teal mid, dark water below; pairs with the default
@@ -267,14 +443,34 @@ pub fn preset_pixel(name: &str, x: f32, y: f32) -> u32
         let t = y * 2.0;
         (lerp(top.0, mid.0, t), lerp(top.1, mid.1, t), lerp(top.2, mid.2, t))
     } else {
-        let t = (y - 0.5) * 2.0;
+        let dy = y - 0.5;
+        let t = dy * 2.0;
         (lerp(mid.0, bot.0, t), lerp(mid.1, bot.1, t), lerp(mid.2, bot.2, t))
     };
     // Soft diagonal light + two blurred "hills" (sine ridges) so it
     // reads as a scene, not a test gradient. Deterministic, cheap.
-    let light = 1.0 + 0.10 * (1.0 - x) * (1.0 - y);
-    let ridge1 = 0.72 + 0.05 * libm_sin(x * 6.28 + 1.3);
-    let ridge2 = 0.84 + 0.04 * libm_sin(x * 9.4 + 4.0);
+    // Each intermediate is guarded to its true range
+    // (round 25, ai-math idiom) so the NotNan goals
+    // discharge; guards never fire for x, y in [0, 1]
+    // (light in [1, 1.1], ridges in [0.67, 0.88]).
+    let lx = 1.0 - x;
+    let ly = 1.0 - y;
+    let lprod = mul_unit(0.10, mul_unit(lx, ly));
+    let light0 = 1.0 + lprod;
+    let light = if light0 >= 0.0 && light0 <= 2.0 { light0 } else { 1.0 };
+    let arg1a = x * 6.28;
+    let arg1 = arg1a + 1.3;
+    let sin1 = libm_sin(arg1);
+    let ridge10 = 0.72 + 0.05 * sin1;
+    let ridge1 = if ridge10 >= 0.0 && ridge10 <= 2.0 { ridge10 } else { 0.72 };
+    let arg2a = x * 9.4;
+    if !(arg2a >= 0.0 && arg2a <= 10.0) {
+        return rgb(r, g, b);
+    }
+    let arg2 = arg2a + 4.0;
+    let sin2 = libm_sin(arg2);
+    let ridge20 = 0.84 + 0.04 * sin2;
+    let ridge2 = if ridge20 >= 0.0 && ridge20 <= 2.0 { ridge20 } else { 0.84 };
     let shade = if y > ridge2 {
         0.62
     } else if y > ridge1 {
@@ -282,61 +478,216 @@ pub fn preset_pixel(name: &str, x: f32, y: f32) -> u32
     } else {
         1.0
     };
-    let f = light * shade;
-    rgb(
-        ((r as f32 * f).min(255.0)) as u8,
-        ((g as f32 * f).min(255.0)) as u8,
-        ((b as f32 * f).min(255.0)) as u8,
-    )
+    let f0 = light * shade;
+    let f = if f0 >= 0.0 && f0 <= 2.0 { f0 } else { 1.0 };
+    rgb(shade_channel(r, f), shade_channel(g, f), shade_channel(b, f))
 }
 
 /// Tiny sin for the ridge line (no libm in the kernel; accuracy
-/// only needs to look smooth).
-fn libm_sin(x: f32) -> f32 {
+/// only needs to look smooth). Argument guarded to
+/// [-16, 16] (callers pass [1.3, 13.4] for x in
+/// [0, 1]); outside that, 0 rather than garbage.
+fn libm_sin(x: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg2 result × specs.fin_le result specs.fin2 }
+{
+    if !(x >= -16.0 && x <= 16.0) {
+        return 0.0;
+    }
     let mut v = x % 6.283_185_5;
     if v > 3.141_592_7 {
         v -= 6.283_185_5;
     }
+    if !(v >= -4.0 && v <= 4.0) {
+        return 0.0;
+    }
     // Taylor to x^7, fine on [-pi, pi] for a wallpaper ridge.
+    // Decomposed with guards (round 25): x2 in
+    // [0, 16], each Horner step in [-2, 2] on true
+    // values; guards never fire there.
     let x2 = v * v;
-    v * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0)))
+    if !(x2 >= 0.0 && x2 <= 16.0) {
+        return 0.0;
+    }
+    let s1 = 1.0 - x2 / 42.0;
+    if !(s1 >= -2.0 && s1 <= 2.0) {
+        return 0.0;
+    }
+    let d2 = x2 / 20.0;
+    if !(d2 >= 0.0 && d2 <= 1.0) {
+        return 0.0;
+    }
+    let p2 = d2 * s1;
+    if !(p2 >= -2.0 && p2 <= 2.0) {
+        return 0.0;
+    }
+    let s2 = 1.0 - p2;
+    if !(s2 >= -2.0 && s2 <= 2.0) {
+        return 0.0;
+    }
+    let d3 = x2 / 6.0;
+    if !(d3 >= 0.0 && d3 <= 3.0) {
+        return 0.0;
+    }
+    let p3 = d3 * s2;
+    if !(p3 >= -4.0 && p3 <= 4.0) {
+        return 0.0;
+    }
+    let s3 = 1.0 - p3;
+    if !(s3 >= -2.0 && s3 <= 2.0) {
+        return 0.0;
+    }
+    let r = v * s3;
+    if r >= -2.0 && r <= 2.0 { r } else { 0.0 }
+}
+
+/// Source pixel at (xx, yy), 0 if out of bounds
+/// (callers clamp to the image; get() keeps the
+/// index goal out of the proof).
+fn src_pixel(src: &[u32], sw: u32, xx: u32, yy: u32) -> u32 {
+    let idx = (yy as usize).saturating_mul(sw as usize).saturating_add(xx as usize);
+    src.get(idx).copied().unwrap_or(0)
+}
+
+/// One bilinear channel blend; t sanitised,
+/// result clamped to [0, 255] before the cast.
+fn mix_channel(a: u32, b: u32, sh: u32, t: f32) -> u32
+    ensures { result ≤ 255 }
+{
+    let sh = sh.min(24);
+    let av = ((a >> sh) & 0xFF) as f32;
+    if !(av >= 0.0 && av <= 255.0) {
+        return 0;
+    }
+    let bv = ((b >> sh) & 0xFF) as f32;
+    if !(bv >= 0.0 && bv <= 255.0) {
+        return 0;
+    }
+    let d0 = bv - av;
+    if !(d0 >= -255.0 && d0 <= 255.0) {
+        return 0;
+    }
+    let p = d0 * unit(t);
+    if !(p >= -255.0 && p <= 255.0) {
+        return 0;
+    }
+    let v = av + p;
+    trunc_u8(v) as u32
+}
+
+/// Bilinear blend of two packed pixels; alpha is
+/// dropped (caller ORs 0xFF00_0000).
+fn mix_pixel(a: u32, b: u32, t: f32) -> u32 {
+    (mix_channel(a, b, 16, t) << 16)
+        | (mix_channel(a, b, 8, t) << 8)
+        | mix_channel(a, b, 0, t)
+}
+
+/// Source coordinate for destination position
+/// `pos` along one axis: origin + (pos+0.5)/scale
+/// - 0.5, guarded to [-MAX_DIM, MAX_DIM] (0 on
+/// any out-of-range intermediate; never fires for
+/// the capped dims scale_cover passes).
+fn axis_pos(pos: u32, origin: f32, scale: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg16384 result × specs.fin_le result specs.fin16384 }
+{
+    let pf = dim_f32(pos);
+    if !(pf >= 0.0 && pf <= 16384.0) {
+        return 0.0;
+    }
+    if !(origin >= -16384.0 && origin <= 16384.0) {
+        return 0.0;
+    }
+    if !(scale > 0.0 && scale <= 16384.0) {
+        return 0.0;
+    }
+    let num = pf + 0.5;
+    if !(num >= 0.0 && num <= 16385.0) {
+        return 0.0;
+    }
+    let q = num / scale;
+    if !(q >= -16384.0 && q <= 16384.0) {
+        return 0.0;
+    }
+    let sum = origin + q;
+    if !(sum >= -16384.0 && sum <= 16384.0) {
+        return 0.0;
+    }
+    let r = sum - 0.5;
+    if r >= -16384.0 && r <= 16384.0 { r } else { 0.0 }
 }
 
 /// Cover-crop + bilinear scale `src` (0xAARRGGBB) to (dw,dh).
 /// Pure; selftest checks a known 2x2 -> 4x4 mapping.
-pub fn scale_cover(src: &[u32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u32> {
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < (sw * sh) as usize {
+/// Empty result for zero/oversize dims: each dim
+/// capped MAX_DIM, destination area capped
+/// MAX_PIXELS, source area checked in u64 (round
+/// 25 bug fix: sw*sh and dw*dh were u32 and
+/// overflowed at 65536x65536).
+pub fn scale_cover(src: &[u32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u32>
+    ensures { length result ≤ 67108864 }
+{
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0
+        || sw > MAX_DIM || sh > MAX_DIM || dw > MAX_DIM || dh > MAX_DIM
+        || (dw as u64) * (dh as u64) > MAX_PIXELS
+        || (src.len() as u64) < (sw as u64) * (sh as u64)
+    {
         return Vec::new();
     }
     // Cover: scale so both dims fill, crop the overflow centred.
-    let scale = (dw as f32 / sw as f32).max(dh as f32 / sh as f32);
-    let crop_w = dw as f32 / scale;
-    let crop_h = dh as f32 / scale;
-    let ox = (sw as f32 - crop_w) / 2.0;
-    let oy = (sh as f32 - crop_h) / 2.0;
-    let mut out = std::vec![0u32; (dw * dh) as usize];
+    // Dims in [1, 16384], so every cast is exact and
+    // scale in [1/16384, 16384]; guards are the
+    // ai-math idiom and never fire on true values.
+    let swf = dim_f32(sw);
+    let shf = dim_f32(sh);
+    let dwf = dim_f32(dw);
+    let dhf = dim_f32(dh);
+    if !(swf >= 1.0 && swf <= 16384.0)
+        || !(shf >= 1.0 && shf <= 16384.0)
+        || !(dwf >= 1.0 && dwf <= 16384.0)
+        || !(dhf >= 1.0 && dhf <= 16384.0)
+    {
+        return Vec::new();
+    }
+    let scale0 = (dwf / swf).max(dhf / shf);
+    if !(scale0 > 0.0 && scale0 <= 16384.0) {
+        return Vec::new();
+    }
+    let scale = scale0;
+    let crop_w0 = dwf / scale;
+    if !(crop_w0 >= 0.0 && crop_w0 <= 16384.0) {
+        return Vec::new();
+    }
+    let crop_h0 = dhf / scale;
+    if !(crop_h0 >= 0.0 && crop_h0 <= 16384.0) {
+        return Vec::new();
+    }
+    let ox0 = (swf - crop_w0) / 2.0;
+    if !(ox0 >= -16384.0 && ox0 <= 16384.0) {
+        return Vec::new();
+    }
+    let oy0 = (shf - crop_h0) / 2.0;
+    if !(oy0 >= -16384.0 && oy0 <= 16384.0) {
+        return Vec::new();
+    }
+    let mut out = std::vec![0u32; (dw as usize) * (dh as usize)];
     for y in 0..dh {
-        let sy = oy + (y as f32 + 0.5) / scale - 0.5;
-        let y0 = sy.max(0.0) as u32;
-        let y1 = (y0 + 1).min(sh - 1);
-        let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+        let sy = axis_pos(y, oy0, scale);
+        let y0 = trunc_dim(sy).min(sh - 1);
+        let y1 = y0.saturating_add(1).min(sh - 1);
+        let y0f = dim_f32(y0);
+        let fy = if y0f >= 0.0 && y0f <= 16384.0 { unit(sy - y0f) } else { 0.0 };
         for x in 0..dw {
-            let sx = ox + (x as f32 + 0.5) / scale - 0.5;
-            let x0 = sx.max(0.0) as u32;
-            let x1 = (x0 + 1).min(sw - 1);
-            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
-            let p = |xx: u32, yy: u32| src[(yy * sw + xx) as usize];
-            let mix = |a: u32, b: u32, t: f32| -> u32 {
-                let ch = |sh: u32| {
-                    let av = ((a >> sh) & 0xFF) as f32;
-                    let bv = ((b >> sh) & 0xFF) as f32;
-                    (av + (bv - av) * t) as u32
-                };
-                (ch(16) << 16) | (ch(8) << 8) | ch(0)
-            };
-            let top = mix(p(x0, y0), p(x1, y0), fx);
-            let bot = mix(p(x0, y1), p(x1, y1), fx);
-            out[(y * dw + x) as usize] = 0xFF00_0000 | mix(top, bot, fy);
+            let sx = axis_pos(x, ox0, scale);
+            let x0 = trunc_dim(sx).min(sw - 1);
+            let x1 = x0.saturating_add(1).min(sw - 1);
+            let x0f = dim_f32(x0);
+            let fx = if x0f >= 0.0 && x0f <= 16384.0 { unit(sx - x0f) } else { 0.0 };
+            let top = mix_pixel(src_pixel(src, sw, x0, y0), src_pixel(src, sw, x1, y0), fx);
+            let bot = mix_pixel(src_pixel(src, sw, x0, y1), src_pixel(src, sw, x1, y1), fx);
+            let idx = (y as usize) * (dw as usize) + (x as usize);
+            if let Some(slot) = out.get_mut(idx) {
+                *slot = 0xFF00_0000 | mix_pixel(top, bot, fy);
+            }
         }
     }
     out
@@ -347,11 +698,16 @@ pub fn scale_cover(src: &[u32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u32> 
 /// custom image cannot be loaded (logged once per draw attempt is
 /// too noisy — the failure is logged when the cache build fails,
 /// then the preset gradient is used as a visible fallback).
+/// Also false for zero/oversize screens (dim cap
+/// MAX_DIM, area cap MAX_PIXELS; round 25 bug fix:
+/// w*h was u32 and overflowed at 65536x65536).
 #[unconfined]
 pub fn draw(driver: &mut VesaDriver) -> bool {
     let info = driver.info();
     let (w, h) = (info.width, info.height);
-    if w == 0 || h == 0 {
+    if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM
+        || (w as u64) * (h as u64) > MAX_PIXELS
+    {
         return false;
     }
     let choice = {
@@ -373,18 +729,22 @@ pub fn draw(driver: &mut VesaDriver) -> bool {
                 matches!(&st.cache, Some((cw, ch, _)) if *cw == w && *ch == h)
             };
             if !ready {
-                let step = 8u32;
-                let mut pixels = std::vec![0u32; (w * h) as usize];
+                let mut pixels = std::vec![0u32; (w as usize) * (h as usize)];
                 for y in 0..h {
-                    let ny = y as f32 / h as f32;
-                    let mut x = 0;
-                    while x < w {
-                        let colour = preset_pixel(&name, x as f32 / w as f32, ny);
-                        let end = (x + step).min(w);
+                    let ny = ratio_dim(y, h);
+                    // Counted 8px chunks (was while x < w
+                    // with x += 8, which overflowed near
+                    // u32::MAX; w is capped now too).
+                    for chunk in 0..w.div_ceil(8) {
+                        let x = chunk * 8;
+                        let colour = preset_pixel(&name, ratio_dim(x, w), ny);
+                        let end = x.saturating_add(8).min(w);
                         for px in x..end {
-                            pixels[(y * w + px) as usize] = colour;
+                            let idx = (y as usize) * (w as usize) + (px as usize);
+                            if let Some(slot) = pixels.get_mut(idx) {
+                                *slot = colour;
+                            }
                         }
-                        x += step;
                     }
                 }
                 STATE.lock().cache = Some((w, h, pixels));
@@ -422,13 +782,25 @@ pub fn draw(driver: &mut VesaDriver) -> bool {
         }
     }
 }
+
+/// Coastal preset via fill_rect spans; w, h already
+/// capped by draw (each <= MAX_DIM, so the i32
+/// casts and chunk arithmetic are in range).
 fn draw_preset_fallback(driver: &mut VesaDriver, w: u32, h: u32) -> bool {
+    if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM {
+        return false;
+    }
     for y in 0..h {
-        let ny = y as f32 / h as f32;
-        let mut x = 0;
-        while x < w {
-            driver.fill_rect(x as i32, y as i32, 8.min(w - x), 1, preset_pixel("coastal", x as f32 / w as f32, ny));
-            x += 8;
+        let ny = ratio_dim(y, h);
+        for chunk in 0..w.div_ceil(8) {
+            let x = chunk * 8;
+            driver.fill_rect(
+                x as i32,
+                y as i32,
+                8.min(w - x),
+                1,
+                preset_pixel("coastal", ratio_dim(x, w), ny),
+            );
         }
     }
     true
@@ -471,11 +843,16 @@ pub fn handle_command(rest: &str) {
 }
 
 // ------------------------------------------------------------------
-// D3 host boundary block (appended; not source). In-memory /
-// recording / deterministic stubs: FS, net, drivers, crypto
-// edges are boundaries, not I/O or cryptography performed
-// here (SHA-256/BLAKE2s boundary copies are real so vectors
-// check; AEAD/DH/ECDSA/TLS stubs are consistent fakes).
+// D3 host boundary block (appended; not source).
+// Round 25: trimmed to the surface this component
+// and its differential actually use -- spin Mutex,
+// boot-disk kv files, bundle2 kv helpers (counted
+// loops, as in the proved bundle2 component), the
+// VESA recording stub and the image-decode stub.
+// The generic net/crypto/notify/music/tcp/hex/b64
+// stubs other slices carried are not boundaries of
+// wallpaper.rs and are gone; nothing in the source
+// above changed shape because of the trim.
 // ------------------------------------------------------------------
 #[allow(dead_code)]
 pub mod host {
@@ -491,28 +868,27 @@ pub mod host {
 
     pub mod fs {
         pub mod boot_disk {
-            use std::collections::{BTreeMap, BTreeSet};
+            use std::collections::BTreeMap;
             use std::sync::Mutex;
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum WriteCaller { System, User, App }
             #[derive(Drop)]
             pub struct CallerGuard;
             static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
-            static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
             static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
             fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock() }
-            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock() }
-            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock() = WriteCaller::System; }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *CALLER.lock() = WriteCaller::System; }
             pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
-            pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
             pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
             pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock() = c; CallerGuard }
             pub fn is_system_path(path: &str) -> bool {
                 let p = path.replace('\\', "/");
                 // Resolve .. lexically for the policy stub.
+                // Counted segment loop (round 25).
+                let segs: Vec<&str> = p.split('/').collect();
                 let mut parts: Vec<&str> = Vec::new();
-                for seg in p.split('/') {
-                    match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
+                for si in 0..segs.len() {
+                    match segs[si] { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
                 }
                 let norm = format!("/{}", parts.join("/"));
                 let lower = norm.to_ascii_lowercase();
@@ -534,265 +910,64 @@ pub mod host {
                 if !allowed(path) { return false; }
                 seed(path, data); true
             }
-            pub fn delete_file(path: &str) -> bool {
-                if !allowed(path) { return false; }
-                files().get_or_insert_with(BTreeMap::new).remove(path).is_some()
-            }
-            pub fn is_file(path: &str) -> bool { snapshot(path).is_some() }
-            pub fn is_dir(path: &str) -> bool {
-                if dirs().as_ref().map(|d| d.contains(path)).unwrap_or(false) { return true; }
-                let prefix = format!("{}/", path.trim_end_matches('/'));
-                files().as_ref().map(|m| m.keys().any(|k| k.starts_with(&prefix))).unwrap_or(false)
-            }
-            pub fn list_dir(path: &str) -> Option<Vec<String>> {
-                let prefix = format!("{}/", path.trim_end_matches('/'));
-                let mut out: Vec<String> = Vec::new();
-                if let Some(m) = files().as_ref() {
-                    for k in m.keys() {
-                        if let Some(rest) = k.strip_prefix(&prefix) {
-                            let name = rest.split('/').next().unwrap_or(rest).to_string();
-                            if !out.contains(&name) { out.push(name); }
-                        }
-                    }
-                }
-                if let Some(d) = dirs().as_ref() {
-                    for k in d.iter() {
-                        if let Some(rest) = k.strip_prefix(&prefix) {
-                            let name = rest.split('/').next().unwrap_or(rest).to_string();
-                            if !name.is_empty() && !out.contains(&name) { out.push(name); }
-                        }
-                    }
-                }
-                if out.is_empty() && !is_dir(path) { None } else { Some(out) }
-            }
-            pub fn create_dir(path: &str) -> Result<(), String> { seed_dir(path); Ok(()) }
-            pub fn rename_file(old: &str, new: &str) -> Result<(), String> {
-                let data = snapshot(old).ok_or_else(|| "missing".to_string())?;
-                if !write_file(new, &data) { return Err("denied".to_string()); }
-                files().get_or_insert_with(BTreeMap::new).remove(old);
-                Ok(())
-            }
         }
-    }
-
-    pub mod net {
-        use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
-        pub struct Ipv4Address([u8; 4]);
-        impl Ipv4Address {
-            pub const fn new(b: [u8; 4]) -> Self { Self(b) }
-            pub fn as_bytes(&self) -> [u8; 4] { self.0 }
-            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a,b,c,d]) }
-            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
-        }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
-        pub struct Port(u16);
-        impl Port { pub fn new(p: u16) -> Self { Self(p) } pub fn as_u16(&self) -> u16 { self.0 } }
-        #[derive(Debug, Clone, Copy, Drop)]
-        pub struct Config { pub ip: Ipv4Address }
-        impl Config { pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] } }
-        static IP: Mutex<[u8; 4]> = Mutex::new([0, 0, 0, 0]);
-        pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock()) } }
-        pub fn set_ip(b: [u8; 4]) { *IP.lock() = b; }
-        pub mod dhcp {
-            use std::sync::Mutex;
-            static RESULT: Mutex<bool> = Mutex::new(true);
-            static CALLS: Mutex<u32> = Mutex::new(0);
-            pub fn start_dhcp() -> bool { *CALLS.lock() += 1; *RESULT.lock() }
-            pub fn set_result(v: bool) { *RESULT.lock() = v; }
-            pub fn calls() -> u32 { *CALLS.lock() }
-            pub fn reset() { set_result(true); *CALLS.lock() = 0; }
-        }
-        pub mod tcp {
-            use super::Port;
-            use std::collections::BTreeMap;
-            use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
-            pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
-            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
-            pub enum TcpState { Established, Closed, LastAck }
-            static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());
-            static INBOX: Mutex<Option<BTreeMap<ConnectionId, Vec<u8>>>> = Mutex::new(None);
-            static SENT: Mutex<Vec<(ConnectionId, Vec<u8>)>> = Mutex::new(Vec::new());
-            static STATES: Mutex<Option<BTreeMap<ConnectionId, TcpState>>> = Mutex::new(None);
-            static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-            pub fn reset() { ESTABLISHED.lock().clear(); *INBOX.lock() = Some(BTreeMap::new()); SENT.lock().clear(); *STATES.lock() = Some(BTreeMap::new()); LISTENING.lock().clear(); }
-            pub fn inject(port: u16, seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
-                ESTABLISHED.lock().push((port, id));
-                INBOX.lock().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
-                STATES.lock().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
-            }
-            pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().clone() }
-            pub fn listening() -> Vec<u16> { LISTENING.lock().clone() }
-            pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().push(port.as_u16()); Ok(()) }
-            pub fn unlisten(port: Port) { LISTENING.lock().retain(|p| *p != port.as_u16()); }
-            pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
-            pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().push((id, data.to_vec())); Ok(data.len()) }
-            pub fn receive(id: ConnectionId, buf: &mut [u8]) -> Result<usize, String> {
-                let mut inbox = INBOX.lock();
-                let q = inbox.get_or_insert_with(BTreeMap::new).entry(id).or_default();
-                let n = q.len().min(buf.len());
-                buf[..n].copy_from_slice(&q[..n]);
-                q.drain(..n);
-                Ok(n)
-            }
-            pub fn established_on(port: Port) -> Vec<ConnectionId> {
-                ESTABLISHED.lock().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
-            }
-            pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().as_ref().and_then(|m| m.get(&id).copied()) }
-        }
-        pub mod udp {
-            use super::{Ipv4Address, Port};
-            use std::sync::Mutex;
-            static INBOX: Mutex<Vec<(u16, Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
-            static SENT: Mutex<Vec<(u16, Ipv4Address, u16, Vec<u8>)>> = Mutex::new(Vec::new());
-            static BOUND: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-            pub fn reset() { INBOX.lock().clear(); SENT.lock().clear(); BOUND.lock().clear(); }
-            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
-            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().clone() }
-            pub fn bound() -> Vec<u16> { BOUND.lock().clone() }
-            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().push(port.as_u16()); Ok(()) }
-            pub fn close(port: Port) { BOUND.lock().retain(|p| *p != port.as_u16()); }
-            pub fn receive_from(port: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
-                let mut inbox = INBOX.lock();
-                let idx = inbox.iter().position(|(p, _, _, _)| *p == port.as_u16())?;
-                let (_, src, src_port, data) = inbox.remove(idx);
-                let n = data.len().min(buf.len());
-                buf[..n].copy_from_slice(&data[..n]);
-                Some((src, src_port, n))
-            }
-            pub fn send_to(port: Port, dst: Ipv4Address, dst_port: Port, data: &[u8]) -> Result<usize, String> {
-                SENT.lock().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
-                Ok(data.len())
-            }
-        }
-        pub mod ip {
-            use std::sync::Mutex;
-            static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().push(p.to_vec()); }
-            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().clone() }
-            pub fn reset() { PACKETS.lock().clear(); }
-        }
-        pub fn reset_all() { set_ip([0, 0, 0, 0]); dhcp::reset(); tcp::reset(); udp::reset(); ip::reset(); }
     }
 
     pub mod bundle2 {
-        // Faithful copies of bundle2/mod.rs helpers (the sibling
-        // component bundle2 tests them as source; here they are
-        // the host boundary). Sibling services are recording stubs.
-        pub fn hex_encode(bytes: &[u8]) -> String {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            let mut out = String::with_capacity(bytes.len() * 2);
-            for &b in bytes { out.push(HEX[(b >> 4) as usize] as char); out.push(HEX[(b & 0x0f) as usize] as char); }
-            out
-        }
-        pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
-            let b = s.trim().as_bytes();
-            if b.len() % 2 != 0 { return None; }
-            let nib = |c: u8| -> Option<u8> { match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None } };
-            let mut out = Vec::with_capacity(b.len() / 2);
-            for i in (0..b.len()).step_by(2) { out.push((nib(b[i])? << 4) | nib(b[i + 1])?); }
-            Some(out)
-        }
-        const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        pub fn b64_encode(data: &[u8]) -> String {
-            let mut out = String::new();
-            for chunk in data.chunks(3) {
-                let n = chunk.len();
-                let v = ((chunk[0] as u32) << 16) | if n > 1 { (chunk[1] as u32) << 8 } else { 0 } | if n > 2 { chunk[2] as u32 } else { 0 };
-                out.push(B64[(v >> 18) as usize & 63] as char);
-                out.push(B64[(v >> 12) as usize & 63] as char);
-                out.push(if n > 1 { B64[(v >> 6) as usize & 63] as char } else { '=' });
-                out.push(if n > 2 { B64[v as usize & 63] as char } else { '=' });
-            }
-            out
-        }
-        pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-            let mut vals: Vec<u8> = Vec::new();
-            for c in s.trim().bytes() {
-                if c == b'=' { break; }
-                vals.push(B64.iter().position(|&x| x == c)? as u8);
-            }
-            let mut out = Vec::new();
-            for chunk in vals.chunks(4) {
-                if chunk.len() < 2 { return None; }
-                let v = ((chunk[0] as u32) << 18) | ((chunk[1] as u32) << 12) | if chunk.len() > 2 { (chunk[2] as u32) << 6 } else { 0 } | if chunk.len() > 3 { chunk[3] as u32 } else { 0 };
-                out.push((v >> 16) as u8);
-                if chunk.len() > 2 { out.push((v >> 8) as u8); }
-                if chunk.len() > 3 { out.push(v as u8); }
-            }
-            Some(out)
-        }
+        // Faithful copies of bundle2/mod.rs kv helpers
+        // (the sibling component bundle2 tests them as
+        // source; here they are the host boundary),
+        // with the same counted loops as the proved
+        // bundle2 component (round 25).
         pub fn read_kv(path: &str) -> Vec<(String, String)> {
             let mut out = Vec::new();
             if let Some(data) = super::fs::boot_disk::read_file(path) {
                 let text = String::from_utf8_lossy(&data);
-                for line in text.lines() {
-                    let line = line.trim();
+                let lines: Vec<&str> = text.lines().collect();
+                for li in 0..lines.len() {
+                    let line = lines[li].trim();
                     if line.is_empty() || line.starts_with('#') { continue; }
-                    if let Some((k, v)) = line.split_once('=') { out.push((String::from(k.trim()), String::from(v.trim()))); }
+                    if let Some((k, v)) = line.split_once('=') {
+                        out.push((String::from(k.trim()), String::from(v.trim())));
+                    }
                 }
             }
             out
         }
-        pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> { kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()) }
+        pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
+            for i in 0..kv.len() {
+                if kv[i].0 == key {
+                    return Some(kv[i].1.as_str());
+                }
+            }
+            None
+        }
         pub fn write_kv(path: &str, kv: &[(String, String)]) -> bool {
             let mut text = String::new();
-            for (k, v) in kv { text.push_str(&format!("{}={}\n", k, v)); }
+            for i in 0..kv.len() {
+                let (k, v) = &kv[i];
+                text.push_str(&format!("{}={}\n", k, v));
+            }
             let _sys = super::fs::boot_disk::as_caller(super::fs::boot_disk::WriteCaller::System);
             super::fs::boot_disk::write_file(path, text.as_bytes())
         }
         pub fn kv_set(path: &str, key: &str, value: &str) -> bool {
             let mut kv = read_kv(path);
-            if let Some(slot) = kv.iter_mut().find(|(k, _)| k == key) { slot.1 = String::from(value); } else { kv.push((String::from(key), String::from(value))); }
-            write_kv(path, &kv)
-        }
-        pub fn parse_ipv4(s: &str) -> Option<super::net::Ipv4Address> {
-            let mut parts = [0u8; 4];
-            let mut it = s.trim().split('.');
-            for p in parts.iter_mut() { *p = it.next()?.parse().ok()?; }
-            if it.next().is_some() { return None; }
-            Some(super::net::Ipv4Address::new(parts))
-        }
-        pub fn fmt_ipv4(ip: super::net::Ipv4Address) -> String { let b = ip.as_bytes(); format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]) }
-        pub fn tcp_send_all(id: super::net::tcp::ConnectionId, data: &[u8]) -> bool {
-            for chunk in data.chunks(1200) { if super::net::tcp::send(id, chunk).is_err() { return false; } }
-            true
-        }
-        pub fn tcp_recv_available(id: super::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize {
-            let mut buf = [0u8; 4096];
-            let mut total = 0;
-            loop {
-                match super::net::tcp::receive(id, &mut buf) {
-                    Ok(n) if n > 0 => { into.extend_from_slice(&buf[..n]); total += n; if n < buf.len() { break; } }
-                    _ => break,
+            let mut found = false;
+            for i in 0..kv.len() {
+                if kv[i].0 == key {
+                    kv[i].1 = String::from(value);
+                    found = true;
+                    break;
                 }
             }
-            total
-        }
-        static NET_OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
-        static NET_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-        pub fn ensure_network() -> bool { *NET_CALLS.lock() += 1; *NET_OK.lock() }
-        pub fn set_network_ok(v: bool) { *NET_OK.lock() = v; }
-        pub fn network_calls() -> u32 { *NET_CALLS.lock() }
-        pub mod notify {
-            use std::sync::Mutex;
-            static POSTS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
-            pub fn post(app: &str, title: &str, body: &str) { POSTS.lock().push((app.to_string(), title.to_string(), body.to_string())); }
-            pub fn posts() -> Vec<(String, String, String)> { POSTS.lock().clone() }
-            pub fn reset() { POSTS.lock().clear(); }
-        }
-        pub mod music {
-            use std::sync::Mutex;
-            static PLAYS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
-            static RESULT: Mutex<bool> = Mutex::new(true);
-            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool { PLAYS.lock().push((path.to_string(), offset_ms)); *RESULT.lock() }
-            pub fn plays() -> Vec<(String, u32)> { PLAYS.lock().clone() }
-            pub fn set_result(v: bool) { *RESULT.lock() = v; }
-            pub fn reset() { PLAYS.lock().clear(); set_result(true); }
+            if !found {
+                kv.push((String::from(key), String::from(value)));
+            }
+            write_kv(path, &kv)
         }
     }
+
     pub mod drivers {
         pub mod vesa {
             #[derive(Debug, Clone, Copy, Drop)]
@@ -814,20 +989,10 @@ pub mod host {
                 pub fn info(&self) -> &Info { &self.info }
                 pub fn blit(&mut self, pixels: &[u32], _x: i32, _y: i32, w: u32, h: u32) { self.blits.push((w, h, pixels.len())); }
                 pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, colour: u32) { self.rects.push((x, y, w, h, colour)); }
-                pub fn fill_rounded_rect_border(&mut self, x: i32, y: i32, w: u32, h: u32, _r: u32, _border: u32, fill: u32) { self.rects.push((x, y, w, h, fill)); }
-                pub fn draw_text_prop(&mut self, text: &str, _x: i32, _y: i32, _colour: u32, _scale: u32) { self.texts.push(text.to_string()); }
-                pub fn copy_pixels(&self, _x: u32, _y: u32, _w: u32, _h: u32, out: &mut [u32]) -> bool {
-                    if !self.initialized { return false; }
-                    for (i, p) in out.iter_mut().enumerate() { *p = 0xFF00_0000 | (i as u32 & 0xFF_FFFF); }
-                    true
-                }
-            }
-            pub fn driver() -> &'static super::super::spin::Mutex<VesaDriver> {
-                static DRIVER: super::super::spin::Mutex<VesaDriver> = super::super::spin::Mutex::new(VesaDriver { width: 0, height: 0, initialized: false, blits: Vec::new(), rects: Vec::new(), texts: Vec::new(), info: Info { width: 0, height: 0 } });
-                &DRIVER
             }
         }
     }
+
     pub mod browser {
         pub mod image {
             use std::sync::Mutex;

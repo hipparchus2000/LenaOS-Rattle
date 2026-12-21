@@ -1,9 +1,17 @@
 # locale-catalogue
 
-> **Update 19 Dec 2026 (evening):** body compiled unproved on the
-> bootstrap VM; the one proved-build error (contract string
-> literal) transcribed to byte lists, still UNVERIFIED.
-> See `../../docs/CONTRACT-FIXES.md`.
+> **Update 21 Dec 2026 (round 25): PROVED.** Bazel proved
+> target `//locale-catalogue/proved:locale_catalogue` exit 0
+> on the Rattle VM. What it took: plural_category clause
+> `result` -> `result.now` (&str is RefValue (List ℕ), unlike
+> String), counted scans in Locale/KeyboardLayout `index()`
+> replacing iter().position closure (same first-match
+> semantics), `#![total(derives)]` for derived eq totality.
+> No clause weakened. Differential (stripped Rust,
+> overflow-checks on) run_all PASS incl. Jeff boundary +
+> seeded-random + type-boundary/midpoint samples; catalogue
+> rows byte-identical to LenaOS i18n_table.rs (160/160).
+> No real bug found; quirks below preserved as-is.
 
 Slice 1 of LenaOS/Rattle (see `../../docs/PLAN.md`): the LenaOS
 locale string catalogue — lookup, English fallback, placeholder

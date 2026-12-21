@@ -34,6 +34,7 @@ pub fn run_all() {
     separators_and_first_weekday();
     collation();
     dead_keys();
+    jeff_method();
 }
 
 fn catalogue_shape() {
@@ -283,4 +284,121 @@ fn dead_keys() {
     assert_eq!(compose_dead('^', 'c'), None);
     assert_eq!(compose_dead('x', 'a'), None);
     assert_eq!(compose_dead('\'', '1'), None);
+}
+
+/// Jeff standing testing method (21 Dec 2026): boundary
+/// limit-1/limit/limit+1, ~3 seeded-random values across the
+/// good range, 2 above, 2 below (fixed LCG seed, reproducible),
+/// plus storage-type boundaries and midpoints between type
+/// boundary and nearest valid end.
+fn jeff_method() {
+    // Deterministic LCG (Numerical Recipes constants).
+    let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as u32
+    };
+    // Locale::from_index, valid 0..=13 (u32): boundaries
+    // 0/13/14, type max + midpoint (~2^31), seeded good/above.
+    assert_eq!(Locale::from_index(0), Locale::EnGb);
+    assert_eq!(Locale::from_index(13), Locale::HeIl);
+    assert_eq!(Locale::from_index(14), Locale::EnGb);
+    assert_eq!(Locale::from_index(15), Locale::EnGb);
+    assert_eq!(Locale::from_index(u32::MAX), Locale::EnGb);
+    assert_eq!(Locale::from_index(u32::MAX / 2), Locale::EnGb);
+    for _ in 0..3 {
+        let i = rnd() % 14;
+        assert_eq!(Locale::from_index(i).index(), i);
+    }
+    for _ in 0..2 {
+        assert_eq!(Locale::from_index(14 + rnd() % 1000), Locale::EnGb);
+    }
+    // KeyboardLayout::from_index, valid 0..=4.
+    assert_eq!(KeyboardLayout::from_index(4), KeyboardLayout::Fr);
+    assert_eq!(KeyboardLayout::from_index(5), KeyboardLayout::Uk);
+    assert_eq!(KeyboardLayout::from_index(u32::MAX), KeyboardLayout::Uk);
+    assert_eq!(KeyboardLayout::from_index(u32::MAX / 2), KeyboardLayout::Uk);
+    for _ in 0..3 {
+        let i = rnd() % 5;
+        assert_eq!(KeyboardLayout::from_index(i).index(), i);
+    }
+    // month_name, valid 1..=12 (u32), clamps outside.
+    const EN_MONTHS: [&str; 12] = ["January","February","March","April","May","June",
+        "July","August","September","October","November","December"];
+    for m in [0u32, 1, 2, 11, 12, 13, 14, u32::MAX / 2, u32::MAX] {
+        assert_eq!(month_name(Locale::EnGb, m), EN_MONTHS[(m.clamp(1, 12) - 1) as usize]);
+    }
+    for _ in 0..3 {
+        let m = 1 + rnd() % 12;
+        assert_eq!(month_name(Locale::EnGb, m), EN_MONTHS[(m - 1) as usize]);
+    }
+    for _ in 0..2 {
+        assert_eq!(month_name(Locale::EnGb, 13 + rnd() % 10000), "December");
+    }
+    // weekday_name, valid 0..=6 (u32), wraps modulo 7.
+    const EN_DAYS: [&str; 7] = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+    for d in [0u32, 1, 5, 6, 7, 8, 13, 14, u32::MAX / 2, u32::MAX] {
+        assert_eq!(weekday_name(Locale::EnGb, d), EN_DAYS[(d % 7) as usize]);
+    }
+    for _ in 0..3 {
+        let d = rnd() % 7;
+        assert_eq!(weekday_name(Locale::EnGb, d), EN_DAYS[d as usize]);
+    }
+    for _ in 0..2 {
+        let d = 7 + rnd() % 10000;
+        assert_eq!(weekday_name(Locale::EnGb, d), EN_DAYS[(d % 7) as usize]);
+    }
+    // plural_category (u64): threshold boundaries, type max
+    // and midpoint, seeded samples; property form per locale.
+    let cats = ["zero", "one", "two", "few", "many", "other"];
+    let mut ns: Vec<u64> = vec![0, 1, 2, 3, 4, 5, 10, 11, 12, 14, 20, 21, 22, 25,
+        99, 100, 101, 102, 103, 110, 111, 112, 122, u64::MAX / 2, u64::MAX];
+    for _ in 0..3 { ns.push((rnd() % 1000) as u64); }
+    for _ in 0..2 { ns.push(1000 + (rnd() % 100000) as u64); }
+    for loc in Locale::ALL {
+        for &n in &ns {
+            let c = plural_category(loc, n);
+            assert!(cats.contains(&c), "{loc:?} {n} -> {c}");
+            match loc {
+                Locale::ZhCn | Locale::JaJp => assert_eq!(c, "other"),
+                Locale::FrFr | Locale::PtPt => assert_eq!(c == "one", n <= 1),
+                Locale::PlPl | Locale::RuRu => assert!(c != "zero" && c != "other"),
+                Locale::HeIl => assert_eq!(c == "many", n > 10 && n % 10 == 0),
+                Locale::ArEg => {
+                    if n == 0 { assert_eq!(c, "zero"); }
+                    if n == 1 { assert_eq!(c, "one"); }
+                    if n == 2 { assert_eq!(c, "two"); }
+                }
+                _ => assert_eq!(c == "one", n == 1),
+            }
+        }
+    }
+    // column / first_weekday / separators over every locale,
+    // plus index/next round-trips (wrap boundary included).
+    for loc in Locale::ALL {
+        assert!(column(loc) < 13);
+        assert!(matches!(first_weekday(loc), 0 | 5 | 6));
+        let (dec, thou) = separators(loc);
+        assert_ne!(dec, thou);
+        assert_eq!(Locale::from_index(loc.index()), loc);
+        assert_eq!(loc.next().index(), (loc.index() + 1) % 14);
+        assert!(!message_in(loc, "welcome").is_empty());
+    }
+    // compose_dead seeded char pairs: Some only for listed
+    // accents; collation of seeded catalogue keys non-empty
+    // and lowercase-folded (no ASCII uppercase survives).
+    let accents = ['\'', '`', '^', '"', '~', ',', 'x', '1'];
+    for _ in 0..16 {
+        let a = accents[(rnd() % 8) as usize];
+        let b = (b'a' + (rnd() % 26) as u8) as char;
+        if compose_dead(a, b).is_some() {
+            assert!(accents[..6].contains(&a));
+        }
+    }
+    for _ in 0..8 {
+        let (key, _) = CATALOGUE[(rnd() as usize) % CATALOGUE.len()];
+        let folded = collation_key(key);
+        assert!(!folded.is_empty());
+        assert!(folded.iter().all(|c| !c.is_ascii_uppercase()));
+    }
 }
