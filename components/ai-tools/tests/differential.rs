@@ -1,6 +1,6 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: host in-memory FS shared.
-//   { echo 'pub mod ai_tools {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+//   { echo 'pub mod ai_tools {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/, Drop\)/)/g; s/derive\(Drop\)/derive()/g; s/ \+ Drop//g; s/ \+ Unconditional//g; s/where fn\(\) -> T: Unconditional//g; s/\.lock\(\)/.lock().unwrap()/g'; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-ai-tools && timeout 60 /tmp/diff-ai-tools
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
@@ -162,6 +162,25 @@ fn main() {
         dispatch(&call("search_knowledge", "{\"query\": \"cardiff\"}")) == "[Cardiff] (source: seed)\nCapital.");
     check!("search query recorded", host::knowledge::queries().last().map(|s| s.as_str()) == Some("cardiff"));
 
+
+    // Round 19 boundaries: call cap 3/4/5, name cap 799/800/801,
+    // result cap 2000/2001, utf8 name.
+    for (n, want) in [(3usize,3usize),(4,4),(5,4)] {
+        check!("r19 parse cap boundary",
+            parse_tool_calls(&"<tool_call>{\"name\": \"a\"}</tool_call>".repeat(n)).len() == want);
+    }
+    for (n, ok) in [(799usize,true),(800,true),(801,false)] {
+        let t = format!("<tool_call>{{\"name\": \"{}\"}}</tool_call>", "a".repeat(n));
+        check!("r19 name cap boundary", parse_tool_call(&t).is_some() == ok);
+    }
+    check!("r19 utf8 name", parse_tool_call("<tool_call>{\"name\": \"caf\u{e9}\"}</tool_call>").map(|c| c.name) == Some("caf\u{e9}".to_string()));
+    reset(); host::knowledge::set_online(true);
+    for (n, truncated) in [(1983usize,false),(1984,false),(1985,true),(3000,true)] {
+        host::knowledge::set_hit(Some(host::knowledge::Passage {
+            title: "T".into(), source: "s".into(), text: "x".repeat(n), score: 1 }));
+        let r = dispatch(&call("search_knowledge", "{\"query\": \"q\"}"));
+        check!("r19 result cap boundary", r.contains("[truncated]") == truncated && r.len() <= 2015);
+    }
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

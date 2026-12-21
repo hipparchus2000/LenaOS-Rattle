@@ -1,0 +1,60 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.appstore.crate.given use
+  hex_decode-given, hex-given, parse_catalog-given,
+  host-crypto-sha256-hash-given, host-crypto-sha1-hash-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub hex_decode {𝓁} : hex_decode-given {𝓁, _}
+hex_decode = record {
+  loop-pair = λ now.
+    (now.pair * 2 ≤ length now.b.now)
+    × (length now.out ≡ now.pair)
+    × (length now.b.now ≤ length now.args.s.now);
+}
+
+abbrev pub hex {𝓁} : hex-given {𝓁, _}
+hex = record {
+  loop-i = λ now.
+    (now.i ≤ length now.bytes.now)
+    × (length now.s ≡ now.i * 2);
+}
+
+abbrev pub parse_catalog {𝓁} : parse_catalog-given {𝓁, _}
+parse_catalog = record {
+  -- Entries are pushed only while out.len() < 256, so
+  -- the cap holds at every line boundary; that is the
+  -- whole ensures clause.
+  loop-line = λ now. length now.out ≤ 256;
+}
+
+abbrev pub host-crypto-sha256-hash {𝓁} :
+  host-crypto-sha256-hash-given {𝓁, _}
+host-crypto-sha256-hash = record {
+  -- Round 23: padding and inner loops were
+  -- missing from the record (round-22 log).
+  -- Counter bounds are the counted ranges; the
+  -- first inner loop also carries the block-fit
+  -- fact its msg indexing rests on.
+  loop-msg = λ now. 0 ≤ length now.msg;
+  loop-_block = λ now. now.base ≤ length now.msg;
+  loop-i = λ now.
+    (now.i ≤ 16) × (now.base + 64 ≤ length now.msg);
+  loop-i-2 = λ now. now.i ≤ 64;
+  loop-i-3 = λ now. now.i ≤ 64;
+  loop-i-4 = λ now. now.i ≤ 8;
+}
+
+abbrev pub host-crypto-sha1-hash {𝓁} :
+  host-crypto-sha1-hash-given {𝓁, _}
+host-crypto-sha1-hash = record {
+  loop-msg = λ now. 0 ≤ length now.msg;
+  loop-_block = λ now. now.base ≤ length now.msg;
+  loop-i = λ now.
+    (now.i ≤ 16) × (now.base + 64 ≤ length now.msg);
+  loop-i-2 = λ now. now.i ≤ 80;
+  loop-i-3 = λ now. now.i ≤ 80;
+  loop-i-4 = λ now. now.i ≤ 5;
+}

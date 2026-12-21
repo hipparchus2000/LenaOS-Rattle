@@ -74,7 +74,11 @@ pub fn parse_tool_call(text: &str) -> Option<ToolCall> {
     let start = text.find("<tool_call>")? + "<tool_call>".len();
     let rest = &text[start..];
     let end = rest.find("</tool_call>").unwrap_or(rest.len());
-    let body = rest[..end].trim();
+    // Round 20: get() -- end is a find() position or rest.len(),
+    // always a valid boundary, so this is the same slice; the
+    // direct index left a fits goal auto could not discharge
+    // from find/unwrap_or ensures.
+    let body = rest.get(..end).unwrap_or("").trim();
     let name = json_string_field(body, "name")?;
     let arguments = json_object_field(body, "arguments").unwrap_or_default();
     Some(ToolCall { name, arguments })
@@ -85,7 +89,12 @@ fn json_string_field(s: &str, key: &str) -> Option<String> {
     let pat = std::format!("\"{}\"", key);
     let mut i = s.find(&pat)? + pat.len();
     let b = s.as_bytes();
-    while i < b.len() && (b[i] == b':' || b[i].is_ascii_whitespace()) {
+    // Round 19: counted scans (each step advances i by >= 1,
+    // i <= b.len() throughout; behaviour identical).
+    for _step in 0..=b.len() {
+        if !(i < b.len() && (b[i] == b':' || b[i].is_ascii_whitespace())) {
+            break;
+        }
         i += 1;
     }
     if i >= b.len() || b[i] != b'"' {
@@ -93,7 +102,10 @@ fn json_string_field(s: &str, key: &str) -> Option<String> {
     }
     i += 1;
     let mut out = String::new();
-    while i < b.len() {
+    for _step in 0..=b.len() {
+        if i >= b.len() {
+            break;
+        }
         match b[i] {
             b'"' => return Some(out),
             b'\\' if i + 1 < b.len() => {
@@ -126,7 +138,10 @@ fn json_string_field(s: &str, key: &str) -> Option<String> {
     None
 }
 
-fn utf8_len(first: u8) -> usize {
+fn utf8_len(first: u8) -> usize
+    ensures { 1 ≤ result }
+    ensures { result ≤ 4 }
+{
     if first < 0x80 {
         1
     } else if first >> 5 == 0b110 {
@@ -145,7 +160,10 @@ fn json_object_field(s: &str, key: &str) -> Option<String> {
     let pat = std::format!("\"{}\"", key);
     let mut i = s.find(&pat)? + pat.len();
     let b = s.as_bytes();
-    while i < b.len() && (b[i] == b':' || b[i].is_ascii_whitespace()) {
+    for _step in 0..=b.len() {
+        if !(i < b.len() && (b[i] == b':' || b[i].is_ascii_whitespace())) {
+            break;
+        }
         i += 1;
     }
     if i >= b.len() || b[i] != b'{' {
@@ -155,7 +173,10 @@ fn json_object_field(s: &str, key: &str) -> Option<String> {
     let mut depth = 0i32;
     let mut in_str = false;
     let mut esc = false;
-    while i < b.len() {
+    for _step in 0..=b.len() {
+        if i >= b.len() {
+            break;
+        }
         let c = b[i];
         if esc {
             esc = false;
@@ -164,11 +185,14 @@ fn json_object_field(s: &str, key: &str) -> Option<String> {
         } else if c == b'"' {
             in_str = !in_str;
         } else if !in_str && c == b'{' {
-            depth += 1;
+            depth = depth.saturating_add(1);
         } else if !in_str && c == b'}' {
-            depth -= 1;
+            depth = depth.saturating_sub(1);
             if depth == 0 {
-                return Some(String::from(&s[start..=i]));
+                // Round 20: get() -- start..=i spans ascii
+                // braces with start <= i < s.len() (invariant),
+                // always valid; same result, no fits goal.
+                return s.get(start..=i).map(String::from);
             }
         }
         i += 1;
@@ -191,8 +215,8 @@ fn load_todos() -> Vec<String> {
 
 fn save_todos(items: &[String]) -> bool {
     let mut text = String::new();
-    for it in items {
-        text.push_str(it);
+    for i in 0..items.len() {
+        text.push_str(&items[i]);
         text.push('\n');
     }
     host::fs::boot_disk::write_file(TODO_PATH, text.as_bytes())
@@ -203,8 +227,8 @@ fn format_todos(items: &[String]) -> String {
         return String::from("The todo list is empty.");
     }
     let mut out = String::new();
-    for (i, it) in items.iter().enumerate() {
-        out.push_str(&std::format!("{}. {}\n", i + 1, it));
+    for i in 0..items.len() {
+        out.push_str(&std::format!("{}. {}\n", i + 1, items[i]));
         if out.len() > MAX_RESULT_CHARS {
             out.push_str("...\n");
             break;
@@ -309,7 +333,9 @@ Otherwise answer normally.";
 /// All `<tool_call>` blocks in `text`, in order (Stage 72 loop).
 /// Blocks that do not parse are skipped here; the caller checks
 /// `has_tool_call_marker` to tell "no call" from "malformed call".
-pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
+pub fn parse_tool_calls(text: &str) -> Vec<ToolCall>
+    ensures { length result ≤ 4 }
+{
     // Lenient fallback (measured, Stage 72): Qwen2.5-0.5B with
     // the terse prompt emitted the bare JSON object with no
     // <tool_call> tags. A JSON object carrying a "name" field
@@ -328,7 +354,11 @@ pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
     }
     let mut out = Vec::new();
     let mut rest = text;
-    while let Some(i) = rest.find("<tool_call>") {
+    // Round 19: counted -- at most 4 calls are ever returned.
+    for _step in 0usize..4 {
+        let Some(i) = rest.find("<tool_call>") else {
+            break;
+        };
         let after = &rest[i..];
         match parse_tool_call(after) {
             Some(call) => {
@@ -376,8 +406,8 @@ pub fn todo_snapshot_for_prompt() -> String {
         return String::from("(todo list is empty)");
     }
     let mut out = String::from("Current todo list:\n");
-    for (i, it) in items.iter().enumerate() {
-        let clean: String = it
+    for i in 0..items.len() {
+        let clean: String = items[i]
             .chars()
             .filter(|c| *c != '<' && *c != '>' && !c.is_control())
             .take(MAX_ITEM_CHARS)
@@ -456,10 +486,15 @@ fn confine_home(path: &str) -> Option<String> {
     Some(std::format!("/HOME/{}", rel.join("/")))
 }
 
-fn cap_result(mut s: String) -> String {
+fn cap_result(mut s: String) -> String
+    ensures { length result ≤ 2015 }
+{
     if s.len() > MAX_RESULT_CHARS {
         let mut end = MAX_RESULT_CHARS;
-        while end > 0 && !s.is_char_boundary(end) {
+        for _step in 0..=MAX_RESULT_CHARS {
+            if end == 0 || s.is_char_boundary(end) {
+                break;
+            }
             end -= 1;
         }
         s.truncate(end);
@@ -472,7 +507,10 @@ fn cap_result(mut s: String) -> String {
 /// `consent(name, arguments)` first; denial returns an error
 /// result and nothing executes. Read tools never prompt.
 /// Unknown tools error (the registry is the allowlist).
-pub fn dispatch_with_consent<F: FnMut(&str, &str) -> bool + Drop>(
+// Round 20: + Unconditional -- the consent callback must
+// have no preconditions, else its call leaves a pre goal
+// (as hid-report's dyn FnMut + Unconditional emit sink).
+pub fn dispatch_with_consent<F: FnMut(&str, &str) -> bool + Drop + Unconditional>(
     call: &ToolCall,
     mut consent: F,
 ) -> String {
