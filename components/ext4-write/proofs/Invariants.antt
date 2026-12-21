@@ -1,0 +1,433 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ext4_write.crate.given use
+  crc32c-given,
+  tea_transform-given,
+  str2hashbuf-given,
+  dir_hash-given,
+  impl-Inner-read_bytes-given,
+  impl-Inner-write_bytes-given,
+  impl-Inner-extents_of-given,
+  impl-Inner-walk_extent_node-given,
+  impl-Inner-map_block-given,
+  impl-Inner-read_inode_bytes-given,
+  impl-Inner-dir_entries-given,
+  impl-Inner-parse_dir_block-given,
+  impl-Inner-lookup_in-given,
+  impl-Inner-resolve-given,
+  impl-Ext4Fs-new-given,
+  impl-Ext4Fs-list_dir-given,
+  impl-Tx-stage-given,
+  impl-Tx-staged_block-given,
+  impl-Inner-2-tx_commit_phase-given,
+  impl-Inner-2-begin_write-given,
+  impl-Inner-2-validate_gd-given,
+  impl-Inner-2-normalize_runs-given,
+  impl-Inner-2-reserve_blocks-given,
+  impl-Inner-2-commit_runs-given,
+  impl-Inner-2-reserve_inode-given,
+  impl-Inner-2-dx_block_csum-given,
+  impl-Inner-2-build_extent_tree-given,
+  impl-Inner-2-collect_blocks-given,
+  impl-Inner-2-collect_extent_leaves-given,
+  parse_dir_entries_raw-given,
+  insert_into_leaf-given,
+  build_leaf-given,
+  impl-Inner-3-dir_insert-given,
+  impl-Inner-3-dir_append_block-given,
+  impl-Inner-3-dir_insert_indexed-given,
+  impl-Inner-3-dir_remove-given,
+  dx_lookup-given,
+  dx_insert-given,
+  impl-Inner-4-write_file_tx-given
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 36 attempt 8: tea/md4/dir_append counters
+-- restated over their -end fields, tx_commit/reserve
+-- reserved/staged lengths over the current tx (not
+-- args.tx, which pushes/removes move away from), and
+-- build_extent e is a RefValue (e.now.len).
+-- Round 36 attempt 7: Inner impl blocks 2/3/4 carry
+-- the -2/-3/-4 given names (did-you-mean, attempt 6
+-- log); inclusive-range loops are exclusive counted
+-- ranges with the same iteration counts, so their
+-- counters are record fields; tea counter is usize
+-- (ℕ, not ℤ); slice fields take .now before length.
+-- Every loop is a counted range loop with
+-- a name unique in its function (fat32-write round
+-- 34 / ext4-read round 31 pattern); invariants are
+-- counter bounds plus the length/count relations
+-- the ensures need. &self fields are
+-- now.args.self.now.<field>, &mut slice/Vec args
+-- now.args.<arg>.old, & slice args
+-- now.args.<arg>.now, &mut self now.self.old.*.
+
+abbrev pub crc32c {𝓁} : crc32c-given {𝓁, _}
+crc32c = record {
+  loop-_crc_i = λ now.
+    now._crc_i ≤ length now.args.data.now;
+}
+
+abbrev pub tea_transform {𝓁} : tea_transform-given {𝓁, _}
+tea_transform = record {
+  loop-_tea_i = λ now. now._tea_i ≤ 16;
+}
+
+abbrev pub str2hashbuf {𝓁} : str2hashbuf-given {𝓁, _}
+str2hashbuf = record {
+  loop-_sh_i = λ now.
+    (now._sh_i ≤ now.n)
+    × (now.idx ≤ length now.args.out.old);
+  loop-_sh_step = λ now.
+    (now._sh_step ≤ length now.args.out.old + 1)
+    × (now.idx ≤ length now.args.out.old);
+}
+
+abbrev pub dir_hash {𝓁} : dir_hash-given {𝓁, _}
+dir_hash = record {
+  loop-_dh_i = λ now.
+    now._dh_i ≤ length now.args.name.now;
+  loop-_tea_step = λ now.
+    now._tea_step ≤ now._tea_step-end;
+  loop-_md4_step = λ now.
+    now._md4_step ≤ now._md4_step-end;
+}
+
+abbrev pub impl-Inner-read_bytes {𝓁} :
+  impl-Inner-read_bytes-given {𝓁, _}
+impl-Inner-read_bytes = record {
+  loop-_rb_step = λ now. now.done ≤ length now.buf.old;
+}
+
+abbrev pub impl-Inner-write_bytes {𝓁} :
+  impl-Inner-write_bytes-given {𝓁, _}
+impl-Inner-write_bytes = record {
+  loop-_wb_step = λ now. now.done ≤ length now.data.now;
+}
+
+abbrev pub impl-Inner-extents_of {𝓁} :
+  impl-Inner-extents_of-given {𝓁, _}
+impl-Inner-extents_of = record {
+  loop-_ex_direct_i = λ now.
+    (now._ex_direct_i ≤ 12)
+    × (length now.out ≤ 1048576);
+  loop-_ex_single_i = λ now.
+    (now._ex_single_i ≤ now.ptrs)
+    × (length now.out ≤ 1048576);
+  loop-_ex_double_i = λ now.
+    (now._ex_double_i ≤ now.ptrs)
+    × (length now.out ≤ 1048576);
+  loop-_ex_inner_j = λ now.
+    (now._ex_inner_j ≤ now.ptrs)
+    × (length now.out ≤ 1048576);
+}
+
+abbrev pub impl-Inner-walk_extent_node {𝓁} :
+  impl-Inner-walk_extent_node-given {𝓁, _}
+impl-Inner-walk_extent_node = record {
+  loop-_walk_i = λ now.
+    (now._walk_i ≤ now.entries)
+    × (length now.out.old ≤ 1048576);
+}
+
+abbrev pub impl-Inner-map_block {𝓁} :
+  impl-Inner-map_block-given {𝓁, _}
+impl-Inner-map_block = record {
+  loop-_ei = λ now.
+    now._ei ≤ length now.args.extents.now;
+}
+
+abbrev pub impl-Inner-read_inode_bytes {𝓁} :
+  impl-Inner-read_inode_bytes-given {𝓁, _}
+impl-Inner-read_inode_bytes = record {
+  loop-_step = λ now. now.done ≤ now.want;
+  loop-_bi = λ now. now._bi ≤ now.chunk;
+}
+
+abbrev pub impl-Inner-dir_entries {𝓁} :
+  impl-Inner-dir_entries-given {𝓁, _}
+impl-Inner-dir_entries = record {
+  loop-logical = λ now.
+    (now.logical ≤ now.blocks)
+    × (length now.out ≤ 1048576);
+}
+
+abbrev pub impl-Inner-parse_dir_block {𝓁} :
+  impl-Inner-parse_dir_block-given {𝓁, _}
+impl-Inner-parse_dir_block = record {
+  loop-_step = λ now.
+    (now.off ≤ now.bs)
+    × (length now.out.old ≤ 1048576);
+}
+
+abbrev pub impl-Inner-lookup_in {𝓁} :
+  impl-Inner-lookup_in-given {𝓁, _}
+impl-Inner-lookup_in = record {
+  loop-_lk_i = λ now.
+    now._lk_i ≤ length now.entries;
+}
+
+abbrev pub impl-Inner-resolve {𝓁} :
+  impl-Inner-resolve-given {𝓁, _}
+impl-Inner-resolve = record {
+  loop-_resolve_step = λ now.
+    (now._resolve_step ≤ 40961)
+    × (now.hops ≤ 9);
+  loop-_rs_i = λ now.
+    now._rs_i ≤ length now.components;
+}
+
+abbrev pub impl-Ext4Fs-new {𝓁} :
+  impl-Ext4Fs-new-given {𝓁, _}
+impl-Ext4Fs-new = record {
+  loop-_lb_i = λ now.
+    now._lb_i ≤ length now.label_bytes.now;
+}
+
+abbrev pub impl-Ext4Fs-list_dir {𝓁} :
+  impl-Ext4Fs-list_dir-given {𝓁, _}
+impl-Ext4Fs-list_dir = record {
+  loop-_ld_i = λ now.
+    (now._ld_i ≤ length now.entries)
+    × (length now.out ≤ now._ld_i);
+}
+
+abbrev pub impl-Tx-stage {𝓁} :
+  impl-Tx-stage-given {𝓁, _}
+impl-Tx-stage = record {
+  loop-_st_i = λ now.
+    now._st_i ≤ length now.self.old.staged;
+}
+
+abbrev pub impl-Tx-staged_block {𝓁} :
+  impl-Tx-staged_block-given {𝓁, _}
+impl-Tx-staged_block = record {
+  loop-_sb_i = λ now.
+    now._sb_i ≤ length now.args.self.now.staged;
+}
+
+abbrev pub impl-Inner-2-tx_commit_phase {𝓁} :
+  impl-Inner-2-tx_commit_phase-given {𝓁, _}
+impl-Inner-2-tx_commit_phase = record {
+  loop-_tcp_step = λ now.
+    now.i ≤ length now.tx.old.staged;
+}
+
+abbrev pub impl-Inner-2-begin_write {𝓁} :
+  impl-Inner-2-begin_write-given {𝓁, _}
+impl-Inner-2-begin_write = record {
+  loop-_lm_i = λ now. now._lm_i ≤ 200;
+}
+
+abbrev pub impl-Inner-2-validate_gd {𝓁} :
+  impl-Inner-2-validate_gd-given {𝓁, _}
+impl-Inner-2-validate_gd = record {
+  loop-_tb_step = λ now. now._tb_step ≤ now._tb_step-end;
+}
+
+abbrev pub impl-Inner-2-normalize_runs {𝓁} :
+  impl-Inner-2-normalize_runs-given {𝓁, _}
+impl-Inner-2-normalize_runs = record {
+  loop-_nr_i = λ now.
+    (now._nr_i ≤ length now.args.runs.now)
+    × (length now.clipped ≤ now._nr_i);
+  loop-_nr_j = λ now.
+    (now._nr_j ≤ length now.clipped)
+    × (length now.out ≤ now._nr_j);
+}
+
+abbrev pub impl-Inner-2-reserve_blocks {𝓁} :
+  impl-Inner-2-reserve_blocks-given {𝓁, _}
+impl-Inner-2-reserve_blocks = record {
+  loop-_mg = λ now.
+    now._mg ≤ now.args.self.now.groups;
+  loop-gi = λ now.
+    now.gi ≤ now.args.self.now.groups;
+  loop-_lm = λ now.
+    now._lm ≤ length now.metadata;
+  loop-block = λ now.
+    (now.start ≤ now.block)
+    × (now.block ≤ now.block-end)
+    × (now.run_len ≤ now.args.n);
+  loop-_ri = λ now.
+    now._ri ≤ length now.tx.old.reserved;
+  loop-_mi = λ now.
+    now._mi ≤ length now.local_metadata;
+  loop-gi2 = λ now.
+    (now.gi2 ≤ now.args.self.now.groups)
+    × (now.remaining ≤ now.args.n);
+  loop-_lm2 = λ now.
+    now._lm2 ≤ length now.metadata;
+  loop-_frag_step = λ now.
+    (now.start ≤ now.block)
+    × (now.block ≤ now.end)
+    × (now.remaining ≤ now.args.n)
+    × (length now.runs ≤ now.args.max_runs);
+  loop-_ri2 = λ now.
+    now._ri2 ≤ length now.tx.old.reserved;
+  loop-_mi2 = λ now.
+    now._mi2 ≤ length now.local_metadata;
+  loop-_run_step = λ now.
+    (now.start ≤ now.block)
+    × (now.run_start ≤ now.block)
+    × (now.block ≤ now.end);
+  loop-_ri3 = λ now.
+    now._ri3 ≤ length now.tx.old.reserved;
+  loop-_mi3 = λ now.
+    now._mi3 ≤ length now.local_metadata;
+}
+
+abbrev pub impl-Inner-2-commit_runs {𝓁} :
+  impl-Inner-2-commit_runs-given {𝓁, _}
+impl-Inner-2-commit_runs = record {
+  loop-_cr_i = λ now.
+    now._cr_i ≤ length now.runs;
+  loop-_cr_step = λ now.
+    now.block ≤ now.run_end;
+  loop-b = λ now.
+    now.b ≤ now.chunk_end;
+}
+
+abbrev pub impl-Inner-2-reserve_inode {𝓁} :
+  impl-Inner-2-reserve_inode-given {𝓁, _}
+impl-Inner-2-reserve_inode = record {
+  loop-gi = λ now.
+    now.gi ≤ now.args.self.now.groups;
+  loop-_ri_inode_i = λ now.
+    now._ri_inode_i ≤ now.args.self.now.inodes_per_group;
+}
+
+abbrev pub impl-Inner-2-dx_block_csum {𝓁} :
+  impl-Inner-2-dx_block_csum-given {𝓁, _}
+impl-Inner-2-dx_block_csum = record {
+  loop-_dxc_i = λ now. now._dxc_i ≤ now.crc_end;
+}
+
+abbrev pub impl-Inner-2-build_extent_tree {𝓁} :
+  impl-Inner-2-build_extent_tree-given {𝓁, _}
+impl-Inner-2-build_extent_tree = record {
+  loop-_be_i = λ now.
+    now._be_i ≤ length now.args.extents.now;
+  loop-_be_step = λ now.
+    now.done ≤ now.e.now.len;
+  loop-_be_root_i = λ now.
+    now._be_root_i ≤ length now.extents.now;
+  loop-_be_lr_i = λ now.
+    now._be_lr_i ≤ length now.leaf_runs;
+  loop-_be_lb_i = λ now.
+    now._be_lb_i ≤ now._be_lb_i-end;
+  loop-li = λ now.
+    now.li ≤ now.li-end;
+  loop-_be_leaf_i = λ now.
+    now._be_leaf_i ≤ length now.chunk.now;
+}
+
+abbrev pub impl-Inner-2-collect_blocks {𝓁} :
+  impl-Inner-2-collect_blocks-given {𝓁, _}
+impl-Inner-2-collect_blocks = record {
+  loop-_cb_i = λ now.
+    now._cb_i ≤ length now.owned;
+  loop-_cb_leaf_i = λ now.
+    now._cb_leaf_i ≤ length now.leaves;
+  loop-_cb_double_i = λ now.
+    now._cb_double_i ≤ now.args.self.now.block_size;
+}
+
+abbrev pub impl-Inner-2-collect_extent_leaves {𝓁} :
+  impl-Inner-2-collect_extent_leaves-given {𝓁, _}
+impl-Inner-2-collect_extent_leaves = record {
+  loop-_cel_i = λ now.
+    (now._cel_i ≤ now.entries)
+    × (length now.out.old ≤ 1048576);
+}
+
+abbrev pub parse_dir_entries_raw {𝓁} :
+  parse_dir_entries_raw-given {𝓁, _}
+parse_dir_entries_raw = record {
+  loop-_pdr_step = λ now.
+    now.off ≤ length now.args.blk.now;
+}
+
+abbrev pub insert_into_leaf {𝓁} :
+  insert_into_leaf-given {𝓁, _}
+insert_into_leaf = record {
+  loop-_iil_step = λ now.
+    now.off ≤ now.limit;
+}
+
+abbrev pub build_leaf {𝓁} : build_leaf-given {𝓁, _}
+build_leaf = record {
+  loop-_bl_i = λ now.
+    now._bl_i ≤ length now.args.entries.now;
+  loop-_bl_entry_i = λ now.
+    (now._bl_entry_i ≤ length now.args.entries.now)
+    × (now.off ≤ now.limit);
+}
+
+abbrev pub impl-Inner-3-dir_insert {𝓁} :
+  impl-Inner-3-dir_insert-given {𝓁, _}
+impl-Inner-3-dir_insert = record {
+  loop-logical = λ now.
+    now.logical ≤ now.blocks;
+}
+
+abbrev pub impl-Inner-3-dir_append_block {𝓁} :
+  impl-Inner-3-dir_append_block-given {𝓁, _}
+impl-Inner-3-dir_append_block = record {
+  loop-_dab_i = λ now.
+    now._dab_i ≤ now._dab_i-end;
+  loop-_ol_i = λ now.
+    now._ol_i ≤ length now.old_leaves;
+}
+
+abbrev pub impl-Inner-3-dir_insert_indexed {𝓁} :
+  impl-Inner-3-dir_insert_indexed-given {𝓁, _}
+impl-Inner-3-dir_insert_indexed = record {
+  loop-_dx_level = λ now.
+    now._dx_level ≤ 5;
+  loop-_dxh_i = λ now.
+    (now._dxh_i ≤ length now.entries)
+    × (length now.hashed ≤ now._dxh_i);
+  loop-_dxs_step = λ now.
+    (1 ≤ now.split)
+    × (now.split ≤ length now.hashed);
+  loop-_dxt_old_i = λ now.
+    now._dxt_old_i ≤ length now.old_entries.now;
+  loop-_dxt_new_i = λ now.
+    now._dxt_new_i ≤ length now.new_entries.now;
+}
+
+abbrev pub impl-Inner-3-dir_remove {𝓁} :
+  impl-Inner-3-dir_remove-given {𝓁, _}
+impl-Inner-3-dir_remove = record {
+  loop-logical = λ now.
+    now.logical ≤ now.blocks;
+  loop-idx = λ now.
+    now.idx ≤ length now.entries;
+}
+
+abbrev pub dx_lookup {𝓁} : dx_lookup-given {𝓁, _}
+dx_lookup = record {
+  loop-_dxl_i = λ now. now._dxl_i ≤ now.count;
+}
+
+abbrev pub dx_insert {𝓁} : dx_insert-given {𝓁, _}
+dx_insert = record {
+  loop-_dxi_pos_i = λ now.
+    now._dxi_pos_i ≤ now.count;
+  loop-_dxi_step = λ now.
+    now.i ≤ now.count;
+}
+
+abbrev pub impl-Inner-4-write_file_tx {𝓁} :
+  impl-Inner-4-write_file_tx-given {𝓁, _}
+impl-Inner-4-write_file_tx = record {
+  loop-_wf_run_i = λ now.
+    (now._wf_run_i ≤ length now.runs)
+    × (now.offset ≤ length now.args.data.now);
+  loop-_wf_block_i = λ now.
+    (now._wf_block_i ≤ now.len)
+    × (now.offset ≤ length now.args.data.now);
+}

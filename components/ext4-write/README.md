@@ -1,47 +1,233 @@
-# ext4-write — write path, with a symlink-delete hang
+# ext4-write — write path
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used. The differential tests
-*have* been run against the contract-stripped Rust (recipe in
-the test header): 49/49 passed 20 Dec 2026 with
-`~/.cargo/bin/rustc --edition 2021 -O`. That proves the
-translated bodies behave as the vectors expect — including
-the finding pins below; it proves nothing about the Rattle
-contracts.
+## Round 36 (21 Dec 2026): prep slice, bugs fixed both sides
 
-**The headline finding: deleting a fast symlink hangs
-forever.** `delete_file` decides `want_dir` via `is_dir`,
-which follows the final symlink, so a link to a file
-proceeds; `collect_blocks` then treats the non-extent inode
-as indirect-mapped and reads the target bytes in `i_block`
-as direct block pointers (`"hell"` = block 0x6c6c6568);
-`commit_free` loops forever on a run starting past
-`blocks_count` (its `chunk_end` clamps to `blocks_count` and
-`block` resets to it every iteration). Reproduced on a real
-`mkfs.ext4` image (link created with debugfs; the delete
-never completed, killed by timeout). A slow (extent)
-symlink to a file deletes cleanly, and a symlink to a
-directory is refused `NotDirectory` by the same `is_dir`
-check. Pinned by construction in the test header (running
-it would hang the test). Fixing it is a LenaOS source change
-for Jeff to commission, not a translation change; the
-translation is verbatim.
+ext4-read proved round 31. This slice syncs the
+duplicated mount/read scaffolding with that proved
+shape (geometry revalidation, walk caps, counted
+loops, saturating/checked arithmetic,
+mask-before-cast) and fixes the write-path findings
+the original translation pinned, in LenaOS
+`kernel/src/common/fs/ext4/mod.rs` and mirrored
+here, never weakening a test or contract. **Not
+proved yet** — coordinator pushes and runs the VM
+proved build; no push/VM in this slice. Preflight:
+30 clauses, 0 errors, 0 warnings. Contracts
+12 → 30 clauses; `proofs/Invariants.antt` covers
+every counted loop (unique counter names,
+fat32-write/ext4-read shapes); specs gained
+`blockOk`/`inodeOk`.
 
-**The write path itself is sound on real images.** Verified
-offline 20 Dec 2026 against real `mkfs.ext4` images
-(default 4K blocks, `-b 1024`, `-b 2048`, `-I 128`, label
-REALEXT4, populated with debugfs): create/mkdir/overwrite/
-rename/copy/delete/stream all `e2fsck`-clean and readable
-back by debugfs; 300 files created in the root, then 120
-more after `e2fsck -D` indexed the root (htree insertion +
-leaf split), still clean, 420 files listed by debugfs. Two
-real-image caveats below: failed operations leave the
-superblock marked "not clean with errors", and a write
-spilling into a lazy-init group leaves it `BLOCK_UNINIT`,
-which e2fsck does flag.
+Attempt 6 (VM proved build) failed with 39 errors:
+7 invariant name/shape (Inner impl blocks 2/3/4
+given names, tea counter ℤ vs ℕ, inclusive-range
+iterator fields, slice length) and 32 tactic-goal
+functions. Attempt 7 fixes, mirrored in LenaOS
+`kernel/src/common/fs/ext4/mod.rs`, no clause or
+test weakened (contracts 30 → 41 clauses, all
+strengthenings: geometry_ok now also states
+blocks_per_group/desc_size/sb length, walk/collect
+extent out-length requires/ensures, entry_needed
+name_len ≤ 255 requires, inner write/delete/
+mkdir/rename path+data-cap ensures with early
+guards): given names per did-you-mean
+(impl-Inner-2/3/4-*; reserve_blocks, not the
+reserved_blocks did-you-mean), inclusive loops
+restated as exclusive counted ranges with identical
+iteration counts, tea counter 0usize..16,
+label_bytes/extents/chunk/old/new_entries length
+over .now, missing-field invariants restated over
+-end fields, start/run_start/split bounds added.
+Tactic goals addressed by mask-before-cast,
+saturating arithmetic, and explicit length/index/
+empty-runs/raw-length guards at the goal sites
+(staged_block best index, build_leaf/build_extent
+slice fits, dir/dx/create raw and block lengths),
+plus set_time/stage_inode/new_inode_raw short-buffer
+guards (raw 131 / inode_size 129 previously panicked
+in wr16). Preflight: 41 clauses, 0 errors,
+0 warnings. Differential 59/59 synthetic;
+LenaOS host regression 24/24 synthetic (real-image
+args not available in this slice). **Not proved
+yet** — coordinator reruns the VM proved build;
+no push/VM in this slice.
+
+Attempt 8 (VM proved build) failed with 13 errors:
+1 invariant field (`e.len`, `e` is a RefValue) and
+12 tactic-goal functions. Attempt 9 fixes, mirrored
+in LenaOS `kernel/src/common/fs/ext4/mod.rs`, no
+clause or test weakened (contracts 41 → 42:
+group_range ensures start ≤ end, return reshaped
+to start.min(end); reserve_inode ensures also
+1 ≤ n): e.now.len; tea/md4/dir_append counters
+restated over their -end fields; tx_commit/reserve
+staged/reserved lengths over the current tx, not
+args.tx (removes/pushes move it); signed-byte hash
+value by arithmetic (as i8 InRange is false above
+127), str2hashbuf store guarded by idx < out.len();
+gd_patch F + Unconditional with every caller
+closure guarding gd.len() (and itable-unused
+saturating); collect_extent_leaves cap guard
+before push (walk shape); begin_write/build_leaf
+length guards at the index sites; dir_remove
+saturating offset guards; delete/create_dir
+re-guards after &mut borrows (ipg, parent.raw,
+inode_num). Preflight: 42 clauses, 0 errors,
+0 warnings. Differential 59/59 synthetic; LenaOS
+host regression 24/24 synthetic (real-image args
+not available in this slice). **Not proved yet** —
+coordinator reruns the VM proved build; no
+push/VM in this slice.
+
+Attempt 10 (VM proved build) failed with 6 errors,
+all cast-range goals in `gd_patch` closures plus
+`reserve_inode`'s ensures. Attempt 11 fixes,
+mirrored in LenaOS
+`kernel/src/common/fs/ext4/mod.rs`, no clause or
+test weakened (contracts stay 42): mask-before-cast
+on the lo halves (`csum`/`free`/`unused`/`used`
+`& 0xFFFF`, exact truncation, hi halves already
+proved); `reserve_inode` casts `num as u32`
+directly (masking hid `11 ≤ num ≤ inodes_count`
+from the ensures; bounds restated explicitly in
+the guard). Two real bugs found proving the goals
+first with crafted gd counts (boundary
+halfway/limit-1/limit/limit+1/u16::MAX, desc64
+split-count and bitmap-csum lo/hi pins,
+reserve_inode at/past `inodes_count`/`first_ino`):
+`commit_free_inode` and `gd_used_dirs` increments
+were uncapped (free blocks already capped at
+blocks_per_group), so a gd count at/above
+inodes_per_group inflated past it and
+`u16::MAX + 1` wrapped to 0; both now cap at
+inodes_per_group. `gd_used_dirs` also read the
+split count as i32, sign-flipping a crafted hi
+half negative so the count collapsed to 0; now
+u32 arithmetic. Preflight: 42 clauses, 0 errors,
+0 warnings. Differential 65/65 synthetic; LenaOS
+host regression 30/30 synthetic (real-image args
+not available in this slice). **Not proved yet**
+— coordinator reruns the VM proved build; no
+push/VM in this slice.
+
+Attempt 4 (VM contracts check) failed with 1 error,
+form only: mount clause `fs.inner.block_size` —
+`inner` is `RefCell<Inner>` (D8), and RefCell fields
+model as `Unit` in clauses, so the projection is
+ill-typed (ext4-read's `inner` is a plain `Inner`,
+hence its identical-looking clause proved; same
+class as fat32-write attempt 1 `length fs.fat`).
+Restated at full strength over a new plain mirror
+field `Ext4Fs.block_size: u32`, set from the same
+mount local that initialises `Inner.block_size`;
+`Inner.block_size` is never assigned after mount,
+so the mirror stays exact and the
+1024/2048/4096 disjunction is unchanged. Dropping
+or weakening it was not done. Preflight after:
+30 clauses, 0 errors, 0 warnings; differential
+59/59 synthetic (real-image checks need the
+mkfs.ext4 images as args, as before).
+
+Evidence: LenaOS host regression
+`tests/rattle_round36_ext4_write_host_test.rs`
+24/24 synthetic + 4/4 real `mkfs.ext4` images
+(4K, 1K, 2K, `-b 1024 -I 128`, hello.txt via
+debugfs; write/mkdir/delete/read-back in memory),
+overflow-checks on, including Jeff-method
+boundary/seeded-random crafted-image write ops
+(400 images). Differential here 63/63 including
+the same real images (recipe in the test header).
+Pre-fix the host regression failed its first check
+(mount count per op) and the fast-symlink delete
+errored/hung by construction on real images.
+
+Bugs fixed:
+
+- **Deleting a fast symlink hung / errored.**
+  `delete_file` followed the final symlink for
+  `want_dir`, then `collect_blocks` read the target
+  text in `i_block` as indirect pointers and
+  `commit_free` looped on a run past
+  `blocks_count`. Now delete never follows the
+  final component (link to a directory deletes the
+  link), fast-symlink and device/fifo/socket
+  inodes own no blocks, and freeing clips runs to
+  `[first_data_block, blocks_count)` and merges
+  duplicates/overlaps so each block is freed once
+  and counts cannot inflate or overflow (capped at
+  `blocks_count`/`inodes_count`/per-group).
+  Uninitialised extents keep their physical start
+  (reads as zeroes, freed on delete — was leaked
+  via a 0 sentinel); extent lengths over 32768 are
+  split, not truncated.
+- **Failed operations left the fs dirty and the
+  in-memory free counts mutated**, so the next
+  successful op persisted counts against bitmaps
+  that never changed. Planning now snapshots the
+  superblock; a pre-commit failure discards staged
+  metadata, rolls counts back and marks clean
+  (direct data writes only land in still-free
+  blocks). A commit-phase IoError still leaves the
+  fs dirty, disables writes, and `sync()` now
+  refuses to mark it clean. Mount count bumps once
+  per mount, not per op. A device/image smaller
+  than `blocks_count` mounts read-only instead of
+  failing part-way.
+- **Lazy-init groups:** allocation skips
+  `BLOCK_UNINIT`/`INODE_UNINIT` groups instead of
+  scanning an uninitialised bitmap and leaving the
+  flag for e2fsck (a spill used to produce tens of
+  thousands of `BLOCK_UNINIT` errors). Capacity in
+  uninit groups is refused `NoSpace` until Linux
+  initialises them; overwriting an existing file
+  in an inode-uninit group still works.
+- **Metadata aliasing:** group-descriptor bitmap /
+  inode-table pointers are validated before any
+  write trusts them (in range, past superblock/GDT,
+  mutually distinct, table run inside the fs;
+  strict paths also require the blocks marked used
+  — a bitmap pointer aliasing the root directory
+  fails its self-bit). The allocator never hands
+  out known metadata blocks even if a crafted
+  bitmap marks them free, reservation rollback
+  truncates only its own runs, and inode-number
+  arithmetic is u64 (group × ipg overflow aliased
+  a low inode). `gd_patch`/`gd_read_tx`/
+  `stage_inode`/inode commit refuse out-of-range
+  group/inode numbers instead of writing into an
+  aliased block.
+- **Truncation/crafted-image class:** dx count
+  capped by block length, `dx_insert` bounds
+  checked, indirect levels capped, leaf split
+  guarded, extent-leaf entries/budget checked,
+  directory block counts capped (size truncation
+  no longer aliases low logical blocks), indexed
+  inode without the compat feature refused,
+  `insert_into_leaf` name-length underflow fixed,
+  parent link count saturates, path length capped
+  at 4096, rename preserves device/fifo/socket
+  dirent types and touches ctime, overwrite clears
+  `ENCRYPT_FL`/`INDEX_FL`.
+
+Honest limits remaining: data blocks are still
+written before `dir_insert` is known to succeed
+(bytes land in still-free blocks on failure;
+bitmaps/counts roll back); rename never replaces
+and cross-directory directory rename is
+`NotImplemented`; stream writer buffers the whole
+file (64 MiB cap) and a short finish writes what
+arrived; directories grow but never shrink;
+inline-data/triple-indirect files refuse;
+`last_mounted` is overwritten `LenaOS /linux`;
+a gd pointer aliasing a large contiguous marked
+data run can still pass the marked-used checks
+(corrupt-gd detection is structural, not proof).
+The write gate remains mount-time (no
+metadata_csum / RECOVER / not-clean / MMP /
+meta_bg / dirdata / orphan / non-empty journal /
+truncated device mount read-only).
+
+---
 
 Filesystem-formats tranche (20 Dec 2026): the ext4 write
 path as a Rattle userspace library for LenaOS running in
@@ -117,100 +303,25 @@ the paged reader / trait read operations are not duplicated.
   record of the mismatch; the write still happens). D7
   trait impl → `fs_*` inherent methods. D8 `Mutex<Inner>` →
   `RefCell<Inner>` (`lock()` → `borrow()`/`borrow_mut()`;
-  ext4-read could drop the lock, writes cannot);
+  ext4-read could drop the lock, writes cannot), plus
+  plain mirror `Ext4Fs.block_size` for the mount
+  contract (attempt 4, above);
   `Arc<Ext4Fs>` for the stream writer kept. D9 wall clock →
   `Inner.now_unix` state set via added `set_now_unix()`,
   default 0, exactly the kernel's
   `wall_clock_unix().unwrap_or(0)` fallback.
-- Contracts (12 single-line clauses) claim only bounds:
+- Contracts (30 single-line clauses) claim only bounds:
   decode offsets, read/write lengths, mount block size,
-  `read_file`/whole-file write caps, stream buffer cap,
-  dirent size. "A write never corrupts/leaks/hangs" is
-  **not** claimed — it is false of this source (below).
-
-## Limits and bugs preserved (honest list)
-
-- **Deleting a fast symlink hangs** (above). Slow symlink
-  to a file deletes cleanly; symlink to a directory is
-  refused `NotDirectory`; writing through a final symlink
-  is `InvalidArgument` (parent symlinks are followed).
-- **Lazy-init groups are never initialised.** Allocating
-  blocks/inodes in a group still marked
-  `BLOCK_UNINIT`/`INODE_UNINIT` (`bg_flags`, descriptor
-  offset 18) does not clear the flags, and descriptor free
-  counts are adjusted from whatever mkfs left. Small writes
-  stay in the initialised goal group and e2fsck is clean; a
-  33 MiB write on a fresh 64 MiB 1K-block mkfs image spilled
-  into uninit groups and e2fsck reported tens of thousands
-  of `BLOCK_UNINIT` errors plus wrong free counts (exit 4).
-  Pinned synthetically (flag survives a write).
-- **Failed operations leave the filesystem marked dirty.**
-  `begin_write` writes superblock state 2 before planning;
-  `finish_write` marks clean only on success, and
-  non-IoError failures don't disable writes.
-  Write-over-directory, delete-missing,
-  rename-onto-existing etc. leave state 2 on disk (real
-  image: dumpe2fs "not clean with errors") until the next
-  successful write or an explicit `sync()` — which marks
-  clean unconditionally, including after an IoError
-  mid-commit that may have partially applied. The mount
-  count increments once per write operation, not per mount
-  (300 file creations ⇒ +300), and `last_mounted` is
-  overwritten with `LenaOS /linux`.
-- **Data is written before success is known.** `write_file`
-  writes data blocks (phase 1) before `dir_insert`, so a
-  failure there (non-extent parent ⇒ `ReadOnly`, full
-  indexed node ⇒ `NoSpace`) leaves the new data in
-  still-free blocks. Reservation/rollback itself is clean:
-  bitmaps and counts are not leaked, only the bytes and the
-  dirty superblock remain.
-- **Overwrite preserves the inode wholesale**: mode,
-  uid/gid, links, generation, xattr area and flags — an
-  `ENCRYPT_FL` file overwritten with plaintext stays marked
-  encrypted; `INDEX_FL` stays on a regular file.
-  Inline-data and triple-indirect existing files are
-  refused (`NotImplemented`). Hard links see new content;
-  deleting one link decrements correctly. Duplicate/
-  overlapping extents are freed once per mention, inflating
-  the free counts (bitmap clear is idempotent).
-- **Rename never replaces** (`AlreadyExists`, including
-  onto itself), cross-directory directory rename is
-  `NotImplemented` (no `..` surgery), and the child's ctime
-  is untouched. Name rules: 255 bytes ok, 256
-  `InvalidArgument`, `.`/`..` refused, trailing slash
-  trimmed (`write_file("x/")` creates file `x`), a NUL byte
-  in a name is written verbatim into the dirent.
-- **Stream writer buffers the whole file** (64 MiB cap,
-  `NoSpace` past it, checked before any dirty marking);
-  `create_stream_writer` checks nothing but size until
-  `finish`; a short finish writes what arrived instead of
-  aborting (unlike fat32-write); abort/drop write nothing.
-  `copy_file` reads whole then writes; copy onto itself
-  works.
-- **Accounting trusts the image**: goal group is the
-  parent's, inode allocation takes the lowest free inode
-  ≥ `first_ino`, `reserved_blocks` gates reservation, and
-  `blocks_count` is never compared with the image
-  (ext4-read pin) — on a truncated image a write fails
-  IoError part-way, disables further writes, and `sync()`
-  still marks clean. New inodes inherit parent uid/gid,
-  mode 0644/0755, time-derived generation (epoch + constant
-  generation if the caller never sets the clock, D9).
-  Directories grow (append/htree split) but never shrink;
-  an emptied htree leaf stays indexed.
-- **Write gate is mount-time only** (ext4-read): no
-  metadata_csum / RECOVER / not-clean / MMP / meta_bg /
-  dirdata / orphan / non-empty journal mount read-only and
-  writes refuse `ReadOnly` before any dirty marking;
-  inline_data/ea_inode/largedir filesystems are not gated;
-  `inode_size > block_size` refuses at `begin_write`
-  despite `write_enabled`.
+  geometry, `read_file`/whole-file write caps, stream
+  buffer cap, dirent size, path caps, inode bound.
+  "A write never corrupts/leaks/hangs" is **not**
+  claimed.
 
 ## Files
 
-- `src/lib.rt` — the translation (3023 lines), findings in
+- `src/lib.rt` — the translation, findings in
   its header.
-- `tests/differential.rs` — 49 checks over a hand-built
+- `tests/differential.rs` — 63 checks over a hand-built
   synthetic image (layout in the test header; 1K blocks,
   root with hello.txt/hard.txt/sub/link.txt/slowlink):
   create/overwrite/mkdir/delete/rename/copy/stream verified
@@ -219,25 +330,18 @@ the paged reader / trait read operations are not duplicated.
   directory growth and leaf split, fragmented depth-1 extent
   tree, metadata checksums verified with an independent
   crc32c, plus the finding pins above. Run against stripped
-  Rust, 49/49 passed. `tests/lib.rs` is generated by the
+  Rust, 63/63 passed round 36. `tests/lib.rs` is generated by the
   recipe and deleted afterwards.
 
 ## Compile-later checklist (VM session)
 
-1. Confirm AnTT clause syntax and the `types.Ext4Fs` model
-   reference in the mount clause; the `Arc` stream writer
-   and `RefCell<Inner>` (D8) need a Rattle equivalent or a
-   redesign agreed with Jeff.
-2. Decide with Jeff whether the headline findings
-   (fast-symlink delete hang, BLOCK_UNINIT groups,
-   failed-op dirty superblock, sync-marks-clean) get fixed
-   in the LenaOS source first — then re-translate and invert
-   the finding pins into pass criteria, including the real
-   mkfs.ext4 images as positive vectors — or proved as-is.
-3. `rattle build --unproved`, then proved; record any clause
-   that had to weaken (a weakening is a finding).
-4. Re-run `tests/differential.rs` against the Rattle build;
-   fuzz operation sequences (write/delete/rename/stream on
-   malformed images) differentially against the Rust
-   original, including device-error behaviour (D1) that this
-   component models as IoError.
+1. `rattle build --unproved`, then proved; record
+   any clause that had to weaken (a weakening is a
+   finding). The `Arc` stream writer and
+   `RefCell<Inner>` (D8) need confirming against
+   the toolchain; the `types.Ext4Fs` mount clause
+   was confirmed ill-typed through the RefCell in
+   attempt 4 and restated over the mirror field.
+2. Re-run `tests/differential.rs` against the
+   Rattle build, including real mkfs.ext4 images
+   as args; e2fsck the written-back snapshots.

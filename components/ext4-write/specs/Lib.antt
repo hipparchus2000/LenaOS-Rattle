@@ -1,17 +1,33 @@
--- specs/Lib.antt — contract vocabulary. UNVERIFIED AnTT.
--- Models: String/slices/Vec are List ℕ (bytes); integers ℕ.
-from Prim.Native.Nat use ℕ, ◌+◌
+-- specs/Lib.antt — contract vocabulary for ext4-write.
+-- Round 36: imports aligned with ext4-read (proved
+-- round 31) and fat32-write; blockOk/inodeOk added.
+-- Models: String/slices/Vec are List ℕ (bytes);
+-- integers ℕ.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
 from std.Bool use Bool, cond, false, true
 from native.Bool use ltb
 from std.Path use ◌≡◌
-from RattleGenerated.Prelude use List, ◌∷◌
-from RattleGenerated.Prelude use Result, Ok, Err
+from native.List use length
+from RattleGenerated.Prelude use List, ◌∷◌, [], ◌⊎◌
+from RattleGenerated.Prelude use Result, Ok, Err, Option, Some, None
 
 abbrev pub is_ok : {A : Type 0} → {B : Type 0} → Result A B → Type 0
 is_ok {A = A} {B = B} r = (v : A) × r ≡ Ok v
 
 abbrev pub is_err : {A : Type 0} → {B : Type 0} → Result A B → Type 0
 is_err {A = A} {B = B} r = (e : B) × r ≡ Err e
+
+-- A filesystem block number below a bound (the
+-- blocks_count of the mounted filesystem): the
+-- truncation/aliasing class is a run or pointer
+-- at or past this bound being trusted.
+abbrev pub blockOk : ℕ → ℕ → Type 0
+blockOk bound b = b ≤ bound
+
+-- An inode number a filesystem can hold: 1-based,
+-- at most inodes_count.
+abbrev pub inodeOk : ℕ → ℕ → Type 0
+inodeOk bound n = 1 ≤ n × n ≤ bound
 
 abbrev pub isContinuation : ℕ → Bool
 isContinuation b = cond (ltb b 128) false (ltb b 192)

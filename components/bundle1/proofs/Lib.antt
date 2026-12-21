@@ -1,3 +1,341 @@
+-- Round 36 (1-error attempt-8 log): the sole
+-- error was the predicted cast-t hypothesis name
+-- `if-y_g-le` not existing; the log's field list
+-- for tile_nw_corner-known-20 gives the single-
+-- condition negated guard's fact as
+-- `if-not-y_g-le524287` (src: `if !(y_g <= 524287)`),
+-- so the answer below grinds only that renamed
+-- fact plus with_powers. No other answer changed;
+-- no clause weakened (6 clauses unchanged).
+-- Round 36 attempt 6 (1-error attempt-5 log):
+-- tile_nw_corner-cast-t full-context grind
+-- (with_powers) hit the 12800000 step limit with
+-- all the lon facts in reach; the other 53
+-- answers closed. Src now restates clamped
+-- y <= 524287 on fresh alias y_g with a negated
+-- guard (identity on reachable values, return
+-- dead, mirrored in LenaOS bundle1.rs) and the
+-- answer grinds only (known.if-y_g-le,
+-- with_powers), fits unfolded, steps raised.
+-- No other answer changed; no clause weakened
+-- (6 clauses unchanged).
+-- Round 36 attempt 4 (18-error attempt-3 log):
+-- 16 grind failures were full-context step /
+-- lemma-instance / case-split / depth limits, so
+-- src now restates each failing op's operand
+-- bounds on fresh aliases with negated guards
+-- (piper attempt-5 shape; identity on reachable
+-- values, bounds in src comments) and the answers
+-- below grind only those guard facts, fits
+-- unfolded, steps raised. The other two,
+-- tile_for cast-x/cast-y, were false as stated:
+-- f32 -> i64 is an exact-conversion goal and the
+-- cast-x counterexample has whole = false for the
+-- fractional tile coordinate, so src reads the
+-- integer part by bits (trunc_i64, pcm/piper
+-- pattern, mirrored in LenaOS bundle1.rs) and
+-- those answers are dropped. Answers that
+-- succeeded in attempt 3 are unchanged. No clause
+-- weakened (6 clauses unchanged).
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleSep.Proofs.Ieee.Class use fits
+from Rattle.bundle1.crate.needs use
+  tile_for-cast-n-goal,
+  tile_for-not_nan_add-x-goal,
+  tile_for-not_nan_div-x-goal,
+  tile_for-not_nan_mul-x-goal,
+  tile_for-not_nan_mul-lat_rad-goal,
+  tile_for-not_nan_div-lat_rad-goal,
+  tile_for-not_nan_div-tan-goal,
+  tile_for-not_nan_div-sec-goal,
+  tile_for-not_nan_add-ln_arg-goal,
+  tile_for-not_nan_div-y-goal,
+  tile_for-not_nan_sub-y-goal,
+  tile_for-not_nan_div-y-2-goal,
+  tile_for-not_nan_mul-y-goal,
+  tile_for-cast-max-goal,
+  tile_for-cast-result-goal,
+  tile_for-cast-result-2-goal,
+  tile_nw_corner-cast-n-goal,
+  tile_nw_corner-cast-lon-goal,
+  tile_nw_corner-not_nan_div-lon-goal,
+  tile_nw_corner-not_nan_mul-lon-goal,
+  tile_nw_corner-not_nan_sub-lon-goal,
+  tile_nw_corner-cast-t-goal,
+  tile_nw_corner-not_nan_mul-t-goal,
+  tile_nw_corner-not_nan_div-t-goal,
+  tile_nw_corner-not_nan_sub-t-goal,
+  tile_nw_corner-not_nan_mul-t-2-goal,
+  tile_nw_corner-not_nan_div-sinh-goal,
+  tile_nw_corner-not_nan_sub-sinh-goal,
+  tile_nw_corner-not_nan_div-sinh-2-goal,
+  tile_nw_corner-not_nan_mul-lat-goal,
+  tile_nw_corner-not_nan_div-lat-goal,
+  atan_approx-not_nan_mul-s-goal,
+  atan_approx-not_nan_add-s-goal,
+  atan_approx-not_nan_add-s-2-goal,
+  atan_approx-not_nan_div-v-goal,
+  atan_approx-not_nan_mul-s-2-goal,
+  atan_approx-not_nan_add-s-3-goal,
+  atan_approx-not_nan_add-s-4-goal,
+  atan_approx-not_nan_div-v-2-goal,
+  atan_approx-not_nan_mul-s-3-goal,
+  atan_approx-not_nan_add-s-5-goal,
+  atan_approx-not_nan_add-s-6-goal,
+  atan_approx-not_nan_div-v-3-goal,
+  atan_approx-not_nan_mul-result-goal,
+  atan_approx-not_nan_mul-result-2-goal,
+  atan_approx-not_nan_div-result-goal,
+  atan_approx-not_nan_sub-result-goal,
+  atan_approx-not_nan_mul-fifth-goal,
+  atan_approx-not_nan_mul-fifth-2-goal,
+  atan_approx-not_nan_mul-fifth-3-goal,
+  atan_approx-not_nan_mul-fifth-4-goal,
+  atan_approx-not_nan_div-fifth-goal,
+  atan_approx-not_nan_add-result-goal,
+  atan_approx-not_nan_mul-result-3-goal
+
+pub tile_for-cast-n {𝓁} : tile_for-cast-n-goal {𝓁}
+unfolding fits
+tile_for-cast-n known = grind (with_powers) steps 12800000
+
+pub tile_for-not_nan_add-x {𝓁} : tile_for-not_nan_add-x-goal {𝓁}
+unfolding fits
+tile_for-not_nan_add-x known = grind (with_powers) steps 12800000
+
+pub tile_for-not_nan_div-x {𝓁} : tile_for-not_nan_div-x-goal {𝓁}
+unfolding fits
+tile_for-not_nan_div-x known = grind (with_powers) steps 12800000
+
+pub tile_for-not_nan_mul-x {𝓁} : tile_for-not_nan_mul-x-goal {𝓁}
+unfolding fits
+tile_for-not_nan_mul-x known =
+  grind only (known.if-x_g-gt, known.if-x_g-le, known.if-n_g-ge, known.if-n_g-le)
+    steps 12800000
+
+pub tile_for-not_nan_mul-lat_rad {𝓁} : tile_for-not_nan_mul-lat_rad-goal {𝓁}
+unfolding fits
+tile_for-not_nan_mul-lat_rad known = grind (with_powers) steps 12800000
+
+pub tile_for-not_nan_div-lat_rad {𝓁} : tile_for-not_nan_div-lat_rad-goal {𝓁}
+unfolding fits
+tile_for-not_nan_div-lat_rad known = grind (with_powers) steps 12800000
+
+pub tile_for-not_nan_div-tan {𝓁} : tile_for-not_nan_div-tan-goal {𝓁}
+tile_for-not_nan_div-tan known = grind
+
+pub tile_for-not_nan_div-sec {𝓁} : tile_for-not_nan_div-sec-goal {𝓁}
+tile_for-not_nan_div-sec known = grind
+
+pub tile_for-not_nan_add-ln_arg {𝓁} : tile_for-not_nan_add-ln_arg-goal {𝓁}
+unfolding fits
+tile_for-not_nan_add-ln_arg known =
+  grind only (known.if-tan_g-ge, known.if-tan_g-le, known.if-sec_g-gt, known.if-sec_g-le)
+    steps 12800000
+
+pub tile_for-not_nan_div-y {𝓁} : tile_for-not_nan_div-y-goal {𝓁}
+tile_for-not_nan_div-y known = grind
+
+pub tile_for-not_nan_sub-y {𝓁} : tile_for-not_nan_sub-y-goal {𝓁}
+tile_for-not_nan_sub-y known = grind
+
+pub tile_for-not_nan_div-y-2 {𝓁} : tile_for-not_nan_div-y-2-goal {𝓁}
+tile_for-not_nan_div-y-2 known = grind
+
+pub tile_for-not_nan_mul-y {𝓁} : tile_for-not_nan_mul-y-goal {𝓁}
+unfolding fits
+tile_for-not_nan_mul-y known =
+  grind only (known.if-y_g-ge, known.if-y_g-le, known.if-ny_g-ge, known.if-ny_g-le)
+    steps 12800000
+
+pub tile_for-cast-max {𝓁} : tile_for-cast-max-goal {𝓁}
+unfolding fits
+tile_for-cast-max known = grind
+
+pub tile_for-cast-result {𝓁} : tile_for-cast-result-goal {𝓁}
+unfolding fits
+tile_for-cast-result known = grind
+
+pub tile_for-cast-result-2 {𝓁} : tile_for-cast-result-2-goal {𝓁}
+unfolding fits
+tile_for-cast-result-2 known = grind
+
+pub tile_nw_corner-cast-n {𝓁} : tile_nw_corner-cast-n-goal {𝓁}
+unfolding fits
+tile_nw_corner-cast-n known = grind (with_powers) steps 12800000
+
+pub tile_nw_corner-cast-lon {𝓁} : tile_nw_corner-cast-lon-goal {𝓁}
+unfolding fits
+tile_nw_corner-cast-lon known = grind (with_powers) steps 12800000
+
+pub tile_nw_corner-not_nan_div-lon {𝓁} : tile_nw_corner-not_nan_div-lon-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_div-lon known =
+  grind only (known.if-lon_g-gt, known.if-lon_g-le, known.if-nlon_g-ge, known.if-nlon_g-le)
+    steps 12800000
+
+pub tile_nw_corner-not_nan_mul-lon {𝓁} : tile_nw_corner-not_nan_mul-lon-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_mul-lon known =
+  grind only (known.if-lon2_g-gt, known.if-lon2_g-le)
+    steps 12800000
+
+pub tile_nw_corner-not_nan_sub-lon {𝓁} : tile_nw_corner-not_nan_sub-lon-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_sub-lon known =
+  grind only (known.if-lon3_g-gt, known.if-lon3_g-le)
+    steps 12800000
+
+pub tile_nw_corner-cast-t {𝓁} : tile_nw_corner-cast-t-goal {𝓁}
+unfolding fits
+tile_nw_corner-cast-t known =
+  grind only (known.if-not-y_g-le524287, with_powers)
+    steps 12800000
+
+pub tile_nw_corner-not_nan_mul-t {𝓁} : tile_nw_corner-not_nan_mul-t-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_mul-t known = grind (with_powers) steps 12800000
+
+pub tile_nw_corner-not_nan_div-t {𝓁} : tile_nw_corner-not_nan_div-t-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_div-t known =
+  grind only (known.if-t_g-gt, known.if-t_g-le, known.if-nt_g-ge, known.if-nt_g-le)
+    steps 12800000
+
+pub tile_nw_corner-not_nan_sub-t {𝓁} : tile_nw_corner-not_nan_sub-t-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_sub-t known =
+  grind only (known.if-t2_g-gt, known.if-t2_g-le)
+    steps 12800000
+
+pub tile_nw_corner-not_nan_mul-t-2 {𝓁} : tile_nw_corner-not_nan_mul-t-2-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_mul-t-2 known =
+  grind only (known.if-t3_g-ge, known.if-t3_g-le)
+    steps 12800000
+
+pub tile_nw_corner-not_nan_div-sinh {𝓁} : tile_nw_corner-not_nan_div-sinh-goal {𝓁}
+tile_nw_corner-not_nan_div-sinh known = grind
+
+pub tile_nw_corner-not_nan_sub-sinh {𝓁} : tile_nw_corner-not_nan_sub-sinh-goal {𝓁}
+tile_nw_corner-not_nan_sub-sinh known = grind
+
+pub tile_nw_corner-not_nan_div-sinh-2 {𝓁} : tile_nw_corner-not_nan_div-sinh-2-goal {𝓁}
+tile_nw_corner-not_nan_div-sinh-2 known = grind
+
+pub tile_nw_corner-not_nan_mul-lat {𝓁} : tile_nw_corner-not_nan_mul-lat-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_mul-lat known =
+  grind only (known.if-lat_g-ge, known.if-lat_g-le)
+    steps 12800000
+
+pub tile_nw_corner-not_nan_div-lat {𝓁} : tile_nw_corner-not_nan_div-lat-goal {𝓁}
+unfolding fits
+tile_nw_corner-not_nan_div-lat known =
+  grind only (known.if-lat2_g-ge, known.if-lat2_g-le)
+    steps 12800000
+
+pub atan_approx-not_nan_mul-s {𝓁} : atan_approx-not_nan_mul-s-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-s known = grind steps 12800000
+
+pub atan_approx-not_nan_add-s {𝓁} : atan_approx-not_nan_add-s-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_add-s known = grind steps 12800000
+
+pub atan_approx-not_nan_add-s-2 {𝓁} : atan_approx-not_nan_add-s-2-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_add-s-2 known = grind steps 12800000
+
+pub atan_approx-not_nan_div-v {𝓁} : atan_approx-not_nan_div-v-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_div-v known =
+  grind only (known.if-v1_g-ge, known.if-v1_g-le, known.if-s1_g-ge, known.if-s1_g-le)
+    steps 12800000
+
+pub atan_approx-not_nan_mul-s-2 {𝓁} : atan_approx-not_nan_mul-s-2-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-s-2 known = grind steps 12800000
+
+pub atan_approx-not_nan_add-s-3 {𝓁} : atan_approx-not_nan_add-s-3-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_add-s-3 known = grind steps 12800000
+
+pub atan_approx-not_nan_add-s-4 {𝓁} : atan_approx-not_nan_add-s-4-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_add-s-4 known = grind steps 12800000
+
+pub atan_approx-not_nan_div-v-2 {𝓁} : atan_approx-not_nan_div-v-2-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_div-v-2 known =
+  grind only (known.if-v2_g-ge, known.if-v2_g-le, known.if-s2_g-ge, known.if-s2_g-le)
+    steps 12800000
+
+pub atan_approx-not_nan_mul-s-3 {𝓁} : atan_approx-not_nan_mul-s-3-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-s-3 known = grind steps 12800000
+
+pub atan_approx-not_nan_add-s-5 {𝓁} : atan_approx-not_nan_add-s-5-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_add-s-5 known = grind steps 12800000
+
+pub atan_approx-not_nan_add-s-6 {𝓁} : atan_approx-not_nan_add-s-6-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_add-s-6 known = grind steps 12800000
+
+pub atan_approx-not_nan_div-v-3 {𝓁} : atan_approx-not_nan_div-v-3-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_div-v-3 known =
+  grind only (known.if-v3_g-ge, known.if-v3_g-le, known.if-s3_g-ge, known.if-s3_g-le)
+    steps 12800000
+
+pub atan_approx-not_nan_mul-result {𝓁} : atan_approx-not_nan_mul-result-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-result known = grind steps 12800000
+
+pub atan_approx-not_nan_mul-result-2 {𝓁} : atan_approx-not_nan_mul-result-2-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-result-2 known = grind steps 12800000
+
+pub atan_approx-not_nan_div-result {𝓁} : atan_approx-not_nan_div-result-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_div-result known = grind steps 12800000
+
+pub atan_approx-not_nan_sub-result {𝓁} : atan_approx-not_nan_sub-result-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_sub-result known = grind steps 12800000
+
+pub atan_approx-not_nan_mul-fifth {𝓁} : atan_approx-not_nan_mul-fifth-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-fifth known = grind steps 12800000
+
+pub atan_approx-not_nan_mul-fifth-2 {𝓁} : atan_approx-not_nan_mul-fifth-2-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-fifth-2 known = grind steps 12800000
+
+pub atan_approx-not_nan_mul-fifth-3 {𝓁} : atan_approx-not_nan_mul-fifth-3-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-fifth-3 known = grind steps 12800000
+
+pub atan_approx-not_nan_mul-fifth-4 {𝓁} : atan_approx-not_nan_mul-fifth-4-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-fifth-4 known = grind steps 12800000
+
+pub atan_approx-not_nan_div-fifth {𝓁} : atan_approx-not_nan_div-fifth-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_div-fifth known = grind steps 12800000
+
+pub atan_approx-not_nan_add-result {𝓁} : atan_approx-not_nan_add-result-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_add-result known =
+  grind only (known.if-result_g-ge, known.if-result_g-le, known.if-fifth_g-ge, known.if-fifth_g-le)
+    steps 12800000
+
+pub atan_approx-not_nan_mul-result-3 {𝓁} : atan_approx-not_nan_mul-result-3-goal {𝓁}
+unfolding fits
+atan_approx-not_nan_mul-result-3 known =
+  grind only (known.if-result2_g-ge, known.if-result2_g-le)
+    steps 12800000
