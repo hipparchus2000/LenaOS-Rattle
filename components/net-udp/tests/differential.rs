@@ -19,6 +19,18 @@ fn main() {
     let h = UdpHeader { src_port: 1234, dst_port: 53, length: 12, checksum: 0 };
     check!("header roundtrip", UdpHeader::from_bytes(&h.to_bytes()).map(|x| (x.src_port, x.dst_port, x.length)) == Some((1234, 53, 12)));
     check!("short header none", UdpHeader::from_bytes(&[0u8;7]).is_none());
+    // Round 14: >128 KiB payload overflowed the u32 sum;
+    // wrapping fold must match a u64 reference fold.
+    let big_payload = vec![0xFFu8; 200_000];
+    let mut ref_sum: u64 = 0;
+    for w in [192u16<<8|168, 1<<8|10, 192<<8|168, 1<<8|20] { ref_sum += w as u64; }
+    ref_sum += 17 + (8 + big_payload.len()) as u64;
+    for w in [1234u16, 53, 12, 0] { ref_sum += w as u64; }
+    ref_sum += 0xFFFFu64 * (big_payload.len() as u64 / 2);
+    while (ref_sum >> 16) != 0 { ref_sum = (ref_sum & 0xFFFF) + (ref_sum >> 16); }
+    let ref_c = !(ref_sum as u16);
+    check!("checksum large payload wrapping fold",
+        h.calculate_checksum(a, b, &big_payload) == if ref_c == 0 { 0xFFFF } else { ref_c });
     let c1 = h.calculate_checksum(a, b, b"test");
     check!("checksum nonzero", c1 != 0);
     let mut h2 = h; h2.checksum = c1;
@@ -83,7 +95,7 @@ fn main() {
     let big = vec![0u8; 65528];
     check!("big send ok", send_to(Port::new(5000), b, Port::new(53), &big).is_ok());
     let sent = host::net::ip::sent();
-    check!("length wraps to 0 finding", &sent[1].2[4..6] == &[0,0]);
+    check!("length saturates not wraps (round 14 fix)", &sent[1].2[4..6] == &[0xFF,0xFF]);
     close(Port::new(5000));
     check!("rebind after close", bind(Port::new(5000)).is_ok());
     print_stats();

@@ -6,14 +6,17 @@ this is a Rust-dialect translation with contract clauses in the
 documented shape. Never present this slice as verified.
 Converted offline; no server was used.
 The differential tests *have* been run against the
-contract-stripped Rust (recipe in the test header): 27/27
-passed 20 Dec 2026 with `~/.cargo/bin/rustc --edition 2021 -O`.
+contract-stripped Rust (recipe in the test header): 28/28
+passed 21 Dec 2026 (round 14: counted loops, wrapping/
+saturating arithmetic, normalize invariant + ensures;
+the two finding pins now assert the fixed behaviour) with `~/.cargo/bin/rustc --edition 2021 -O`.
 That proves the translated bodies behave as the vectors
 expect — including the finding pins below; it proves
 nothing about the Rattle contracts.
 
-**Headline findings: `icdf` does not validate `ftb`, and
-`bits(32)` corrupts subsequent raw-bit reads.** Unlike
+**Headline findings (fixed in Rattle round 14, 21 Dec 2026;
+LenaOS merge pending): `icdf` did not validate `ftb`, and
+`bits(32)` corrupted subsequent raw-bit reads.** Unlike
 `decode_bin`/`bit_logp` (both reject > 16 with the error
 flag), `icdf(table, 32)` shifts by 32 — masked to 0 in the
 -O stripped build, so it decodes a symbol with `r = rng`
@@ -60,8 +63,10 @@ userspace library for LenaOS in userspace within Unix/Linux
 
 ## Limits and bugs preserved (honest list)
 
-- `icdf`/`icdf16` ftb unvalidated; contract domain is
-  ftb ≤ 16 (see headline). `bits(32)` window not cleared.
+- `icdf`/`icdf16` ftb was unvalidated and `bits(32)` did
+  not clear the window; both fixed in Rattle round 14
+  (ftb > 16 flags error, returns 0; window cleared),
+  LenaOS merge pending (see headline).
 - `bit_logp(0)` always true, free. Error-flag-and-continue
   throughout: corrupt input zero-fills and decoding
   proceeds so callers can conceal — the source's design,

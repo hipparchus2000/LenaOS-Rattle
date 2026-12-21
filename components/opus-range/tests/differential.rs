@@ -109,9 +109,9 @@ fn main() {
         let mut d = RangeDecoder::new(&[0xffu8; 8]);
         d.icdf(&[25, 23], 5) == 1 && d.error()
     });
-    check!("FINDING icdf ftb=32 unvalidated, shift masked", {
+    check!("icdf ftb=32 rejected (round 14 fix)", {
         let mut d = RangeDecoder::new(&[0u8; 8]);
-        d.icdf(&[25, 23, 2, 0], 32) == 2 && !d.error() && d.rng() == 1 << 31
+        d.icdf(&[25, 23, 2, 0], 32) == 0 && d.error() && d.rng() == 1 << 31
     });
     check!("raw bits LSB-first from frame end", {
         let mut d = RangeDecoder::new(&[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]);
@@ -121,9 +121,9 @@ fn main() {
         let mut d = RangeDecoder::new(&[0u8; 8]);
         d.bits(0) == 0 && !d.error() && d.tell() == 1 && d.bits(33) == 0 && d.error()
     });
-    check!("FINDING bits(32) window not cleared, next reads repeat", {
+    check!("bits(32) window cleared (round 14 fix)", {
         let mut d = RangeDecoder::new(&[0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12]);
-        d.bits(32) == 0x7856_3412 && d.bits(8) == 0x12 && d.bits(8) == 0x34 && !d.error()
+        d.bits(32) == 0x7856_3412 && d.bits(8) == 0x00 && d.bits(8) == 0x00 && !d.error()
     });
     check!("raw over-read flags, zero-fills", {
         let mut d = RangeDecoder::new(&[0xabu8]);
@@ -171,6 +171,10 @@ fn main() {
     check!("empty frame decodes zero bits, no panic", {
         let mut d = RangeDecoder::new(&[]);
         !d.bit_logp(2) && d.bits(4) == 0 && d.error() // raw over-read flags
+    });
+    check!("icdf16 ftb=17 rejected (round 14 fix)", {
+        let mut d = RangeDecoder::new(&[0u8; 8]);
+        d.icdf16(&[25, 23, 2, 0], 17) == 0 && d.error()
     });
     println!("{}/{} passed", unsafe { PASS }, unsafe { PASS + FAIL });
     if unsafe { FAIL } > 0 { std::process::exit(1); }

@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.opus_range.crate.given use impl-RangeDecoder-a-normalize-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from RattleIntegers.Integer use pos
+abbrev pub impl-RangeDecoder-a-normalize {𝓁} :
+  impl-RangeDecoder-a-normalize-given {𝓁, _}
+impl-RangeDecoder-a-normalize = record {
+  -- rng >= 1 entering the loop (the rng == 0 guard returns
+  -- first); each non-breaking step shifts rng left by 8,
+  -- multiplying the lower bound by 256. At step 3 the bound
+  -- is 2**24 > CODE_BOT (2**23), so that head breaks and
+  -- the ensures rng > 8388608 follows.
+  loop-step = λ now.
+    (now.step ≡ pos 0 → 1 ≤ now.self.old.rng)
+    × (now.step ≡ pos 1 → 256 ≤ now.self.old.rng)
+    × (now.step ≡ pos 2 → 65536 ≤ now.self.old.rng)
+    × (now.step ≡ pos 3 → 16777216 ≤ now.self.old.rng)
+    × (now.step ≡ pos 4 → 8388609 ≤ now.self.old.rng);
+}

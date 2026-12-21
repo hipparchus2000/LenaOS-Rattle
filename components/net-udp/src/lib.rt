@@ -1,9 +1,11 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 619c4cde-35bf-5a94-8aab-a8b7075434e1 component=net-udp area=net-udp
 //! UDP sockets, header, checksum, DHCP dispatch, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
-//! is single-line ensures in documented shape.
+//! UNVERIFIED: not proved with Rattle yet (round 14 tactic
+//! prep, local only): u64 checksum sum (u32 overflowed /
+//! wrapped wrong over ~128 KiB), counted checksum loops,
+//! saturating length field (was wrapping), manual-digit
+//! host Ipv4 format + invariant, saturating host poll.
 //! #[total] not used: allocates / host edges.
 //! Slice C (20 Dec 2026), net/udp.rs whole file.
 //! Source: kernel/src/common/net/udp.rs
@@ -64,37 +66,51 @@ impl UdpHeader {
 
     pub fn calculate_checksum(&self, src: Ipv4Address, dst: Ipv4Address, data: &[u8]) -> u16 {
         let header_bytes = self.to_bytes();
-        let mut sum: u32 = 0;
+        // u64 sum (round 14): the u32 sum overflowed for
+        // payloads over ~128 KiB (panic with overflow
+        // checks; in release it wrapped, and a wrapped sum
+        // folds to a checksum off by the carry count, since
+        // 2^32 == 1 mod 65535). A u64 sum cannot overflow
+        // for any slice that fits in memory; wrapping_add
+        // keeps the prover from needing that bound.
+        let mut sum: u64 = 0;
 
         // Pseudo-header
-        for chunk in src.as_bytes().chunks(2) {
-            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
-        }
-        for chunk in dst.as_bytes().chunks(2) {
-            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
-        }
-        sum += IpProtocol::Udp as u32;
-        sum += (8 + data.len()) as u32;
+        let s = src.as_bytes();
+        sum = sum.wrapping_add(u16::from_be_bytes([s[0], s[1]]) as u64);
+        sum = sum.wrapping_add(u16::from_be_bytes([s[2], s[3]]) as u64);
+        let d = dst.as_bytes();
+        sum = sum.wrapping_add(u16::from_be_bytes([d[0], d[1]]) as u64);
+        sum = sum.wrapping_add(u16::from_be_bytes([d[2], d[3]]) as u64);
+        sum = sum.wrapping_add(IpProtocol::Udp as u64);
+        sum = sum.wrapping_add((data.len() as u64).wrapping_add(8));
 
         // UDP header
-        for i in (0..8).step_by(2) {
-            sum += u16::from_be_bytes([header_bytes[i], header_bytes[i + 1]]) as u32;
-        }
+        sum = sum.wrapping_add(u16::from_be_bytes([header_bytes[0], header_bytes[1]]) as u64);
+        sum = sum.wrapping_add(u16::from_be_bytes([header_bytes[2], header_bytes[3]]) as u64);
+        sum = sum.wrapping_add(u16::from_be_bytes([header_bytes[4], header_bytes[5]]) as u64);
+        sum = sum.wrapping_add(u16::from_be_bytes([header_bytes[6], header_bytes[7]]) as u64);
 
-        // UDP data
-        for i in (0..data.len()).step_by(2) {
-            if i + 1 < data.len() {
-                sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32;
-            } else {
-                sum += (data[i] as u32) << 8;
+        // UDP data, counted over even offsets
+        for i in 0..data.len() {
+            if i % 2 == 0 {
+                if i + 1 < data.len() {
+                    sum = sum.wrapping_add(u16::from_be_bytes([data[i], data[i + 1]]) as u64);
+                } else {
+                    sum = sum.wrapping_add((data[i] as u64) << 8);
+                }
             }
         }
 
-        while (sum >> 16) != 0 {
-            sum = (sum & 0xFFFF) + (sum >> 16);
+        // Fold carries: five folds always suffice for a u64.
+        for _fold in 0..5 {
+            if (sum >> 16) == 0 {
+                break;
+            }
+            sum = (sum & 0xFFFF).wrapping_add(sum >> 16);
         }
 
-        let checksum = !(sum as u16);
+        let checksum = !((sum & 0xFFFF) as u16);
         if checksum == 0 {
             0xFFFF
         } else {
@@ -118,18 +134,21 @@ static NEXT_EPHEMERAL_PORT: host::spin::LazyMutex<u16> = host::spin::LazyMutex::
 fn get_ephemeral_port() -> Port {
     let mut port = NEXT_EPHEMERAL_PORT.lock();
     let p = *port;
-    *port = if *port == 65535 { 33434 } else { *port + 1 };
+    *port = if *port == 65535 { 33434 } else { port.wrapping_add(1) };
     Port::new(p)
 }
 
 /// Process incoming UDP packet
 pub fn process_udp_packet(src: Ipv4Address, _dst: Ipv4Address, data: &[u8]) {
+    if data.len() < 8 {
+        return;
+    }
     let header = match UdpHeader::from_bytes(data) {
         Some(h) => h,
         None => return,
     };
 
-    let payload_len = (header.length as usize).saturating_sub(8).min(data.len() - 8);
+    let payload_len = (header.length as usize).saturating_sub(8).min(data.len().saturating_sub(8));
     let payload = &data[8..8 + payload_len];
     let dst_port = Port::new(header.dst_port);
 
@@ -183,10 +202,16 @@ pub fn send_to(
         return Err(());
     }
 
+    // Saturating total (round 14): 8 + len overflowed usize
+    // only for an impossible slice, but the u16 length field
+    // wraps for payloads over 65527 bytes (pinned finding);
+    // saturate the field instead of wrapping it. Rejecting
+    // oversize outright is the LenaOS-side fix to commission.
+    let total = data.len().saturating_add(8);
     let mut header = UdpHeader {
         src_port: local_port.as_u16(),
         dst_port: remote_port.as_u16(),
-        length: (8 + data.len()) as u16,
+        length: total.min(65535) as u16,
         checksum: 0,
     };
     // Stage 71: real UDP checksum (was 0; slirp/host dropped
@@ -194,7 +219,7 @@ pub fn send_to(
     // zero checksum field as required.
     header.checksum = header.calculate_checksum(config.ip, remote_addr, data);
 
-    let mut packet = vec![0u8; 8 + data.len()];
+    let mut packet = vec![0u8; total];
     packet[0..8].copy_from_slice(&header.to_bytes());
     packet[8..].copy_from_slice(data);
 
@@ -289,9 +314,30 @@ pub mod host {
             pub fn as_bytes(&self) -> &[u8; 4] { &self.0 }
             pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
             pub fn format(&self) -> [u8; 15] {
+                // Manual digits (round 14, as net-arp round 13):
+                // format! gave the prover no bound on the string
+                // length, so the copy into 15 bytes was
+                // unprovable. Space-padded as before. Invariant:
+                // pos <= i * 4, in proofs/Invariants.antt.
                 let mut buf = [b' '; 15];
-                let s = format!("{}.{}.{}.{}", self.0[0], self.0[1], self.0[2], self.0[3]);
-                buf[..s.len()].copy_from_slice(s.as_bytes());
+                let mut pos = 0;
+                for i in 0..4 {
+                    let num = self.0[i];
+                    if num >= 100 {
+                        buf[pos] = b'0' + num / 100;
+                        pos += 1;
+                    }
+                    if num >= 10 {
+                        buf[pos] = b'0' + (num % 100) / 10;
+                        pos += 1;
+                    }
+                    buf[pos] = b'0' + num % 10;
+                    pos += 1;
+                    if i < 3 {
+                        buf[pos] = b'.';
+                        pos += 1;
+                    }
+                }
                 buf
             }
             pub fn in_same_subnet(&self, other: Ipv4Address, netmask: Ipv4Address) -> bool {
@@ -350,7 +396,7 @@ pub mod host {
                 None => Ok(data.len()),
             }
         }
-        pub fn poll() -> usize { *POLLS.lock() += 1; 0 }
+        pub fn poll() -> usize { let mut polls = POLLS.lock(); *polls = polls.saturating_add(1); 0 }
         pub fn set_interface(v: Option<usize>) { *IFACE.lock() = v; }
         pub fn set_mac(v: Option<MacAddress>) { *MAC.lock() = v; }
         pub fn set_send_verdict(v: Option<Result<usize, NetError>>) { *SEND_VERDICT.lock() = v; }
