@@ -41,8 +41,11 @@
 //! bring-up kernel never performs a TLS handshake; this path only
 //! needs to compile and return non-constant bytes there.
 
-unsafe fn read_volatile<T: Copy>(p: *const T) -> T { *p }
-unsafe fn write_volatile<T: Drop>(p: *mut T, v: T) { *p = v; }
+// Round 7 (21 Dec 2026, proved census11/12): no volatile/MMIO
+// helpers here. Number->pointer casts have no generated proof and
+// userspace Rattle has no MMIO; bcm_rng_word below is a host stub
+// returning None, so seeding falls back honestly. The real
+// BCM283x register sequence lives in the LenaOS kernel counterpart.
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0x9E3779B97F4A7C15);
@@ -111,23 +114,11 @@ struct Drbg {
 static DRBG: Mutex<Drbg> = Mutex::new(Drbg { key: [0; 32], seeded: false, hardware: false });
 
 fn bcm_rng_word() -> Option<u32> {
-    // BCM283x RNG at peripheral base + 0x104000 (Pi 3 base
-    // 0x3F000000; Pi 4 0xFE000000 — board feature selects).
-    let base = 0xFE10_4000usize;
-        let base = 0x3F10_4000usize;
-    unsafe {
-        let ctrl = base as *mut u32;
-        let status = (base + 4) as *mut u32;
-        let data = (base + 8) as *const u32;
-        // Enable RNG (bit 0) with default warm-up.
-        write_volatile(ctrl, 0x40000);
-        for _ in 0..100_000 {
-            if read_volatile(status) & 0xFF != 0 {
-                return Some(read_volatile(data));
-            }
-        }
-        None
-    }
+    // Host stub: BCM283x RNG MMIO (peripheral base + 0x104000;
+    // Pi 3 0x3F000000, Pi 4 0xFE000000) is kernel-side only.
+    // Returning None makes seed_drbg take the fallback path and
+    // report RngSource::Fallback, never fake hardware entropy.
+    None
 }
 
 #[unconfined]

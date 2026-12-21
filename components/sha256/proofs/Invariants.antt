@@ -6,7 +6,10 @@ from std.Path use ◌≡◌
 from native.List use length
 abbrev pub impl-Sha256-update {𝓁} : impl-Sha256-update-given {𝓁, _}
 impl-Sha256-update = record {
-  loop-data_offset = λ now. (now.data_offset ≤ length now.data.now) × (now.self.old.buffer_len ≤ 64) × (now.self.old.total_len ≡ now.args.self.old.total_len + length now.data.now);
+  -- buffer_len < 64 at loop head: a filled buffer is reset to 0
+  -- before the loop, a partial fill is < 64, and process_block
+  -- preserves buffer_len/total_len (its ensures clauses).
+  loop-data_offset = λ now. (now.data_offset ≤ length now.data.now) × (now.self.old.buffer_len < 64) × (now.self.old.total_len ≡ now.args.self.old.total_len + length now.data.now);
   loop-data_offset-measure = λ now. length now.data - now.data_offset;
 }
 abbrev pub impl-Sha256-finalize {𝓁} : impl-Sha256-finalize-given {𝓁, _}

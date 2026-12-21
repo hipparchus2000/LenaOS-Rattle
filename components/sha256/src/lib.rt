@@ -123,9 +123,13 @@ impl Sha256 {
         digest
     }
 
+    /// Only `state` is written; buffer_len/total_len are
+    /// preserved, which update's loop invariant relies on.
     #[total]
     fn process_block(&mut self, block: &[u8])
         requires { length (block.now) ≥ types.BLOCK_SIZE }
+        ensures { self.new.buffer_len ≡ self.old.buffer_len }
+        ensures { self.new.total_len ≡ self.old.total_len }
     {
         let mut w = [0u32; 64];
         for i in 0..16 {

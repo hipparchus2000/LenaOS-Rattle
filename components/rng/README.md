@@ -44,3 +44,12 @@ translation is verbatim.
 ## Files
 - `src/lib.rt` — translation.
 - `tests/differential.rs` — 8 checks, strip recipe in header.
+
+Round 7 pointer proofs (21 Dec 2026, proved census11/12): the
+number->pointer cast error was BCM283x MMIO in bcm_rng_word (plus
+the read_volatile/write_volatile helpers). Userspace Rattle has no
+MMIO and casts have no generated proof, so bcm_rng_word is now a
+host stub returning None: seeding falls back and reports
+RngSource::Fallback rather than faking hardware entropy. The real
+register sequence stays in the LenaOS kernel counterpart. No
+by-hand proof was written, for the same reason as app-isolation.

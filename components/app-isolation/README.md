@@ -128,3 +128,18 @@ per-tab runtime switching yet; unverified as Rattle.
 Slice 10: DMA inventory/assignment, 16 GiB identity-window
 permanent VT-d gate, desktop tab focus, backup restore executor;
 differential 170/170. Unverified as Rattle.
+
+Round 7 pointer proofs (21 Dec 2026, proved census11/12): the 11
+number->pointer cast errors were all VT-d MMIO in
+probe_vtd_mmio / vtd_enable_translation /
+vtd_enable_translation_proven / vtd_disable_translation /
+vtd_read_fault (plus the read_volatile/write_volatile helpers).
+Userspace Rattle has no MMIO and casts have no generated proof, so
+these are now host stubs that validate purely then refuse — the
+behaviour this README and the differential tests already described
+("host/Rattle stub refuses"), matching load_cr3/read_cr3. Real
+register sequencing stays in the LenaOS kernel counterpart; pure
+VT-d encode/decode, table certification and VTD_ENABLE_SEQUENCE
+remain here as the proved-able surface. No by-hand proof was
+written: a hand proof of an MMIO cast would claim more than
+userspace can honour.

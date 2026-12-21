@@ -26,8 +26,12 @@
 //! - Capabilities are a mask granted at spawn; a domain can never
 //!   widen its own mask, and children inherit a subset only.
 
-unsafe fn read_volatile<T: Copy>(p: *const T) -> T { *p }
-unsafe fn write_volatile<T: Drop>(p: *mut T, v: T) { *p = v; }
+// Round 7 (21 Dec 2026, proved census11/12): no volatile/MMIO
+// helpers here. Number->pointer casts have no generated proof and
+// userspace Rattle has no MMIO; the VT-d register functions below
+// are host stubs that validate then refuse, like load_cr3. The
+// real register sequencing lives in the LenaOS kernel counterpart;
+// the pure encode/decode/sequence surface stays in this component.
 pub const MAX_DOMAINS: usize = 64;
 pub const MAX_RESTARTS: u32 = 3;
 /// Ticks are scheduler ticks; window is nominal (policy only).
@@ -1446,19 +1450,9 @@ pub struct VtdProbe {
 
 /// Read the real VT-d registers at a mapped MMIO base.
 /// Host stub returns None (no MMIO in the differential harness).
-pub fn probe_vtd_mmio(base_virt: u64) -> Option<VtdProbe> {
-    {
-        if base_virt == 0 { return None; }
-        unsafe {
-            let r32 = |off: u64| read_volatile((base_virt + off) as *const u32);
-            let r64 = |off: u64| read_volatile((base_virt + off) as *const u64);
-            Some(VtdProbe {
-                version: r32(vtd::VER), cap: r64(vtd::CAP),
-                ecap: r64(vtd::ECAP), gsts: r32(vtd::GSTS),
-                fsts: r32(vtd::FSTS),
-            })
-        }
-    }
+pub fn probe_vtd_mmio(_base_virt: u64) -> Option<VtdProbe> {
+    // Host stub: no MMIO in userspace Rattle (see header note).
+    None
 }
 
 /// Set root table + enable translation, polling GSTS. Only call
@@ -1468,29 +1462,13 @@ pub fn probe_vtd_mmio(base_virt: u64) -> Option<VtdProbe> {
 /// # Safety
 /// base_virt must be the mapped VT-d register block and
 /// root_phys a live, aligned root table.
-pub unsafe fn vtd_enable_translation(base_virt: u64, root_phys: u64, max_polls: u32) -> bool {
-    {
-        let Some(rt) = vtd_rtaddr(root_phys) else { return false };
-        if base_virt == 0 { return false; }
-        let w32 = |off: u64, v: u32| write_volatile((base_virt + off) as *mut u32, v);
-        let r32 = |off: u64| read_volatile((base_virt + off) as *const u32);
-        write_volatile((base_virt + vtd::RTADDR) as *mut u64, rt);
-        w32(vtd::GCMD, vtd_gcmd(false, true, false));
-        let mut ok = false;
-        for _ in 0..max_polls {
-            if vtd_root_table_set(r32(vtd::GSTS)) { ok = true; break; }
-            core::hint::spin_loop();
-        }
-        if !ok { return false; }
-        write_volatile((base_virt + vtd::CCMD) as *mut u64,
-                                  vtd_ccmd_global_invalidate());
-        w32(vtd::GCMD, vtd_gcmd(true, false, false));
-        for _ in 0..max_polls {
-            if vtd_translation_enabled(r32(vtd::GSTS)) { return true; }
-            core::hint::spin_loop();
-        }
-        false
-    }
+pub unsafe fn vtd_enable_translation(_base_virt: u64, root_phys: u64, _max_polls: u32) -> bool {
+    // Host stub: validate the root address purely, then refuse —
+    // no MMIO in userspace Rattle (see header note). Kernel side
+    // runs RTADDR -> SRTP poll -> global context invalidate ->
+    // TE poll, bounded by max_polls.
+    if vtd_rtaddr(root_phys).is_none() { return false; }
+    false
 }
 
 // Update rollback: A/B slots, pending-boot verification.
@@ -2481,40 +2459,13 @@ pub unsafe fn vtd_enable_translation_proven(
     proof: &VtdTablesProof,
     max_polls: u32,
 ) -> bool {
-    {
-        if base_virt == 0 || max_polls == 0 { return false; }
-        let Some(rt) = vtd_rtaddr(proof.root_phys) else { return false };
-        let w32 = |off: u64, v: u32| write_volatile((base_virt + off) as *mut u32, v);
-        let r32 = |off: u64| read_volatile((base_virt + off) as *const u32);
-        // Already on with some other root: refuse to swap live.
-        if vtd_translation_enabled(r32(vtd::GSTS)) { return false; }
-        write_volatile((base_virt + vtd::RTADDR) as *mut u64, rt);
-        w32(vtd::GCMD, vtd_gcmd(false, true, false));
-        let mut ok = false;
-        for _ in 0..max_polls {
-            if vtd_root_table_set(r32(vtd::GSTS)) { ok = true; break; }
-            core::hint::spin_loop();
-        }
-        if !ok { return false; }
-        write_volatile((base_virt + vtd::CCMD) as *mut u64,
-                                  vtd_ccmd_global_invalidate());
-        w32(vtd::GCMD, vtd_gcmd(true, false, false));
-        let mut enabled = false;
-        for _ in 0..max_polls {
-            if vtd_translation_enabled(r32(vtd::GSTS)) { enabled = true; break; }
-            core::hint::spin_loop();
-        }
-        if !enabled || vtd_fault_pending(r32(vtd::FSTS)) {
-            // Rollback: clear TE and wait (bounded) for TES to drop.
-            w32(vtd::GCMD, vtd_gcmd(false, false, false));
-            for _ in 0..max_polls {
-                if !vtd_translation_enabled(r32(vtd::GSTS)) { break; }
-                core::hint::spin_loop();
-            }
-            return false;
-        }
-        true
-    }
+    // Host stub: validate purely, then refuse — no MMIO in
+    // userspace Rattle (see header note). Kernel side refuses to
+    // swap root under live translation, polls bounded, and rolls
+    // TE back off on timeout or pending faults.
+    if base_virt == 0 || max_polls == 0 { return false; }
+    if vtd_rtaddr(proof.root_phys).is_none() { return false; }
+    false
 }
 
 // Slice 8 runtime helpers: pick second-level width from CAP.SAGAW,
@@ -2563,17 +2514,9 @@ pub fn vtd_fault_record_index(fsts: u32) -> u32 { (fsts >> 8) & 0xFF }
 /// # Safety
 /// base_virt must be the mapped VT-d register block.
 pub unsafe fn vtd_disable_translation(base_virt: u64, max_polls: u32) -> bool {
-    {
-        if base_virt == 0 || max_polls == 0 { return false; }
-        let w32 = |off: u64, v: u32| write_volatile((base_virt + off) as *mut u32, v);
-        let r32 = |off: u64| read_volatile((base_virt + off) as *const u32);
-        w32(vtd::GCMD, vtd_gcmd(false, false, false));
-        for _ in 0..max_polls {
-            if !vtd_translation_enabled(r32(vtd::GSTS)) { return true; }
-            core::hint::spin_loop();
-        }
-        false
-    }
+    // Host stub: no MMIO in userspace Rattle (see header note).
+    if base_virt == 0 || max_polls == 0 { return false; }
+    false
 }
 
 /// Read pending fault record (if any) from hardware. Returns the
@@ -2581,17 +2524,10 @@ pub unsafe fn vtd_disable_translation(base_virt: u64, max_polls: u32) -> bool {
 ///
 /// # Safety
 /// base_virt must be the mapped VT-d register block.
-pub unsafe fn vtd_read_fault(base_virt: u64, cap: u64) -> VtdFaultRecord {
-    {
-        if base_virt == 0 { return VtdFaultRecord::default(); }
-        let fsts = read_volatile((base_virt + vtd::FSTS) as *const u32);
-        if !vtd_fault_pending(fsts) { return VtdFaultRecord::default(); }
-        let idx = vtd_fault_record_index(fsts) % vtd_num_fault_records(cap).max(1);
-        let off = base_virt + vtd_fault_record_offset(cap) + idx as u64 * 16;
-        let lo = read_volatile(off as *const u64);
-        let hi = read_volatile((off + 8) as *const u64);
-        decode_vtd_fault_record(lo, hi)
-    }
+pub unsafe fn vtd_read_fault(_base_virt: u64, _cap: u64) -> VtdFaultRecord {
+    // Host stub: no MMIO in userspace Rattle (see header note);
+    // decode_vtd_fault_record is the pure, proved-able surface.
+    VtdFaultRecord::default()
 }
 
 // ---- Slice 9: per-tab runtime switching + permanent VT-d ----

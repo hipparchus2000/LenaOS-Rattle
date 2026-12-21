@@ -1530,7 +1530,7 @@ pub fn controls_hit(box_w: f32, box_h: f32, x: f32, y: f32) -> ControlHit {
 /// Seek-track fill fraction for painting.
 #[total]
 pub fn seek_fraction(position_ms: i64, duration_ms: u64) -> f32
-    ensures { 0 ≤ result × result ≤ 1 }
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin1 }
 {
     if duration_ms == 0 {
         return 0.0;
