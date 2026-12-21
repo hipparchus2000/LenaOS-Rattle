@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 24be7a64-2e45-584e-a17a-e3bf7abcc473 component=opus-celt-rate area=opus-celt-rate
 //! opus-celt-rate: re-export shim; body merged into opus-celt-merged::rate (round 3, dependency cycle).
 pub use opus_celt_merged::rate::*;

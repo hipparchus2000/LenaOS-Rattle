@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 06894888-c884-5475-9277-67e6bc50941b component=opus-celt-pvq area=opus-celt-pvq
 //! opus-celt-pvq: re-export shim; body merged into opus-celt-merged::pvq (round 3, dependency cycle).
 pub use opus_celt_merged::pvq::*;

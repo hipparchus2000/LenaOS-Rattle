@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 6061fb9a-092e-506e-9c2c-ddd1faea3da0 component=revocation area=revocation
 //! revocation — TLS revocation: CRL/OCSP verification and fetching, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -292,6 +293,7 @@ pub struct OcspVerdict {
 /// the issuer, carrying the OCSP-signing EKU explicitly, and in
 /// its validity window (Stage 76). CertID issuer hashes and the
 /// responderID are checked against the issuer/signer.
+#[unconfined]
 pub fn verify_ocsp_response(
     der: &[u8],
     leaf: &Certificate,
@@ -544,7 +546,7 @@ fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
 /// a nonce are rare and a nonce we cannot check freshness of
 /// beyond thisUpdate would add nothing here).
 pub fn build_ocsp_request(leaf: &Certificate, issuer: &Certificate) -> Vec<u8>
-    ensures { length result.now > 40 }
+    ensures { length result > 40 }
 {
     // CertID ::= SEQUENCE { hashAlgorithm, issuerNameHash,
     // issuerKeyHash, serialNumber }
@@ -571,6 +573,7 @@ pub fn build_ocsp_request(leaf: &Certificate, issuer: &Certificate) -> Vec<u8>
 /// revocation URI would need the very TLS stack being checked —
 /// refused loudly, not silently upgraded), no cookies, bounded
 /// body, 200 only.
+#[unconfined]
 fn http_fetch(
     url: &str,
     post_body: Option<(&str, Vec<u8>)>,
@@ -646,6 +649,7 @@ pub fn fetch_ocsp(url: &str, leaf: &Certificate, issuer: &Certificate) -> Result
 /// nothing could be fetched/verified (soft-fail; caller logs).
 /// Bounded to one OCSP + one CRL attempt so a hanging responder
 /// cannot stall the handshake through a long URI list.
+#[unconfined]
 pub fn check_fetched(
     leaf: &Certificate,
     issuer: &Certificate,
@@ -694,6 +698,7 @@ fn hex_decode(s: &str) -> Vec<u8> {
     out
 }
 
+#[unconfined]
 pub fn selftest() -> (u32, u32) {
     use host::fixtures;
     let mut pass = 0;

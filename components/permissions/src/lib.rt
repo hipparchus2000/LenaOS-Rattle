@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: fc0e6a6e-924c-55b4-9bfb-91efa3cec7bf component=permissions area=permissions
 //! HTML app permissions and sandbox / capability broker,
 //! translated Rust -> Rattle.
@@ -267,6 +268,7 @@ impl Principal {
     /// Ask for a capability. Returns true if already granted;
     /// otherwise records a just-in-time prompt for Settings/serial
     /// and returns false (fail closed, app degrades gracefully).
+    #[unconfined]
     pub fn request(&self, cap: &str) -> bool {
         let cap = normalize_capability(cap);
         if self.can(&cap) {
@@ -326,7 +328,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 pub fn short_hash(s: &str) -> String
-    ensures { length result.now ≡ 8 }
+    ensures { length result ≡ 8 }
 {
     // 8 chars: a FAT 8.3 directory component.
     hex(&sha256::hash(s.as_bytes())[..4])
@@ -852,6 +854,7 @@ pub fn principal_for_url(url: &str) -> Principal {
     principal_for_url_with_hash(url, "")
 }
 
+#[unconfined]
 pub fn principal_for_url_with_hash(url: &str, code_hash: &str) -> Principal {
     let user = current_username();
     if let Some(path) = file_path_of(url) {
@@ -1063,6 +1066,7 @@ fn grants_body(grants: &[Grant]) -> String {
     body
 }
 
+#[unconfined]
 fn load_persisted() -> Vec<Grant> {
     let mut slot = PERSISTED.lock();
     if let Some(g) = slot.as_ref() {
@@ -1107,6 +1111,7 @@ fn load_persisted() -> Vec<Grant> {
     out
 }
 
+#[unconfined]
 fn save_persisted(grants: &[Grant]) {
     let body = grants_body(grants);
     let Some(key) = device_key(true) else {
@@ -1160,6 +1165,7 @@ fn grant_mode(p: &Principal, cap: &str) -> Option<GrantMode> {
     None
 }
 
+#[unconfined]
 pub fn set_grant(p: &Principal, cap: &str, mode: GrantMode) {
     let cap = normalize_capability(cap);
     let grant = Grant {
@@ -1280,6 +1286,7 @@ pub struct Prompt {
 static PROMPTS: Mutex<Vec<Prompt>> = Mutex::new(Vec::new());
 static NEXT_PROMPT: Mutex<u64> = Mutex::new(1);
 
+#[unconfined]
 fn queue_prompt(p: &Principal, cap: &str) -> u64 {
     let mut prompts = PROMPTS.lock();
     if let Some(q) = prompts
@@ -1830,6 +1837,7 @@ pub fn collection_delete(p: &Principal, collection: &str, leaf: &str) -> Result<
 
 static MAIL_DRAFTS: Mutex<Vec<(String, String, String, String)>> = Mutex::new(Vec::new());
 
+#[unconfined]
 pub fn compose_draft(p: &Principal, to: &str, subject: &str, body: &str) {
     let mut drafts = MAIL_DRAFTS.lock();
     if drafts.len() >= 16 {
@@ -2161,6 +2169,7 @@ fn settings_lines_inner(with_usage: bool) -> Vec<String> {
     lines
 }
 
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let parts: Vec<&str> = rest.split_whitespace().collect();
     match parts.first().copied().unwrap_or("") {
@@ -2248,6 +2257,7 @@ pub fn handle_command(rest: &str) {
 
 // ---------------- self-test ----------------
 
+#[unconfined]
 pub fn selftest() -> (u32, u32) {
     // Prompts queued by the checks below are test artefacts:
     // remember what was already pending so they can be dropped

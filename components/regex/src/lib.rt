@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 4cfd77ad-f3f9-53c2-9c21-3d916a0c6696 component=regex area=regex
 //! Backtracking regular expression engine (JS-flavoured),
 //! translated Rust -> Rattle.
@@ -229,7 +230,7 @@ pub struct Regex {
 
 impl Regex {
     pub fn compile(pattern: &str, flags: &str) -> Result<Regex, ()>
-        ensures { (r : types.Regex) → result ≡ Ok r → length (r.now.group_names) ≡ r.group_count }
+        ensures { (r : types.Regex) → result ≡ Ok r → length (r.group_names) ≡ r.group_count }
     {
         let mut p = Parser {
             chars: pattern.chars().collect(),
@@ -269,7 +270,7 @@ impl Regex {
     /// Canonical flag string, in `d g i m s u y` order (only the
     /// flags this engine tracks are emitted).
     pub fn flags_string(&self) -> String
-        ensures { length result.now ≤ 5 }
+        ensures { length result ≤ 5 }
     {
         let mut out = String::new();
         if self.global {

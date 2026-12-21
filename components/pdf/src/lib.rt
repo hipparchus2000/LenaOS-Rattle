@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 6dced34e-f96b-51ba-804f-9b34842e7043 component=pdf area=pdf
 //! PDF viewer core, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -431,6 +432,7 @@ fn extract_text(content: &[u8], out: &mut String) {
 
 /// Parse a PDF: header, xref sanity, object scan, stream decode,
 /// text extraction.
+#[unconfined]
 pub fn parse(data: &[u8]) -> Result<PdfDoc, &'static str> {
     if data.len() > PDF_MAX_BYTES {
         return Err("pdf: file too large");
@@ -542,6 +544,7 @@ pub fn render_text_page(lines: &[String], first_line: usize) -> usize {
     drawn
 }
 
+#[unconfined]
 pub fn selftest() -> (u32, u32) {
     let mut pass = 0;
     let mut fail = 0;

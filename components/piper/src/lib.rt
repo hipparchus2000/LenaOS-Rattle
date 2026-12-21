@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: bee63ae2-9e14-52a8-b0fc-7fb9a6a92388 component=piper area=piper
 //! Piper (VITS) speech-out, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (offline
@@ -1280,7 +1281,7 @@ pub fn text_to_ids(
     text: &str,
     phoneme_map: Option<&str>,
 ) -> Result<(Vec<u32>, Vec<tts::Phoneme>), String>
-    ensures { (ids : Vec u32) → result ≡ Ok ids → length (ids.now) ≤ 220 }
+    ensures { (ids : List ℕ) → result ≡ Ok ids → length (ids) ≤ 220 }
 {
     let phonemes = tts::phonemise(text);
     if phonemes.is_empty() {

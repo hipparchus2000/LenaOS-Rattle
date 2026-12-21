@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 82afe438-0231-562b-98db-edadd9390bf0 component=ota area=ota
 //! Signed OTA verify/apply/rollback, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -148,6 +149,7 @@ fn save_state(st: &OtaState) -> bool {
 
 /// Boot-success hook, called when the kernel reaches its main loop.
 /// A pending update that got this far is declared good.
+#[unconfined]
 pub fn mark_boot_good() {
     let mut st = load_state();
     if st.state == "pending" {
@@ -189,7 +191,7 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 fn hex_encode(bytes: &[u8]) -> String
-    ensures { length result.now ≡ length (bytes.now) * 2 }
+    ensures { length result ≡ length (bytes.now) * 2 }
 {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -396,6 +398,7 @@ pub fn verify_package_streaming(pkg_path: &str) -> Result<PackageMeta, String> {
 
 /// Stream one package entry onto its destination path and verify
 /// the read-back hash, all in 64 KiB chunks.
+#[unconfined]
 fn apply_entry(pkg_path: &str, e: &EntryMeta) -> Result<(), String> {
     // Parent directories must exist (e.g. /EFI/BOOT); create
     // them best-effort — create_dir on an existing dir errors,
@@ -473,6 +476,7 @@ fn backup_path(path: &str) -> String {
 /// Verify then apply a package file from the boot disk,
 /// streaming throughout (Stage 76): the package and the files it
 /// carries are never held whole in heap.
+#[unconfined]
 pub fn apply(pkg_path: &str, force: bool) -> Result<(), String> {
     // Signed update service: system writes (kernel/EFI) by design.
     let _sys = host::fs::boot_disk::as_caller(
@@ -566,6 +570,7 @@ pub fn apply(pkg_path: &str, force: bool) -> Result<(), String> {
 
 /// Restore `.BAK` siblings over their originals (streaming).
 /// Returns how many files were restored.
+#[unconfined]
 fn restore(files: &[String]) -> usize {
     let mut n = 0;
     for path in files {
@@ -584,6 +589,7 @@ fn restore(files: &[String]) -> usize {
 }
 
 /// Manual rollback: restore every backed-up file and mark state.
+#[unconfined]
 pub fn rollback() -> Result<(), String> {
     let mut st = load_state();
     if st.files.is_empty() {
@@ -602,6 +608,7 @@ pub fn rollback() -> Result<(), String> {
 }
 
 /// `ota` shell command: status / verify / apply / rollback.
+#[unconfined]
 pub fn handle_command(rest: &str) {
     let mut parts = rest.split_whitespace();
     match parts.next() {

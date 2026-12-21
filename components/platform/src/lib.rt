@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 macro_rules! asm { ($($t:tt)*) => {} }
 // LENAOS-LINK: e002e6a4-56c5-551b-a4ad-7795bf78dc47 component=platform area=platform
 //! platform — platform core: clipboard, locale/layout, settings, display, ACPI power, IPP printing, HCI/L2CAP packets, S3, translated Rust -> Rattle.
@@ -70,6 +71,7 @@ static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
 
 /// Replace the clipboard. Returns bytes stored (truncated at cap,
 /// on a char boundary).
+#[unconfined]
 pub fn clipboard_set(text: &str) -> usize {
     let mut end = text.len().min(CLIPBOARD_MAX);
     while end > 0 && !text.is_char_boundary(end) {
@@ -253,6 +255,7 @@ static DOCK_LABELS: AtomicBool = AtomicBool::new(true);
 pub fn dock_labels() -> bool {
     DOCK_LABELS.load(Ordering::Relaxed)
 }
+#[unconfined]
 pub fn set_dock_labels(on: bool) {
     DOCK_LABELS.store(on, Ordering::Relaxed);
     println!("[desktop] dock labels {}", if on { "on" } else { "off (tooltip on hover)" });
@@ -262,6 +265,7 @@ pub fn set_dock_labels(on: bool) {
 pub fn high_contrast() -> bool {
     HIGH_CONTRAST.load(Ordering::Relaxed)
 }
+#[unconfined]
 pub fn set_high_contrast(on: bool) {
     HIGH_CONTRAST.store(on, Ordering::Relaxed);
     println!("[a11y] high contrast {}", if on { "on" } else { "off" });
@@ -278,6 +282,7 @@ pub fn text_scale() -> u32 {
 pub fn screen_reader() -> bool {
     SCREEN_READER.load(Ordering::Relaxed)
 }
+#[unconfined]
 pub fn set_screen_reader(on: bool) {
     SCREEN_READER.store(on, Ordering::Relaxed);
     println!("[a11y] screen reader {}", if on { "on" } else { "off" });
@@ -290,6 +295,7 @@ pub fn set_screen_reader(on: bool) {
 pub fn reader_voice_piper() -> bool {
     READER_VOICE.load(Ordering::Relaxed) == 1
 }
+#[unconfined]
 pub fn set_reader_voice_piper(on: bool) {
     READER_VOICE.store(if on { 1 } else { 0 }, Ordering::Relaxed);
     println!("[a11y] reader voice {}", if on { "piper" } else { "formant" });
@@ -302,6 +308,7 @@ pub fn set_reader_voice_piper(on: bool) {
 /// selected (Stage 77 — the model is cached across
 /// utterances now, and piper::speak falls back to formant
 /// if the model file is absent).
+#[unconfined]
 pub fn speak(text: &str) {
     if !screen_reader() {
         return;
@@ -318,6 +325,7 @@ pub fn speak(text: &str) {
     }
 }
 
+#[unconfined]
 pub fn set_text_scale(scale: u32) {
     TEXT_SCALE.store(scale.clamp(1, 2), Ordering::Relaxed);
     println!("[a11y] text scale {}", text_scale());
@@ -326,6 +334,7 @@ pub fn set_text_scale(scale: u32) {
 pub fn locale() -> Locale {
     Locale::from_index(LOCALE.load(Ordering::Relaxed))
 }
+#[unconfined]
 pub fn set_locale(loc: Locale) {
     LOCALE.store(loc.index(), Ordering::Relaxed);
     println!("[locale] {}", loc.name());
@@ -334,6 +343,7 @@ pub fn set_locale(loc: Locale) {
 pub fn keyboard_layout() -> KeyboardLayout {
     KeyboardLayout::from_index(LAYOUT.load(Ordering::Relaxed))
 }
+#[unconfined]
 pub fn set_keyboard_layout(layout: KeyboardLayout) {
     LAYOUT.store(layout.index(), Ordering::Relaxed);
     println!("[locale] keyboard layout {}", layout.name());
@@ -342,6 +352,7 @@ pub fn set_keyboard_layout(layout: KeyboardLayout) {
 
 /// Onboarding language choice: set the locale and the keyboard
 /// layout that normally goes with it, persisted together.
+#[unconfined]
 pub fn apply_locale_with_defaults(loc: Locale) {
     set_locale(loc);
     set_keyboard_layout(loc.default_keyboard_layout());
@@ -384,6 +395,7 @@ pub(crate) fn save_settings() {
 }
 
 /// Load /settings.cfg once the boot disk is mounted.
+#[unconfined]
 pub fn load_settings() {
     if let Some(data) = host::fs::boot_disk::read_file("/settings.cfg") {
         let text = String::from_utf8_lossy(&data);
@@ -585,6 +597,7 @@ pub struct DisplayMode {
 static DISPLAY_MODES: Mutex<Vec<DisplayMode>> = Mutex::new(Vec::new());
 static DISPLAY_CURRENT: AtomicU32 = AtomicU32::new(u32::MAX);
 
+#[unconfined]
 pub fn init_display(modes: &[DisplayMode], current_index: u32) {
     let mut slot = DISPLAY_MODES.lock();
     slot.clear();
@@ -744,6 +757,7 @@ fn scan_sleep_package(aml: &[u8], name: &[u8; 4]) -> Option<u8> {
 
 /// Parse ACPI tables from the RSDP physical address (0 = none,
 /// e.g. Pi — power there is the mailbox/watchdog path).
+#[unconfined]
 pub fn init_acpi(rsdp_addr: u64) {
     if rsdp_addr == 0 {
         println!("[power] no RSDP (non-ACPI platform)");
@@ -881,6 +895,7 @@ pub fn init_acpi(rsdp_addr: u64) {
 
 /// ACPI soft-off (S5). Returns false if ACPI data is missing —
 /// caller falls back to the legacy QEMU ports / halt loop.
+#[unconfined]
 pub fn acpi_shutdown() -> bool {
     let power = acpi_power();
     let (Some(slp_typ), true) = (power.slp_typ_s5, power.pm1a_cnt != 0) else {
@@ -1097,6 +1112,7 @@ pub fn ipp_parse_response(body: &[u8]) -> Result<(u16, Option<i32>), &'static st
 
 /// Spool + send one job to an IPP printer at `ip:port`.
 /// Returns a status line for the shell.
+#[unconfined]
 pub fn print_document(
     ip: [u8; 4],
     port: u16,
@@ -1300,6 +1316,7 @@ pub fn l2cap_parse(packet: &[u8]) -> Result<(u16, u16, Vec<u8>), &'static str> {
 /// `platformtest`). Each line is PASS/FAIL so the QEMU harness
 /// can assert on them. Hardware paths (GOP set, ACPI S5, IPP
 /// send) are verified by their own boot/command flows.
+#[unconfined]
 pub fn selftest() {
     // The locale/layout legs below switch locales; restore the
     // user's own at the end (platformtest must not reset the
@@ -1611,6 +1628,7 @@ pub enum SuspendOutcome {
 /// segment registers hold trampoline descriptors: the caller
 /// must reload GDT/IDT, re-init PIC/PIT/input/serial, redraw,
 /// then enable interrupts, before doing anything else.
+#[unconfined]
 pub fn acpi_suspend() -> SuspendOutcome {
     let power = acpi_power();
     let (Some(slp_typ), true, true) = (

@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: 3b4cd244-7934-51f6-8465-b8e9442d1d75 component=rng area=rng
 //! rng — entropy + ChaCha20 DRBG (RDRAND/BCM hardware, fallback mixer),
 //! translated Rust -> Rattle.
@@ -129,6 +130,7 @@ fn bcm_rng_word() -> Option<u32> {
     }
 }
 
+#[unconfined]
 fn seed_drbg(drbg: &mut Drbg) {
     let mut seed = [0u8; 32];
     let mut hardware = false;
@@ -197,6 +199,7 @@ pub fn has_rdrand() -> bool {
     }
 }
 
+#[unconfined]
 pub fn init() {
     println!(
         "[rng] RNG: RDRAND {} (fallback mixer available)",

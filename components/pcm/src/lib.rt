@@ -1,3 +1,4 @@
+#![targets("x86_64-linux")]
 // LENAOS-LINK: b505b452-0579-5210-9eaf-89bb5c8259b1 component=pcm area=pcm
 //! PCM plumbing for voice, translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle
@@ -446,6 +447,7 @@ pub fn wav_encode_mono(samples: &[i16], rate: u32) -> Vec<u8> {
 /// a loud burst, hover-around-threshold decay, hangover end,
 /// pre-roll/tail lengths, resampler lengths and alias rejection.
 /// Returns (passed, total) and prints one line per check.
+#[unconfined]
 pub fn vad_selftest() -> (u32, u32) {
     let mut passed = 0u32;
     let mut total = 0u32;
