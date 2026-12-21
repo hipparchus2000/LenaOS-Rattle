@@ -140,3 +140,54 @@ empty/bad-token).
    stream components when they land; re-run differential
    tests (forward tolerance may move with SIMD dot order).
 3. `rattle build --unproved`, then proved; record weakenings.
+
+## Round 31 proved attempt (21 Dec 2026, VM) — NOT proved
+
+Baseline (first attempt): exit 1, 7 contract-syntax
+errors (`∧`/`∨`/`≠`/`Model`/`()`), after fixing a
+root-owned `specs/Lib.antt` permission block in
+`~/lena-build/transformer{,/proved}`. Syntax corrected
+to `×`/`⊎`/`≢`/`types.Model`/`.now`/`.new` (attempts
+b–d): 24 fns with goals, 292 goals — ~110 NotNan
+float, rest in-bounds/overflow/index/cast/returns.
+
+Prove-prep + bug fixes (both sides; LenaOS
+`kernel/src/common/ai/transformer.rs`, host regression
+`tests/rattle_round31_transformer_host_test.rs` 38/38,
+bugs reproduced pre-fix with overflow-checks on):
+counted loops with unique names + `proofs/Invariants.antt`,
+saturating/checked index and length arithmetic,
+`state_ok` entry validation (mismatched Model/RunState
+is Err, not an indexing panic), `from_parsed` tensor-dim
+cross-checks + odd-head_dim Err + non-finite/non-positive
+rope_base Err, `sample` empty-logits return 0 (was panic),
+`rmsnorm` common-prefix (was short-w/out panic; requires
+removed, body checks — stronger), `apply_rope` head_dim 0
+guard, `forward_batch` checked `pos0+batch` (was overflow
+panic/wrap bypass), `kv_bytes` saturating, boundary
+checked products + dot common-prefix, argmax tracked-value
+form. Two clauses false as stated, corrected with
+counterexamples: `kv_bytes` unconditional product
+(overflow) and `forward_logits` Ok-implies-logits-len
+(false when `want_logits=false`; now length preservation).
+No ensures weakened; NaN/inf sample/argmax pins unchanged.
+
+Attempts e–h: exit 1. Final (h): 15 errors / 118
+goals, 103 of them NotNan float. Goal-free:
+`from_parsed`, `forward`, `argmax`, `xorshift64`,
+`rand_f32`, `gemv`, `gemv_batch`, `read_dequant_row`,
+`read_f32_tensor`, `RunState::new`, `state_ok`.
+`forward_logits`/`forward_batch` 72/103 → 11 goals
+each, all float (cast-scale + NotNan). Remaining
+non-NotNan: 9 cast goals (get_u32 truncation — gguf
+finding, not fixed here; floor/meta_f32/exp/rmsnorm/
+rope/scale exact-conversion), exp overflow_add,
+kv_bytes returns, sample loop-ssi-preserved. This is the dequant float hard tail:
+every f32 add/mul/div/sub on arbitrary weights/
+activations needs a NotNan proof, and NaN/inf
+propagation is the source semantics. No float clamp
+added pending Jeff's non-finite policy (clamp / Err
+where the API allows / leave in hard tail).
+Differential 97/97 stripped, overflow-checks on
+(Jeff boundary + seeded random + type extremes +
+NaN/inf). Preflight clean, 12 clauses.

@@ -1,0 +1,113 @@
+from RattleGenerated.Prelude use ThisTarget, ◌⊎◌
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.transformer.crate.given use
+  dot_scalar-given,
+  gemv-given,
+  gemv_batch-given,
+  impl-Model-from_parsed-given,
+  rmsnorm-given,
+  apply_rope-given,
+  argmax-given,
+  sample-given,
+  forward_logits-given,
+  forward_batch-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌*◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 31 prove-prep: every loop is a counted range
+-- loop with a name unique in its function; invariants
+-- are the counter bounds. Float accumulators carry no
+-- bound: weights/activations are arbitrary f32 and
+-- NaN/inf propagation is the source semantics (the
+-- NotNan wall awaiting Jeff's policy, as dequant).
+
+abbrev pub dot_scalar {𝓁} : dot_scalar-given {𝓁, _}
+dot_scalar = record {
+  loop-di = λ now. now.di ≤ length now.a.now;
+}
+
+abbrev pub gemv {𝓁} : gemv-given {𝓁, _}
+gemv = record {
+  loop-gr = λ now. now.gr ≤ length now.y.old;
+}
+
+abbrev pub gemv_batch {𝓁} : gemv_batch-given {𝓁, _}
+gemv_batch = record {
+  loop-gbr = λ now. now.gbr ≤ length now.ys.old;
+  loop-gbb = λ now. now.gbb ≤ now.batch;
+}
+
+abbrev pub impl-Model-from_parsed {𝓁} :
+  impl-Model-from_parsed-given {𝓁, _}
+impl-Model-from_parsed = record {
+  loop-fl = λ now. now.fl ≤ now.n_layer;
+}
+
+abbrev pub rmsnorm {𝓁} : rmsnorm-given {𝓁, _}
+rmsnorm = record {
+  loop-rsi = λ now. now.rsi ≤ length now.x.now;
+  loop-roi = λ now. now.roi ≤ length now.x.now;
+}
+
+abbrev pub apply_rope {𝓁} : apply_rope-given {𝓁, _}
+apply_rope = record {
+  loop-rh = λ now. now.rh ≤ length now.v.old;
+  loop-rpi = λ now. now.rpi ≤ now.head_dim;
+}
+
+abbrev pub argmax {𝓁} : argmax-given {𝓁, _}
+argmax = record {
+  loop-ai = λ now.
+    (now.ai ≤ length now.logits.now)
+    × (now.best < length now.logits.now
+       ⊎ length now.logits.now ≡ 0);
+}
+
+abbrev pub sample {𝓁} : sample-given {𝓁, _}
+sample = record {
+  loop-smi = λ now. now.smi ≤ length now.logits.now;
+  loop-spi = λ now. now.spi ≤ length now.logits.now;
+  loop-ssi = λ now. now.ssi ≤ length now.probs;
+  loop-sci = λ now. now.sci ≤ length now.probs;
+  loop-sti = λ now. now.sti ≤ now.keep;
+  loop-sdi = λ now. now.sdi ≤ now.keep;
+}
+
+abbrev pub forward_logits {𝓁} : forward_logits-given {𝓁, _}
+forward_logits = record {
+  loop-fwl = λ now. now.fwl ≤ now.model.now.n_layer;
+  loop-bias = λ now. now.fwl ≤ now.model.now.n_layer;
+  loop-fbi = λ now. now.fbi ≤ length now.st.old.w;
+  loop-fwhq = λ now. now.fwhq ≤ now.model.now.n_head;
+  loop-fwp1 = λ now. now.fwp1 ≤ now.pos + 1;
+  loop-fwp2 = λ now. now.fwp2 ≤ now.pos + 1;
+  loop-fwhi = λ now. now.fwhi ≤ now.model.now.head_dim;
+  loop-fwp3 = λ now. now.fwp3 ≤ now.pos + 1;
+  loop-fwx1 = λ now. now.fwx1 ≤ now.model.now.n_embd;
+  loop-fwgi = λ now. now.fwgi ≤ now.model.now.n_ff;
+  loop-fwx2 = λ now. now.fwx2 ≤ now.model.now.n_embd;
+}
+
+abbrev pub forward_batch {𝓁} : forward_batch-given {𝓁, _}
+forward_batch = record {
+  loop-btok = λ now. now.btok ≤ length now.tokens.now;
+  loop-szi = λ now. now.szi ≤ 9;
+  loop-bemb = λ now. now.bemb ≤ length now.tokens.now;
+  loop-bl = λ now. now.bl ≤ now.model.now.n_layer;
+  loop-brb1 = λ now. now.brb1 ≤ length now.tokens.now;
+  loop-bias = λ now. now.bl ≤ now.model.now.n_layer;
+  loop-bbi = λ now. now.bbi ≤ length now.tokens.now;
+  loop-bii = λ now. now.bii ≤ length now.st.old.w;
+  loop-brb2 = λ now. now.brb2 ≤ length now.tokens.now;
+  loop-bab = λ now. now.bab ≤ length now.tokens.now;
+  loop-bhq = λ now. now.bhq ≤ now.model.now.n_head;
+  loop-bp1 = λ now. now.bp1 ≤ now.model.now.max_pos;
+  loop-bp2 = λ now. now.bp2 ≤ now.model.now.max_pos;
+  loop-bhi = λ now. now.bhi ≤ now.model.now.head_dim;
+  loop-bp3 = λ now. now.bp3 ≤ now.model.now.max_pos;
+  loop-bxi = λ now. now.bxi ≤ length now.tokens.now * now.model.now.n_embd;
+  loop-brb3 = λ now. now.brb3 ≤ length now.tokens.now;
+  loop-bgi = λ now. now.bgi ≤ length now.tokens.now * now.model.now.n_ff;
+  loop-bx2 = λ now. now.bx2 ≤ length now.tokens.now * now.model.now.n_embd;
+}

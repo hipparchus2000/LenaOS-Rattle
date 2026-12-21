@@ -1,0 +1,59 @@
+from RattleGenerated.Prelude use ThisTarget, ◌⊎◌
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.tls_server.crate.given use
+  base64-given,
+  fingerprint-given,
+  impl-TlsServerSession-encrypt_record-given,
+  parse_client_hello-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌, ◌%◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 31 invariants. Counted loops in base64/fingerprint/
+-- encrypt_record carry their output-length facts; the
+-- ClientHello counted pair loops carry bounds so the pair
+-- indexing data[k*2+1], data[k*2+2] etc. is in range.
+
+abbrev pub base64 {𝓁} : base64-given {𝓁, _}
+base64 = record {
+  loop-i = λ now.
+    (length now.out ≡ now.i * 4)
+    × (now.i ≤ now.n)
+    × (length now.data.now ≤ now.n * 3)
+    × (now.n * 3 ≤ length now.data.now + 2);
+}
+
+abbrev pub fingerprint {𝓁} : fingerprint-given {𝓁, _}
+fingerprint = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ 32)
+    × (length now.out + 1 ≡ now.i * 3);
+}
+
+abbrev pub impl-TlsServerSession-encrypt_record {𝓁} :
+  impl-TlsServerSession-encrypt_record-given {𝓁, _}
+impl-TlsServerSession-encrypt_record = record {
+  loop-ci = λ now.
+    (now.ci ≤ now.nchunks)
+    × (length now.out ≤ now.ci * 16384 + 22 * now.ci)
+    × (length now.out ≤ length now.args.plaintext.now + 22 * now.ci);
+}
+
+abbrev pub parse_client_hello {𝓁} : parse_client_hello-given {𝓁, _}
+parse_client_hello = record {
+  loop-k = λ now.
+    (now.k * 2 ≤ now.suites_len)
+    × (now.pos + now.suites_len ≤ length now.body.now);
+  loop-pos = λ now.
+    (now.pos ≤ now.exts_end)
+    × (now.exts_end ≡ length now.body.now);
+  loop-k-in_43 = λ now.
+    (now.k * 2 + 1 ≤ length now.data.now);
+  loop-spos = λ now.
+    (now.spos ≤ length now.data.now);
+  loop-k-in_10 = λ now.
+    (now.k * 2 + 2 ≤ length now.data.now);
+  loop-k-in_13 = λ now.
+    (now.k * 2 + 2 ≤ length now.data.now);
+}

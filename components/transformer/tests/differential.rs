@@ -6,10 +6,15 @@
 // checks with stated tolerances. Quirks of the source are
 // pinned as-is and labelled FINDING; nothing is fixed here.
 // Reproduce:
-//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
-//     src/lib.rt > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs \
-//     -o /tmp/diff && timeout 60 /tmp/diff
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[(targets|total)' \
+//     src/lib.rt | sed -e 's/, Drop)/)/g' > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on \
+//     tests/differential.rs -o /tmp/r31_diff && timeout 60 /tmp/r31_diff
+// Round 31: sample-empty / rmsnorm-short / model dim
+// mismatch pins inverted (fixed both sides); Jeff
+// boundary + seeded random + type extremes added at
+// the end. NaN/inf sample/argmax pins unchanged
+// (float policy awaiting Jeff).
 // (delete tests/lib.rs afterwards; it is generated)
 #[path = "lib.rs"]
 mod lib;
@@ -205,10 +210,12 @@ fn main() {
         let mut sentinel = [7.0f32; 2];
         rmsnorm(&[], &[], &mut sentinel[..0]);
         check("rmsnorm-empty-noop-pinned", sentinel == [7.0, 7.0]);
-        // FINDING: short w / short out panic by indexing (the
-        // requires contract excludes this; source has no check).
-        check("rmsnorm-short-w-panics-pinned",
-              std::panic::catch_unwind(|| { let mut o = [0.0f32; 4]; rmsnorm(&x, &[1.0], &mut o) }).is_err());
+        // Round 31 fix: short w / short out normalise the
+        // common prefix instead of panicking.
+        check("rmsnorm-short-w-no-panic",
+              std::panic::catch_unwind(|| { let mut o = [0.0f32; 4]; rmsnorm(&x, &[1.0], &mut o) }).is_ok());
+        check("rmsnorm-short-out-no-panic",
+              std::panic::catch_unwind(|| { let mut o = [0.0f32; 1]; rmsnorm(&x, &[1.0; 4], &mut o) }).is_ok());
     }
 
     // ---- argmax ----
@@ -323,10 +330,10 @@ fn main() {
         check("sample-topp-nan-keeps-all-pinned",
               sample(&[2.0, 1.0, 0.0], 1.0, f32::NAN, &mut 42u64)
               == sample(&[2.0, 1.0, 0.0], 1.0, 1.0, &mut 42u64));
-        // FINDING: empty logits, temp > 0 panics (probs[keep-1]
-        // with keep = 0); temp = 0 returns argmax's 0.
-        check("sample-empty-temp-pos-panics-pinned",
-              std::panic::catch_unwind(|| sample(&[], 1.0, 1.0, &mut 1u64)).is_err());
+        // Round 31 fix: empty logits returns 0 at any temp
+        // (was probs[keep-1] panic at temp > 0).
+        check("sample-empty-temp-pos-no-panic",
+              std::panic::catch_unwind(|| sample(&[], 1.0, 1.0, &mut 1u64)).ok() == Some(0));
         let mut rng = 7u64;
         check("sample-empty-temp0-pinned", sample(&[], 0.0, 1.0, &mut rng) == 0 && rng == 7);
     }
@@ -414,17 +421,13 @@ fn main() {
             let m = Model::from_parsed(&s.parsed, 0).unwrap();
             check("model-maxpos0-accepted-pinned", m.kv_bytes() == 0);
         }
-        // FINDING: no cross-check that tensor dims match the
-        // hyper-parameters (e.g. attn_q rows != n_embd) or that
-        // n_kv <= n_head / head_dim even for RoPE. Mismatches
-        // surface later as boundary BadTensorIndex or, for odd
-        // head_dim, a silently unrotated last pair. Pinned at
-        // from_parsed level here.
+        // Round 31 fix: tensor dims are cross-checked
+        // against the hyper-parameters at parse time.
         {
             let mut s = make_stream(false);
             let i = s.parsed.tensors.iter().position(|t| t.name == "blk.0.attn_q.weight").unwrap();
             s.parsed.tensors[i].dims = vec![8, 3];
-            check("model-no-dim-crosscheck-pinned", Model::from_parsed(&s.parsed, 6).is_ok());
+            check("model-dim-crosscheck-err", Model::from_parsed(&s.parsed, 6).is_err());
         }
     }
 
@@ -538,11 +541,13 @@ fn main() {
               forward_batch(&mut s, &m, &mut st_b3, &[1, 3], 5, true) == Err(StreamError::BadTensorIndex));
         check("batch-bad-token-err",
               forward_batch(&mut s, &m, &mut st_b3, &[1, VOCAB], 0, true) == Err(StreamError::BadTensorIndex));
-        // FINDING (not run — would wrap/panic on huge allocs):
-        // pos0 + batch is unchecked arithmetic; pos0 near
-        // usize::MAX wraps in release and slips past the
-        // max_pos check. Same shape as other LenaOS parsers;
-        // caller-supplied pos0 only. Recorded in README.
+        // Round 31 fix: pos0 + batch is checked; extremes
+        // are Err, not overflow panic / wrap bypass.
+        for pos0 in [usize::MAX, usize::MAX - 1, usize::MAX / 2] {
+            check(&format!("batch-pos0-{pos0}-err"),
+                  forward_batch(&mut s, &m, &mut st_b3, &[1], pos0, true)
+                  == Err(StreamError::BadTensorIndex));
+        }
     }
 
     // ---- boundary error surface (shim, for the record) ----
@@ -567,6 +572,76 @@ fn main() {
         let mut st = RunState::new(&m);
         check("boundary-quantised-norm-rejected",
               forward(&mut s, &m, &mut st, 1, 0) == Err(StreamError::UnknownTensorType));
+    }
+
+    // ---- round 31 Jeff boundary / seeded / extremes ----
+    {
+        // valid range sample/argmax len 1..=256: boundary
+        // 0,1,2,255,256,257 + seeded random 3 in / 2 above
+        // / 2 below (len 0 handled: returns 0), type
+        // extremes for rng state, NaN/inf logits/temp.
+        let mut seed = 0x9E3779B97F4A7C15u64;
+        let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        let mut ok = true;
+        for len in [1usize, 2, 3, 17, 255, 256, 257] {
+            for _ in 0..30 {
+                let logits: Vec<f32> = (0..len)
+                    .map(|_| (rnd() % 4000) as f32 * 0.005 - 10.0).collect();
+                ok &= argmax(&logits) < len;
+                ok &= sample(&logits, 0.7, 0.9, &mut seed) < len;
+                ok &= sample(&logits, f32::INFINITY, f32::NAN, &mut seed) < len;
+            }
+        }
+        check("jeff-argmax-sample-boundary-seeded", ok);
+        let mut ok = true;
+        for s0 in [0u64, 1, 2, u64::MAX, u64::MAX - 1, u64::MAX / 2] {
+            let mut s = s0;
+            for _ in 0..500 {
+                ok &= xorshift64(&mut s) != 0;
+                let r = rand_f32(&mut s);
+                ok &= (0.0..1.0).contains(&r);
+            }
+        }
+        check("jeff-rng-extremes", ok);
+        // rope_base boundary: 0 / negative / NaN / inf Err,
+        // tiny positive and huge finite Ok
+        for (val, expect_ok) in [(0.0f64, false), (-1.0, false), (f64::NAN, false),
+                                 (f64::INFINITY, false), (1e-30, true), (1.0, true),
+                                 (1e30, true)] {
+            let mut s = make_stream(false);
+            let i = s.parsed.metadata.iter()
+                .position(|(k, _)| k == "qwen2.rope.freq_base").unwrap();
+            s.parsed.metadata[i].1 = MetaValue::Float(val);
+            check(&format!("jeff-rope-base-{val}"),
+                  Model::from_parsed(&s.parsed, 6).is_ok() == expect_ok);
+        }
+        // odd head_dim Err; kv_bytes saturates at extremes
+        let mut s = make_stream(false);
+        s.parsed.metadata[1].1 = MetaValue::Uint(6);
+        check("jeff-odd-head-dim-err", Model::from_parsed(&s.parsed, 6).is_err());
+        let s = make_stream(false);
+        let mut m = Model::from_parsed(&s.parsed, 6).unwrap();
+        m.n_layer = usize::MAX;
+        check("jeff-kv-bytes-saturates", m.kv_bytes() == usize::MAX);
+        // mismatched RunState Err not panic; dot prefix
+        let mut s = make_stream(false);
+        let m = Model::from_parsed(&s.parsed, 6).unwrap();
+        let mut st = RunState::new(&m);
+        st.kv_k.truncate(2);
+        check("jeff-mismatched-runstate-err",
+              forward(&mut s, &m, &mut st, 1, 0) == Err(StreamError::BadTensorIndex));
+        check("jeff-dot-prefix", dot(&[1.0, 2.0, 3.0], &[4.0, 5.0]) == 14.0
+              && dot(&[], &[1.0]) == 0.0
+              && dot(&[f32::NAN], &[1.0]).is_nan());
+        // boundary shim checked products
+        let mut s = make_stream(false);
+        let m = Model::from_parsed(&s.parsed, 6).unwrap();
+        let mut row_buf = Vec::new();
+        let mut deq = Vec::new();
+        let mut ys = vec![0.0f32; 4];
+        check("jeff-gemv-batch-huge-batch-err",
+              gemv_batch(&mut s, m.attn_q[0], &[1.0; 8], &mut ys, usize::MAX,
+                         &mut row_buf, &mut deq) == Err(StreamError::BadTensorIndex));
     }
 
     println!("{pass} passed");
