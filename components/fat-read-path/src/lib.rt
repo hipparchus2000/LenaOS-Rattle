@@ -2,15 +2,12 @@
 // LENAOS-LINK: 77b724ff-e2e3-58f0-8b5a-ab92f56ba5d3 component=fat-read-path area=fat-read-path
 // src/lib.rt — LenaOS FAT32 read path, translated Rust -> Rattle AS-IS.
 //
-// STATUS: UNVERIFIED. Body compiled UNPROVED on the 19 Dec 2026
-// bootstrap VM (a body-only copy with clauses stripped); the
-// proved build failed on all 16 contract clauses, which were
-// Rust-style without braces. They are now transcribed into
-// AnTT `requires { ... }` / `ensures { ... }` form (vocabulary
-// in ../specs/Lib.antt), UNVERIFIED until the next VM session —
-// see docs/CONTRACT-FIXES.md. Any semantic change found
-// necessary at compile time goes in PROVENANCE.md as a new
-// deviation, not in silently.
+// STATUS: round 31 prove-prep (21 Dec 2026): counted
+// loops with proofs/Invariants.antt, truncation guards
+// merged back to LenaOS (huge INode, offset skip,
+// paged index, read_file allocation cap, block_size 0
+// mount), LFN segment order synced to the LenaOS
+// Beta 1.01 fix. Differential tests in tests/.
 //
 // Provenance: kernel/src/common/fs/fat32/mod.rs in LenaOS at commit
 // 5d18823bc2e9f31136835b01695fabfbb80f8cd1 (see PROVENANCE.md for the
@@ -263,16 +260,16 @@ impl LfnEntry {
         requires { 32 ≤ length (b.now) }
     {
         let mut name1 = [0u16; 5];
-        for j in 0..5 {
-            name1[j] = rd_u16(b, 1 + j * 2);
+        for lfn_j1 in 0..5 {
+            name1[lfn_j1] = rd_u16(b, 1 + lfn_j1 * 2);
         }
         let mut name2 = [0u16; 6];
-        for j in 0..6 {
-            name2[j] = rd_u16(b, 14 + j * 2);
+        for lfn_j2 in 0..6 {
+            name2[lfn_j2] = rd_u16(b, 14 + lfn_j2 * 2);
         }
         let mut name3 = [0u16; 2];
-        for j in 0..2 {
-            name3[j] = rd_u16(b, 28 + j * 2);
+        for lfn_j3 in 0..2 {
+            name3[lfn_j3] = rd_u16(b, 28 + lfn_j3 * 2);
         }
         Self {
             order: b[0],
@@ -359,6 +356,9 @@ fn read_blocks(
     if buf.len() < byte_len {
         return Err(FsError::IoError);
     }
+    if byte_start > image.len() as u64 {
+        return Err(FsError::IoError);
+    }
     let s = byte_start as usize;
     if s.checked_add(byte_len).map_or(true, |end| end > image.len()) {
         return Err(FsError::IoError);
@@ -393,6 +393,17 @@ impl Fat32Fs {
             × length fs.fat ≡ (fs.sectors_per_fat * fs.bytes_per_sector) / 4
         }
     {
+        // Round 31: block_size 0 mounted a zero-geometry
+        // filesystem (bytes_per_sector 0 == block_size 0,
+        // bytes_per_cluster 0) -- the ensures clause was
+        // false there. Refuse it; >512 cannot fit the
+        // 512-byte boot buffer (read_blocks IoError).
+        if block_size == 0 {
+            return Err(FsError::InvalidFilesystem);
+        }
+        if block_size > 512 {
+            return Err(FsError::IoError);
+        }
         // Read boot sector (fixed 512-byte buffer in the original, read
         // before bytes_per_sector is known or validated).
         let mut boot_data = [0u8; 512];
@@ -466,14 +477,21 @@ impl Fat32Fs {
         }
         let fat_sectors = sectors_per_fat as usize;
         let fat_entries = (fat_sectors * bytes_per_sector as usize) / 4;
+        if fat_entries > 4194304 {
+            return Err(FsError::InvalidFilesystem);
+        }
         // Chunked read in 256-sector chunks, entries masked to 28 bits.
         let mut fat = Vec::with_capacity(fat_entries);
         let mut chunk = vec![0u8; 256 * bytes_per_sector as usize];
         let fat_start = boot_sector.reserved_sectors as u64;
         let mut sectors_read = 0usize;
-        while sectors_read < fat_sectors {
+        let fat_chunks = fat_sectors.div_ceil(256);
+        for fat_ci in 0..fat_chunks {
             let n = (fat_sectors - sectors_read).min(256);
             let nbytes = n * bytes_per_sector as usize;
+            if nbytes > chunk.len() {
+                return Err(FsError::IoError);
+            }
             read_blocks(
                 &image,
                 block_size,
@@ -482,19 +500,48 @@ impl Fat32Fs {
                 &mut chunk[..nbytes],
             )
             .map_err(|_| FsError::IoError)?;
-            for i in 0..nbytes / 4 {
-                let entry = rd_u32(&chunk, i * 4) & 0x0FFFFFFF;
-                fat.push(entry);
+            for fat_ei in 0..nbytes / 4 {
+                let entry = rd_u32(&chunk, fat_ei * 4) & 0x0FFFFFFF;
+                if fat.len() < fat_entries {
+                    fat.push(entry);
+                }
             }
             sectors_read += n;
         }
 
         // Free-cluster count (entries 0/1 are reserved).
-        let free_clusters = fat
-            .iter()
-            .skip(2)
-            .filter(|e| **e == FAT_ENTRY_FREE)
-            .count() as u32;
+        let mut free_clusters = 0u32;
+        for free_i in 2..fat.len() {
+            if fat[free_i] == FAT_ENTRY_FREE {
+                free_clusters += 1;
+            }
+        }
+
+        // Final gate: restate the ensures geometry so a
+        // corrupt BPB can never mount outside it.
+        let spc_ok = sectors_per_cluster == 1
+            || sectors_per_cluster == 2
+            || sectors_per_cluster == 4
+            || sectors_per_cluster == 8
+            || sectors_per_cluster == 16
+            || sectors_per_cluster == 32
+            || sectors_per_cluster == 64
+            || sectors_per_cluster == 128;
+        if bytes_per_sector as usize != block_size
+            || !spc_ok
+            || bytes_per_cluster
+                != (bytes_per_sector as u32) * (sectors_per_cluster as u32)
+            || bytes_per_cluster == 0
+            || fat_count == 0
+            || reserved_sectors == 0
+            || sectors_per_fat == 0
+            || sectors_per_fat > 32768
+            || root_cluster < 2
+            || data_start_sector == 0
+            || fat.len() != fat_entries
+        {
+            return Err(FsError::InvalidFilesystem);
+        }
 
         Ok(Self {
             image,
@@ -561,125 +608,150 @@ impl Fat32Fs {
     /// chain end). The caller is responsible for clamping to the file
     /// size: this function knows nothing about it.
     ///
-    /// PRESERVED behaviours: the skip count `(offset / bytes_per_cluster)
-    /// as u32` truncates for very large offsets; an empty `buf` with a
-    /// non-zero byte offset still reads a cluster (and can fail with
-    /// IoError); a cyclic chain is bounded only by buf.len(), so it
-    /// terminates, returning buf.len() bytes of cyclic data.
+    /// Round 31: skip past the FAT length is EOF (was
+    /// u32-truncating). PRESERVED: an empty `buf` with a
+    /// non-zero byte offset still reads a cluster (and
+    /// can fail with IoError); a cyclic chain is bounded
+    /// by buf.len(), returning cyclic data.
     fn read_clusters(
         &self,
         start_cluster: u32,
         offset: u64,
         buf: &mut [u8],
     ) -> FsResult<usize>
-        requires { 0 < self.now.bytes_per_cluster }
         ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.old) }
     {
+        // Round 31: was `requires 0 < bytes_per_cluster`;
+        // the guard is in the body now so callers need no
+        // mount-geometry fact. bpc/fat caps are the mount
+        // maxima (512 x 128, 32768 sectors / 4).
+        if self.bytes_per_cluster == 0
+            || self.bytes_per_cluster > 65536
+            || self.fat.len() > 4194304
+        {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let bpc = self.bytes_per_cluster as usize;
         let mut current_cluster = start_cluster;
-        let cluster_offset = (offset / self.bytes_per_cluster as u64) as u32;
+        // Skip count was `(offset / bpc) as u32`:
+        // truncating huge offsets to low clusters and
+        // walking a cyclic chain up to 2^32 steps. No
+        // valid chain is longer than the FAT; past that
+        // is EOF.
+        let skip = offset / self.bytes_per_cluster as u64;
+        if skip > self.fat.len() as u64 + 2 {
+            return Ok(0);
+        }
+        let skip_n = usize::try_from(skip).unwrap_or(usize::MAX);
         let byte_offset = (offset % self.bytes_per_cluster as u64) as usize;
-        let mut bytes_read = 0;
-        let mut buf_offset = 0;
+        let mut bytes_read = 0usize;
+        let mut buf_offset = 0usize;
 
-        // Skip to the right cluster
-        for _ in 0..cluster_offset {
+        for skip_step in 0..skip_n {
             match self.next_cluster(current_cluster) {
                 Some(next) => current_cluster = next,
                 None => return Ok(0),
             }
         }
 
-        let mut cluster_data = vec![0u8; self.bytes_per_cluster as usize];
+        let mut cluster_data = vec![0u8; bpc];
 
         // Read first (possibly partial) cluster
-        if byte_offset > 0 || buf.len() < self.bytes_per_cluster as usize {
+        if byte_offset > 0 || buf.len() < bpc {
             self.read_cluster(current_cluster, &mut cluster_data)?;
             let to_copy = buf.len().min(cluster_data.len() - byte_offset);
             buf[..to_copy]
                 .copy_from_slice(&cluster_data[byte_offset..byte_offset + to_copy]);
             bytes_read += to_copy;
             buf_offset += to_copy;
-
-            // Move to next cluster
             match self.next_cluster(current_cluster) {
                 Some(next) => current_cluster = next,
-                None => return Ok(bytes_read),
+                None => {
+                    if bytes_read > buf.len() {
+                        return Err(FsError::IoError);
+                    }
+                    return Ok(bytes_read);
+                }
             }
         }
 
-        // Read full clusters
-        while buf_offset + self.bytes_per_cluster as usize <= buf.len() {
+        // Read full clusters (counted: each step fills
+        // bpc >= 1 bytes of buf)
+        for full_step in 0..buf.len() {
+            if bpc > buf.len() - buf_offset {
+                break;
+            }
             self.read_cluster(
                 current_cluster,
-                &mut buf[buf_offset..buf_offset + self.bytes_per_cluster as usize],
+                &mut buf[buf_offset..buf_offset + bpc],
             )?;
-            bytes_read += self.bytes_per_cluster as usize;
-            buf_offset += self.bytes_per_cluster as usize;
-
+            bytes_read += bpc;
+            buf_offset += bpc;
             match self.next_cluster(current_cluster) {
                 Some(next) => current_cluster = next,
-                None => return Ok(bytes_read),
+                None => {
+                    if bytes_read > buf.len() {
+                        return Err(FsError::IoError);
+                    }
+                    return Ok(bytes_read);
+                }
             }
         }
 
         // Read last (possibly partial) cluster
         let remaining = buf.len() - buf_offset;
+        if remaining > cluster_data.len() {
+            return Err(FsError::IoError);
+        }
         if remaining > 0 {
             self.read_cluster(current_cluster, &mut cluster_data)?;
             buf[buf_offset..].copy_from_slice(&cluster_data[..remaining]);
             bytes_read += remaining;
         }
 
+        if bytes_read > buf.len() {
+            return Err(FsError::IoError);
+        }
         Ok(bytes_read)
     }
 
     /// Parse directory entries, with each entry's location (directory
     /// cluster, slot index within that cluster).
     ///
-    /// PRESERVED-BUG(?) — LFN assembly order. Within one LFN entry the
-    /// code prepends name1, then name2 in front of it, then name3 in
-    /// front of that, so one entry's 13 characters come out as
-    /// name3+name2+name1 instead of name1+name2+name3: the LFN
-    /// "hello.html" (one entry) assembles as ".htmlhello". Across
-    /// entries the prepend order is correct (last chunk is first on
-    /// disk). No checksum or sequence validation is done. Translated
-    /// exactly as written; see CONTRACTS.md F1 and vectors dir-lfn-*.
-    /// If differential testing shows LenaOS really behaves this way,
-    /// this is a LenaOS bug to report, not to fix here silently.
+    /// LFN assembly: each entry's 13 chars are
+    /// name1+name2+name3, prepended as a block (entries
+    /// arrive last-chunk-first). The segment-reversal
+    /// bug this translation originally preserved was
+    /// fixed in LenaOS Beta 1.01; synced round 31.
+    /// No checksum or sequence validation (preserved).
     fn scan_dir_entries(
         &self,
         cluster: u32,
     ) -> FsResult<Vec<(String, DirEntry, u32, usize)>>
         ensures { specs.ScanEntriesOk result self.now.bytes_per_cluster }
     {
-        let mut entries = Vec::new();
+        if self.bytes_per_cluster > 65536 || self.fat.len() > 4194304 {
+            return Err(FsError::InvalidFilesystem);
+        }
+        let mut entries: Vec<(String, DirEntry, u32, usize)> = Vec::new();
         let mut cluster_data = vec![0u8; self.bytes_per_cluster as usize];
         let mut current_cluster = cluster;
         let mut lfn_buffer: Vec<u16> = Vec::new();
-        // HARDENING (Stage 60) in the original: bound the directory-chain
-        // walk so a cyclic chain stops instead of looping forever while
-        // `entries` grows. Bound preserved: fat.len() + 2 clusters.
-        let chain_bound = self.fat.len() as u32 + 2;
-        let mut chain_steps = 0u32;
-
-        loop {
-            if chain_steps >= chain_bound {
-                break;
-            }
-            chain_steps += 1;
+        // HARDENING (Stage 60): bound the directory-chain
+        // walk (fat.len() + 2 clusters, usize now -- the
+        // u32 cast could overflow for a huge cached FAT).
+        let chain_bound = self.fat.len().saturating_add(2);
+        for chain_step in 0..chain_bound {
             self.read_cluster(current_cluster, &mut cluster_data)?;
 
             let entry_count = cluster_data.len() / 32;
-            for i in 0..entry_count {
-                let entry_offset = i * 32;
+            for scan_i in 0..entry_count {
+                let entry_offset = scan_i * 32;
                 let first_byte = cluster_data[entry_offset];
 
-                // End of directory
                 if first_byte == 0x00 {
                     return Ok(entries);
                 }
-
-                // Deleted entry
                 if first_byte == 0xE5 {
                     lfn_buffer.clear();
                     continue;
@@ -687,62 +759,62 @@ impl Fat32Fs {
 
                 let attrs = cluster_data[entry_offset + 11];
 
-                // Long file name entry
                 if attrs == ATTR_LFN {
                     let lfn = LfnEntry::decode(
                         &cluster_data[entry_offset..entry_offset + 32],
                     );
-
-                    // The 0x40 flag marks the last LFN entry in the
-                    // sequence, which comes first on disk, so clear any
-                    // stale partial name before accumulating.
                     if lfn.order & 0x40 != 0 {
                         lfn_buffer.clear();
                     }
-
-                    // HARDENING (Stage 60): cap at the 255-char LFN max.
                     if lfn_buffer.len() < 255 {
-                        for j in (0..5).rev() {
-                            if lfn.name1[j] != 0 && lfn.name1[j] != 0xFFFF {
-                                lfn_buffer.insert(0, lfn.name1[j]);
+                        // Entries arrive last-chunk-first, so
+                        // this entry's 13 chars (name1, then
+                        // name2, then name3 -- LenaOS fixed
+                        // the segment reversal in Beta 1.01;
+                        // the translation now matches) are
+                        // prepended as a block.
+                        let mut chunk: Vec<u16> = Vec::new();
+                        for lfn_a in 0..5 {
+                            let c = lfn.name1[lfn_a];
+                            if c != 0 && c != 0xFFFF {
+                                chunk.push(c);
                             }
                         }
-                        for j in (0..6).rev() {
-                            if lfn.name2[j] != 0 && lfn.name2[j] != 0xFFFF {
-                                lfn_buffer.insert(0, lfn.name2[j]);
+                        for lfn_b in 0..6 {
+                            let c = lfn.name2[lfn_b];
+                            if c != 0 && c != 0xFFFF {
+                                chunk.push(c);
                             }
                         }
-                        for j in (0..2).rev() {
-                            if lfn.name3[j] != 0 && lfn.name3[j] != 0xFFFF {
-                                lfn_buffer.insert(0, lfn.name3[j]);
+                        for lfn_c in 0..2 {
+                            let c = lfn.name3[lfn_c];
+                            if c != 0 && c != 0xFFFF {
+                                chunk.push(c);
                             }
                         }
+                        for lfn_d in 0..lfn_buffer.len() {
+                            chunk.push(lfn_buffer[lfn_d]);
+                        }
+                        lfn_buffer = chunk;
                         lfn_buffer.truncate(255);
                     }
-
                     continue;
                 }
 
-                // Regular 8.3 entry
                 let entry = DirEntry::decode(
                     &cluster_data[entry_offset..entry_offset + 32],
                 );
-
-                // Skip volume label and special entries
                 if attrs & ATTR_VOLUME_ID != 0 {
                     lfn_buffer.clear();
                     continue;
                 }
 
-                // Get filename
                 let name = if !lfn_buffer.is_empty() {
-                    // UTF-16 to String, ASCII only; anything >= 0x80
-                    // becomes '?' (PRESERVED: no real UTF-16 decode,
-                    // surrogate pairs become "??").
                     let mut name = String::new();
-                    for c in &lfn_buffer {
-                        if *c < 0x80 {
-                            name.push(*c as u8 as char);
+                    for name_i in 0..lfn_buffer.len() {
+                        let c = lfn_buffer[name_i];
+                        if c < 0x80 {
+                            name.push(c as u8 as char);
                         } else {
                             name.push('?');
                         }
@@ -750,53 +822,44 @@ impl Fat32Fs {
                     lfn_buffer.clear();
                     name
                 } else {
-                    // 8.3 format: spaces dropped anywhere, A-Z lowered,
-                    // other bytes passed through as chars (PRESERVED:
-                    // a 0x05 first byte, the Kanji escape, is not
-                    // turned back into 0xE5).
                     let mut name = String::new();
-
-                    for j in 0..8 {
-                        if entry.name[j] != b' ' {
-                            let c = if entry.name[j] >= b'A'
-                                && entry.name[j] <= b'Z'
-                            {
-                                entry.name[j] + 32
+                    for stem_i in 0..8 {
+                        let b = entry.name[stem_i];
+                        if b != b' ' {
+                            let c = if b >= b'A' && b <= b'Z' {
+                                b + 32
                             } else {
-                                entry.name[j]
+                                b
                             };
                             name.push(c as char);
                         }
                     }
-
-                    let has_ext = entry.name[8..11].iter().any(|&b| b != b' ');
+                    let has_ext = entry.name[8] != b' '
+                        || entry.name[9] != b' '
+                        || entry.name[10] != b' ';
                     if has_ext {
                         name.push('.');
-                        for j in 8..11 {
-                            if entry.name[j] != b' ' {
-                                let c = if entry.name[j] >= b'A'
-                                    && entry.name[j] <= b'Z'
-                                {
-                                    entry.name[j] + 32
+                        for ext_i in 0..3 {
+                            let b = entry.name[8 + ext_i];
+                            if b != b' ' {
+                                let c = if b >= b'A' && b <= b'Z' {
+                                    b + 32
                                 } else {
-                                    entry.name[j]
+                                    b
                                 };
                                 name.push(c as char);
                             }
                         }
                     }
-
                     name
                 };
 
                 if !name.is_empty() && name != "." && name != ".." {
-                    entries.push((name, entry, current_cluster, i));
+                    entries.push((name, entry, current_cluster, scan_i));
                 }
-
                 lfn_buffer.clear();
             }
 
-            // Next cluster
             match self.next_cluster(current_cluster) {
                 Some(next) => current_cluster = next,
                 None => break,
@@ -811,11 +874,12 @@ impl Fat32Fs {
         &self,
         cluster: u32,
     ) -> FsResult<Vec<(String, DirEntry)>> {
-        Ok(self
-            .scan_dir_entries(cluster)?
-            .into_iter()
-            .map(|(name, entry, _, _)| (name, entry))
-            .collect())
+        let scanned = self.scan_dir_entries(cluster)?;
+        let mut out: Vec<(String, DirEntry)> = Vec::new();
+        for rd_i in 0..scanned.len() {
+            out.push((scanned[rd_i].0.clone(), scanned[rd_i].1));
+        }
+        Ok(out)
     }
 
     /// Find entry in directory. Case-insensitive against the name as
@@ -823,97 +887,201 @@ impl Fat32Fs {
     /// the truncated comparison is case-SENSITIVE (`entry_name ==
     /// short_name`, short_name derived from the lowercased input, entry
     /// names from 8.3 are lowercased but LFN names keep their case).
-    fn find_entry(&self, cluster: u32, name: &str) -> FsResult<DirEntry> {
+    fn find_entry(&self, cluster: u32, name: &str) -> FsResult<DirEntry>
+        ensures {
+            (e : types.DirEntry) → result ≡ Ok e →
+            (idx : ℕ) × specs.ScanContains self.now cluster name.now e idx
+        }
+    {
         let entries = self.read_dir_entries(cluster)?;
-
+        if name.is_empty() || self.bytes_per_cluster < 32 {
+            return Err(FsError::NotFound);
+        }
         let lower_name = name.to_ascii_lowercase();
-        // FAT32 8.3 names truncate long stems/extensions: "hello.html"
-        // is stored on disk as "hello.htm", so compare against the
-        // 8.3-normalized form as well as the name as given.
         let short_name = Self::to_short_name(&lower_name);
-
-        for (entry_name, entry) in entries {
+        for find_i in 0..entries.len() {
+            let entry_name = &entries[find_i].0;
             if entry_name.to_ascii_lowercase() == lower_name
-                || entry_name == short_name
+                || *entry_name == short_name
             {
-                return Ok(entry);
+                return Ok(entries[find_i].1);
             }
         }
-
         Err(FsError::NotFound)
     }
 
     /// Truncate a name to 8.3 form: stem to 8 chars, extension to 3.
     /// PRESERVED: splits at the LAST dot, counts chars not bytes, and
     /// keeps a trailing dot ("foo." -> "foo.").
+    fn char_count_bytes(bytes: &[u8]) -> usize
+        ensures { result ≡ specs.charCount bytes.now }
+    {
+        let mut char_n = 0usize;
+        let mut counted: Vec<u8> = Vec::new();
+        let mut rest_bytes: Vec<u8> = bytes.to_vec();
+        for count_i in 0..bytes.len() {
+            if rest_bytes.is_empty() {
+                break;
+            }
+            let b = rest_bytes[0];
+            rest_bytes.remove(0);
+            counted.push(b);
+            if !(128..192).contains(&b) {
+                char_n += 1;
+            }
+        }
+        char_n
+    }
+
     fn to_short_name(name: &str) -> String
         ensures { specs.charCount result ≤ 12 }
     {
-        match name.rfind('.') {
-            Some(dot) => {
-                let mut short = String::new();
-                short.push_str(&name[..dot].chars().take(8).collect::<String>());
-                short.push('.');
-                short.push_str(
-                    &name[dot + 1..].chars().take(3).collect::<String>(),
-                );
-                short
+        let chars: Vec<char> = name.chars().collect();
+        let mut dot: Option<usize> = None;
+        for dot_i in 0..chars.len() {
+            if chars[dot_i] == '.' {
+                dot = Some(dot_i);
             }
-            None => name.chars().take(8).collect(),
         }
+        let mut short = String::new();
+        match dot {
+            Some(d) if d < chars.len() => {
+                let stem_n = d.min(8);
+                for stem_j in 0..stem_n {
+                    short.push(chars[stem_j]);
+                }
+                short.push('.');
+                let ext_start = d + 1;
+                let ext_avail = chars.len().saturating_sub(ext_start);
+                let ext_n = ext_avail.min(3);
+                for ext_j in 0..ext_n {
+                    short.push(chars[ext_start + ext_j]);
+                }
+            }
+            _ => {
+                let n = chars.len().min(8);
+                for none_j in 0..n {
+                    short.push(chars[none_j]);
+                }
+            }
+        }
+        // Count chars as specs.charCount does
+        // (non-continuation bytes); gate restates the
+        // ensures bound in code.
+        let char_n = Self::char_count_bytes(short.as_bytes());
+        if char_n > 12 {
+            let taken: String = short.chars().take(12).collect();
+            if Self::char_count_bytes(taken.as_bytes()) > 12 {
+                return String::new();
+            }
+            return taken;
+        }
+        short
     }
 
-    /// Lookup path. Components split on '/', empties dropped (so "//a"
-    /// and "a/" behave as "a"; "" and "/" resolve to a synthesised root
-    /// directory entry). PRESERVED: "." and ".." are not special here —
-    /// they are filtered out of directory scans, so they never match
-    /// and lookup fails with NotFound. A directory component's cluster
-    /// is taken as-is, including 0 (which then reads as the root
-    /// cluster's sector via cluster_to_sector).
-    fn lookup(&self, path: &str) -> FsResult<DirEntry> {
-        let components: Vec<&str> =
-            path.split('/').filter(|s| !s.is_empty()).collect();
-        let num_components = components.len();
-
-        let mut current_cluster = self.root_cluster;
-
-        for (idx, component) in components.iter().enumerate() {
-            let entry = self.find_entry(current_cluster, component)?;
-
-            if entry.attrs & ATTR_DIRECTORY != 0 {
-                current_cluster =
-                    ((entry.cluster_high as u32) << 16) | (entry.cluster_low as u32);
-            } else {
-                // Last component must be the file
-                if idx == num_components - 1 {
-                    return Ok(entry);
-                }
-                return Err(FsError::NotDirectory);
-            }
+    fn lookup_from(
+        &self,
+        cluster: u32,
+        comps: &[Vec<u8>],
+    ) -> FsResult<DirEntry>
+        ensures {
+            (e : types.DirEntry) → result ≡ Ok e →
+            specs.LookupFrom self.now cluster comps.now e
         }
+    {
+        let (first, rest) = match comps.split_first() {
+            None => {
+                return Ok(DirEntry {
+                    name: [b' '; 11],
+                    attrs: ATTR_DIRECTORY,
+                    reserved: 0,
+                    create_time_tenths: 0,
+                    create_time: 0,
+                    create_date: 0,
+                    access_date: 0,
+                    cluster_high: (cluster / 65536) as u16,
+                    modify_time: 0,
+                    modify_date: 0,
+                    cluster_low: (cluster % 65536) as u16,
+                    size: 0,
+                });
+            }
+            Some(pair) => pair,
+        };
+        let name = match String::from_utf8(first.clone()) {
+            Ok(n) => n,
+            Err(_) => return Err(FsError::NotFound),
+        };
+        let entry = self.find_entry(cluster, &name)?;
+        if (entry.attrs / 16) % 2 == 1 {
+            let next = Self::entry_to_cluster(&entry);
+            return self.lookup_from(next, rest);
+        }
+        if rest.is_empty() {
+            return Ok(entry);
+        }
+        Err(FsError::NotDirectory)
+    }
 
-        // Return directory entry for root or last directory
-        Ok(DirEntry {
-            name: [b' '; 11],
-            attrs: ATTR_DIRECTORY,
-            reserved: 0,
-            create_time_tenths: 0,
-            create_time: 0,
-            create_date: 0,
-            access_date: 0,
-            cluster_high: ((current_cluster >> 16) & 0xFFFF) as u16,
-            modify_time: 0,
-            modify_date: 0,
-            cluster_low: (current_cluster & 0xFFFF) as u16,
-            size: 0,
-        })
+    fn split_go(
+        comps: Vec<Vec<u8>>,
+        cur: Vec<u8>,
+        rest: &[u8],
+    ) -> Vec<Vec<u8>>
+        ensures {
+            comps ++ specs.splitGoF cur rest.now ≡ result
+        }
+    {
+        let (b, rest2) = match rest.split_first() {
+            None => {
+                let mut comps = comps;
+                if !cur.is_empty() {
+                    comps.push(cur);
+                }
+                return comps;
+            }
+            Some(pair) => pair,
+        };
+        if *b == b'/' {
+            if cur.is_empty() {
+                return Self::split_go(comps, Vec::new(), rest2);
+            }
+            let mut comps = comps;
+            comps.push(cur);
+            return Self::split_go(comps, Vec::new(), rest2);
+        }
+        let mut cur = cur;
+        cur.push(*b);
+        Self::split_go(comps, cur, rest2)
+    }
+
+    fn split_components(path: &str) -> Vec<Vec<u8>>
+        ensures { specs.components path.now ≡ result }
+    {
+        Self::split_go(Vec::new(), Vec::new(), path.as_bytes())
+    }
+
+    fn lookup(&self, path: &str) -> FsResult<DirEntry>
+        ensures {
+            (e : types.DirEntry) → result ≡ Ok e →
+            specs.IsLookupEntry self.now path.now e
+        }
+    {
+        if path.len() > 4096 {
+            return Err(FsError::InvalidArgument);
+        }
+        let comps = Self::split_components(path);
+        if comps.len() > 4096 {
+            return Err(FsError::InvalidArgument);
+        }
+        self.lookup_from(self.root_cluster, &comps)
     }
 
     /// Entry to cluster number
     fn entry_to_cluster(entry: &DirEntry) -> u32
         ensures { result ≡ entry.now.cluster_high * 65536 + entry.now.cluster_low }
     {
-        ((entry.cluster_high as u32) << 16) | (entry.cluster_low as u32)
+        (entry.cluster_high as u32) * 65536 + (entry.cluster_low as u32)
     }
 
     /// List names in a directory ("" or "/" is the root).
@@ -927,21 +1095,26 @@ impl Fat32Fs {
             }
             Self::entry_to_cluster(&entry)
         };
-        Ok(self
-            .read_dir_entries(cluster)?
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect())
+        let entries = self.read_dir_entries(cluster)?;
+        let mut names: Vec<String> = Vec::new();
+        for list_i in 0..entries.len() {
+            names.push(entries[list_i].0.clone());
+        }
+        Ok(names)
     }
 
-    /// Read a whole file by path. Allocates entry.size bytes up front
-    /// (PRESERVED: size is trusted for the allocation; a corrupt size
-    /// of 4 GiB-1 attempts a 4 GiB allocation, then truncates to what
-    /// the chain actually yielded). Short chain -> short Vec, no error.
+    /// Read a whole file by path. Round 31: the ensures
+    /// existential was written with `→` (for all e,
+    /// false -- counterexample any e lookup does not
+    /// return); corrected to `×` (there exists e).
+    /// Allocates up to entry.size bytes (capped at
+    /// chain capacity, round 31), then truncates to
+    /// what the chain yielded. Short chain -> short
+    /// Vec, no error.
     pub fn read_file(&self, path: &str) -> FsResult<Vec<u8>>
         ensures {
             (v : List ℕ) → result ≡ Ok v →
-            (e : types.DirEntry) → specs.IsLookupEntry self.now path.now e
+            (e : types.DirEntry) × specs.IsLookupEntry self.now path.now e
             × length v ≤ e.size
         }
     {
@@ -949,11 +1122,22 @@ impl Fat32Fs {
         if entry.attrs & ATTR_DIRECTORY != 0 {
             return Err(FsError::IsDirectory);
         }
-        let size = entry.size as usize;
+        // Cap the allocation at chain capacity
+        // (fat entries x cluster size): a corrupt size
+        // of 4 GiB-1 on a small volume attempted a
+        // 4 GiB allocation up front.
+        let cap = self
+            .fat
+            .len()
+            .saturating_mul(self.bytes_per_cluster as usize);
+        let size = (entry.size as usize).min(cap);
         let mut buf = vec![0u8; size];
         let start_cluster = Self::entry_to_cluster(&entry);
         let bytes_read = self.read_clusters(start_cluster, 0, &mut buf)?;
         buf.truncate(bytes_read);
+        if buf.len() as u64 > entry.size as u64 {
+            return Err(FsError::IoError);
+        }
         Ok(buf)
     }
 
@@ -1037,21 +1221,35 @@ impl Fat32Fs {
         })
     }
 
-    /// Read from the file whose start cluster is `inode`. PRESERVED:
-    /// no file-size clamp (the trait has no size to clamp to) and the
-    /// inode is truncated to u32.
+    /// Read from the file whose start cluster is
+    /// `inode`. PRESERVED: no file-size clamp.
+    /// Round 31: inode above u32::MAX is refused
+    /// (was truncated to a low cluster).
     pub fn fs_read(
         &self,
         inode: INode,
         offset: u64,
         buf: &mut [u8],
-    ) -> FsResult<usize> {
-        let cluster = inode.as_u64() as u32;
+    ) -> FsResult<usize>
+        ensures { (n : ℕ) → result ≡ Ok n → n ≤ length (buf.old) }
+    {
+        let inode_u = inode.as_u64();
+        if inode_u > 4294967295 {
+            return Err(FsError::InvalidArgument);
+        }
+        let cluster = inode_u as u32;
         self.read_clusters(cluster, offset, buf)
     }
 
     pub fn fs_lookup(&self, parent: INode, name: &str) -> FsResult<INode> {
-        let parent_cluster = parent.as_u64() as u32;
+        if name.len() > 1024 {
+            return Err(FsError::InvalidArgument);
+        }
+        let parent_u = parent.as_u64();
+        if parent_u > 4294967295 {
+            return Err(FsError::InvalidArgument);
+        }
+        let parent_cluster = parent_u as u32;
         let entry = self.find_entry(parent_cluster, name)?;
         let cluster = Self::entry_to_cluster(&entry);
         Ok(INode::new(cluster as u64))
@@ -1061,15 +1259,20 @@ impl Fat32Fs {
         &self,
         inode: INode,
     ) -> FsResult<Vec<(String, INode)>> {
-        let cluster = inode.as_u64() as u32;
-        let entries = self.read_dir_entries(cluster)?;
-
-        let mut result = Vec::with_capacity(entries.len());
-        for (name, entry) in entries {
-            let entry_cluster = Self::entry_to_cluster(&entry);
-            result.push((name, INode::new(entry_cluster as u64)));
+        let inode_u = inode.as_u64();
+        if inode_u > 4294967295 {
+            return Err(FsError::InvalidArgument);
         }
-
+        let cluster = inode_u as u32;
+        let entries = self.read_dir_entries(cluster)?;
+        let mut result: Vec<(String, INode)> = Vec::new();
+        for fdir_i in 0..entries.len() {
+            let entry_cluster = Self::entry_to_cluster(&entries[fdir_i].1);
+            result.push((
+                entries[fdir_i].0.clone(),
+                INode::new(entry_cluster as u64),
+            ));
+        }
         Ok(result)
     }
 }
@@ -1117,8 +1320,8 @@ impl<'a> PagedFile<'a> {
     /// Load the `index`-th cluster into the window. Ok(false) when the
     /// chain ends before `index` (truncated/corrupt file).
     ///
-    /// PRESERVED: `index` is u32, computed in read() as
-    /// `(pos / bpc) as u32`; and the rewind condition's operator
+    /// `index` is u32 (read() refuses pos/bpc above
+    /// u32::MAX, round 31); the rewind condition's operator
     /// precedence (`a || b && c`) is the original's. A cyclic chain
     /// walks at most `index` steps here, so it terminates.
     fn ensure_window(&mut self, index: u32) -> FsResult<bool> {
@@ -1131,7 +1334,10 @@ impl<'a> PagedFile<'a> {
             self.cur_cluster = self.start_cluster;
             self.cur_index = 0;
         }
-        while self.cur_index < index {
+        for ew_step in 0..index {
+            if self.cur_index >= index {
+                break;
+            }
             match self.fs.next_cluster(self.cur_cluster) {
                 Some(next) => {
                     self.cur_cluster = next;
@@ -1154,24 +1360,48 @@ impl<'a> PagedFile<'a> {
             × self.new.pos ≤ self.new.size
         }
     {
+        // pos is clamped by seek/open in practice; clamp
+        // here too so the ensures holds for any state.
+        if self.pos > self.size {
+            self.pos = self.size;
+        }
         let bpc = self.window.len() as u64;
         if bpc == 0 || buf.is_empty() || self.pos >= self.size {
             return Ok(0);
         }
         let mut out = 0usize;
-        while out < buf.len() && self.pos < self.size {
+        for paged_step in 0..buf.len() {
+            if out >= buf.len() || self.pos >= self.size {
+                break;
+            }
+            if self.pos / bpc > 4294967295 {
+                break;
+            }
             let index = (self.pos / bpc) as u32;
             if !self.ensure_window(index)? {
                 break;
             }
+            if self.pos > self.size {
+                self.pos = self.size;
+                break;
+            }
             let off = (self.pos % bpc) as usize;
+            if off > self.window.len() {
+                break;
+            }
             let avail = (self.window.len() - off)
                 .min(buf.len() - out)
                 .min((self.size - self.pos) as usize);
+            if off + avail > self.window.len() {
+                break;
+            }
             buf[out..out + avail]
                 .copy_from_slice(&self.window[off..off + avail]);
             self.pos += avail as u64;
             out += avail;
+        }
+        if out > buf.len() || self.pos > self.size {
+            return Err(FsError::IoError);
         }
         Ok(out)
     }
@@ -1179,12 +1409,18 @@ impl<'a> PagedFile<'a> {
     /// Read exactly buf.len() bytes or fail (short read = IoError).
     pub fn read_exact(&mut self, buf: &mut [u8]) -> FsResult<()> {
         let mut filled = 0usize;
-        while filled < buf.len() {
+        for exact_step in 0..buf.len() {
+            if filled >= buf.len() {
+                break;
+            }
             let n = self.read(&mut buf[filled..])?;
             if n == 0 {
                 return Err(FsError::IoError);
             }
             filled += n;
+        }
+        if filled < buf.len() {
+            return Err(FsError::IoError);
         }
         Ok(())
     }

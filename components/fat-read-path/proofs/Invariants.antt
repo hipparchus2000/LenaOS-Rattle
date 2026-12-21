@@ -1,0 +1,191 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.fat_read_path.crate.given use
+  impl-LfnEntry-decode-given,
+  impl-Fat32Fs-new-given,
+  impl-Fat32Fs-read_clusters-given,
+  impl-Fat32Fs-scan_dir_entries-given,
+  impl-Fat32Fs-read_dir_entries-given,
+  impl-Fat32Fs-find_entry-given,
+  impl-Fat32Fs-char_count_bytes-given,
+  impl-Fat32Fs-to_short_name-given,
+  impl-Fat32Fs-lookup-given,
+  impl-Fat32Fs-list_dir-given,
+  impl-Fat32Fs-fs_read_dir-given,
+  impl-PagedFile-a-ensure_window-given,
+  impl-PagedFile-a-read-given,
+  impl-PagedFile-a-read_exact-given
+from Prim.Native.Nat use ◌+◌, ◌/◌, ◌≤◌
+from RattleGenerated.Prelude use ◌++◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.fat_read_path.specs use
+  AllScanEntries, components, splitGoF, dropN,
+  charCount, takeN
+
+-- Round 31 prove-prep: every loop is a counted range
+-- loop with a name unique in its function; invariants
+-- are counter bounds plus the length relations the
+-- ensures need (FAT length at mount, bytes copied,
+-- scan entries well-formed, short-name char count,
+-- paged pos within size). &self method fields are
+-- now.args.self.now.<field>, &mut slice args
+-- now.args.<arg>.old, &mut self fields
+-- now.self.old.<field>.
+
+abbrev pub impl-LfnEntry-decode {𝓁} :
+  impl-LfnEntry-decode-given {𝓁, _}
+impl-LfnEntry-decode = record {
+  loop-lfn_j1 = λ now. now.lfn_j1 ≤ 5;
+  loop-lfn_j2 = λ now. now.lfn_j2 ≤ 6;
+  loop-lfn_j3 = λ now. now.lfn_j3 ≤ 2;
+}
+
+abbrev pub impl-Fat32Fs-new {𝓁} :
+  impl-Fat32Fs-new-given {𝓁, _}
+impl-Fat32Fs-new = record {
+  loop-fat_ci = λ now.
+    (now.fat_ci ≤ now.fat_chunks)
+    × (now.sectors_read ≤ now.fat_sectors)
+    × (length now.fat ≤ now.fat_entries);
+  loop-fat_ei = λ now.
+    (now.fat_ei ≤ now.nbytes / 4)
+    × (now.nbytes ≤ length now.chunk)
+    × (length now.fat ≤ now.fat_entries);
+  loop-free_i = λ now.
+    (now.free_i ≤ length now.fat + 2)
+    × (now.free_clusters ≤ now.free_i);
+}
+
+abbrev pub impl-Fat32Fs-read_clusters {𝓁} :
+  impl-Fat32Fs-read_clusters-given {𝓁, _}
+impl-Fat32Fs-read_clusters = record {
+  loop-skip_step = λ now. now.skip_step ≤ now.skip_n;
+  loop-full_step = λ now.
+    (now.full_step ≤ length now.args.buf.old)
+    × (now.buf_offset ≤ length now.args.buf.old)
+    × (now.bytes_read ≡ now.buf_offset);
+}
+
+abbrev pub impl-Fat32Fs-scan_dir_entries {𝓁} :
+  impl-Fat32Fs-scan_dir_entries-given {𝓁, _}
+impl-Fat32Fs-scan_dir_entries = record {
+  loop-chain_step = λ now.
+    (now.chain_step ≤ now.chain_bound)
+    × (length now.cluster_data
+       ≡ now.args.self.now.bytes_per_cluster)
+    × (length now.lfn_buffer ≤ 255)
+    × AllScanEntries now.entries
+        now.args.self.now.bytes_per_cluster;
+  loop-scan_i = λ now.
+    (now.scan_i ≤ now.entry_count)
+    × (length now.cluster_data
+       ≡ now.args.self.now.bytes_per_cluster)
+    × (length now.lfn_buffer ≤ 255)
+    × AllScanEntries now.entries
+        now.args.self.now.bytes_per_cluster;
+  loop-lfn_a = λ now.
+    (now.lfn_a ≤ 5) × (length now.chunk ≤ now.lfn_a);
+  loop-lfn_b = λ now.
+    (now.lfn_b ≤ 6)
+    × (length now.chunk ≤ 5 + now.lfn_b);
+  loop-lfn_c = λ now.
+    (now.lfn_c ≤ 2)
+    × (length now.chunk ≤ 11 + now.lfn_c);
+  loop-lfn_d = λ now.
+    (now.lfn_d ≤ length now.lfn_buffer)
+    × (length now.lfn_buffer ≤ 255)
+    × (length now.chunk ≤ 13 + now.lfn_d);
+  loop-name_i = λ now.
+    (now.name_i ≤ length now.lfn_buffer)
+    × (length now.name ≤ now.name_i);
+  loop-stem_i = λ now.
+    (now.stem_i ≤ 8)
+    × (length now.name ≤ now.stem_i + now.stem_i);
+  loop-ext_i = λ now.
+    (now.ext_i ≤ 3)
+    × (length now.name ≤ 17 + now.ext_i + now.ext_i);
+}
+
+abbrev pub impl-Fat32Fs-read_dir_entries {𝓁} :
+  impl-Fat32Fs-read_dir_entries-given {𝓁, _}
+impl-Fat32Fs-read_dir_entries = record {
+  loop-rd_i = λ now.
+    (length now.out ≡ now.rd_i)
+    × (now.rd_i ≤ length now.scanned);
+}
+
+abbrev pub impl-Fat32Fs-find_entry {𝓁} :
+  impl-Fat32Fs-find_entry-given {𝓁, _}
+impl-Fat32Fs-find_entry = record {
+  loop-find_i = λ now. now.find_i ≤ length now.entries;
+}
+
+abbrev pub impl-Fat32Fs-to_short_name {𝓁} :
+  impl-Fat32Fs-to_short_name-given {𝓁, _}
+impl-Fat32Fs-to_short_name = record {
+  loop-dot_i = λ now. now.dot_i ≤ length now.chars;
+  loop-stem_j = λ now.
+    (now.stem_j ≤ 8)
+    × (length now.short ≤ now.stem_j + now.stem_j + now.stem_j + now.stem_j);
+  loop-ext_j = λ now.
+    (now.ext_j ≤ 3)
+    × (length now.short ≤ 33 + now.ext_j + now.ext_j + now.ext_j + now.ext_j);
+  loop-none_j = λ now.
+    (now.none_j ≤ 8)
+    × (length now.short ≤ now.none_j + now.none_j + now.none_j + now.none_j);
+}
+abbrev pub impl-Fat32Fs-char_count_bytes {𝓁} :
+  impl-Fat32Fs-char_count_bytes-given {𝓁, _}
+impl-Fat32Fs-char_count_bytes = record {
+  loop-count_i = λ now.
+    (now.count_i ≤ length now.args.bytes.now)
+    × (now.char_n ≤ now.count_i)
+    × (now.char_n ≡ charCount now.counted)
+    × (length now.rest_bytes + now.count_i
+       ≡ length now.args.bytes.now)
+    × (now.counted ++ now.rest_bytes
+       ≡ now.args.bytes.now);
+}
+
+
+abbrev pub impl-Fat32Fs-list_dir {𝓁} :
+  impl-Fat32Fs-list_dir-given {𝓁, _}
+impl-Fat32Fs-list_dir = record {
+  loop-list_i = λ now.
+    (length now.names ≡ now.list_i)
+    × (now.list_i ≤ length now.entries);
+}
+
+abbrev pub impl-Fat32Fs-fs_read_dir {𝓁} :
+  impl-Fat32Fs-fs_read_dir-given {𝓁, _}
+impl-Fat32Fs-fs_read_dir = record {
+  loop-fdir_i = λ now.
+    (length now.result ≡ now.fdir_i)
+    × (now.fdir_i ≤ length now.entries);
+}
+
+abbrev pub impl-PagedFile-a-ensure_window {𝓁} :
+  impl-PagedFile-a-ensure_window-given {𝓁, _}
+impl-PagedFile-a-ensure_window = record {
+  loop-ew_step = λ now.
+    (now.ew_step ≤ now.args.index)
+    × (now.self.old.cur_index ≤ now.args.index);
+}
+
+abbrev pub impl-PagedFile-a-read {𝓁} :
+  impl-PagedFile-a-read-given {𝓁, _}
+impl-PagedFile-a-read = record {
+  loop-paged_step = λ now.
+    (now.paged_step ≤ length now.args.buf.old)
+    × (now.out ≤ length now.args.buf.old)
+    × (now.self.old.pos ≤ now.self.old.size);
+}
+
+abbrev pub impl-PagedFile-a-read_exact {𝓁} :
+  impl-PagedFile-a-read_exact-given {𝓁, _}
+impl-PagedFile-a-read_exact = record {
+  loop-exact_step = λ now.
+    (now.exact_step ≤ length now.args.buf.old)
+    × (now.filled ≤ length now.args.buf.old);
+}

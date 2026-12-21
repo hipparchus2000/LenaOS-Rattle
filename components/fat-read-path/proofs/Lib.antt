@@ -1,3 +1,286 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from Rattle.fat_read_path.types use Fat32Fs, DirEntry
+from Rattle.fat_read_path.specs use
+  AllScanEntries, AllScanEntriesN, ScanEntryOk, ScanEntriesOk,
+  IsLookupEntry, LookupFrom, LookupFromN, ScanContains,
+  RootEntry, components, splitOn, splitGoF, dropN, charCount,
+  pushComponent, rev, revOnto, takeN, nthByte,
+  isContinuation, entryCluster, IsDirectoryEntry
+from RattleGenerated.Prelude use List, ◌++◌, ◌∷◌, [], inl, inr
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌≤◌, ◌<◌, ◌/◌, ◌%◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.core.specs.utf8 use encode_all, AreScalars
+from std.Bool use cond
+from Rattle.fat_read_path.crate.needs use
+  impl-Fat32Fs-scan_dir_entries-loop-scan_i-preserved-4-goal,
+  impl-Fat32Fs-lookup_from-returns-in-None-goal,
+  impl-Fat32Fs-lookup_from-returns-then-attrs-eq1-goal,
+  impl-Fat32Fs-lookup_from-returns-then-is_empty-goal,
+  impl-Fat32Fs-split_go-returns-in-None-goal,
+  impl-Fat32Fs-split_go-returns-then-b-eq47-goal,
+  impl-Fat32Fs-split_components-returns-goal,
+  impl-Fat32Fs-char_count_bytes-returns-goal,
+  impl-Fat32Fs-lookup-returns-goal,
+  impl-Fat32Fs-char_count_bytes-loop-count_i-preserved-goal,
+  impl-Fat32Fs-to_short_name-returns-goal,
+  impl-Fat32Fs-to_short_name-returns-then-char_n-gt12-goal,
+  impl-Fat32Fs-read_file-returns-goal,
+  impl-PagedFile-a-read-loop-paged_step-preserved-goal
+
+-- Round 31: explicit grind answers for the goals the
+-- default tactic does not reach (list append for scan
+-- entries, charCount under push, lookup graph).
+-- No clause weakened.
+
+pub charCount_append_byte : (xs : List ℕ) → (b : ℕ)
+  → charCount (xs ++ [ b ]) ≤ charCount xs + 1
+unfolding charCount isContinuation
+charCount_append_byte [] b = grind
+charCount_append_byte (x ∷ xs) b =
+  grind (charCount_append_byte xs b)
+
+pub length_append_single : {A : Type 0}
+  → (xs : List A) → (x : A)
+  → length (xs ++ [ x ]) ≡ suc (length xs)
+length_append_single [] x = grind
+length_append_single (y ∷ xs) x =
+  grind (length_append_single xs x)
+
+pub allScan_push : {E : Type 0}
+  → (es : List (List ℕ × E × ℕ × ℕ))
+  → (e : List ℕ × E × ℕ × ℕ) → (bpc : ℕ)
+  → AllScanEntries es bpc → ScanEntryOk e bpc
+  → AllScanEntries (es ++ [ e ]) bpc
+unfolding AllScanEntries AllScanEntriesN
+allScan_push es e bpc h ok =
+  grind (length_append_single es e, h, ok)
+
+pub impl-Fat32Fs-scan_dir_entries-loop-scan_i-preserved-4 {𝓁}
+  : impl-Fat32Fs-scan_dir_entries-loop-scan_i-preserved-4-goal {𝓁}
+unfolding AllScanEntries AllScanEntriesN ScanEntryOk
+impl-Fat32Fs-scan_dir_entries-loop-scan_i-preserved-4 known = grind (allScan_push) steps 12800000
+
+pub append_assoc : {A : Type 0}
+  → (xs ys zs : List A)
+  → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_assoc [] ys zs = grind
+append_assoc (x ∷ xs) ys zs =
+  grind (append_assoc xs ys zs)
+
+pub append_cons : (xs : List ℕ) → (y : ℕ)
+  → (ys : List ℕ)
+  → xs ++ (y ∷ ys) ≡ (xs ++ [ y ]) ++ ys
+append_cons [] y ys = grind
+append_cons (x ∷ xs) y ys =
+  grind (append_cons xs y ys)
+
+pub revOnto_append : (xs ys : List ℕ)
+  → revOnto xs ys ≡ rev xs ++ ys
+unfolding rev revOnto
+revOnto_append [] ys = grind
+revOnto_append (x ∷ xs) ys =
+  grind (revOnto_append xs (x ∷ ys),
+    append_cons (rev xs) x ys,
+    revOnto_append xs [ x ])
+
+pub rev_append_single : (xs : List ℕ) → (x : ℕ)
+  → rev (xs ++ [ x ]) ≡ x ∷ rev xs
+unfolding rev revOnto
+rev_append_single [] x = grind
+rev_append_single (y ∷ xs) x =
+  grind (rev_append_single xs x, revOnto_append)
+
+pub rev_rev : (xs : List ℕ) → rev (rev xs) ≡ xs
+unfolding rev revOnto
+rev_rev [] = grind
+rev_rev (x ∷ xs) =
+  grind (rev_rev xs, revOnto_append xs [ x ],
+    rev_append_single (rev xs) x)
+
+pub append_nil : (xs : List ℕ) → xs ++ [] ≡ xs
+append_nil [] = grind
+append_nil (x ∷ xs) = grind (append_nil xs)
+
+pub append_nil_gen : {A : Type 0} → (xs : List A)
+  → xs ++ [] ≡ xs
+append_nil_gen [] = grind
+append_nil_gen (x ∷ xs) = grind (append_nil_gen xs)
+
+pub splitGoF_nil_cons : (x : ℕ) → (xs : List ℕ)
+  → splitGoF (x ∷ xs) [] ≡ [ x ∷ xs ]
+unfolding splitGoF pushComponent rev revOnto
+splitGoF_nil_cons x xs = grind (rev_rev (x ∷ xs))
+
+pub lookupFromN_succ : (n : ℕ) → (fs : Fat32Fs)
+  → (cluster : ℕ) → (comps : List (List ℕ))
+  → (e : DirEntry)
+  → LookupFromN n fs cluster comps e
+  → LookupFromN (suc n) fs cluster comps e
+unfolding LookupFromN
+lookupFromN_succ zero fs cluster comps e h =
+  inl h
+lookupFromN_succ (suc n) fs cluster comps e h =
+  grind (lookupFromN_succ n)
+
+pub lookupFromN_transport : (n m : ℕ)
+  → (fs : Fat32Fs) → (cluster cluster2 : ℕ)
+  → (comps cs : List (List ℕ)) → (e : DirEntry)
+  → n ≡ m → cluster ≡ cluster2 → comps ≡ cs
+  → LookupFromN n fs cluster comps e
+  → LookupFromN m fs cluster2 cs e
+lookupFromN_transport n m fs cluster cluster2
+    comps cs e hn hk hc h = grind (hn, hk, hc, h)
+
+pub impl-Fat32Fs-lookup_from-returns-in-None {𝓁}
+  : impl-Fat32Fs-lookup_from-returns-in-None-goal {𝓁}
+unfolding LookupFrom LookupFromN ScanContains RootEntry entryCluster IsDirectoryEntry native.List.replicate
+impl-Fat32Fs-lookup_from-returns-in-None known =
+  λ e eq. inl (grind (eq) steps 12800000, (grind (eq) steps 12800000, grind (eq) steps 12800000,
+    grind (eq) steps 12800000, grind (eq) steps 12800000, grind (eq) steps 12800000))
+
+pub impl-Fat32Fs-lookup_from-returns-then-attrs-eq1 {𝓁}
+  : impl-Fat32Fs-lookup_from-returns-then-attrs-eq1-goal {𝓁}
+unfolding LookupFrom LookupFromN ScanContains RootEntry entryCluster IsDirectoryEntry
+impl-Fat32Fs-lookup_from-returns-then-attrs-eq1 known =
+  λ e eq. inr (known.in-Some.field-0.0.now,
+    known.in-Some.field-0.1.now,
+    known.in_ok-entry.field-0, 0, grind (eq),
+    grind (eq), inl (grind (eq, with_powers) steps 12800000, lookupFromN_transport
+      (suc (length known.in-Some.field-0.1.now))
+      (length known.args.comps.now)
+      known.args.self.now
+      known.entry_to_cluster-next.result
+      (entryCluster known.in_ok-entry.field-0)
+      known.in-Some.field-0.1.now
+      known.in-Some.field-0.1.now e
+      (grind (known.split_first.ensures.value, known.deref.ensures.value))
+      (grind)
+      (grind)
+      (known.lookup_from.ensures.value e eq)))
+
+pub impl-Fat32Fs-lookup_from-returns-then-is_empty {𝓁}
+  : impl-Fat32Fs-lookup_from-returns-then-is_empty-goal {𝓁}
+unfolding LookupFrom LookupFromN ScanContains RootEntry entryCluster IsDirectoryEntry
+impl-Fat32Fs-lookup_from-returns-then-is_empty known =
+  λ e eq. inr (known.in-Some.field-0.0.now,
+    known.in-Some.field-0.1.now,
+    known.in_ok-entry.field-0, 0, grind (eq),
+    grind (eq),
+    inr (grind (eq, with_powers) steps 12800000, grind (eq), grind (eq)))
+
+pub impl-Fat32Fs-lookup-returns {𝓁}
+  : impl-Fat32Fs-lookup-returns-goal {𝓁}
+unfolding IsLookupEntry LookupFrom LookupFromN ScanContains RootEntry components splitGoF dropN entryCluster IsDirectoryEntry pushComponent rev revOnto
+impl-Fat32Fs-lookup-returns known =
+  λ e eq. lookupFromN_transport
+    (suc (length known.deref.result.now))
+    (suc (length (components known.args.path.now)))
+    known.args.self.now
+    known.args.self.now.root_cluster
+    known.args.self.now.root_cluster
+    known.deref.result.now
+    (components known.args.path.now) e
+    (grind (append_assoc, rev_rev))
+    (grind)
+    (grind (append_assoc, rev_rev))
+    (known.lookup_from.ensures.value e eq)
+
+pub charCount_le_length : (xs : List ℕ)
+  → charCount xs ≤ length xs
+unfolding charCount isContinuation
+charCount_le_length [] = grind
+charCount_le_length (x ∷ xs) =
+  grind (charCount_le_length xs)
+
+pub charCount_append_byte_eq : (xs : List ℕ)
+  → (b : ℕ)
+  → charCount (xs ++ [ b ])
+    ≡ charCount xs + cond (isContinuation b) 0 1
+unfolding charCount isContinuation
+charCount_append_byte_eq [] b = grind
+charCount_append_byte_eq (x ∷ xs) b =
+  grind (charCount_append_byte_eq xs b)
+
+pub takeN_length : (xs : List ℕ)
+  → takeN (length xs) xs ≡ xs
+unfolding takeN
+takeN_length [] = grind
+takeN_length (x ∷ xs) = grind (takeN_length xs)
+
+pub takeN_succ_nth : (n : ℕ) → (xs : List ℕ)
+  → n < length xs
+  → takeN (suc n) xs
+    ≡ takeN n xs ++ [ nthByte n xs ]
+unfolding takeN nthByte
+takeN_succ_nth zero [] h = grind
+takeN_succ_nth zero (x ∷ xs) h = grind
+takeN_succ_nth (suc n) [] h = grind
+takeN_succ_nth (suc n) (x ∷ xs) h =
+  grind (takeN_succ_nth n xs)
+
+pub charCount_encode_all : (cs : List ℕ)
+  → AreScalars cs
+  → charCount (encode_all cs) ≤ length cs
+unfolding charCount isContinuation encode_all
+charCount_encode_all [] h = grind
+charCount_encode_all (c ∷ cs) h =
+  grind (charCount_encode_all cs)
+
+pub impl-Fat32Fs-char_count_bytes-loop-count_i-preserved {𝓁}
+  : impl-Fat32Fs-char_count_bytes-loop-count_i-preserved-goal {𝓁}
+unfolding charCount isContinuation
+impl-Fat32Fs-char_count_bytes-loop-count_i-preserved known =
+  grind (charCount_append_byte_eq, append_assoc,
+    append_cons) steps 12800000
+
+pub impl-Fat32Fs-to_short_name-returns {𝓁}
+  : impl-Fat32Fs-to_short_name-returns-goal {𝓁}
+unfolding charCount isContinuation
+impl-Fat32Fs-to_short_name-returns known =
+  grind (charCount_encode_all, append_assoc, append_nil) steps 12800000
+
+pub impl-Fat32Fs-read_file-returns {𝓁}
+  : impl-Fat32Fs-read_file-returns-goal {𝓁}
+unfolding IsLookupEntry LookupFrom LookupFromN ScanContains RootEntry components splitGoF dropN
+impl-Fat32Fs-read_file-returns known =
+  λ v eq. (known.in_ok-entry.field-0, grind, grind)
+
+pub impl-PagedFile-a-read-loop-paged_step-preserved {𝓁}
+  : impl-PagedFile-a-read-loop-paged_step-preserved-goal {𝓁}
+impl-PagedFile-a-read-loop-paged_step-preserved known = grind steps 12800000
+
+pub impl-Fat32Fs-to_short_name-returns-then-char_n-gt12 {𝓁}
+  : impl-Fat32Fs-to_short_name-returns-then-char_n-gt12-goal {𝓁}
+unfolding charCount isContinuation
+impl-Fat32Fs-to_short_name-returns-then-char_n-gt12 known =
+  grind (charCount_encode_all) steps 12800000
+
+pub impl-Fat32Fs-split_components-returns {𝓁}
+  : impl-Fat32Fs-split_components-returns-goal {𝓁}
+unfolding components splitGoF pushComponent rev revOnto
+impl-Fat32Fs-split_components-returns known =
+  grind (append_nil, rev_rev) steps 12800000
+
+pub impl-Fat32Fs-char_count_bytes-returns {𝓁}
+  : impl-Fat32Fs-char_count_bytes-returns-goal {𝓁}
+unfolding charCount isContinuation
+impl-Fat32Fs-char_count_bytes-returns known =
+  grind (append_nil) steps 12800000
+
+pub impl-Fat32Fs-split_go-returns-in-None {𝓁}
+  : impl-Fat32Fs-split_go-returns-in-None-goal {𝓁}
+unfolding splitGoF pushComponent rev revOnto
+impl-Fat32Fs-split_go-returns-in-None known =
+  grind (append_nil_gen, splitGoF_nil_cons, rev_rev,
+    known.split_first.ensures.value) steps 12800000
+
+pub impl-Fat32Fs-split_go-returns-then-b-eq47 {𝓁}
+  : impl-Fat32Fs-split_go-returns-then-b-eq47-goal {𝓁}
+unfolding splitGoF pushComponent rev revOnto
+impl-Fat32Fs-split_go-returns-then-b-eq47 known =
+  grind (append_nil, append_assoc, rev_rev,
+    length_append_single) steps 12800000

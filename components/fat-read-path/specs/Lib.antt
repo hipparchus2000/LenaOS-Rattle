@@ -21,7 +21,7 @@ from std.Bool use Bool, cond, false, true
 from native.Bool use ltb
 from std.Path use ◌≡◌
 from native.List use length
-from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, []
+from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, [], ◌++◌
 from RattleGenerated.Prelude use Result, Ok, Err, Option, Some, None
 from Rattle.fat_read_path.types use Fat32Fs, DirEntry
 
@@ -72,9 +72,21 @@ abbrev pub ScanEntryOk : {E : Type 0} → List ℕ × E × ℕ × ℕ → ℕ �
 ScanEntryOk {E = E} e bpc =
   0 < length e.0 × (e.0 ≡ [ 46 ] → ⊥) × (e.0 ≡ [ 46, 46 ] → ⊥) × e.3 < bpc / 32
 
+-- Append form (round 31): scan_dir_entries pushes, so
+-- the predicate is stated by last element; equivalent
+-- to the head-recursive form by list induction.
+abbrev pub AllScanEntriesN : {E : Type 0} → ℕ → List (List ℕ × E × ℕ × ℕ) → ℕ → Type 0
+AllScanEntriesN {E = E} zero entries bpc = entries ≡ []
+AllScanEntriesN {E = E} (suc n) entries bpc =
+  entries ≡ []
+  ⊎ (es : List (List ℕ × E × ℕ × ℕ)) × (e : List ℕ × E × ℕ × ℕ)
+    × entries ≡ es ++ [ e ]
+    × AllScanEntriesN n es bpc
+    × ScanEntryOk e bpc
+
 abbrev pub AllScanEntries : {E : Type 0} → List (List ℕ × E × ℕ × ℕ) → ℕ → Type 0
-AllScanEntries {E = E} [] bpc = Unit {0}
-AllScanEntries {E = E} (e ∷ es) bpc = ScanEntryOk e bpc × AllScanEntries es bpc
+AllScanEntries {E = E} entries bpc =
+  AllScanEntriesN (length entries) entries bpc
 
 abbrev pub ScanEntriesOk : {E : Type 0} → {X : Type 0} → Result (List (List ℕ × E × ℕ × ℕ)) X → ℕ → Type 0
 ScanEntriesOk {E = E} {X = X} r bpc =
@@ -127,8 +139,23 @@ splitOn (b ∷ bs) cur done =
     (cond (ltb 47 b) (splitOn bs (b ∷ cur) done)
       (splitOn bs [] (pushComponent cur done)))
 
+-- Forward-accumulator split (round 31), equivalent
+-- to splitOn: components are the maximal non-empty
+-- runs between '/' (47) bytes, in order.
+abbrev pub splitGoF : List ℕ → List ℕ → List (List ℕ)
+splitGoF cur [] = pushComponent (rev cur) []
+splitGoF cur (b ∷ bs) =
+  cond (ltb b 47) (splitGoF (cur ++ [ b ]) bs)
+    (cond (ltb 47 b) (splitGoF (cur ++ [ b ]) bs)
+      (pushComponent (rev cur) (splitGoF [] bs)))
+
 abbrev pub components : List ℕ → List (List ℕ)
-components path = splitOn path [] []
+components path = splitGoF [] path
+
+abbrev pub dropN : ℕ → List ℕ → List ℕ
+dropN zero xs = xs
+dropN (suc n) [] = []
+dropN (suc n) (b ∷ bs) = dropN n bs
 
 -- splitOn rest current done: current is the component being
 -- accumulated (reversed), done the finished components
@@ -172,12 +199,37 @@ ScanContains fs cluster name entry idx =
 -- from directory `cluster` resolves to entry e, exactly as
 -- lookup does: a directory component descends (its cluster
 -- taken as-is, including 0), a file component must be last.
+-- Existential/fuel form (round 31), equivalent to
+-- the structural recursion: comps is either empty
+-- (root entry) or c :: cs with a scanned entry.
+abbrev pub LookupFromN : ℕ → Fat32Fs → ℕ → List (List ℕ) → DirEntry → Type 0
+LookupFromN zero fs cluster comps e =
+  comps ≡ [] × RootEntry cluster e
+LookupFromN (suc n) fs cluster comps e =
+  (comps ≡ [] × RootEntry cluster e)
+  ⊎ (c : List ℕ) × (cs : List (List ℕ))
+    × (entry : DirEntry) × (idx : ℕ)
+    × comps ≡ c ∷ cs
+    × ScanContains fs cluster c entry idx
+    × ((IsDirectoryEntry entry
+        × LookupFromN n fs (entryCluster entry) cs e)
+       ⊎ ((IsDirectoryEntry entry → ⊥) × cs ≡ []
+          × e ≡ entry))
+
 abbrev pub LookupFrom : Fat32Fs → ℕ → List (List ℕ) → DirEntry → Type 0
-LookupFrom fs cluster [] e = RootEntry cluster e
-LookupFrom fs cluster (c ∷ cs) e =
-  (entry : DirEntry) × (idx : ℕ) × ScanContains fs cluster c entry idx
-  × ((IsDirectoryEntry entry × LookupFrom fs (entryCluster entry) cs e)
-     ⊎ ((IsDirectoryEntry entry → ⊥) × cs ≡ [] × e ≡ entry))
+LookupFrom fs cluster comps e =
+  LookupFromN (suc (length comps)) fs cluster comps e
 
 abbrev pub IsLookupEntry : Fat32Fs → List ℕ → DirEntry → Type 0
 IsLookupEntry fs path e = LookupFrom fs fs.root_cluster (components path) e
+
+abbrev pub takeN : ℕ → List ℕ → List ℕ
+takeN zero xs = []
+takeN (suc n) [] = []
+takeN (suc n) (b ∷ bs) = b ∷ takeN n bs
+
+abbrev pub nthByte : ℕ → List ℕ → ℕ
+nthByte zero [] = 0
+nthByte zero (b ∷ bs) = b
+nthByte (suc n) [] = 0
+nthByte (suc n) (b ∷ bs) = nthByte n bs

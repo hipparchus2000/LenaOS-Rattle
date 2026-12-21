@@ -61,3 +61,38 @@ AllScanEntries/ScanEntriesOk clauses.
 Iteration 2: clause fields fixed (buf.new/buf.old,
 self.now.bytes_per_cluster), read_blocks checked_mul.
 Specs parse; proved reaches tactic goals in 11 functions.
+
+
+## Round 31 (21 Dec 2026): PROVED
+
+Proved build `//fat-read-path/proved:fat_read_path` on the
+Hetzner VM exited 0 (log `~/fat-read-path-r31.log` on the VM);
+preflight clean (22 clauses, 0 errors, 0 warnings).
+Differential test `tests/differential.rs`: 12/12 checks pass
+(synthetic image; strip recipe in its header). LenaOS host
+regression `tests/rattle_round31_fat_host_test.rs` in the
+LenaOS tree: 9/9 checks pass.
+
+Fixes made both sides (LenaOS `kernel/src/common/fs/fat32/mod.rs`
+and this translation) unless noted: huge INodes (> u32::MAX)
+refused in trait read/lookup/read_dir instead of truncating to
+a low cluster (reproduced pre-fix: 2^32+3 read cluster 3);
+offset cluster-skip no longer truncates to u32 and is bounded
+by FAT length (cyclic chains terminate); scan chain bound in
+usize; bytes-per-cluster / FAT-length caps in read/scan;
+read_file allocation capped at chain capacity; paged window
+index truncation guarded; lookup path cap 4096 and trait
+lookup name cap 1024; mount refuses block_size 0 (zero-geometry
+counterexample) and > 512. LFN assembly synced to LenaOS
+Beta 1.01's segment-order fix (name1+name2+name3 per entry;
+the old F1 reversal is gone both sides). One false clause
+corrected, not weakened: read_file's ensures quantified over
+all entries; it is now existential over the looked-up entry
+(counterexample recorded above read_file in src/lib.rt).
+Spec formalisations restated equivalently for proof
+(AllScanEntries append form, splitGoF forward split,
+LookupFromN fuel form); ScanContains remains the stated
+outline predicate. `vectors.json` predates these fixes and
+is superseded by tests/differential.rs where they differ.
+Write-path INode truncation in LenaOS was out of scope for
+this read-path slice and is not claimed fixed.
