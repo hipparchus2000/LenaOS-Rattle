@@ -1,0 +1,118 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ai_knowledge.crate.given use
+  query_terms-given, entropy_of_logits-given,
+  score_article-given, read_article_at-given,
+  read_index_rec-given, index_bound-given,
+  index_offsets-given, json_field-given,
+  host-fs-fat32-impl-PagedFile-read_exact-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.ai_knowledge.specs use
+  fin_le, fin0, fin1000, fin_10m, fin_200m,
+  fin_neg_200m
+
+-- Round 28 local prep (no proved build yet): loop
+-- invariants guessed from the proved ai-eval /
+-- ai-tools / ai-stream patterns -- Vec/String fields
+-- take no `.now`, slice fields take `.now`, a
+-- &mut [u8] field's current list is `.old`. Unique
+-- loop variable names per function so no `-2`
+-- suffix guessing. Fix names from the first proved
+-- log if the given records differ.
+
+abbrev pub query_terms {𝓁} : query_terms-given {𝓁, _}
+query_terms = record {
+  -- At most one term pushed per raw and the loop
+  -- breaks as soon as the length reaches 12, so
+  -- at the loop head it is at most 11 (round 28
+  -- fix iteration: <= 12 was too weak -- a push
+  -- from 12 would exit at 13 -- and the returns
+  -- goal was open; <= 11 is preserved because
+  -- continuing requires length < 12).
+  loop-ri = λ now.
+    (now.ri ≤ length now.raws)
+    × (length now.terms ≤ 11);
+}
+
+abbrev pub entropy_of_logits {𝓁} :
+  entropy_of_logits-given {𝓁, _}
+entropy_of_logits = record {
+  loop-ei = λ now. now.ei ≤ length now.logits.now;
+  -- sum/weighted are bound_f32-clamped at every
+  -- assignment, so these bounds are its ensures.
+  loop-ej = λ now.
+    (now.ej ≤ length now.logits.now)
+    × (fin_le fin0 now.sum)
+    × (fin_le now.sum fin_10m)
+    × (fin_le fin_neg_200m now.weighted)
+    × (fin_le now.weighted fin0);
+}
+
+abbrev pub score_article {𝓁} : score_article-given {𝓁, _}
+score_article = record {
+  loop-si = λ now.
+    (now.si ≤ length now.terms.now)
+    × (fin_le fin0 now.score)
+    × (fin_le now.score fin1000)
+    × (now.matched ≤ now.si)
+    × (fin_le fin0 now.matched_mass)
+    × (fin_le now.matched_mass fin1000);
+  -- Inner body-hit counter: increments only under
+  -- n < 3.
+  loop-n = λ now. now.n ≤ 3;
+  loop-ti = λ now.
+    (now.ti ≤ length now.weights.now)
+    × (fin_le fin0 now.total_mass)
+    × (fin_le now.total_mass fin1000);
+}
+
+abbrev pub read_article_at {𝓁} :
+  read_article_at-given {𝓁, _}
+read_article_at = record {
+  -- got only advances by saturating_add(n).min(len);
+  -- buf is a Vec, so no `.now`.
+  loop-_step = λ now. now.got ≤ length now.buf;
+}
+
+abbrev pub read_index_rec {𝓁} :
+  read_index_rec-given {𝓁, _}
+read_index_rec = record {
+  loop-_step = λ now. now.got ≤ 16;
+}
+
+abbrev pub index_bound {𝓁} : index_bound-given {𝓁, _}
+index_bound = record {
+  -- Binary search: lo only rises to mid + 1 <= hi,
+  -- hi only falls to mid >= lo.
+  loop-_step = λ now.
+    (now.lo ≤ now.hi) × (now.hi ≤ now.records);
+}
+
+abbrev pub index_offsets {𝓁} :
+  index_offsets-given {𝓁, _}
+index_offsets = record {
+  -- Pushes only under i < end and out.len() < cap.
+  loop-i = λ now.
+    (now.i ≤ now.end) × (length now.out ≤ now.cap);
+}
+
+abbrev pub json_field {𝓁} : json_field-given {𝓁, _}
+json_field = record {
+  -- i advances by saturating adds capped at the
+  -- length; out returns as soon as it passes 4096,
+  -- so at the loop head it is at most 4096.
+  loop-i = λ now.
+    (now.i ≤ length now.chars)
+    × (length now.out ≤ 4096);
+}
+
+abbrev pub host-fs-fat32-impl-PagedFile-read_exact {𝓁} :
+  host-fs-fat32-impl-PagedFile-read_exact-given {𝓁, _}
+host-fs-fat32-impl-PagedFile-read_exact = record {
+  -- ai-stream's proved host invariant, verbatim shape:
+  -- got only advances by saturating_add(n).min(len);
+  -- buf is &mut [u8], so its current list is .old.
+  loop-_step = λ now. now.got ≤ length now.buf.old;
+}

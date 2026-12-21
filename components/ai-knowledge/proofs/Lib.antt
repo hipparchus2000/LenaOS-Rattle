@@ -1,3 +1,59 @@
+-- Round 28 fix iteration 2 (from the 3-error
+-- proved log, 10 -> 3): two of the iteration-1
+-- grind answers failed and idf's div goal was
+-- still open, all three fixed in src first --
+-- score_milli truncates from the IEEE bits
+-- (sbc/pcm trunc_i64; the f32 -> usize cast is
+-- an exact-conversion goal, false for
+-- fractional milliunits, so its answer is
+-- removed with the cast), idf returns 0 for
+-- df > n and divides in the tiny idf_ratio
+-- helper (non-negative operands, ai-eval ratio
+-- shape; left to the default tactic there),
+-- query_terms truncates to 12 at the return so
+-- its ensures follows from truncate's contract
+-- (grind had abstracted the loop invariant +
+-- push step to length 13). The query_terms
+-- answer below also takes the log's hints:
+-- usize_bits unfolded, with_powers for the
+-- are_powers terms it did not look into, and
+-- the ai-eval/floor_f32 step budget. The five
+-- iteration-1 answers that passed are unchanged.
+-- No clause weakened.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleSpecs.ThisTarget use usize_bits
+from Rattle.ai_knowledge.crate.needs use
+  entropy_of_logits-not_nan_sub-d-goal,
+  entropy_of_logits-not_nan_sub-h-goal,
+  impl-EntropyAcc-push_logits-not_nan_add-sum_h-goal,
+  impl-EntropyAcc-push_logits-not_nan_add-sum_top-goal,
+  query_terms-returns-goal,
+  index_offsets-loop-i-init-goal
+
+pub entropy_of_logits-not_nan_sub-d {𝓁}
+  : entropy_of_logits-not_nan_sub-d-goal {𝓁}
+entropy_of_logits-not_nan_sub-d known = grind
+
+pub entropy_of_logits-not_nan_sub-h {𝓁}
+  : entropy_of_logits-not_nan_sub-h-goal {𝓁}
+entropy_of_logits-not_nan_sub-h known = grind
+
+pub impl-EntropyAcc-push_logits-not_nan_add-sum_h {𝓁}
+  : impl-EntropyAcc-push_logits-not_nan_add-sum_h-goal {𝓁}
+impl-EntropyAcc-push_logits-not_nan_add-sum_h known = grind
+
+pub impl-EntropyAcc-push_logits-not_nan_add-sum_top {𝓁}
+  : impl-EntropyAcc-push_logits-not_nan_add-sum_top-goal {𝓁}
+impl-EntropyAcc-push_logits-not_nan_add-sum_top known = grind
+
+pub query_terms-returns {𝓁} : query_terms-returns-goal {𝓁}
+unfolding usize_bits
+query_terms-returns known =
+  grind (with_powers) steps 12800000
+
+pub index_offsets-loop-i-init {𝓁}
+  : index_offsets-loop-i-init-goal {𝓁}
+index_offsets-loop-i-init known = grind

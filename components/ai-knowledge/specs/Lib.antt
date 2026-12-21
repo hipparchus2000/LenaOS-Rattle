@@ -70,3 +70,33 @@ abbrev pub is_finite : Float → Bool
 is_finite (fin _ _ _) = true
 is_finite (inf _) = false
 is_finite (nan _ _ _) = false
+
+-- Round 28 additions (ai-knowledge proof prep):
+-- idf bound 3, entropy/score loop-invariant bounds.
+-- 2 = 1 * 2^1, 3 = 3 * 2^0, 20 = 5 * 2^2,
+-- 100 = 25 * 2^2, 1000 = 125 * 2^3,
+-- 10000000 = 78125 * 2^7 (78125 odd),
+-- 200000000 = 390625 * 2^9 (390625 odd).
+abbrev pub fin2 : Float
+fin2 = fin false 1 (pos 1)
+
+abbrev pub fin3 : Float
+fin3 = fin false 3 (pos 0)
+
+abbrev pub fin20 : Float
+fin20 = fin false 5 (pos 2)
+
+abbrev pub fin100 : Float
+fin100 = fin false 25 (pos 2)
+
+abbrev pub fin1000 : Float
+fin1000 = fin false 125 (pos 3)
+
+abbrev pub fin_10m : Float
+fin_10m = fin false 78125 (pos 7)
+
+abbrev pub fin_200m : Float
+fin_200m = fin false 390625 (pos 9)
+
+abbrev pub fin_neg_200m : Float
+fin_neg_200m = fin true 390625 (pos 9)
