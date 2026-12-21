@@ -201,8 +201,8 @@ impl TensorInfo {
     /// Byte size of the tensor data, or None for an unknown type.
     #[total]
     pub fn size_bytes(&self) -> Option<u64>
-        ensures { self.ty ≡ 4 → result ≡ None }
-        ensures { self.ty ≡ 5 → result ≡ None }
+        ensures { self.now.ty ≡ 4 → result ≡ None }
+        ensures { self.now.ty ≡ 5 → result ≡ None }
     {
         let (block_elems, block_bytes) = ggml_block(self.ty)?;
         let blocks = self.n_elements().div_ceil(block_elems);
