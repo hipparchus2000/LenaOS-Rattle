@@ -1,3 +1,124 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleGenerated.Prelude use usize_bits
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- Round 22: explicit answers for the stable-label
+-- goals the default tactic left open in round 21:
+-- loop preserved/init goals whose invariants are
+-- in specs vocabulary (fin_le, named on the one
+-- unfolding line), the crc8 empty-input returns
+-- (invariant now carries the conditional), cast
+-- Defined goals on bounded operands, and the
+-- quantise loop preserved goals that the new
+-- bitcount ≤ 7 invariant creates. Decomposed
+-- NotNan goals are left to the default tactic.
+-- No clause is weakened.
+from Rattle.sbc.specs use
+  fin_le, fin_neg2, fin2, fin_neg405, fin405,
+  fin_2pow24, fin_neg_2pow24
+from RattleSep.Proofs.Ieee.Class use fits
+from Rattle.sbc.crate.needs use
+  crc8-returns-goal,
+  cos_approx-loop-_step-preserved-goal,
+  cos_approx-returns-goal,
+  impl-SbcEncoder-encode_frame-loop-i-2-preserved-goal,
+  impl-SbcEncoder-encode_frame-cast-levels-goal,
+  impl-SbcEncoder-encode_frame-cast-scale-goal,
+  impl-SbcEncoder-encode_frame-loop-blk-3-preserved-goal,
+  impl-SbcEncoder-encode_frame-loop-c-5-preserved-goal,
+  impl-SbcEncoder-encode_frame-loop-sb-4-preserved-goal,
+  impl-SbcEncoder-encode_frame-loop-_drain-init-goal,
+  impl-SbcEncoder-encode_frame-cast-q-goal,
+  impl-SbcEncoder-encode_frame-loop-sb-4-preserved-2-goal,
+  selftest-cast-v-goal
+
+pub crc8-returns {𝓁} : crc8-returns-goal {𝓁}
+crc8-returns known = grind
+
+pub cos_approx-loop-_step-preserved {𝓁}
+  : cos_approx-loop-_step-preserved-goal {𝓁}
+unfolding fin_le fin_neg405 fin405
+cos_approx-loop-_step-preserved known = grind
+
+pub cos_approx-returns {𝓁} : cos_approx-returns-goal {𝓁}
+unfolding fin_le fin_neg2 fin2
+cos_approx-returns known = grind
+
+pub impl-SbcEncoder-encode_frame-loop-i-2-preserved {𝓁}
+  : impl-SbcEncoder-encode_frame-loop-i-2-preserved-goal {𝓁}
+unfolding fin_le fin_neg_2pow24 fin_2pow24
+impl-SbcEncoder-encode_frame-loop-i-2-preserved known = grind
+
+pub impl-SbcEncoder-encode_frame-cast-levels {𝓁}
+  : impl-SbcEncoder-encode_frame-cast-levels-goal {𝓁}
+unfolding fits usize_bits
+impl-SbcEncoder-encode_frame-cast-levels known =
+  grind (with_powers)
+
+pub impl-SbcEncoder-encode_frame-cast-scale {𝓁}
+  : impl-SbcEncoder-encode_frame-cast-scale-goal {𝓁}
+unfolding fits
+impl-SbcEncoder-encode_frame-cast-scale known = grind
+
+pub impl-SbcEncoder-encode_frame-loop-blk-3-preserved {𝓁}
+  : impl-SbcEncoder-encode_frame-loop-blk-3-preserved-goal {𝓁}
+impl-SbcEncoder-encode_frame-loop-blk-3-preserved known =
+  grind
+
+pub impl-SbcEncoder-encode_frame-loop-c-5-preserved {𝓁}
+  : impl-SbcEncoder-encode_frame-loop-c-5-preserved-goal {𝓁}
+impl-SbcEncoder-encode_frame-loop-c-5-preserved known =
+  grind
+
+pub impl-SbcEncoder-encode_frame-loop-sb-4-preserved {𝓁}
+  : impl-SbcEncoder-encode_frame-loop-sb-4-preserved-goal {𝓁}
+impl-SbcEncoder-encode_frame-loop-sb-4-preserved known =
+  grind
+
+pub impl-SbcEncoder-encode_frame-loop-_drain-init {𝓁}
+  : impl-SbcEncoder-encode_frame-loop-_drain-init-goal {𝓁}
+impl-SbcEncoder-encode_frame-loop-_drain-init known = grind
+
+pub selftest-cast-v {𝓁} : selftest-cast-v-goal {𝓁}
+unfolding fits
+selftest-cast-v known = grind
+
+-- Round 23 (from round-22 log, 5 errors):
+-- selftest loop counter is 0usize.. (invariant
+-- ℕ vs ℤ type error); allocate bitneed uses
+-- saturating_sub (overflow goal, element ranges
+-- out of tactic reach); cos_approx quotient/
+-- product lets (nested NotNan t2..r); levels
+-- built exactly for n >= 25 instead of the
+-- inexact u64 -> f32 cast; drain invariant
+-- relates bitcount to iterations left. The two
+-- goals the default tactic left open in
+-- encode_frame get explicit answers below:
+-- cast-q from its branch bounds alone, and
+-- loop-sb-4-preserved-2 from the drain
+-- invariant via the arithmetic lemma. No
+-- clause is weakened.
+pub drain_bitcount_le_seven :
+  (bitcount drain : ℕ) → drain ≤ 8
+  → bitcount ≤ 7 + 8 * (8 - drain)
+  → drain ≡ 8 → bitcount ≤ 7
+drain_bitcount_le_seven bitcount drain dle ble deq =
+  grind only (dle, ble, deq)
+
+pub impl-SbcEncoder-encode_frame-cast-q {𝓁}
+  : impl-SbcEncoder-encode_frame-cast-q-goal {𝓁}
+unfolding fits usize_bits
+impl-SbcEncoder-encode_frame-cast-q known =
+  grind only (known.qf, known.if-qf-gt0,
+    known.if-qf-lt, with_powers)
+
+pub impl-SbcEncoder-encode_frame-loop-sb-4-preserved-2 {𝓁}
+  : impl-SbcEncoder-encode_frame-loop-sb-4-preserved-2-goal {𝓁}
+impl-SbcEncoder-encode_frame-loop-sb-4-preserved-2 known =
+  grind only (known.loop-sb-4, known.loop-_drain,
+    known.after-loop-_drain,
+    drain_bitcount_le_seven, with_powers)

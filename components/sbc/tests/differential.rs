@@ -4,13 +4,13 @@
 // init 0x0f cross-checked in Python, allocation sums) plus
 // as-is behaviour. Findings pinned: unvalidated config
 // (unknown rate encodes as 48 kHz; blocks/subbands half-used
-// -- 4 panics, 32 overshoots frame_length; bitpool 0/54/255
+// -- 4 zero-pads (round 17; was panic), 32 overshoots; bitpool 0/54/255
 // encode, mono 255 allocates 36 bits to one subband),
 // parse_header verifies no CRC and maps joint/dual to 2
 // channels, leftover PCM kept at sample granularity.
 // NOT run against Rattle.
 //   { echo 'pub mod sbc {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
 //       src/lib.rt; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     tests/differential.rs -o /tmp/diff-sbc \
@@ -173,7 +173,9 @@ fn main() {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         SbcEncoder::new(small).encode(&vec![0i16; 256])
     }));
-    check!("finding: blocks=4 panics", r.is_err());
+    // Round 17: short frame zero-padded, no panic:
+    // 256 samples / 64 per frame = 4 frames of 110 bytes.
+    check!("round17: blocks=4 zero-pads", r.map(|f| f.len()).ok() == Some(440));
     let big = SbcConfig { blocks: 32, ..stereo49 };
     let f = SbcEncoder::new(big).encode(&vec![0i16; 512]);
     check!("finding: blocks=32 frame 110 vs frame_length 208",
@@ -182,7 +184,8 @@ fn main() {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         SbcEncoder::new(zero).encode(&vec![0i16; 10])
     }));
-    check!("finding: blocks=0 panics", r.is_err());
+    check!("round17: blocks=0 yields no frames",
+        r.map(|f| f.len()).ok() == Some(0));
 
     // FINDING: bitpool unchecked (stereo frames still match
     // frame_length); mono 255 allocates 36 bits to a subband.
@@ -214,6 +217,73 @@ fn main() {
         && parse_header(&fr[..11]).is_none()
         && parse_header(&[0x9D, 0xF9, 49, 0]).is_none()
         && parse_header(&[]).is_none());
+
+    // Round 22 seeded samples (Jeff's testing
+    // addition): fixed-seed LCG PCM at i16 storage
+    // extremes/midpoints and random in-range values,
+    // encoded at boundary bitpools (2, 53) and
+    // rates; frame length and header sync must hold
+    // and allocation must sum to the bitpool.
+    let mut seed = 0x85EBCA6Bu32;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 16) as i32
+    };
+    let mut seeded_ok = true;
+    for (rate, bp) in [(16000u32, 2u8), (44100, 37), (48000, 53)] {
+        let c = cfg(rate, ChannelMode::Stereo,
+            AllocMethod::Loudness, bp);
+        let pcm: Vec<i16> = (0..256 * 4).map(|i| match i % 7 {
+            0 => i16::MIN, 1 => i16::MAX, 2 => 0,
+            3 => -16384, 4 => 16384,
+            _ => (rnd() % 65536 - 32768) as i16,
+        }).collect();
+        let f = SbcEncoder::new(c).encode(&pcm);
+        seeded_ok &= f.len() == c.frame_length() * 4
+            && f[0] == 0x9C && f[2] == bp;
+        let alloc = allocate(&c, &[[7; 8]; 2]);
+        seeded_ok &= alloc.iter().flatten()
+            .map(|&v| v as u32).sum::<u32>() == bp as u32;
+    }
+    // crc8 boundary: empty is the init value, and
+    // storage extremes of the byte range encode.
+    seeded_ok &= crc8(&[]) == 0x0f
+        && crc8(&[0]) != crc8(&[255]);
+    check!("seeded-boundary-samples", seeded_ok);
+
+    // Round 23: allocate at scale-factor storage
+    // extremes (0 and 255, saturating_sub path)
+    // and encode at bitpool boundaries crossing
+    // the levels construction seam (n = 24/25).
+    let mut r23 = true;
+    for sfv in [0u8, 1, 15, 254, 255] {
+        let bits = allocate(&stereo49, &[[sfv; 8]; 2]);
+        r23 &= bits.iter().flatten()
+            .map(|&v| v as u32).sum::<u32>() == 49;
+    }
+    for bp in [24u8, 25, 49, 53] {
+        let c = cfg(48000, ChannelMode::Stereo,
+            AllocMethod::Loudness, bp);
+        let f = SbcEncoder::new(c)
+            .encode(&vec![20000i16; 256]);
+        r23 &= f.len() == c.frame_length()
+            && f[0] == 0x9C && f[2] == bp;
+        let cm = cfg(48000, ChannelMode::Mono,
+            AllocMethod::Loudness, bp);
+        let fm = SbcEncoder::new(cm)
+            .encode(&vec![20000i16; 128]);
+        r23 &= fm.len() == cm.frame_length()
+            && fm[0] == 0x9C;
+    }
+    // Mono bitpool 255 concentrates allocation
+    // (max 36 bits to one subband, pinned above),
+    // which is where levels n > 24 occurs.
+    let cm = cfg(48000, ChannelMode::Mono,
+        AllocMethod::Loudness, 255);
+    let fm = SbcEncoder::new(cm)
+        .encode(&vec![20000i16; 128]);
+    r23 &= !fm.is_empty() && fm[0] == 0x9C;
+    check!("round23-boundary-samples", r23);
 
     // In-guest selftest, whole.
     check!("selftest 10 pass 0 fail", selftest() == (10, 0));

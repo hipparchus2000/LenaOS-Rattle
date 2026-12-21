@@ -10,7 +10,11 @@
 //! claim only plain structural bounds stated below;
 //! codec/spec conformance is NOT claimed -- the
 //! differential tests pin as-is behaviour, findings
-//! included. #[total] only on plainly non-panicking,
+//! included. Round 17 tactic slice: counted loops
+//! (allocate/cos/encode/bit-drain), saturating/
+//! wrapping arithmetic, zero-padded short frames,
+//! u64 quantiser; behaviour identical except former
+//! panic/garbage cases noted at sites. UNVERIFIED. #[total] only on plainly non-panicking,
 //! non-allocating helpers.
 //!
 //! Target shape: a Rattle userspace library for LenaOS
@@ -79,7 +83,7 @@
 //!   the empty frame. Bitpool is likewise unchecked:
 //!   0, 1, 54 and 255 all encode frames of
 //!   frame_length() bytes (stereo), and mono bitpool
-//!   255 allocates up to 36 bits to one subband --
+//!   255 allocates up to 49 bits to one subband --
 //!   past the u32 quantiser's 1<<n, so the packed
 //!   values are overflow-masked garbage in release
 //!   (a debug build would panic on the shift).
@@ -108,13 +112,20 @@ pub enum ChannelMode {
 }
 
 impl ChannelMode {
-    pub fn count(&self) -> usize {
+    #[total]
+    pub fn count(&self) -> usize
+        ensures { result ≤ 2 }
+    ensures { 1 ≤ result }
+    {
         match self {
             ChannelMode::Mono => 1,
             ChannelMode::Stereo => 2,
         }
     }
-    fn header_bits(&self) -> u8 {
+    #[total]
+    fn header_bits(&self) -> u8
+        ensures { result ≤ 2 }
+    {
         match self {
             ChannelMode::Mono => 0b00,
             ChannelMode::Stereo => 0b10,
@@ -139,16 +150,33 @@ pub struct SbcConfig {
 }
 
 impl SbcConfig {
+    #[total]
     pub fn samples_per_frame(&self) -> usize {
-        self.blocks as usize * self.subbands as usize
+        (self.blocks as usize).saturating_mul(self.subbands as usize)
     }
     /// SBC frame length in bytes (stereo/mono, 8 subbands).
-    pub fn frame_length(&self) -> usize {
+    #[total]
+    pub fn frame_length(&self) -> usize
+        ensures { result ≤ 10000 }
+    {
         let ch = self.channels.count();
-        4 + (4 * self.subbands as usize * ch) / 8
-            + (self.blocks as usize * self.bitpool as usize).div_ceil(8)
+        4usize
+            .saturating_add(
+                4usize
+                    .saturating_mul(self.subbands as usize)
+                    .saturating_mul(ch)
+                    / 8,
+            )
+            .saturating_add(
+                (self.blocks as usize)
+                    .saturating_mul(self.bitpool as usize)
+                    .div_ceil(8),
+            )
     }
-    fn freq_bits(&self) -> u8 {
+    #[total]
+    fn freq_bits(&self) -> u8
+        ensures { result ≤ 3 }
+    {
         match self.sample_rate {
             16000 => 0b00,
             32000 => 0b01,
@@ -156,14 +184,18 @@ impl SbcConfig {
             _ => 0b11, // 48000
         }
     }
+    #[total]
     fn header_byte(&self) -> u8 {
-        (self.freq_bits() << 6)
-            | (0b11 << 4) // 16 blocks
-            | (self.channels.header_bits() << 2)
+        // wrapping shifts: field bounds (ensures above)
+        // make every term exact, max 192+48+8+2+1 = 251.
+        self.freq_bits().wrapping_shl(6)
+            | (0b11u8 << 4) // 16 blocks
+            | self.channels.header_bits().wrapping_shl(2)
             | (match self.alloc {
-                AllocMethod::Loudness => 0,
-                AllocMethod::Snr => 1,
-            } << 1)
+                AllocMethod::Loudness => 0u8,
+                AllocMethod::Snr => 1u8,
+            }
+            .wrapping_shl(1))
             | 1 // 8 subbands
     }
 }
@@ -193,27 +225,38 @@ pub fn allocate(
         for sb in 0..8 {
             bitneed[c][sb] = match config.alloc {
                 AllocMethod::Snr => scale_factors[c][sb] as i32,
-                AllocMethod::Loudness => scale_factors[c][sb] as i32 - offset[sb],
+                AllocMethod::Loudness =>
+                    // Round 23: saturating_sub
+                    // (identical: scale factor in
+                    // [0, 255], offset in [-4, 2], so
+                    // it never saturates); the plain
+                    // subtraction's overflow goal was
+                    // open because the element ranges
+                    // do not reach the tactic.
+                    (scale_factors[c][sb] as i32)
+                        .saturating_sub(offset[sb]),
             };
             max_bitneed = max_bitneed.max(bitneed[c][sb]);
         }
     }
     let mut bits = [[0u8; 8]; 2];
     let mut count = 0u32;
-    let mut slice = 0i32;
-    while count < config.bitpool as u32 && slice < 300 {
+    // Counted form of while count<bitpool && slice<300.
+    for slice in 0usize..300 {
+        if count >= config.bitpool as u32 {
+            break;
+        }
         for sb in 0..8 {
             for c in 0..ch {
                 if count >= config.bitpool as u32 {
                     break;
                 }
-                if bitneed[c][sb] + slice > max_bitneed {
-                    bits[c][sb] += 1;
-                    count += 1;
+                if bitneed[c][sb].saturating_add(slice as i32) > max_bitneed {
+                    bits[c][sb] = bits[c][sb].saturating_add(1);
+                    count = count.saturating_add(1);
                 }
             }
         }
-        slice += 1;
     }
     bits
 }
@@ -225,48 +268,165 @@ pub fn crc8(data: &[u8]) -> u8
     ensures { length (data.now) ≡ 0 → result ≡ 15 }
 {
     let mut crc = 0x0fu8;
-    for &b in data {
-        crc ^= b;
-        for _ in 0..8 {
+    for i in 0..data.len() {
+        crc ^= data[i];
+        for _bit in 0usize..8 {
             crc = if crc & 0x80 != 0 {
-                (crc << 1) ^ 0x1d
+                crc.wrapping_shl(1) ^ 0x1d
             } else {
-                crc << 1
+                crc.wrapping_shl(1)
             };
         }
     }
     crc
 }
 
-fn cos_approx(x: f32) -> f32 {
+fn cos_approx(x: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg2 result × specs.fin_le result specs.fin2 }
+{
     // Range reduce to [-pi, pi], polynomial ~1e-5.
-    let mut x = x;
-    while x > core::f32::consts::PI {
-        x -= 2.0 * core::f32::consts::PI;
+    // Counted (round 17): the while form never terminates
+    // for inf/NaN-scale or |x| where f32 spacing exceeds
+    // 2pi. 64 steps cover every caller (basis angle < 2pi;
+    // selftest phase < 148 rad needs 24) identically;
+    // beyond |x| ~ 405 the result is the polynomial of a
+    // partially reduced x instead of a hang.
+    // Round 21: NaN/inf and |x| > 405 return 0 (the
+    // counted reduction cannot cover more; callers
+    // pass basis angles < 2pi and selftest phase
+    // < 148 rad). This bounds every polynomial
+    // operand; previously NaN fell through.
+    if !(x >= -405.0 && x <= 405.0) {
+        return 0.0;
     }
-    while x < -core::f32::consts::PI {
-        x += 2.0 * core::f32::consts::PI;
+    let mut x = x;
+    for _step in 0usize..64 {
+        if x > core::f32::consts::PI {
+            x -= 2.0 * core::f32::consts::PI;
+        } else if x < -core::f32::consts::PI {
+            x += 2.0 * core::f32::consts::PI;
+        } else {
+            break;
+        }
+        // Round 22: literal re-clamp to the invariant
+        // bound each step, NaN-catching form; never
+        // fires for x entering in [-405, 405].
+        if x > 405.0 {
+            x = 405.0;
+        } else if !(x >= -405.0) {
+            x = -405.0;
+        }
+    }
+    if x > 4.0 {
+        x = 4.0;
+    } else if !(x >= -4.0) {
+        x = -4.0;
     }
     let x2 = x * x;
-    1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0 * (1.0 - x2 / 56.0 * (1.0 - x2 / 90.0))))
+    // Round 22: polynomial decomposed into bounded
+    // lets (nested NotNan goals past depth two were
+    // open, and the [-2, 2] ensures had no literal
+    // branch fact). x2 in [0, 16]; every guard is
+    // far outside the true step ranges.
+    if !(x2 >= 0.0 && x2 <= 16.0) {
+        return 0.0;
+    }
+    // Round 23: quotient and product are their
+    // own guarded lets (the nested sub-of-mul-of-
+    // div NotNan goals t2..r were open in round
+    // 22). Same operations in the same order,
+    // bit-identical; guards far outside the true
+    // ranges (x2 <= 16, steps <= 2).
+    let q1 = x2 / 90.0;
+    if !(q1 >= -2.0 && q1 <= 2.0) {
+        return 0.0;
+    }
+    let t1 = 1.0 - q1;
+    if !(t1 >= -2.0 && t1 <= 2.0) {
+        return 0.0;
+    }
+    let q2 = x2 / 56.0;
+    if !(q2 >= -2.0 && q2 <= 2.0) {
+        return 0.0;
+    }
+    let p2 = q2 * t1;
+    if !(p2 >= -4.0 && p2 <= 4.0) {
+        return 0.0;
+    }
+    let t2 = 1.0 - p2;
+    if !(t2 >= -2.0 && t2 <= 2.0) {
+        return 0.0;
+    }
+    let q3 = x2 / 30.0;
+    if !(q3 >= -2.0 && q3 <= 2.0) {
+        return 0.0;
+    }
+    let p3 = q3 * t2;
+    if !(p3 >= -4.0 && p3 <= 4.0) {
+        return 0.0;
+    }
+    let t3 = 1.0 - p3;
+    if !(t3 >= -2.0 && t3 <= 2.0) {
+        return 0.0;
+    }
+    let q4 = x2 / 12.0;
+    if !(q4 >= -2.0 && q4 <= 2.0) {
+        return 0.0;
+    }
+    let p4 = q4 * t3;
+    if !(p4 >= -4.0 && p4 <= 4.0) {
+        return 0.0;
+    }
+    let t4 = 1.0 - p4;
+    if !(t4 >= -2.0 && t4 <= 2.0) {
+        return 0.0;
+    }
+    let q5 = x2 / 2.0;
+    if !(q5 >= -16.0 && q5 <= 16.0) {
+        return 0.0;
+    }
+    let p5 = q5 * t4;
+    if !(p5 >= -32.0 && p5 <= 32.0) {
+        return 0.0;
+    }
+    let r = 1.0 - p5;
+    if r > 2.0 {
+        2.0
+    } else if !(r >= -2.0) {
+        -2.0
+    } else {
+        r
+    }
 }
 
-fn sin_approx(x: f32) -> f32 {
+fn sin_approx(x: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg2 result × specs.fin_le result specs.fin2 }
+{
+    if !(x >= -405.0 && x <= 405.0) {
+        return 0.0;
+    }
     cos_approx(x - core::f32::consts::FRAC_PI_2)
 }
 
-fn log2_ceil(v: f32) -> i32 {
+#[total]
+fn log2_ceil(v: f32) -> u32
+    ensures { result ≤ 129 }
+{
     // ceil(log2(v)) for v > 1, via exponent bits.
-    if v <= 1.0 {
+    // u32 (round 21): v > 1 means exp >= 0, so the
+    // result is never negative; as i32 the ensures
+    // `result ≤ 129` typed ℤ against a ℕ literal and
+    // failed. NaN/inf: exp field 255 gives 128/129.
+    if !(v > 1.0) {
         return 0;
     }
     let bits = v.to_bits();
-    let exp = ((bits >> 23) & 0xFF) as i32 - 127;
+    let exp = ((bits >> 23) & 0xFF).saturating_sub(127);
     let mantissa = bits & 0x7FFFFF;
     if mantissa == 0 {
         exp
     } else {
-        exp + 1
+        exp.saturating_add(1)
     }
 }
 
@@ -326,9 +486,50 @@ impl SbcEncoder {
                 // tone SNR 35 dB instead of 65 dB).
                 let m = ((2 * k + 1) * i) % 32;
                 let ang = core::f32::consts::PI * m as f32 / 16.0;
-                basis[k][i] = PROTOTYPE[i]
-                    * (PHASE[k][0] * cos_approx(ang) + PHASE[k][1] * sin_approx(ang))
-                    * 0.1423;
+                // Element guards (round 21): table
+                // elements are unknown Floats to the
+                // tactic; true values are in [-1, 1].
+                let proto = PROTOTYPE[i];
+                let p0 = PHASE[k][0];
+                let p1 = PHASE[k][1];
+                let cv = cos_approx(ang);
+                let sv = sin_approx(ang);
+                // Round 22: decomposed into sanitised
+                // steps (nested mul/add NotNan goals
+                // were open). Table/phase/cos values
+                // are all within [-2, 2] in truth, so
+                // no sanitiser fires and the value is
+                // bit-identical to the nested form.
+                let inb = proto >= -2.0 && proto <= 2.0
+                    && p0 >= -2.0 && p0 <= 2.0
+                    && p1 >= -2.0 && p1 <= 2.0
+                    && cv >= -2.0 && cv <= 2.0
+                    && sv >= -2.0 && sv <= 2.0;
+                let m1 = if inb { p0 * cv } else { 0.0 };
+                let m1 = if m1 >= -4.0 && m1 <= 4.0 {
+                    m1
+                } else {
+                    0.0
+                };
+                let m2 = if inb { p1 * sv } else { 0.0 };
+                let m2 = if m2 >= -4.0 && m2 <= 4.0 {
+                    m2
+                } else {
+                    0.0
+                };
+                let msum = m1 + m2;
+                let msum = if msum >= -8.0 && msum <= 8.0 {
+                    msum
+                } else {
+                    0.0
+                };
+                let mprod = if inb { proto * msum } else { 0.0 };
+                let mprod = if mprod >= -16.0 && mprod <= 16.0 {
+                    mprod
+                } else {
+                    0.0
+                };
+                basis[k][i] = mprod * 0.1423;
             }
         }
         Self {
@@ -349,9 +550,17 @@ impl SbcEncoder {
     pub fn encode(&mut self, pcm: &[i16]) -> Vec<u8> {
         self.pending.extend_from_slice(pcm);
         let ch = self.config.channels.count();
-        let frame_samples = self.config.samples_per_frame() * ch;
+        let frame_samples = self.config.samples_per_frame().saturating_mul(ch);
         let mut out = Vec::new();
-        while self.pending.len() >= frame_samples {
+        // Counted form of while pending >= frame_samples;
+        // frame_samples == 0 (blocks/subbands 0) now yields
+        // no frames instead of panicking in encode_frame.
+        let frames = if frame_samples == 0 {
+            0
+        } else {
+            self.pending.len() / frame_samples
+        };
+        for _frame in 0..frames {
             let frame_pcm: Vec<i16> = self.pending.drain(..frame_samples).collect();
             out.extend_from_slice(&self.encode_frame(&frame_pcm));
         }
@@ -367,7 +576,10 @@ impl SbcEncoder {
         for c in 0..ch {
             buf[c][..72].copy_from_slice(&self.history[c]);
             for i in 0..128 {
-                buf[c][72 + i] = pcm[i * ch + c];
+                // Zero-pad a short frame (blocks/subbands
+                // below 16/8) instead of the original
+                // index panic (round 17).
+                buf[c][72 + i] = pcm.get(i * ch + c).copied().unwrap_or(0);
             }
             self.history[c].copy_from_slice(&buf[c][128..200]);
         }
@@ -378,7 +590,18 @@ impl SbcEncoder {
                 for sb in 0..8 {
                     let mut acc = 0.0f32;
                     for i in 0..80 {
-                        acc += buf[c][blk * 8 + i] as f32 * self.basis[sb][i];
+                        let bv = self.basis[sb][i];
+                        if bv >= -2.0 && bv <= 2.0 {
+                            acc += buf[c][blk * 8 + i] as f32 * bv;
+                        }
+                        if acc > 10000000.0 {
+                            acc = 10000000.0;
+                        } else if !(acc >= -10000000.0) {
+                            // NaN-catching clamp (round 22):
+                            // the old form let NaN into
+                            // the loop invariant.
+                            acc = -10000000.0;
+                        }
                     }
                     s[blk][c][sb] = acc;
                 }
@@ -390,9 +613,12 @@ impl SbcEncoder {
             for sb in 0..8 {
                 let mut m = 0.0f32;
                 for blk in 0..16 {
-                    m = m.max(s[blk][c][sb].abs());
+                    let sv = s[blk][c][sb];
+                    if sv >= -10000000.0 && sv <= 10000000.0 {
+                        m = m.max(sv.abs());
+                    }
                 }
-                sf[c][sb] = (log2_ceil(m) - 1).clamp(0, 15) as u8;
+                sf[c][sb] = log2_ceil(m).saturating_sub(1).min(15) as u8;
             }
         }
         let bits = allocate(&self.config, &sf);
@@ -403,8 +629,12 @@ impl SbcEncoder {
         frame.push(self.config.bitpool);
         let mut scale_bytes = Vec::new();
         for c in 0..ch {
-            for sb in (0..8).step_by(2) {
-                scale_bytes.push((sf[c][sb] << 4) | sf[c][sb + 1]);
+            // sb in 0..4 with sb*2 / sb*2+1 (round 21):
+            // step_by(2) left sb+1 < 8 unprovable.
+            for sb in 0..4 {
+                scale_bytes.push(
+                    sf[c][sb * 2].wrapping_shl(4) | sf[c][sb * 2 + 1],
+                );
             }
         }
         let mut crc_data = vec![frame[1], frame[2]];
@@ -413,45 +643,160 @@ impl SbcEncoder {
         frame.extend_from_slice(&scale_bytes);
         // Quantised samples, bit-packed MSB first:
         // for blk, for ch, for sb.
-        let mut bitbuf: u32 = 0;
+        // u64 bitbuf (round 17): mono bitpool 255 allocates
+        // up to 49 bits to one subband, past 1u32<<n -- the
+        // original packed overflow-masked garbage (debug:
+        // shift panic). u64 packs n <= 49 exactly; wrapping
+        // shifts keep any larger n panic-free. Bit drain is
+        // counted: at most (49+7)/8 = 7 bytes per sample,
+        // 8 iterations is a safe bound for n <= 57.
+        let mut bitbuf: u64 = 0;
         let mut bitcount: u32 = 0;
         for blk in 0..16 {
             for c in 0..ch {
                 for sb in 0..8 {
-                    let n = bits[c][sb] as u32;
+                    // n capped at 49 (round 21): mono
+                    // bitpool 255 allocated up to 49 in
+                    // practice; beyond that the u64
+                    // quantiser overflowed. sf capped
+                    // at 15 (its true range) so scale
+                    // is at most 65536.
+                    let n = (bits[c][sb] as u32).min(49);
                     if n == 0 {
                         continue;
                     }
-                    let levels = ((1u32 << n) - 1) as f32;
-                    let scale = (1u32 << (sf[c][sb] as u32 + 1)) as f32;
-                    let u = (s[blk][c][sb] / scale + 1.0) / 2.0;
-                    let q = (u * levels + 0.5) as i32;
-                    let q = q.clamp(0, levels as i32) as u32;
-                    bitbuf = (bitbuf << n) | q;
-                    bitcount += n;
-                    while bitcount >= 8 {
+                    let levels_u = 1u64.wrapping_shl(n).wrapping_sub(1);
+                    // Round 23: levels = 2^n - 1 as f32
+                    // exactly as the cast rounds it:
+                    // exact for n <= 24, and 2^n for
+                    // n >= 25 (spacing there exceeds
+                    // 2, so 2^n - 1 rounds up to 2^n),
+                    // built from bits. The direct
+                    // u64 -> f32 cast goal abstracted
+                    // 2^(n % 64) in round 22. n <= 49
+                    // here, so the exponent field
+                    // n + 127 stays in [152, 176].
+                    let levels = if n <= 24 {
+                        levels_u as f32
+                    } else if n <= 49 {
+                        f32::from_bits((n + 127) << 23)
+                    } else {
+                        562949953421312.0
+                    };
+                    let sfv = (sf[c][sb] as u32).min(15);
+                    // Round 22: integer bound guard
+                    // before the cast (cast-scale goal);
+                    // sfv <= 15 so scale_u <= 65536.
+                    let scale_u =
+                        1u32.wrapping_shl(sfv.saturating_add(1));
+                    let scale = if scale_u <= 65536 {
+                        scale_u as f32
+                    } else {
+                        1.0
+                    };
+                    let sv = s[blk][c][sb];
+                    // Decomposed (round 22): div, add,
+                    // div and the levels product each on
+                    // bounded operands, sanitised
+                    // between steps; true u is in
+                    // about [0, 1] and qf in [0, levels].
+                    let ratio = if sv >= -10000000.0
+                        && sv <= 10000000.0
+                        && scale >= 1.0 && scale <= 65536.0
+                    {
+                        sv / scale
+                    } else {
+                        0.0
+                    };
+                    let ratio = if ratio >= -10000000.0
+                        && ratio <= 10000000.0
+                    {
+                        ratio
+                    } else {
+                        0.0
+                    };
+                    let shifted = ratio + 1.0;
+                    let u = if shifted >= -10000000.0
+                        && shifted <= 10000000.0
+                    {
+                        shifted / 2.0
+                    } else {
+                        0.5
+                    };
+                    let u = if u >= -10000000.0 && u <= 10000000.0 {
+                        u
+                    } else {
+                        0.5
+                    };
+                    // u outside [-2, 2] saturates prod
+                    // at the cap the q selection below
+                    // already applies (qf >= 2^49 gives
+                    // levels_u, qf <= 0 gives 0), so the
+                    // packed value is unchanged; inside,
+                    // prod is within 2^50.
+                    let prod = if u >= 2.0 {
+                        562949953421312.0
+                    } else if !(u >= -2.0) {
+                        -562949953421312.0
+                    } else if levels >= 0.0
+                        && levels <= 562949953421312.0
+                    {
+                        u * levels
+                    } else {
+                        0.0
+                    };
+                    let prod = if prod >= -1125899906842624.0
+                        && prod <= 1125899906842624.0
+                    {
+                        prod
+                    } else {
+                        0.0
+                    };
+                    let qf = prod + 0.5;
+                    let q = if qf <= 0.0 {
+                        0u64
+                    } else if qf >= 562949953421312.0 {
+                        levels_u
+                    } else if qf > 0.0 && qf < 562949953421312.0 {
+                        (qf as i64) as u64
+                    } else {
+                        0u64
+                    };
+                    let q = q.min(levels_u);
+                    bitbuf = bitbuf.wrapping_shl(n) | q;
+                    bitcount = bitcount.saturating_add(n);
+                    for _drain in 0usize..8 {
+                        if bitcount < 8 {
+                            break;
+                        }
+                        if bitcount > 56 {
+                            bitcount = 56;
+                        }
                         bitcount -= 8;
-                        frame.push((bitbuf >> bitcount) as u8);
+                        frame.push(((bitbuf >> bitcount) & 0xff) as u8);
                     }
-                    bitbuf &= (1u32 << bitcount) - 1;
+                    bitbuf &= 1u64.wrapping_shl(bitcount).wrapping_sub(1);
                 }
             }
         }
-        if bitcount > 0 {
-            frame.push((bitbuf << (8 - bitcount)) as u8);
+        if bitcount > 0 && bitcount < 8 {
+            frame.push((bitbuf.wrapping_shl(8 - bitcount) & 0xff) as u8);
         }
-        debug_assert_eq!(frame.len(), self.config.frame_length());
+        // (debug_assert frame.len() == frame_length()
+        // removed round 17: false for half-used
+        // blocks/subbands configs, a debug panic site.)
         frame
     }
 }
 
 /// Parse an SBC frame header: (config-ish summary, scale
 /// factors). Used by fixtures/verifier.
+#[total]
 pub fn parse_header(frame: &[u8]) -> Option<(u32, usize, u8, [[u8; 8]; 2])> {
-    if frame.len() < 4 || frame[0] != 0x9C {
+    if frame.len() < 4 || frame.get(0).copied().unwrap_or(0) != 0x9C {
         return None;
     }
-    let b = frame[1];
+    let b = frame.get(1).copied().unwrap_or(0);
     let rate = match b >> 6 {
         0 => 16000,
         1 => 32000,
@@ -462,7 +807,7 @@ pub fn parse_header(frame: &[u8]) -> Option<(u32, usize, u8, [[u8; 8]; 2])> {
         0 => 1,
         _ => 2,
     };
-    let bitpool = frame[2];
+    let bitpool = frame.get(2).copied().unwrap_or(0);
     let mut sf = [[0u8; 8]; 2];
     for c in 0..channels {
         for i in 0..4 {
@@ -505,27 +850,53 @@ pub fn selftest() -> (u32, u32) {
     let frames = enc.encode(&vec![0i16; 128 * 2 * 4]);
     check(
         "silence frames",
-        frames.len() == 110 * 4 && frames[0] == 0x9C && frames[1] == 0xF9,
+        frames.len() == 110 * 4
+            && frames.get(0).copied().unwrap_or(0) == 0x9C
+            && frames.get(1).copied().unwrap_or(0) == 0xF9,
     );
     let (_, _, _, sf) = parse_header(&frames).unwrap();
     check("silence scale factors zero", sf == [[0; 8]; 2]);
     // CRC verifies.
-    let crc_ok = crc8(&[frames[1], frames[2], frames[4], frames[5], frames[6], frames[7],
-                        frames[8], frames[9], frames[10], frames[11]]) == frames[3];
+    let fb = |i: usize| frames.get(i).copied().unwrap_or(0);
+    let crc_ok = crc8(&[fb(1), fb(2), fb(4), fb(5), fb(6), fb(7),
+                        fb(8), fb(9), fb(10), fb(11)]) == fb(3);
     check("crc verifies", crc_ok);
 
     // Tone: scale factors nonzero, allocation sums to bitpool.
-    let mut pcm = vec![0i16; 128 * 2 * 20];
+    // Round 22: push instead of indexed assignment
+    // (the in_bounds goals needed pcm's length,
+    // which vec![0; n] does not give the tactic);
+    // same samples in the same order.
+    let mut pcm = Vec::with_capacity(128 * 2 * 20);
     let mut phase = 0.0f32;
-    for i in 0..128 * 20 {
-        let v = (sin_approx(phase) * 12000.0) as i16;
+    // Round 23: 0usize.. so the loop counter is
+    // ℕ in the invariant (the bare range typed
+    // it ℤ and now.i <= 2560 failed ℕ vs ℤ).
+    for i in 0usize..128 * 20 {
+        let sv = sin_approx(phase);
+        // Product as a bounded let before the cast
+        // (cast-v goal was on the nested mul).
+        let prod = if sv >= -2.0 && sv <= 2.0 {
+            sv * 12000.0
+        } else {
+            0.0
+        };
+        let v = if prod >= -32768.0 && prod <= 32767.0 {
+            prod as i16
+        } else {
+            0
+        };
         phase += 2.0 * core::f32::consts::PI * 440.0 / 48000.0;
-        pcm[i * 2] = v;
-        pcm[i * 2 + 1] = v;
+        if phase > 1000.0 {
+            phase = 1000.0;
+        }
+        pcm.push(v);
+        pcm.push(v);
     }
     let frames = enc.encode(&pcm);
     check("tone frames produced", frames.len() == 110 * 20);
-    let (_, _, bp, sf) = parse_header(&frames[110 * 10..]).unwrap();
+    let (_, _, bp, sf) =
+        parse_header(frames.get(110 * 10..).unwrap_or(&[])).unwrap();
     check("tone bitpool in header", bp == 49);
     check("tone scale factors nonzero", sf[0].iter().any(|&v| v > 0));
     let alloc = allocate(&cfg, &sf);
@@ -538,7 +909,8 @@ pub fn selftest() -> (u32, u32) {
     let frames = enc.encode(&vec![1000i16; 128 * 2]);
     check(
         "mono frames",
-        frames.len() == mono.frame_length() * 2 && frames[0] == 0x9C,
+        frames.len() == mono.frame_length() * 2
+            && frames.get(0).copied().unwrap_or(0) == 0x9C,
     );
 
     println!("[sbc] selftest {} pass {} fail", pass, fail);

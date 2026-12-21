@@ -1,5 +1,59 @@
 # sbc — SBC encoder for A2DP
 
+Round 23 (21 Dec 2026, local, from round 22 proved
+log: 5 errors): selftest loop counter is
+0usize.. (invariant typed it ℤ, now.i <= 2560
+failed ℕ vs ℤ); allocate bitneed uses
+saturating_sub (identical, never saturates;
+overflow goal had element ranges out of tactic
+reach); cos_approx quotient/product guarded lets
+(nested NotNan t2..r); levels built exactly as
+the cast rounds (2^n - 1 exact to n = 24, 2^n
+from bits above) instead of the inexact u64 ->
+f32 cast; drain invariant relates bitcount to
+iterations left and cast-q /
+loop-sb-4-preserved-2 get explicit grind only
+answers with a drain arithmetic lemma. Seeded
+boundary samples added; 20/20, selftest 10/10.
+No clause weakened.
+
+Round 22 (21 Dec 2026, local, from round 21 proved
+log: 6 errors): allocate invariants fixed (first
+bitneed loops have no count field); crc8 invariant
+carries the empty-input conditional; cos_approx
+polynomial decomposed into bounded lets with
+NaN-catching clamps; basis and quantiser
+decomposed into sanitised steps (packed values
+unchanged, incl. loud/u>1 saturation); bitcount
+<= 7 invariant at quantise loop heads for the
+drain-init goal; selftest pushes PCM instead of
+indexed assignment; explicit grind answers for
+loop/cast/returns goals. Seeded boundary
+differential samples added; 19/19. No clause
+weakened.
+
+
+Round 21 (21 Dec 2026, local, from round 20 proved log:
+9 errors): allocate loop-sb-2/loop-c-2 invariants
+added; crc8/cos/allocate/drain loops are 0usize..N
+(ℕ counters, was ℤ vs ℕ literals); log2_ceil returns
+u32 (result is never negative for v > 1; as i32 its
+ensures typed ℤ vs ℕ) with the same values;
+specs/Lib.antt added (fin idiom from ai-math);
+cos_approx/sin_approx return 0 for NaN/inf/|x| > 405
+and clamp the reduced angle to [-4,4], with
+|result| <= 2 ensures; basis/analysis element guards
+and accumulator clamps; scale-factor packing loop
+reshaped to sb in 0..4 (sb+1 < 8 was unprovable);
+quantiser n capped at 49 and sf at 15, manual q
+clamp, masked bit-drain casts with bitcount <= 56
+invariant; frame_length ensures <= 10000; selftest
+get() indexing and phase clamp. No clause weakened.
+Differential 18/18, selftest 10/10. Behaviour deltas
+are all on inputs that previously produced garbage
+or overflow-masked values (mono bitpool 255, huge
+angles), recorded at the sites.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the

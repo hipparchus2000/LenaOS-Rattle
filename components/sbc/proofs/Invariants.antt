@@ -1,0 +1,128 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.sbc.crate.given use
+  allocate-given, crc8-given, cos_approx-given,
+  parse_header-given, impl-SbcEncoder-new-given,
+  impl-SbcEncoder-encode_frame-given, selftest-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.sbc.specs use
+  fin_le, fin0, fin405, fin_neg405,
+  fin_2pow24, fin_neg_2pow24
+
+abbrev pub allocate {𝓁} : allocate-given {𝓁, _}
+allocate = record {
+  -- count only rises towards bitpool (≤ 255, a u8 field)
+  -- and slice is the counted 0..300 range; each bits
+  -- entry is at most count, hence fits its u8.
+  -- Round 21: loop-sb-2/loop-c-2 are the inner loops
+  -- of the slice loop (missing in round 20); slice
+  -- is 0usize..300 so now.slice is ℕ.
+  -- Round 22: loop-sb/loop-c are the FIRST
+  -- bitneed loops, before count exists (round-21
+  -- error: allocate-loop-c has no field count);
+  -- only the slice loops carry count.
+  loop-slice = λ now.
+    (now.slice ≤ 300) × (now.count ≤ 255);
+  loop-sb = λ now. now.sb ≤ 8;
+  loop-c = λ now. now.c ≤ 2;
+  loop-sb-2 = λ now. (now.sb ≤ 8) × (now.count ≤ 255);
+  loop-c-2 = λ now. (now.c ≤ 2) × (now.count ≤ 255);
+}
+
+abbrev pub crc8 {𝓁} : crc8-given {𝓁, _}
+crc8 = record {
+  -- Round 22: the empty-input ensures (result 15)
+  -- needs crc's initial value related to the loop;
+  -- stated conditionally so it is preserved
+  -- trivially when data is non-empty and gives
+  -- crc ≡ 15 at exit when length is 0.
+  loop-i = λ now.
+    (now.i ≤ length now.data.now)
+    × (length now.data.now ≡ 0 → now.crc ≡ 15);
+  loop-_bit = λ now. now._bit ≤ 8;
+}
+
+abbrev pub cos_approx {𝓁} : cos_approx-given {𝓁, _}
+cos_approx = record {
+  -- x enters in [-405, 405] (literal guard) and each
+  -- step moves it 2pi towards [-pi, pi] or breaks,
+  -- so the bound is preserved. _step is 0usize..64.
+  loop-_step = λ now.
+    (now._step ≤ 64)
+    × (fin_le fin_neg405 now.x)
+    × (fin_le now.x fin405);
+}
+
+abbrev pub parse_header {𝓁} : parse_header-given {𝓁, _}
+parse_header = record {
+  loop-c = λ now. now.c ≤ 2;
+  loop-i = λ now. now.i ≤ 4;
+}
+
+abbrev pub impl-SbcEncoder-new {𝓁} :
+  impl-SbcEncoder-new-given {𝓁, _}
+impl-SbcEncoder-new = record {
+  loop-k = λ now. now.k ≤ 8;
+  loop-i = λ now. now.i ≤ 80;
+}
+
+abbrev pub impl-SbcEncoder-encode_frame {𝓁} :
+  impl-SbcEncoder-encode_frame-given {𝓁, _}
+impl-SbcEncoder-encode_frame = record {
+  -- Fixed geometry: 16 blocks, at most 2 channels,
+  -- 8 subbands, 80 taps, 128 frame samples. acc is
+  -- clamped to +/-10^7 in the body, m (per-band max)
+  -- to [0, 10^7] by its element guard, and the bit
+  -- drain keeps bitcount ≤ 56 (≤ 7 carried + n ≤ 49,
+  -- capped in the body before the drain).
+  loop-c = λ now. now.c ≤ 2;
+  loop-i = λ now. now.i ≤ 128;
+  loop-blk = λ now. now.blk ≤ 16;
+  loop-c-2 = λ now. now.c ≤ 2;
+  loop-sb = λ now. now.sb ≤ 8;
+  loop-i-2 = λ now.
+    (now.i ≤ 80)
+    × (fin_le fin_neg_2pow24 now.acc)
+    × (fin_le now.acc fin_2pow24);
+  loop-c-3 = λ now. now.c ≤ 2;
+  loop-sb-2 = λ now. now.sb ≤ 8;
+  loop-blk-2 = λ now.
+    (now.blk ≤ 16)
+    × (fin_le fin0 now.m)
+    × (fin_le now.m fin_2pow24);
+  loop-c-4 = λ now. now.c ≤ 2;
+  loop-sb-3 = λ now. now.sb ≤ 4;
+  -- Round 22: bitcount ≤ 7 at quantise loop heads
+  -- (the drain leaves < 8 carried bits), which is
+  -- what the drain-init goal needs: bitcount + n
+  -- with n ≤ 49 stays within the drain bound 56.
+  loop-blk-3 = λ now.
+    (now.blk ≤ 16) × (now.bitcount ≤ 7);
+  loop-c-5 = λ now.
+    (now.c ≤ 2) × (now.bitcount ≤ 7);
+  loop-sb-4 = λ now.
+    (now.sb ≤ 8) × (now.bitcount ≤ 7);
+  -- Round 23: the drain bound now also relates
+  -- bitcount to the iterations left, so at exit
+  -- (break with bitcount < 8, or _drain = 8)
+  -- bitcount <= 7 closes the quantise loops'
+  -- preserved invariant. Init: bitcount <= 56
+  -- <= 7 + 8*8. Step: bitcount >= 8 loses 8
+  -- (the cap at 56 is a no-op under <= 56).
+  loop-_drain = λ now.
+    (now._drain ≤ 8) × (now.bitcount ≤ 56)
+    × (now.bitcount ≤ 7 + 8 * (8 - now._drain));
+}
+
+abbrev pub selftest {𝓁} : selftest-given {𝓁, _}
+selftest = record {
+  -- phase rises by about 0.0576 per sample for 2560
+  -- samples (about 147 rad) and is clamped at 1000
+  -- in the body; 2^24 is the loose stated bound.
+  loop-i = λ now.
+    (now.i ≤ 2560)
+    × (fin_le fin0 now.phase)
+    × (fin_le now.phase fin_2pow24);
+}
