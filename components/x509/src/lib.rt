@@ -777,7 +777,7 @@ fn parse_cdp_uris(ext_value: &[u8]) -> Vec<String>
 /// Parse one DER certificate.
 #[total]
 pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
-    ensures { (c : Certificate) → result ≡ Ok c → length (c.now.der) ≡ length (der.now) × length (c.now.tbs) ≤ length (der.now) × length (c.now.signature) ≤ length (der.now) }
+    ensures { (c : types.Certificate) → result ≡ Ok c → length (c.der) ≡ length (der.now) × length (c.tbs) ≤ length (der.now) × length (c.signature) ≤ length (der.now) }
 {
     let mut top = Der::new(der);
     let cert_value = top.expect(0x30)?;
@@ -961,7 +961,7 @@ fn ascii_eq_ignore_case(a: &str, b: &str) -> bool
 /// `host`? A wildcard matches exactly one left-most label.
 #[total]
 pub fn hostname_matches(pattern: &str, host: &str) -> bool
-    ensures { length (pattern.now) ≡ 0 → result ≡ (length (host.now) ≡ 0) }
+    ensures { length (pattern.now) ≡ 0 → (result ≡ true ↔ length (host.now) ≡ 0) }
 {
     if let Some(suffix) = pattern.strip_prefix("*.") {
         if ascii_eq_ignore_case(pattern, host) {
@@ -1054,7 +1054,7 @@ pub fn verify_chain(
     host: &str,
     now_unix: Option<u64>,
 ) -> Result<Certificate, X509Error>
-    ensures { (c : Certificate) → result ≡ Ok c → length (c.now.der) ≤ 16384 }
+    ensures { (c : types.Certificate) → result ≡ Ok c → length (c.der) ≤ 16384 }
 {
     if chain_der.is_empty() || chain_der.len() > 8 {
         return Err(X509Error::Malformed);
