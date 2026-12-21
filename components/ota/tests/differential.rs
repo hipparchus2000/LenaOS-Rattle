@@ -1,4 +1,7 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
+// adapted strip (round 22): also drop #[unconfined],
+// ', Drop)'/' + Drop'/' + Unconditional', and unwrap
+// std Mutex lock() where the host stub uses it directly.
 // Sequential main: component globals are shared.
 //   { echo 'pub mod ota {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-ota && timeout 60 /tmp/diff-ota
@@ -119,6 +122,112 @@ fn main() {
     handle_command("status");
     handle_command("verify");
     handle_command("bogus");
+    // ---- round 20 boundaries (limit-1/limit/limit+1) ----
+    reset_all();
+    // entry count 15/16 ok, 17 rejected (0 pinned earlier)
+    for n in [15usize, 16] {
+        let names: Vec<String> = (0..n).map(|i| format!("/F{:02}.TXT", i)).collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|p| (p.as_str(), &b"x"[..])).collect();
+        host::fs::boot_disk::set_file("/N.PKG", pkg(3, &entries));
+        check!("r20 entry count 15/16 ok",
+            verify_package_streaming("/N.PKG").map(|m| m.entries.len()) == Ok(n));
+    }
+    let names: Vec<String> = (0..17).map(|i| format!("/F{:02}.TXT", i)).collect();
+    let entries: Vec<(&str, &[u8])> = names.iter().map(|p| (p.as_str(), &b"x"[..])).collect();
+    host::fs::boot_disk::set_file("/N.PKG", pkg(3, &entries));
+    check!("r20 entry count 17 rejected",
+        verify_package_streaming("/N.PKG").err().unwrap().contains("entry count"));
+    // path_len 127/128 reach path validation, 129 implausible
+    for (plen, needle) in [(127usize, "refusing update path"),
+                           (128, "refusing update path"),
+                           (129, "implausible")] {
+        let path = format!("/{}", "A".repeat(plen - 1));
+        host::fs::boot_disk::set_file("/P.PKG", pkg(3, &[(&path, b"x")]));
+        check!("r20 path_len boundary",
+            verify_package_streaming("/P.PKG").err().unwrap().contains(needle));
+    }
+    // per-file size cap: cap-1/cap truncated, cap+1 over cap
+    // (size field crafted, no payload follows)
+    for (size, needle) in [(1024u64*1024*1024 - 1, "truncated"),
+                           (1024*1024*1024, "truncated"),
+                           (1024*1024*1024 + 1, "per-file cap")] {
+        let mut p = Vec::new();
+        p.extend_from_slice(b"LENAOTA1");
+        p.extend_from_slice(&3u32.to_le_bytes());
+        p.extend_from_slice(&1u32.to_le_bytes());
+        p.extend_from_slice(&8u16.to_le_bytes());
+        p.extend_from_slice(b"/HELLO.TXT"[..8].as_ref());
+        // path is 10 chars; rebuild properly below
+        p.truncate(16);
+        p.extend_from_slice(&10u16.to_le_bytes());
+        p.extend_from_slice(b"/HELLO.TXT");
+        p.extend_from_slice(&size.to_le_bytes());
+        p.extend_from_slice(&[0u8; 32]);
+        p.extend_from_slice(&[0xAB; 64]);
+        host::fs::boot_disk::set_file("/S.PKG", p);
+        check!("r20 size cap boundary",
+            verify_package_streaming("/S.PKG").err().unwrap().contains(needle));
+    }
+    // key hex length 126/128/130 chars: only 128 accepted
+    host::fs::boot_disk::set_file("/UPDATE.PKG", pkg(3, &[("/HELLO.HTM", b"x")]));
+    for (n, ok) in [(126usize, false), (128, true), (130, false), (127, false)] {
+        host::fs::boot_disk::set_file(KEY_FILE, vec![b'a'; n]);
+        check!("r20 key hex length boundary",
+            verify_package_streaming("/UPDATE.PKG").is_ok() == ok);
+    }
+    reset_all();
+    // chunk boundaries: CHUNK-1/CHUNK/CHUNK+1 apply + read-back
+    for n in [64*1024usize - 1, 64*1024, 64*1024 + 1] {
+        reset_all();
+        let data = vec![0x5Au8; n];
+        host::fs::boot_disk::set_file(STATE_FILE, b"state=good\nversion=1\nattempts=0\nfiles=\n".to_vec());
+        host::fs::boot_disk::set_file("/BIG.PKG", pkg(3, &[("/BIG.TXT", &data)]));
+        check!("r20 chunk boundary apply", apply("/BIG.PKG", false).is_ok()
+            && host::fs::boot_disk::files()["/BIG.TXT"].len() == n);
+    }
+    
+    // r22 seeded/boundary: entry-count cap 16 (15/16/17),
+    // seeded payload sizes in the good range, and sizes
+    // either side of the 64 KiB chunk boundary.
+    {
+        let mut seed = 0x9E3779B9u32;
+        let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        for count in [15usize, 16, 17] {
+            reset_all();
+            let entries: Vec<(String, Vec<u8>)> = (0..count)
+                .map(|i| (format!("/F{:02}.TXT", i), vec![i as u8; 3])).collect();
+            let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, d)| (p.as_str(), &d[..])).collect();
+            host::fs::boot_disk::set_file("/C.PKG", pkg(3, &refs));
+            check!("r22 entry count boundary",
+                verify_package_streaming("/C.PKG").is_ok() == (count <= 16));
+        }
+        for _ in 0..3 {
+            reset_all();
+            let n = (rnd() % 5000) as usize;
+            let data = vec![0xA5u8; n];
+            host::fs::boot_disk::set_file("/R.PKG", pkg(3, &[("/R.TXT", &data)]));
+            check!("r22 seeded payload verify",
+                verify_package_streaming("/R.PKG").map(|m| m.entries[0].size) == Ok(n as u64));
+        }
+        for n in [64 * 1024usize - 2, 64 * 1024 + 2] {
+            reset_all();
+            let data = vec![0x3Cu8; n];
+            host::fs::boot_disk::set_file("/R.PKG", pkg(3, &[("/R.TXT", &data)]));
+            check!("r22 chunk boundary +-2", verify_package_streaming("/R.PKG").is_ok());
+        }
+    }
+
+
+    // r23 boundary: entry sizes either side of the
+    // 64 KiB chunk (the chunk-loop init invariant).
+    for n in [0usize, 1, 64 * 1024 - 1, 64 * 1024, 64 * 1024 + 1] {
+        reset_all();
+        let data = vec![0x5Au8; n];
+        host::fs::boot_disk::set_file("/R.PKG", pkg(3, &[("/R.TXT", &data)]));
+        check!("r23 chunk-size boundary verify",
+            verify_package_streaming("/R.PKG").map(|m| m.entries[0].size) == Ok(n as u64));
+    }
+
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

@@ -1,6 +1,6 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: global interface registry/config shared.
-//   { echo 'pub mod net {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+//   { echo 'pub mod net {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/, Drop\)/)/g; s/derive\(Drop\)/derive()/g; s/ \+ Drop//g; s/ \+ Unconditional//g; s/where fn\(\) -> T: Unconditional//g; s/\.lock\(\)/.lock().unwrap()/g; s/(INTERFACES|DEFAULT_INTERFACE|NET_CONFIG)\.lock\(\)\.unwrap\(\)/\1.lock()/g; s/\)\)\.lock\(\)\.unwrap\(\)/)).lock()/g'; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-net && timeout 60 /tmp/diff-net
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
@@ -145,6 +145,116 @@ fn main() {
     print_stats();
     check!("stats edges", host::tcp::prints() == 1 && host::udp::prints() == 1);
 
+
+
+    // Round 22 (Jeff, 21 Dec): seeded deterministic samples --
+    // ~3 in-range, 2 above, 2 below where representable, plus
+    // storage-type boundaries and midpoints. Fixed seed
+    // (xorshift64*), so any failure reproduces exactly.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545F4914F6CDD1D)
+        }
+        fn range(&mut self, lo: u64, hi: u64) -> u64 { lo + self.next() % (hi - lo + 1) }
+    }
+    let mut rng = Rng(0x9E3779B97F4A7C15);
+
+    // EtherType (u16) / IpProtocol (u8): seeded across the full
+    // storage type vs a reference match; boundaries/midpoints
+    // 0, 32767, 32768, 65535 and 0, 127, 128, 255 included.
+    for _ in 0..7 {
+        let v = rng.next() as u16;
+        let want = match v { 0x0800 => Some(EtherType::Ipv4), 0x0806 => Some(EtherType::Arp),
+                             0x86DD => Some(EtherType::Ipv6), _ => None };
+        check!("r22 seeded ethertype", EtherType::from_u16(v) == want);
+    }
+    for v in [0u16, 0x0800, 0x0806, 0x86DD, 32767, 32768, 65535] {
+        let want = match v { 0x0800 => Some(EtherType::Ipv4), 0x0806 => Some(EtherType::Arp),
+                             0x86DD => Some(EtherType::Ipv6), _ => None };
+        check!("r22 ethertype boundary/midpoint", EtherType::from_u16(v) == want);
+    }
+    for _ in 0..7 {
+        let v = rng.next() as u8;
+        let want = match v { 1 => Some(IpProtocol::Icmp), 6 => Some(IpProtocol::Tcp),
+                             17 => Some(IpProtocol::Udp), _ => None };
+        check!("r22 seeded ipprotocol", IpProtocol::from_u8(v) == want);
+    }
+    for v in [0u8, 1, 6, 17, 127, 128, 255] {
+        let want = match v { 1 => Some(IpProtocol::Icmp), 6 => Some(IpProtocol::Tcp),
+                             17 => Some(IpProtocol::Udp), _ => None };
+        check!("r22 ipprotocol boundary/midpoint", IpProtocol::from_u8(v) == want);
+    }
+    // Seeded subnet checks vs the u32 reference; Port roundtrip
+    // incl. u16 boundaries/midpoint.
+    for _ in 0..7 {
+        let x = rng.next() as u32; let y = rng.next() as u32; let m = rng.next() as u32;
+        let ip_x = Ipv4Address::new(x.to_be_bytes());
+        check!("r22 seeded subnet", ip_x.in_same_subnet(
+            Ipv4Address::new(y.to_be_bytes()), Ipv4Address::new(m.to_be_bytes()))
+            == ((x & m) == (y & m)));
+        let p = rng.next() as u16;
+        check!("r22 seeded port", Port::new(p).as_u16() == p);
+    }
+    for p in [0u16, 32767, 32768, 65535] {
+        check!("r22 port boundary/midpoint", Port::new(p).as_u16() == p);
+    }
+    // Poll drain cap 32/interface: seeded in-range counts drain
+    // fully, above-cap counts drain 32 then the remainder.
+    // Below 0 is not representable (usize); 0 covered by the
+    // empty poll above. Unknown ethertype: no dispatch pollution.
+    for _ in 0..3 {
+        let n = rng.range(0, 32) as usize;
+        register_interface(Box::new(FakeIface {
+            name: "seeded", mac: [9, 9, 9, 9, 9, 9], up: true,
+            rx: Mutex::new(vec![frame(0x1234, b"x"); n]), tx: Mutex::new(Vec::new()),
+        }));
+        check!("r22 seeded poll in-range", poll() == n);
+    }
+    for _ in 0..2 {
+        let n = rng.range(33, 48) as usize;
+        register_interface(Box::new(FakeIface {
+            name: "seeded", mac: [9, 9, 9, 9, 9, 9], up: true,
+            rx: Mutex::new(vec![frame(0x1234, b"x"); n]), tx: Mutex::new(Vec::new()),
+        }));
+        check!("r22 seeded poll above cap", poll() == 32 && poll() == n - 32);
+    }
+
+    // Round 19 boundaries: poll clamps driver n > 2048
+    // (2047/2048/2049/3000), mac/ip format extremes.
+    struct BigIface(usize);
+    impl NetworkInterface for BigIface {
+        fn name(&self) -> &str { "big" }
+        fn mac_address(&self) -> MacAddress { MacAddress::broadcast() }
+        fn mtu(&self) -> usize { 9000 }
+        fn send(&self, d: &[u8]) -> Result<usize, NetError> { Ok(d.len()) }
+        fn receive(&self, buf: &mut [u8]) -> Result<usize, NetError> {
+            if self.0 == 0 { return Err(NetError::Timeout); }
+            // Fill an IPv4 frame header, report oversize n.
+            buf[12] = 0x08; buf[13] = 0x00;
+            Ok(self.0)
+        }
+        fn is_link_up(&self) -> bool { true }
+    }
+    // One-shot via a fresh registration each size is not
+    // possible (registry is append-only and poll drains all),
+    // so register the 3000 case: clamped to 2048, dispatched
+    // once per drain slot until receive still reports 3000 --
+    // poll caps at 32 per interface, so this terminates.
+    let before = host::ip::packets().len();
+    register_interface(Box::new(BigIface(3000)));
+    let processed = poll();
+    check!("r19 poll clamps oversize n", processed == 32);
+    check!("r19 poll clamped frame len",
+        host::ip::packets().len() == before + 32
+        && host::ip::packets()[before].len() == 2048 - 14);
+    check!("r19 mac format extremes",
+        &MacAddress::new([0,15,16,255,171,205]).format() == b"00:0F:10:FF:AB:CD");
+    check!("r19 ipv4 format 9/10/99/100",
+        &Ipv4Address::from_octets(9,10,99,100).format()[..12] == b"9.10.99.100\0");
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

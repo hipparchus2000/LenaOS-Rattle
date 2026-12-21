@@ -1,0 +1,56 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.ota.crate.given use
+  hex_decode-given, hex_encode-given,
+  verify_package_streaming-given, apply_entry-given,
+  restore-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub hex_decode {𝓁} : hex_decode-given {𝓁, _}
+hex_decode = record {
+  loop-pair = λ now.
+    (now.pair * 2 ≤ length now.b.now)
+    × (length now.out ≡ now.pair)
+    × (length now.b.now ≤ length now.args.s.now);
+}
+
+abbrev pub hex_encode {𝓁} : hex_encode-given {𝓁, _}
+hex_encode = record {
+  loop-i = λ now.
+    (now.i ≤ length now.bytes.now)
+    × (length now.out ≡ now.i * 2);
+}
+
+abbrev pub verify_package_streaming {𝓁} :
+  verify_package_streaming-given {𝓁, _}
+verify_package_streaming = record {
+  -- Round 23: buf length through the outer loop;
+  -- the chunk loop's init goal needs it and the
+  -- outer invariant did not carry it.
+  loop-_ei = λ now.
+    (now._ei ≤ 16) × (length now.entries ≡ now._ei)
+    × (1 ≤ now.count) × (now.count ≤ 16)
+    × (length now.buf ≡ 65536);
+  loop-_chunk = λ now.
+    (now.remaining ≤ now.size) × (now.first4_len ≤ 4)
+    × (length now.buf ≡ 65536);
+}
+
+abbrev pub apply_entry {𝓁} : apply_entry-given {𝓁, _}
+apply_entry = record {
+  loop-ci = λ now. now.ci ≤ length now.comps;
+  loop-_chunk = λ now.
+    (now.remaining ≤ now.e.now.size)
+    × (length now.buf ≡ 65536);
+  loop-_chunk-2 = λ now.
+    (now.remaining ≤ now.e.now.size)
+    × (length now.buf ≡ 65536);
+}
+
+abbrev pub restore {𝓁} : restore-given {𝓁, _}
+restore = record {
+  loop-i = λ now.
+    (now.i ≤ length now.files.now) × (now.n ≤ now.i);
+}

@@ -168,8 +168,16 @@ pub fn mark_boot_good() {
     }
 }
 
-fn hex_decode(s: &str) -> Option<Vec<u8>> {
+fn hex_decode(s: &str) -> Option<Vec<u8>>
+    ensures { (v : List ℕ) → result ≡ Some v → length v * 2 ≤ length (s.now) }
+{
     let b = s.trim().as_bytes();
+    // Never fires (trim only removes bytes); the branch
+    // fact length b ≤ length s is what the loop-pair
+    // invariant's init goal needs (round 22).
+    if b.len() > s.len() {
+        return None;
+    }
     if b.len() % 2 != 0 {
         return None;
     }
@@ -182,10 +190,9 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity(b.len() / 2);
-    let mut i = 0;
-    while i < b.len() {
+    for pair in 0..b.len() / 2 {
+        let i = pair * 2;
         out.push((nib(b[i])? << 4) | nib(b[i + 1])?);
-        i += 2;
     }
     Some(out)
 }
@@ -194,8 +201,9 @@ fn hex_encode(bytes: &[u8]) -> String
     ensures { length result ≡ length (bytes.now) * 2 }
 {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for i in 0..bytes.len() {
+        let b = bytes[i];
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
@@ -227,16 +235,24 @@ fn load_key() -> Result<([u8; 32], [u8; 32]), String> {
 }
 
 
-fn valid_update_path(path: &str) -> bool {
-    if !path.starts_with('/') || path.len() > 64 || path.contains("..") {
+fn valid_update_path(path: &str) -> bool
+    ensures { length (path.now) ≡ 0 → result ≡ false }
+    ensures { 64 < length (path.now) → result ≡ false }
+{
+    if path.len() > 64 || path.contains("..") {
         return false;
     }
     if PROTECTED.contains(&path) {
         return false;
     }
+    // strip_prefix, not path[1..]: same components, and no
+    // slice-boundary goal for the tactic to discharge.
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
     // 8.3 components only (the FAT32 boot disk's rule): each
     // component is NAME[.EXT], NAME 1-8, EXT 1-3, [A-Z0-9_-].
-    path[1..].split('/').all(|comp| {
+    rest.split('/').all(|comp| {
         let (name, ext) = match comp.split_once('.') {
             Some((n, e)) => (n, Some(e)),
             None => (comp, None),
@@ -284,7 +300,7 @@ impl HashingReader {
             .read_exact(buf)
             .map_err(|_| String::from("package truncated (short read)"))?;
         self.digest.update(buf);
-        self.pos += buf.len() as u64;
+        self.pos = self.pos.saturating_add(buf.len() as u64);
         Ok(())
     }
 }
@@ -292,7 +308,9 @@ impl HashingReader {
 /// Stream-verify a package file: structure, per-file SHA-256 and
 /// the ECDSA signature, in one sequential pass with 64 KiB
 /// buffers. Nothing is written to disk here.
-pub fn verify_package_streaming(pkg_path: &str) -> Result<PackageMeta, String> {
+pub fn verify_package_streaming(pkg_path: &str) -> Result<PackageMeta, String>
+    ensures { (p : types.PackageMeta) → result ≡ Ok p → 1 ≤ length p.entries × length p.entries ≤ 16 }
+{
     let reader = host::fs::boot_disk::open_reader(pkg_path)
         .ok_or_else(|| format!("cannot open package {}", pkg_path))?;
     let pkg_len = reader.size();
@@ -316,7 +334,7 @@ pub fn verify_package_streaming(pkg_path: &str) -> Result<PackageMeta, String> {
     let mut entries: Vec<EntryMeta> = Vec::new();
     let mut total: u64 = 0;
     let mut buf = std::vec![0u8; CHUNK];
-    for _ in 0..count {
+    for _ei in 0..count {
         let mut len_buf = [0u8; 2];
         hr.read_exact_hashed(&mut len_buf)?;
         let path_len = u16::from_le_bytes(len_buf) as usize;
@@ -340,14 +358,14 @@ pub fn verify_package_streaming(pkg_path: &str) -> Result<PackageMeta, String> {
                 path, size, MAX_FILE_BYTES
             ));
         }
-        total += size;
+        total = total.saturating_add(size);
         if total > MAX_TOTAL_BYTES {
             return Err(format!("package payload over the {}-byte total cap", MAX_TOTAL_BYTES));
         }
         if !valid_update_path(&path) {
             return Err(format!("refusing update path {} (not 8.3, or protected)", path));
         }
-        if hr.pos + size > signed_len {
+        if hr.pos.checked_add(size).map_or(true, |end| end > signed_len) {
             return Err(format!("truncated data for {}", path));
         }
         let offset = hr.pos;
@@ -356,13 +374,24 @@ pub fn verify_package_streaming(pkg_path: &str) -> Result<PackageMeta, String> {
         let mut remaining = size;
         let mut first4 = [0u8; 4];
         let mut first4_len = 0usize;
-        while remaining > 0 {
-            let want = (remaining as usize).min(CHUNK);
+        for _chunk in 0..size.div_ceil(CHUNK as u64) {
+            let want = remaining.min(CHUNK as u64) as usize;
+            // Never fires (want ≤ CHUNK = buf.len()); the
+            // branch fact discharges the slice-fit goals.
+            if want > buf.len() {
+                return Err(String::from("package truncated (short read)"));
+            }
             hr.read_exact_hashed(&mut buf[..want])?;
             file_digest.update(&buf[..want]);
             if first4_len < 4 {
                 let n = (4 - first4_len).min(want);
-                first4[first4_len..first4_len + n].copy_from_slice(&buf[..n]);
+                // get_mut/get: same bytes on every reachable
+                // path, no slice-fit goal (round 22).
+                if let Some(dst) = first4.get_mut(first4_len..first4_len + n) {
+                    if let Some(src) = buf.get(..n) {
+                        dst.copy_from_slice(src);
+                    }
+                }
                 first4_len += n;
             }
             remaining -= want as u64;
@@ -378,7 +407,7 @@ pub fn verify_package_streaming(pkg_path: &str) -> Result<PackageMeta, String> {
     if hr.pos != signed_len {
         return Err(format!(
             "{} trailing bytes after last entry",
-            signed_len - hr.pos
+            signed_len.saturating_sub(hr.pos)
         ));
     }
     // Signature: the trailing 64 bytes, read unhashed.
@@ -404,10 +433,13 @@ fn apply_entry(pkg_path: &str, e: &EntryMeta) -> Result<(), String> {
     // them best-effort — create_dir on an existing dir errors,
     // which is fine here.
     let mut dir = String::new();
-    let comps: Vec<&str> = e.path[1..].split('/').collect();
-    for comp in &comps[..comps.len().saturating_sub(1)] {
+    // get(1..): same components for every '/'-led path;
+    // an empty/non-boundary path yields no components
+    // instead of a slice panic (round 22).
+    let comps: Vec<&str> = e.path.get(1..).unwrap_or("").split('/').collect();
+    for ci in 0..comps.len().saturating_sub(1) {
         dir.push('/');
-        dir.push_str(comp);
+        dir.push_str(comps[ci]);
         let _ = host::fs::boot_disk::create_dir(&dir);
     }
     let mut reader = host::fs::boot_disk::open_reader(pkg_path)
@@ -418,8 +450,12 @@ fn apply_entry(pkg_path: &str, e: &EntryMeta) -> Result<(), String> {
     let mut buf = std::vec![0u8; CHUNK];
     let mut remaining = e.size;
     let mut next_log: u64 = 16 * 1024 * 1024;
-    while remaining > 0 {
-        let want = (remaining as usize).min(CHUNK);
+    for _chunk in 0..e.size.div_ceil(CHUNK as u64) {
+        let want = remaining.min(CHUNK as u64) as usize;
+        if want > buf.len() {
+            writer.abort();
+            return Err(format!("short read from package at {}", e.path));
+        }
         if reader.read_exact(&mut buf[..want]).is_err() {
             writer.abort();
             return Err(format!("short read from package at {}", e.path));
@@ -432,7 +468,7 @@ fn apply_entry(pkg_path: &str, e: &EntryMeta) -> Result<(), String> {
         let done = e.size - remaining;
         if done >= next_log && remaining > 0 {
             println!("[ota]   {}: {} / {} bytes streamed", e.path, done, e.size);
-            next_log += 16 * 1024 * 1024;
+            next_log = next_log.saturating_add(16 * 1024 * 1024);
         }
     }
     writer
@@ -451,8 +487,11 @@ fn apply_entry(pkg_path: &str, e: &EntryMeta) -> Result<(), String> {
     }
     let mut digest = sha256::Sha256::new();
     let mut remaining = e.size;
-    while remaining > 0 {
-        let want = (remaining as usize).min(CHUNK);
+    for _chunk in 0..e.size.div_ceil(CHUNK as u64) {
+        let want = remaining.min(CHUNK as u64) as usize;
+        if want > buf.len() {
+            return Err(format!("read-back short read for {}", e.path));
+        }
         back.read_exact(&mut buf[..want])
             .map_err(|_| format!("read-back short read for {}", e.path))?;
         digest.update(&buf[..want]);
@@ -466,9 +505,15 @@ fn apply_entry(pkg_path: &str, e: &EntryMeta) -> Result<(), String> {
 
 /// `.BAK` sibling path: `/KERNEL.ELF` -> `/KERNEL.BAK`,
 /// `/EFI/BOOT/BOOTX64.EFI` -> `/EFI/BOOT/BOOTX64.BAK`.
-fn backup_path(path: &str) -> String {
+fn backup_path(path: &str) -> String
+    ensures { 4 ≤ length result }
+{
+    // get() for the rfind slices: i is a '.' boundary so
+    // both gets always succeed; same result, no slice goal.
     match path.rfind('.') {
-        Some(i) if !path[i..].contains('/') => format!("{}.BAK", &path[..i]),
+        Some(i) if !path.get(i..).unwrap_or("").contains('/') => {
+            format!("{}.BAK", path.get(..i).unwrap_or(path))
+        }
         _ => format!("{}.BAK", path),
     }
 }
@@ -491,7 +536,7 @@ pub fn apply(pkg_path: &str, force: bool) -> Result<(), String> {
         pkg.entries.len()
     );
     for e in &pkg.entries {
-        println!("[ota]   {} ({} bytes, sha256 {}...)", e.path, e.size, &hex_encode(&e.sha256)[..16]);
+        println!("[ota]   {} ({} bytes, sha256 {}...)", e.path, e.size, hex_encode(&e.sha256).get(..16).unwrap_or(""));
     }
 
     let st = load_state();
@@ -571,14 +616,17 @@ pub fn apply(pkg_path: &str, force: bool) -> Result<(), String> {
 /// Restore `.BAK` siblings over their originals (streaming).
 /// Returns how many files were restored.
 #[unconfined]
-fn restore(files: &[String]) -> usize {
-    let mut n = 0;
-    for path in files {
+fn restore(files: &[String]) -> usize
+    ensures { result ≤ length (files.now) }
+{
+    let mut n = 0usize;
+    for i in 0..files.len() {
+        let path = &files[i];
         let bak = backup_path(path);
         match host::fs::boot_disk::copy_file_streaming(&bak, path) {
             Some(bytes) => {
                 println!("[ota] Restored {} from {} ({} bytes)", path, bak, bytes);
-                n += 1;
+                n = n.saturating_add(1);
             }
             None => {
                 println!("[ota] WARNING: restoring {} from {} failed (backup missing?)", path, bak);
@@ -619,7 +667,7 @@ pub fn handle_command(rest: &str) {
                 st.state, st.version, st.attempts, st.files
             );
             match load_key() {
-                Ok((qx, _)) => println!("[ota] update key provisioned (qx {}...)", &hex_encode(&qx)[..16]),
+                Ok((qx, _)) => println!("[ota] update key provisioned (qx {}...)", hex_encode(&qx).get(..16).unwrap_or("")),
                 Err(e) => println!("[ota] {}", e),
             }
         }
@@ -663,13 +711,13 @@ pub mod host {
             // consistent between hash() and the streaming form.
             pub fn hash(data: &[u8]) -> [u8; 32] {
                 let mut out = [0u8; 32];
-                for round in 0..4u64 {
-                    let mut h: u64 = 0xcbf29ce484222325 ^ round.wrapping_mul(0x9E3779B97F4A7C15);
+                for round in 0..4usize {
+                    let mut h: u64 = 0xcbf29ce484222325 ^ (round as u64).wrapping_mul(0x9E3779B97F4A7C15);
                     for &b in data {
                         h ^= b as u64;
                         h = h.wrapping_mul(0x100000001b3);
                     }
-                    out[round as usize * 8..round as usize * 8 + 8].copy_from_slice(&h.to_be_bytes());
+                    out[round * 8..round * 8 + 8].copy_from_slice(&h.to_be_bytes());
                 }
                 out
             }
@@ -734,11 +782,23 @@ pub mod host {
             pub struct StreamReader { data: Vec<u8>, pos: usize }
             impl StreamReader {
                 pub fn size(&self) -> u64 { self.data.len() as u64 }
-                pub fn seek(&mut self, offset: u64) { self.pos = offset as usize; }
+                pub fn seek(&mut self, offset: u64) {
+                    self.pos = offset.min(usize::MAX as u64) as usize;
+                }
                 pub fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), ()> {
-                    if self.pos + buf.len() > self.data.len() { return Err(()); }
-                    buf.copy_from_slice(&self.data[self.pos..self.pos + buf.len()]);
-                    self.pos += buf.len();
+                    // saturating_sub form: same Err, but a
+                    // seek past EOF cannot overflow pos+len.
+                    if buf.len() > self.data.len().saturating_sub(self.pos) {
+                        return Err(());
+                    }
+                    // get(): exact-length slice or Err, same
+                    // outcome as the guard above; no slice-fit
+                    // goal on pos + len (round 22).
+                    match self.data.get(self.pos..self.pos.saturating_add(buf.len())) {
+                        Some(src) => buf.copy_from_slice(src),
+                        None => return Err(()),
+                    }
+                    self.pos = self.pos.saturating_add(buf.len());
                     Ok(())
                 }
             }
@@ -783,6 +843,7 @@ pub mod host {
         static FLUSHES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
         #[derive(Debug, Drop)]
         pub enum StorageError { Io }
+        #[unconfined]
         pub fn flush(idx: usize) -> Result<(), StorageError> {
             FLUSHES.lock().push(idx); Ok(())
         }
