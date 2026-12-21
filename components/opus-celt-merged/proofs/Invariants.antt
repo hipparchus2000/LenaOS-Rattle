@@ -1,0 +1,165 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.opus_celt_merged.crate.given use
+  alloc-decode_alloc_header-given,
+  energy-decode_coarse_energy-given,
+  pvq-renormalise_vector-given, pvq-stereo_merge-given,
+  rate-interp_bits2pulses-given,
+  synth-exp2_f32-given, synth-sin_cos_f64-given,
+  synth-anti_collapse-given,
+  synth-impl-CeltSynth-comb_segment-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.opus_celt_merged.specs use
+  fin_le, fin_neg_2pow100, fin_2pow100, z_in, z_le
+from RattleIntegers.Integer use pos
+
+-- Round 36 (21 Dec 2026): counter bounds for the
+-- counted loops plus the accumulator bounds that are
+-- finite_clamp's ensures exactly (opus-silk-synth
+-- pattern). Field names follow the generated naming
+-- (module-function given records, bundle1 pattern;
+-- loop-<var> with -2/-3 suffixes in source order).
+-- First VM log may rename fields; the statements are
+-- the ones the bodies maintain either way.
+-- Attempt 3 (r36b log, 45 errors): missing fields
+-- loop-tell_frac / loop-c-2 / loop-j-5 / loop-j-6 /
+-- loop-j-2 / loop-j-then-* added with the bounds
+-- the bodies maintain (boost capped at 10143 =
+-- cap 9792 + quanta 351 in src, filled capped at
+-- 1600, psum capped at 262144); &mut slice lengths
+-- are now.x.old / now.work.old (dequant pattern),
+-- not .now.
+-- Attempt 4 (r36c log): boost / total_boost / _step
+-- are i32 (Z), so `now.boost ≤ 10143` etc. resolved
+-- to the Nat operators and drew expected-N errors;
+-- restated as z_in (exactly 0 <= x <= n, which the
+-- bodies maintain: all three start at 0 and only
+-- add non-negative amounts under their caps).
+-- energy loop-i-2 is the outer i loop of
+-- decode_coarse_energy; its record has no c field
+-- (c is the inner loop, loop-c-2, stated below), so
+-- the mis-assigned c conjunct is dropped from
+-- loop-i-2 only. No bound weakened.
+-- Attempt 6 (r36d log, 11 errors: 3 invariant +
+-- 8 tactic-function): rate psum is i32 (Z), so
+-- `now.psum ≤ 262144` resolved to the Nat operators
+-- (2 errors). Restated as z_le, NOT z_in: psum can
+-- go negative on crafted input (tmp.min(cap) with
+-- negative tmp against a negative thresh in the
+-- first rev_j loop; tmp.min(cap-clamp) likewise in
+-- the second), so 0 <= psum would be false; the
+-- bound the bodies maintain is exactly
+-- psum <= 262144 via .min(262144) on every update.
+-- rate loop-j is the `loop { let j = coded_bands-1
+-- ... }` skip loop: j is loop-local, not a carried
+-- field (r36d field list), so the invariant is on
+-- the carried coded_bands instead: 1 <= coded_bands
+-- <= 21 (starts at end <= 21, decrements only when
+-- j > skip_start >= 0, i.e. coded_bands >= 2 before
+-- the decrement). No bound weakened.
+
+abbrev pub alloc-decode_alloc_header {𝓁} :
+  alloc-decode_alloc_header-given {𝓁, _}
+alloc-decode_alloc_header = record {
+  loop-i = λ now. now.i ≤ 21;
+  loop-i-2 = λ now. now.i ≤ 21;
+  loop-i-3 = λ now. now.i ≤ 21;
+  loop-tell_frac = λ now. z_in now.boost 10143;
+  loop-i-4 = λ now.
+    (now.i ≤ 21)
+    × (z_in now.total_boost 262144);
+}
+
+abbrev pub energy-decode_coarse_energy {𝓁} :
+  energy-decode_coarse_energy-given {𝓁, _}
+energy-decode_coarse_energy = record {
+  loop-c = λ now. now.c ≤ 2;
+  loop-i = λ now. now.i ≤ 21;
+  loop-i-2 = λ now. now.i ≤ 21;
+  loop-c-2 = λ now. now.c ≤ 2;
+}
+
+abbrev pub pvq-renormalise_vector {𝓁} :
+  pvq-renormalise_vector-given {𝓁, _}
+pvq-renormalise_vector = record {
+  loop-j = λ now.
+    (now.j ≤ length now.x.old)
+    × (fin_le fin_neg_2pow100 now.e)
+    × (fin_le now.e fin_2pow100);
+  loop-j-2 = λ now. now.j ≤ length now.x.old;
+}
+
+abbrev pub pvq-stereo_merge {𝓁} :
+  pvq-stereo_merge-given {𝓁, _}
+pvq-stereo_merge = record {
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (fin_le fin_neg_2pow100 now.xp)
+    × (fin_le now.xp fin_2pow100)
+    × (fin_le fin_neg_2pow100 now.side_e)
+    × (fin_le now.side_e fin_2pow100);
+  loop-j-2 = λ now. now.j ≤ now.n;
+}
+
+abbrev pub rate-interp_bits2pulses {𝓁} :
+  rate-interp_bits2pulses-given {𝓁, _}
+rate-interp_bits2pulses = record {
+  loop-_step = λ now. z_in now._step 6;
+  loop-rev_j = λ now.
+    (now.rev_j ≤ 21)
+    × (z_le now.psum (pos 262144));
+  loop-rev_j-2 = λ now.
+    (now.rev_j ≤ 21)
+    × (z_le now.psum (pos 262144));
+  loop-j = λ now.
+    (1 ≤ now.coded_bands)
+    × (now.coded_bands ≤ 21);
+  loop-j-2 = λ now. now.j ≤ 21;
+  loop-j-3 = λ now. now.j ≤ 21;
+  loop-j-4 = λ now. now.j ≤ 21;
+  loop-j-5 = λ now. now.j ≤ 21;
+  loop-j-6 = λ now. now.j ≤ 21;
+}
+
+abbrev pub synth-exp2_f32 {𝓁} :
+  synth-exp2_f32-given {𝓁, _}
+synth-exp2_f32 = record {
+  loop-step = λ now.
+    (now.step ≤ 8)
+    × (fin_le fin_neg_2pow100 now.e)
+    × (fin_le now.e fin_2pow100)
+    × (fin_le fin_neg_2pow100 now.term)
+    × (fin_le now.term fin_2pow100);
+}
+
+abbrev pub synth-sin_cos_f64 {𝓁} :
+  synth-sin_cos_f64-given {𝓁, _}
+synth-sin_cos_f64 = record {
+  loop-step = λ now. now.step ≤ 9;
+  loop-step-2 = λ now. now.step ≤ 9;
+}
+
+abbrev pub synth-anti_collapse {𝓁} :
+  synth-anti_collapse-given {𝓁, _}
+synth-anti_collapse = record {
+  loop-c = λ now. now.c ≤ 2;
+  loop-j = λ now. now.j ≤ 800;
+  loop-i = λ now.
+    (now.i ≤ 21)
+    × (now.filled ≤ 1600);
+  loop-c-2 = λ now. now.c ≤ 2;
+  loop-j-2 = λ now. now.j ≤ 176;
+  loop-k = λ now. now.k ≤ 8;
+  loop-j-then-collapse_masks-eq0 = λ now. now.j ≤ 22;
+  loop-j-then-renormalize = λ now. now.j ≤ 176;
+  loop-j-then-norm-gt0 = λ now. now.j ≤ 176;
+}
+
+abbrev pub synth-impl-CeltSynth-comb_segment {𝓁} :
+  synth-impl-CeltSynth-comb_segment-given {𝓁, _}
+synth-impl-CeltSynth-comb_segment = record {
+  loop-j = λ now. now.j ≤ length now.work.old;
+  loop-i = λ now. now.i ≤ now.len;
+}

@@ -1,0 +1,83 @@
+-- specs/Lib.antt -- float contract vocabulary
+-- (round 36, idiom copied from pdf/tts/ttf specs).
+-- fin sign m e is (-1)^sign * m * 2^e, m odd or
+-- zero; fin_le x y is `le x y ≡ true`, so NaN
+-- makes every fin_le false, as in the source.
+-- Provided for the SVG/JPEG float helpers
+-- (clamp8, floor_i32, ceil_i32, svg_length,
+-- idct_block) when their bounds are stated as
+-- fin_le clauses in a later proved-build attempt;
+-- Attempt 6 (r36d log): floor_i32/ceil_i32/
+-- clamp128 signed bounds now state through
+-- z_le/z_neg8192/z_8192/z_neg128/z_127 below
+-- (neg_of_nat was not in scope; same bounds,
+-- nothing weakened), and bound_f32/add_1e9/
+-- sub_1e9/mul_1e9 through fin_le/fin1000000000.
+
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from RattleIeee.Float use Float, fin
+from RattleIeee.Compare use le, lt
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin1 : Float
+fin1 = fin false 1 (pos 0)
+
+abbrev pub fin_neg1 : Float
+fin_neg1 = fin true 1 (pos 0)
+
+-- 255 = 255 * 2^0 (clamp8 bound)
+abbrev pub fin255 : Float
+fin255 = fin false 255 (pos 0)
+
+-- 8192 = 1 * 2^13 (floor_i32/ceil_i32 clamp)
+abbrev pub fin8192 : Float
+fin8192 = fin false 1 (pos 13)
+
+abbrev pub fin_neg8192 : Float
+fin_neg8192 = fin true 1 (pos 13)
+
+-- 4096 = 1 * 2^12 (MAX_DIM)
+abbrev pub fin4096 : Float
+fin4096 = fin false 1 (pos 12)
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true
+
+-- 1000000000 = 1953125 * 2^9 (SVG geometry cap)
+abbrev pub fin1000000000 : Float
+fin1000000000 = fin false 1953125 (pos 9)
+
+abbrev pub fin_neg1000000000 : Float
+fin_neg1000000000 = fin true 1953125 (pos 9)
+
+-- z_le is exactly x <= y on ℤ, by constructor
+-- cases (negsuc a is -(a+1); opus-celt-merged
+-- specs idiom, round 36 attempt 4 there: plain
+-- ≤ resolves to the Nat operators against a ℤ
+-- argument). Same propositions as the former
+-- neg_of_nat clauses, stated in ℤ form.
+abbrev pub z_le : ℤ → ℤ → Type 0
+z_le (pos a) (pos b) = a ≤ b
+z_le (pos a) (negsuc _) = suc a ≤ 0
+z_le (negsuc _) (pos b) = 0 ≤ b
+z_le (negsuc a) (negsuc b) = b ≤ a
+
+abbrev pub z_8192 : ℤ
+z_8192 = pos 8192
+
+abbrev pub z_neg8192 : ℤ
+z_neg8192 = negsuc 8191
+
+abbrev pub z_127 : ℤ
+z_127 = pos 127
+
+abbrev pub z_neg128 : ℤ
+z_neg128 = negsuc 127

@@ -1,0 +1,73 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.image_merged.crate.given use
+  image-crc32-given,
+  image-add_argb-given,
+  image-avg2_px-given,
+  vp8-inverse_wht-given,
+  vp8-add_residual-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 36 attempt 2: the attempt-1 VM log
+-- showed these five records had the wrong loop
+-- fields (crc32 missing loop-c/loop-b for its
+-- iterator loops; add_argb/avg2_px named a
+-- `shift` field their iterator loops do not
+-- have; inverse_wht missing loop-i-2;
+-- add_residual missing loop-i-2/loop-x). The
+-- bodies now use plainly counted loops
+-- everywhere (crc32: i over 0..256, k over
+-- 0..8, j over 0..data.len(); add_argb/
+-- avg2_px: i over 0..4 with shift = i*8;
+-- inverse_wht: two i over 0..4; add_residual:
+-- i, i again, inner x over 0..4), so each
+-- record below lists exactly those counted
+-- fields with the bound the range maintains.
+-- Everything else (parser while loops over
+-- input, entropy/Huffman walks, LZW, VP8
+-- macroblock raster, SVG shape walk) stays on
+-- the default top invariant: attempt-2 shaping
+-- made those loops fail closed on caps
+-- (dims/pixels/frames/scans/shapes) and
+-- saturating/wrapping arithmetic with get()
+-- indexing rather than relying on a
+-- machine-checked variant, and the next VM log
+-- will show which goals actually need records
+-- (graphics/desktop-apps pattern: add records
+-- only where the tactic asks).
+
+abbrev pub image-crc32 {𝓁} : image-crc32-given {𝓁, _}
+image-crc32 = record {
+  loop-i = λ now. now.i ≤ 256;
+  loop-k = λ now. now.k ≤ 8;
+  loop-j = λ now. now.j ≤ length now.data.now;
+}
+
+abbrev pub image-add_argb {𝓁} :
+  image-add_argb-given {𝓁, _}
+image-add_argb = record {
+  loop-i = λ now. now.i ≤ 4;
+}
+
+abbrev pub image-avg2_px {𝓁} :
+  image-avg2_px-given {𝓁, _}
+image-avg2_px = record {
+  loop-i = λ now. now.i ≤ 4;
+}
+
+abbrev pub vp8-inverse_wht {𝓁} :
+  vp8-inverse_wht-given {𝓁, _}
+vp8-inverse_wht = record {
+  loop-i = λ now. now.i ≤ 4;
+  loop-i-2 = λ now. now.i ≤ 4;
+}
+
+abbrev pub vp8-add_residual {𝓁} :
+  vp8-add_residual-given {𝓁, _}
+vp8-add_residual = record {
+  loop-i = λ now. now.i ≤ 4;
+  loop-i-2 = λ now. now.i ≤ 4;
+  loop-x = λ now. now.x ≤ 4;
+}

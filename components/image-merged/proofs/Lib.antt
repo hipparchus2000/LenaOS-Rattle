@@ -1,3 +1,107 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Round 36 attempt 4 (21 Dec 2026). Attempt-3/4 VM
+-- log (/tmp/r36c/image-merged.log): 22 errors --
+-- 6x negative-numeral clauses (each of the 3 lines
+-- reported twice; then `neg_of_nat`, which attempt 6
+-- showed is not in scope either; now specs.z_le
+-- against specs.z_neg8192/z_8192/z_neg128/z_127,
+-- same clauses, nothing weakened),
+-- the stale `image-idct_block-cast-sum-goal` label
+-- (renamed by attempt-2 shaping; dropped), 4 grind
+-- answers that found no proof, and 11 functions
+-- with tactic goals. The grind failures were all
+-- false-as-stated goals, not lemma distance:
+-- floor/ceil `v as i32` and scale `(v & 255) as u8`
+-- exact-conversion/InRange goals (fractional v;
+-- bit_and opaque), sqrt's loop-carried y abstract
+-- NaN. Fixes are body shaping, mirrored in LenaOS
+-- image.rs/vp8.rs, nothing weakened:
+-- * float->int casts go through trunc_i64 (IEEE
+--   bits, sbc/pcm idiom): clamp8, IDCT px, svg_color,
+--   floor/ceil (has_frac from bits, no int->float
+--   cast), SVG raster size and fill alpha.
+-- * float .clamp(lo, hi) -> .min(hi).max(lo)
+--   throughout the failing functions (clamp's spec
+--   does not bound NaN; min/max does), one operation
+--   per let with identity caps on intermediates and
+--   loop accumulators (IDCT sums, sqrt y, SVG
+--   geometry); closures (map_x/map_y/dim/fill) cap
+--   their captures inside the body so no NotNan
+--   precondition is left for callers.
+-- * sign-reinterpretation casts by arithmetic:
+--   VP8L delta `as i8`, VP8 decode_block `as i16`.
+-- * branch-fact divisors: render_planes hdiv/vdiv,
+--   VP8L tile size, predict_mb size.clamp(1, 16)
+--   (was `(size.max(1) & 31)`, bit_and opaque),
+--   polygon den_d; scale masks -> % 256.
+-- Behaviour: identity on reachable inputs except
+-- extreme ratios (capped at 1e9 instead of inf
+-- resetting the SVG raster fit) and sqrt_f32 for
+-- v < 1e-20 (converges from 1e-20; the diagonal
+-- use has v >= 5e-13). The two answers below are
+-- the ones attempt 4 showed still named and, for
+-- clamp8, proved by grind; sqrt's goal is unchanged
+-- in name and its operands are now capped, so grind
+-- is retried on a true goal. Every other former
+-- answer's goal was eliminated by shaping, so the
+-- answer is dropped (stale answers error). Nothing
+-- here is claimed proved until the next VM run.
+
+-- Attempt 6 (r36d log, 11 errors): 6x neg_of_nat
+-- scope (3 clause lines x2; restated z_le above),
+-- this sqrt answer's goal renamed -y -> -q by the
+-- attempt-4 shaping (log suggests -q; renamed,
+-- grind retried on the same true goal), and 4
+-- functions with tactic goals (13 goals): cast
+-- FitsUnsigned on trunc_i64 % 256/% 8193 (idct,
+-- clamp8, svg_color closure, raster size, fill
+-- alpha) and NotNan add/sub closure preconditions
+-- (map_x/map_y at rect/circle, x+w/y+h). Shaped,
+-- not answered: % -> .clamp(0,255)/.clamp(0,8192)
+-- before the cast (ttf/pdf idiom, identity on the
+-- capped ranges), map_x/map_y and rect adds through
+-- bound_f32/add_1e9/sub_1e9/mul_1e9 fin_le helpers.
+-- clamp8's answer below was not stale in attempt 6
+-- (only its cast goal remained), so it is kept.
+-- Nothing here is claimed proved until the next
+-- VM run.
+-- Attempt-8 log (/tmp/r36e/image-merged.log):
+-- 1 error, image-decode_svg, 10 NotNan goals
+-- (ox sub/div, ryp mul, dxn/dyn_ sub, polygon
+-- dy sub, line t div, fx add, fy mul/add).
+-- Shaped through add/sub/mul_1e9 plus new
+-- half_1e9/div_1e9 fin_le helpers (symmetric
+-- partners too), mirrored in LenaOS image.rs;
+-- no new grind answers -- goals eliminated by
+-- construction, and a blind answer would risk
+-- staleness. The clamp8/sqrt answers below
+-- were neither stale nor failing in attempt 8
+-- (its only error was decode_svg), so both are
+-- kept unchanged. Nothing weakened; nothing
+-- here is claimed proved until the next VM run.
+-- Attempt-10 log (/tmp/r36f/home/rattle/
+-- image-merged-r36f.log): 1 error, decode_svg,
+-- 1 goal not_nan_add-cross (polygon cross add;
+-- both operands already +-1e9-capped, goal
+-- true, attempt-8's predicted migration).
+-- Shaped through existing add_1e9, mirrored in
+-- LenaOS image.rs; identity sweep 2,022,707
+-- checks 0 diffs. No new grind answer; the
+-- clamp8/sqrt answers below were neither stale
+-- nor failing in attempt 10, kept unchanged.
+-- Nothing weakened; nothing claimed proved
+-- until the next VM run.
+from Rattle.image_merged.crate.needs use
+  image-clamp8-not_nan_add-result-goal,
+  image-sqrt_f32-not_nan_div-q-goal
+
+pub image-clamp8-not_nan_add-result {𝓁} :
+  image-clamp8-not_nan_add-result-goal {𝓁}
+image-clamp8-not_nan_add-result known = grind
+
+pub image-sqrt_f32-not_nan_div-q {𝓁} :
+  image-sqrt_f32-not_nan_div-q-goal {𝓁}
+image-sqrt_f32-not_nan_div-q known = grind
