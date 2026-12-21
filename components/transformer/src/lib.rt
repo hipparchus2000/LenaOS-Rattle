@@ -649,7 +649,7 @@ impl Model {
 
     /// KV-cache bytes (f32 k + v, all layers, `max_pos` positions).
     pub fn kv_bytes(&self) -> usize
-        ensures { result ≡ self.n_layer * self.max_pos * self.kv_dim * 8 }
+        ensures { result ≡ self.now.n_layer * self.now.max_pos * self.now.kv_dim * 8 }
     {
         self.n_layer * self.max_pos * self.kv_dim * 2 * 4
     }
@@ -771,7 +771,7 @@ pub fn xorshift64(state: &mut u64) -> u64
 
 /// Uniform f32 in [0, 1) from the RNG (top 24 bits).
 pub fn rand_f32(state: &mut u64) -> f32
-    ensures { 0.0 ≤ result ∧ result < 1.0 }
+    ensures { 0 ≤ result ∧ result < 1 }
 {
     ((xorshift64(state) >> 40) as f32) / 16777216.0
 }

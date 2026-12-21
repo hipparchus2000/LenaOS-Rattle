@@ -1243,7 +1243,7 @@ fn cff_outline(
 
 /// True if `data` parses as a face with CFF outlines.
 pub fn is_cff(data: &[u8]) -> bool
-    ensures { length (data.now) ≡ 0 ⇒ result ≡ false }
+    ensures { length (data.now) ≡ 0 → result ≡ false }
 {
     Face::parse(data).map(|f| f.cff.is_some()).unwrap_or(false)
 }

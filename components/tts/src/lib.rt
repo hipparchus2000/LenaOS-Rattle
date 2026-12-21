@@ -348,7 +348,7 @@ fn expand_number(tok: &str) -> Option<Vec<String>> {
 
 #[total]
 fn is_vowel(c: u8) -> bool
-    ensures { c ≡ 97 ⇒ result ≡ true }
+    ensures { c ≡ 97 → result ≡ true }
 {
     matches!(c, b'a' | b'e' | b'i' | b'o' | b'u')
 }

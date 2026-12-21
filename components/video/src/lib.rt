@@ -76,7 +76,7 @@
 //!   Opus/Vorbis chains under them) as modules exactly
 //!   as hkdf builds sha256.
 //! D4 contract clause: seek_fraction carries an
-//!   ensures stating the result lies in 0.0..=1.0,
+//!   ensures stating the result lies in 0..=1,
 //!   plus #[total]. One signature line gains a clause
 //!   and a brace line.
 //! (D3/D5/D6 unused: no later-slice stubs -- this
@@ -1530,7 +1530,7 @@ pub fn controls_hit(box_w: f32, box_h: f32, x: f32, y: f32) -> ControlHit {
 /// Seek-track fill fraction for painting.
 #[total]
 pub fn seek_fraction(position_ms: i64, duration_ms: u64) -> f32
-    ensures { 0.0 ≤ result × result ≤ 1.0 }
+    ensures { 0 ≤ result × result ≤ 1 }
 {
     if duration_ms == 0 {
         return 0.0;

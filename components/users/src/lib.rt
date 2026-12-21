@@ -835,7 +835,7 @@ pub mod host {
             init: fn() -> T,
         }
         impl<T> LazyMutex<T> {
-            pub const fn new(init: fn() -> T) -> Self {
+            pub const fn new(init: fn() -> T) -> Self where fn() -> T: Unconditional {
                 Self { cell: OnceLock::new(), init }
             }
             pub fn lock(&self) -> MutexGuard<'_, T> {

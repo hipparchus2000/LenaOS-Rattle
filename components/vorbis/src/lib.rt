@@ -166,7 +166,7 @@ fn floor1_inverse_db(v: i32) -> f32 {
 
 #[total]
 pub fn ilog(x: u32) -> u32
-    ensures { x ≡ 0 ⇒ result ≡ 0 }
+    ensures { x ≡ 0 → result ≡ 0 }
 {
     let mut r = 0;
     let mut v = x;
