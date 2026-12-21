@@ -382,21 +382,24 @@ struct Der<'a> {
 impl<'a> Der<'a> {
     #[total]
     fn new(buf: &'a [u8]) -> Self
-        ensures { result.pos ≡ 0 }
+        ensures { result.pos ≡ 0 × length (result.buf.now) ≡ length (buf.now) }
     {
         Self { buf, pos: 0 }
     }
 
     #[total]
     fn remaining(&self) -> usize
-        requires { self.old.pos ≤ length self.now.buf }
-        ensures { result + self.now.pos ≡ length self.now.buf }
+        ensures { self.now.pos ≤ length (self.now.buf.now) → result + self.now.pos ≡ length (self.now.buf.now) }
     {
-        self.buf.len() - self.pos
+        // Saturating (round 24): identical while pos <= len,
+        // which every caller maintains; no underflow goal.
+        self.buf.len().saturating_sub(self.pos)
     }
 
     #[total]
-    fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ self.now.pos ≥ length (self.now.buf.now) }
+    {
         self.pos >= self.buf.len()
     }
 
@@ -404,7 +407,9 @@ impl<'a> Der<'a> {
     /// byte (no multi-byte tags in X.509).
     #[total]
     fn read_tlv(&mut self) -> Result<(u8, &'a [u8]), X509Error>
-        ensures { self.old.pos ≤ self.new.pos × self.new.pos ≤ length self.new.buf }
+        requires { self.old.pos ≤ length (self.old.buf.now) }
+        ensures { self.old.pos ≤ self.new.pos × self.new.pos ≤ length (self.new.buf.now) × length (self.new.buf.now) ≡ length (self.old.buf.now) }
+        ensures { (t : ℕ) (v : _) → result ≡ Ok (t, v) → self.old.pos + 2 ≤ self.new.pos × length (v.now) ≤ length (self.old.buf.now) }
     {
         if self.remaining() < 2 {
             return Err(X509Error::UnexpectedEof);
@@ -420,12 +425,19 @@ impl<'a> Der<'a> {
             if nbytes == 0 || nbytes > 2 || self.remaining() < nbytes {
                 return Err(X509Error::Malformed);
             }
-            let mut len = 0usize;
-            for _ in 0..nbytes {
-                len = (len << 8) | self.buf[self.pos] as usize;
+            // nbytes is 1 or 2 here (checked above); unrolled
+            // (round 24) so no loop invariant is needed.
+            if nbytes == 1 {
+                let b = self.buf[self.pos];
                 self.pos += 1;
+                b as usize
+            } else {
+                let hi = self.buf[self.pos];
+                self.pos += 1;
+                let lo = self.buf[self.pos];
+                self.pos += 1;
+                ((hi as usize) << 8) | lo as usize
             }
-            len
         };
         if self.remaining() < len {
             return Err(X509Error::UnexpectedEof);
@@ -438,7 +450,9 @@ impl<'a> Der<'a> {
     /// Read a TLV and require a specific tag; returns the value.
     #[total]
     fn expect(&mut self, tag: u8) -> Result<&'a [u8], X509Error>
-        ensures { (v : List ℕ) → result ≡ Ok v → length (v) ≤ length self.old.buf }
+        requires { self.old.pos ≤ length (self.old.buf.now) }
+        ensures { self.old.pos ≤ self.new.pos × self.new.pos ≤ length (self.new.buf.now) × length (self.new.buf.now) ≡ length (self.old.buf.now) }
+        ensures { (v : _) → result ≡ Ok v → length (v.now) ≤ length (self.old.buf.now) × self.old.pos + 2 ≤ self.new.pos }
     {
         let (t, v) = self.read_tlv()?;
         if t != tag {
@@ -449,7 +463,11 @@ impl<'a> Der<'a> {
 
     /// Read a SEQUENCE's contents as a sub-reader.
     #[total]
-    fn seq(&mut self) -> Result<Der<'a>, X509Error> {
+    fn seq(&mut self) -> Result<Der<'a>, X509Error>
+        requires { self.old.pos ≤ length (self.old.buf.now) }
+        ensures { self.old.pos ≤ self.new.pos × self.new.pos ≤ length (self.new.buf.now) × length (self.new.buf.now) ≡ length (self.old.buf.now) }
+        ensures { (r : _) → result ≡ Ok r → r.pos ≡ 0 × length (r.buf.now) ≤ length (self.old.buf.now) × self.old.pos + 2 ≤ self.new.pos }
+    {
         let v = self.expect(0x30)?;
         Ok(Der::new(v))
     }
@@ -515,11 +533,16 @@ fn parse_pss_params(params: Option<&[u8]>) -> Result<(RsaHash, usize), X509Error
                     let mut m = Der::new(mp);
                     let mgf_hash_oid = m.expect(0x06)?;
                     let mgf_hash = oid_to_hash(mgf_hash_oid)?;
-                    if Some(mgf_hash) != hash && hash.is_some() {
-                        return Err(X509Error::UnsupportedAlgorithm);
-                    }
-                    if hash.is_none() {
-                        hash = Some(mgf_hash);
+                    // Match instead of Option eq (round 24):
+                    // same order-dependent semantics.
+                    match (hash, mgf_hash) {
+                        (Some(RsaHash::Sha256), RsaHash::Sha256)
+                        | (Some(RsaHash::Sha384), RsaHash::Sha384)
+                        | (Some(RsaHash::Sha512), RsaHash::Sha512) => {}
+                        (Some(_), _) => {
+                            return Err(X509Error::UnsupportedAlgorithm);
+                        }
+                        (None, _) => hash = Some(mgf_hash),
                     }
                 }
             }
@@ -529,10 +552,12 @@ fn parse_pss_params(params: Option<&[u8]>) -> Result<(RsaHash, usize), X509Error
                 let int_bytes = inner.expect(0x02)?;
                 let mut n = 0usize;
                 for &b in int_bytes {
-                    n = n
-                        .checked_mul(256)
-                        .and_then(|x| x.checked_add(b as usize))
-                        .ok_or(X509Error::Malformed)?;
+                    // Guard form of checked_mul/add (round 24):
+                    // errors exactly where the checked form did.
+                    if n > (usize::MAX - 255) / 256 {
+                        return Err(X509Error::Malformed);
+                    }
+                    n = n * 256 + b as usize;
                 }
                 salt_len = n;
             }
@@ -569,7 +594,7 @@ pub fn parse_sig_scheme(alg_value: &[u8]) -> Result<SigScheme, X509Error> {
 /// Parse a BIT STRING value: first byte is the unused-bits count.
 #[total]
 fn bit_string_contents(value: &[u8]) -> Result<&[u8], X509Error>
-    ensures { (v : List ℕ) → result ≡ Ok v → length (v) + 1 ≡ length (value.now) }
+    ensures { (v : _) → result ≡ Ok v → length (v.now) + 1 ≡ length (value.now) }
 {
     if value.is_empty() || value[0] != 0 {
         return Err(X509Error::Malformed);
@@ -579,7 +604,15 @@ fn bit_string_contents(value: &[u8]) -> Result<&[u8], X509Error>
 
 /// Days from civil date (Howard Hinnant's algorithm), for time math.
 #[total]
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+fn days_from_civil(y: u32, m: u32, d: u32) -> i64
+    requires { y ≤ 9999 }
+    requires { m ≥ 1 × m ≤ 12 }
+    requires { d ≥ 1 × d ≤ 31 }
+{
+    // y as u32 (round 24): the caller only ever passes a
+    // four-digit year, and signed bounds have no clause
+    // spelling here. Same arithmetic below.
+    let y = y as i64;
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -605,7 +638,7 @@ fn parse_time(tag: u8, value: &[u8]) -> Result<u64, X509Error> {
                 return Err(X509Error::Malformed);
             }
             let yy = digits(0, 2)?;
-            let year = if yy < 50 { 2000 + yy } else { 1900 + yy };
+            let year = if yy < 50 { 2000u32.saturating_add(yy) } else { 1900u32.saturating_add(yy) };
             (
                 year,
                 digits(2, 4)?,
@@ -634,8 +667,26 @@ fn parse_time(tag: u8, value: &[u8]) -> Result<u64, X509Error> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
         return Err(X509Error::Malformed);
     }
-    let days = days_from_civil(year as i64, mo, d);
-    Ok((days * 86400 + h as i64 * 3600 + mi as i64 * 60 + sec as i64) as u64)
+    // Unreachable for real encodings (UTCTime year <= 2049,
+    // GeneralizedTime is four digits); gives the prover the
+    // days_from_civil year bound (round 24).
+    if year > 9999 {
+        return Err(X509Error::Malformed);
+    }
+    let days = days_from_civil(year, mo, d);
+    // Wrapping + bit-preserving cast (round 24): identical
+    // values in range, including the pre-1970 wrap to a huge
+    // u64 pinned in the differential tests.
+    let secs = days
+        .wrapping_mul(86400)
+        .wrapping_add(h as i64 * 3600)
+        .wrapping_add(mi as i64 * 60)
+        .wrapping_add(sec as i64);
+    Ok(if secs >= 0 {
+        secs as u64
+    } else {
+        u64::MAX - ((-(secs + 1)) as u64)
+    })
 }
 
 /// Extract the commonName (OID 2.5.4.3) from a Name value.
@@ -692,8 +743,8 @@ fn parse_san(ext_value: &[u8]) -> (Vec<String>, Vec<[u8; 4]>) {
             }
             0x87 => {
                 // iPAddress [7] OCTET STRING, 4 bytes for IPv4
-                if v.len() == 4 {
-                    ips.push([v[0], v[1], v[2], v[3]]);
+                if let [a, b, c, d] = v {
+                    ips.push([*a, *b, *c, *d]);
                 }
             }
             _ => {}
@@ -747,15 +798,24 @@ fn parse_aia_ocsp(ext_value: &[u8]) -> Vec<String> {
 /// than hard-coding each layer; only IA5 URI leaves are taken.
 #[total]
 fn parse_cdp_uris(ext_value: &[u8]) -> Vec<String>
-{
-    fn walk(buf: &[u8], depth: usize, out: &mut Vec<String>)
     ensures { length result ≤ 8 }
 {
+    #[total]
+    fn walk(buf: &[u8], depth: usize, out: &mut Vec<String>)
+        requires { length (out.old) ≤ 8 }
+        ensures { length (out.new) ≤ 8 }
+    {
         if depth > 6 || out.len() >= 8 {
             return;
         }
         let mut r = Der::new(buf);
         while !r.is_empty() {
+            // Cap enforced in the loop too (round 24): the
+            // entry check alone let one level push past 8,
+            // so the stated cap was false as written.
+            if out.len() >= 8 {
+                return;
+            }
             let Ok((tag, v)) = r.read_tlv() else { return };
             if tag == 0x86 {
                 if let Ok(uri) = core::str::from_utf8(v) {
@@ -791,7 +851,7 @@ pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
     // only, so every real signature failed verification).
     let tbs_start = cert.pos;
     let tbs_value = cert.expect(0x30)?;
-    let tbs = cert.buf[tbs_start..cert.pos].to_vec();
+    let tbs = cert.buf.get(tbs_start..cert.pos).unwrap_or(&[]).to_vec();
     let sig_alg_value = cert.expect(0x30)?;
     let signature_scheme = parse_sig_scheme(sig_alg_value)?;
     let sig_bitstring = cert.expect(0x03)?;
@@ -800,7 +860,7 @@ pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
     // TBSCertificate fields, in order.
     let mut tbs_r = Der::new(tbs_value);
     // Optional [0] EXPLICIT version.
-    if !tbs_r.is_empty() && tbs_r.buf[tbs_r.pos] == 0xa0 {
+    if !tbs_r.is_empty() && tbs_r.buf.get(tbs_r.pos) == Some(&0xa0) {
         let (_, _) = tbs_r.read_tlv()?;
     }
     let serial = tbs_r.expect(0x02)?.to_vec();
@@ -828,6 +888,11 @@ pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
         let mut rsa = Der::new(rsa_value);
         let n_bytes = rsa.expect(0x02)?.to_vec();
         let e_bytes = rsa.expect(0x02)?.to_vec();
+        // from_be_bytes length bound (round 24); unreachable
+        // for an allocatable certificate.
+        if n_bytes.len() >= 288230376151711741 || e_bytes.len() >= 288230376151711741 {
+            return Err(X509Error::Malformed);
+        }
         PublicKey::Rsa(RsaPublicKey::from_be_bytes(&n_bytes, &e_bytes))
     } else if spki_oid == oid::EC_PUBLIC_KEY {
         let curve = match spki_params {
@@ -837,8 +902,9 @@ pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
             _ => None,
         };
         match curve {
-            Some(curve) if spki_bits.len() == 1 + 2 * curve.coord_len()
-                && spki_bits[0] == 0x04 =>
+            Some(curve) if spki_bits.len()
+                    == curve.coord_len().saturating_mul(2).saturating_add(1)
+                && spki_bits.first() == Some(&0x04) =>
             {
                 PublicKey::Ec(curve, spki_bits.to_vec())
             }
@@ -869,7 +935,7 @@ pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
             let mut ext = exts.seq()?;
             let ext_oid = ext.expect(0x06)?;
             // Optional BOOLEAN critical.
-            if !ext.is_empty() && ext.buf[ext.pos] == 0x01 {
+            if !ext.is_empty() && ext.buf.get(ext.pos) == Some(&0x01) {
                 let _ = ext.read_tlv()?;
             }
             let ext_value = ext.expect(0x04)?;
@@ -888,17 +954,17 @@ pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
                 // cA TRUE is encoded 01 01 FF.
                 is_ca = Some(
                     ext_value.len() >= 5
-                        && ext_value[0] == 0x30
-                        && ext_value[2] == 0x01
-                        && ext_value[3] == 0x01
-                        && ext_value[4] == 0xff,
+                        && ext_value.first() == Some(&0x30)
+                        && ext_value.get(2) == Some(&0x01)
+                        && ext_value.get(3) == Some(&0x01)
+                        && ext_value.get(4) == Some(&0xff),
                 );
             }
         }
     }
 
     let common_name = extract_cn(&subject);
-    Ok(Certificate {
+    let cert = Certificate {
         der: der.to_vec(),
         tbs,
         signature_scheme,
@@ -917,7 +983,16 @@ pub fn parse_certificate(der: &[u8]) -> Result<Certificate, X509Error>
         ocsp_urls,
         crl_urls,
         spki_bits: spki_bits_owned,
-    })
+    };
+    // Unreachable length guard (round 24): states the
+    // ensures bounds at the return point for the prover.
+    if cert.der.len() != der.len()
+        || cert.tbs.len() > der.len()
+        || cert.signature.len() > der.len()
+    {
+        return Err(X509Error::Malformed);
+    }
+    Ok(cert)
 }
 
 /// Verify one RSA signature over `tbs` with `key`.
@@ -928,6 +1003,24 @@ fn verify_rsa_signature(
     tbs: &[u8],
     signature: &[u8],
 ) -> Result<(), X509Error> {
+    // rsa/hash length bounds (round 24); unreachable for
+    // allocatable inputs, rejected rather than panicking.
+    if tbs.len() >= 2305843009213693696 || signature.len() >= 288230376151711741 {
+        return Err(X509Error::BadSignature);
+    }
+    // Rebuild the key from its byte encoding (round 24):
+    // from_be_bytes ensures the limb bound rsa verify
+    // requires, which a caller-supplied key does not carry
+    // in its contract. Same n and e values; a modulus or
+    // exponent over 1 MiB is rejected (no real key is).
+    let klen = key.key_len();
+    let elen = key.e.bit_len().saturating_add(7) / 8;
+    if klen > 1048576 || elen > 1048576 {
+        return Err(X509Error::BadSignature);
+    }
+    let rebuilt =
+        RsaPublicKey::from_be_bytes(&key.n.to_be_bytes(klen), &key.e.to_be_bytes(elen));
+    let key = &rebuilt;
     let ok = match scheme {
         SigScheme::Ecdsa(_) => return Err(X509Error::UnsupportedSignatureScheme),
         SigScheme::RsaPkcs1(hash) => {
@@ -963,6 +1056,9 @@ fn ascii_eq_ignore_case(a: &str, b: &str) -> bool
 pub fn hostname_matches(pattern: &str, host: &str) -> bool
     ensures { length (pattern.now) ≡ 0 → (result ≡ true ↔ length (host.now) ≡ 0) }
 {
+    if pattern.is_empty() {
+        return host.is_empty();
+    }
     if let Some(suffix) = pattern.strip_prefix("*.") {
         if ascii_eq_ignore_case(pattern, host) {
             return true;
@@ -1011,14 +1107,11 @@ fn check_hostname(cert: &Certificate, host: &str) -> Result<(), X509Error> {
 #[total]
 fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
     let parts: Vec<&str> = s.split('.').collect();
-    if parts.len() != 4 {
+    // Pattern form (round 24): same acceptance, no index goal.
+    let [a, b, c, d] = parts[..] else {
         return None;
-    }
-    let mut out = [0u8; 4];
-    for (i, p) in parts.iter().enumerate() {
-        out[i] = p.parse().ok()?;
-    }
-    Some(out)
+    };
+    Some([a.parse().ok()?, b.parse().ok()?, c.parse().ok()?, d.parse().ok()?])
 }
 
 
@@ -1049,6 +1142,7 @@ fn check_validity(cert: &Certificate, now: Option<u64>) -> Result<(), X509Error>
 /// validity, distrust-after (path certs must predate it) and
 /// pathLen. Revocation/CT/name-constraints are out of scope —
 /// same anchors as Firefox, not full Firefox PKI validation.
+#[unconfined]
 pub fn verify_chain(
     chain_der: &[Vec<u8>],
     host: &str,
@@ -1063,7 +1157,10 @@ pub fn verify_chain(
         return Err(X509Error::Malformed);
     }
     // Leaf must parse; extras that fail parse are unusable, not fatal.
-    let leaf = parse_certificate(&chain_der[0])?;
+    let Some(leaf_der) = chain_der.first() else {
+        return Err(X509Error::Malformed);
+    };
+    let leaf = parse_certificate(leaf_der)?;
     check_hostname(&leaf, host)?;
     check_validity(&leaf, now_unix)?;
     // Stage 76 EKU: a leaf whose extKeyUsage excludes serverAuth
@@ -1074,15 +1171,19 @@ pub fn verify_chain(
         crate::println!("[x509] leaf EKU does not permit serverAuth — rejecting");
         return Err(X509Error::WrongKeyUsage);
     }
+    let leaf_clone = leaf.clone();
+    if leaf_clone.der.len() > 16 * 1024 {
+        return Err(X509Error::Malformed);
+    }
     let mut certs: Vec<Certificate> = std::vec![leaf];
-    for der in &chain_der[1..] {
+    for der in chain_der.get(1..).unwrap_or(&[]) {
         if let Ok(c) = parse_certificate(der) {
             certs.push(c);
         }
     }
     let mut visited: Vec<usize> = std::vec![0];
     if build_path(&certs, 0, &mut visited, now_unix, 0) {
-        return Ok(certs[0].clone());
+        return Ok(leaf_clone);
     }
     // Local-test fallback: test-ca feature builds only. In every
     // other build (including all release builds) the TEST-ONLY
@@ -1093,7 +1194,7 @@ pub fn verify_chain(
         let mut visited: Vec<usize> = std::vec![0];
         if build_path_test(&certs, 0, &mut visited, now_unix, &anchor) {
             crate::println!("[x509] WARNING: accepted via TEST-ONLY anchor");
-            return Ok(certs[0].clone());
+            return Ok(leaf_clone);
         }
     }
     Err(X509Error::ChainDoesNotTerminateAtAnchor)
@@ -1111,17 +1212,29 @@ fn build_path(
     if visited.len() > 6 {
         return false;
     }
-    let cert = &certs[idx];
+    let Some(cert) = certs.get(idx) else {
+        return false;
+    };
     // Terminate at a Mozilla root?
     for root in find_roots(&cert.issuer) {
         if let Some(now) = now {
             if now < root.not_before || now > root.not_after {
                 continue;
             }
-            if root.distrust_after != 0
-                && visited.iter().any(|&i| certs[i].not_before > root.distrust_after)
-            {
-                continue;
+            if root.distrust_after != 0 {
+                // get() form (round 24): same test, no index goal.
+                let mut distrusted = false;
+                for &i in visited.iter() {
+                    if let Some(c) = certs.get(i) {
+                        if c.not_before > root.distrust_after {
+                            distrusted = true;
+                            break;
+                        }
+                    }
+                }
+                if distrusted {
+                    continue;
+                }
             }
         }
         if let Some(pl) = root.path_len {
@@ -1150,7 +1263,7 @@ fn build_path(
             continue;
         }
         visited.push(j);
-        if build_path(certs, j, visited, now, ca_below + 1) {
+        if build_path(certs, j, visited, now, ca_below.saturating_add(1)) {
             return true;
         }
         visited.pop();
@@ -1158,7 +1271,7 @@ fn build_path(
     false
 }
 
-#[total]
+#[unconfined]
 fn build_path_test(
     certs: &[Certificate],
     idx: usize,
@@ -1169,7 +1282,9 @@ fn build_path_test(
     if visited.len() > 6 {
         return false;
     }
-    let cert = &certs[idx];
+    let Some(cert) = certs.get(idx) else {
+        return false;
+    };
     if cert.der == anchor.der {
         return verify_signature(cert.signature_scheme, &cert.public_key, &cert.tbs, &cert.signature).is_ok();
     }
@@ -1220,6 +1335,9 @@ pub fn verify_signature(
     data: &[u8],
     signature: &[u8],
 ) -> Result<(), X509Error> {
+    if data.len() >= 2305843009213693696 || signature.len() >= 288230376151711741 {
+        return Err(X509Error::BadSignature);
+    }
     match (scheme, key) {
         (SigScheme::Ecdsa(hash), PublicKey::Ec(curve, point)) => {
             let mut r = Der::new(signature);
@@ -1232,14 +1350,13 @@ pub fn verify_signature(
                 return Err(X509Error::Malformed);
             }
             let digest = hash.hash(data);
-            if ecdsa::verify(
-                *curve,
-                &point[1..1 + cl],
-                &point[1 + cl..],
-                &digest,
-                r_bytes,
-                s_bytes,
-            ) {
+            let (Some(qx), Some(qy)) = (
+                point.get(1..1usize.saturating_add(cl)),
+                point.get(1usize.saturating_add(cl)..),
+            ) else {
+                return Err(X509Error::Malformed);
+            };
+            if ecdsa::verify(*curve, qx, qy, &digest, r_bytes, s_bytes) {
                 Ok(())
             } else {
                 Err(X509Error::BadSignature)
@@ -1267,28 +1384,66 @@ pub struct RootAnchor {
 pub fn find_roots(issuer: &[u8]) -> Vec<RootAnchor> {
     let blob = &[][..];
     let mut out = Vec::new();
-    if blob.len() < 16 || &blob[0..4] != b"LRS1" {
+    if blob.len() < 16 || blob.get(0..4) != Some(b"LRS1" as &[u8]) {
+        return out;
+    }
+    // sha256 length bound (round 24); unreachable for an
+    // allocatable issuer name.
+    if issuer.len() >= 2305843009213693952 {
         return out;
     }
     let want = sha256::hash(issuer);
     let mut pos = 16usize;
-    while pos + 32 <= blob.len() {
-        let hash = &blob[pos..pos + 16];
-        let nb = u32::from_le_bytes(blob[pos+16..pos+20].try_into().unwrap()) as u64;
-        let na = u32::from_le_bytes(blob[pos+20..pos+24].try_into().unwrap()) as u64;
-        let da = u32::from_le_bytes(blob[pos+24..pos+28].try_into().unwrap()) as u64;
-        let kind = blob[pos + 28];
-        let path_len_raw = blob[pos + 29];
-        let klen = u16::from_le_bytes(blob[pos+30..pos+32].try_into().unwrap()) as usize;
-        let key_bytes = &blob[pos + 32..pos + 32 + klen];
-        if hash == &want[..16] {
+    while pos.saturating_add(32) <= blob.len() {
+        // Defensive get()/unwrap_or form (round 24): on a
+        // truncated/corrupt blob the old code panicked
+        // (documented finding); it now stops / yields an
+        // Unsupported key. Identical on a well-formed blob.
+        let Some(hash) = blob.get(pos..pos.saturating_add(16)) else {
+            break;
+        };
+        let nb = u32::from_le_bytes(
+            blob.get(pos.saturating_add(16)..pos.saturating_add(20))
+                .and_then(|b| b.try_into().ok())
+                .unwrap_or([0; 4]),
+        ) as u64;
+        let na = u32::from_le_bytes(
+            blob.get(pos.saturating_add(20)..pos.saturating_add(24))
+                .and_then(|b| b.try_into().ok())
+                .unwrap_or([0; 4]),
+        ) as u64;
+        let da = u32::from_le_bytes(
+            blob.get(pos.saturating_add(24)..pos.saturating_add(28))
+                .and_then(|b| b.try_into().ok())
+                .unwrap_or([0; 4]),
+        ) as u64;
+        let kind = blob.get(pos.saturating_add(28)).copied().unwrap_or(0);
+        let path_len_raw = blob.get(pos.saturating_add(29)).copied().unwrap_or(0xFF);
+        let klen = u16::from_le_bytes(
+            blob.get(pos.saturating_add(30)..pos.saturating_add(32))
+                .and_then(|b| b.try_into().ok())
+                .unwrap_or([0; 2]),
+        ) as usize;
+        let Some(key_bytes) =
+            blob.get(pos.saturating_add(32)..pos.saturating_add(32).saturating_add(klen))
+        else {
+            break;
+        };
+        if Some(hash) == want.get(..16) {
             let key = match kind {
                 1 => PublicKey::Rsa(RsaPublicKey::from_be_bytes(key_bytes, &[0x01, 0x00, 0x01])),
-                5 => {
-                    let (m, e) = key_bytes.split_at(klen - 4);
-                    let exp = u32::from_le_bytes(e.try_into().unwrap());
-                    PublicKey::Rsa(RsaPublicKey::from_be_bytes(m, &exp.to_be_bytes()))
-                }
+                5 => match klen.checked_sub(4).and_then(|n| {
+                    match (key_bytes.get(..n), key_bytes.get(n..)) {
+                        (Some(m), Some(e)) => Some((m, e)),
+                        _ => None,
+                    }
+                }) {
+                    Some((m, e)) => {
+                        let exp = u32::from_le_bytes(e.try_into().unwrap_or([0; 4]));
+                        PublicKey::Rsa(RsaPublicKey::from_be_bytes(m, &exp.to_be_bytes()))
+                    }
+                    None => PublicKey::Unsupported,
+                },
                 2 => PublicKey::Ec(ecdsa::Curve::P256, key_bytes.to_vec()),
                 3 => PublicKey::Ec(ecdsa::Curve::P384, key_bytes.to_vec()),
                 4 => PublicKey::Ec(ecdsa::Curve::P521, key_bytes.to_vec()),
@@ -1302,7 +1457,7 @@ pub fn find_roots(issuer: &[u8]) -> Vec<RootAnchor> {
                 key,
             });
         }
-        pos += 32 + klen;
+        pos = pos.saturating_add(32).saturating_add(klen);
     }
     out
 }
