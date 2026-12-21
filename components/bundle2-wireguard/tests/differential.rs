@@ -1,6 +1,6 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
+// Differential vectors for src/lib.rt (proved round 31).
 // Sequential main: global state shared, order matters.
-//   { echo 'pub mod bundle2_wireguard {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
+//   { echo 'pub mod bundle2_wireguard {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^#!\[targets|^//!' src/lib.rt | sed -E 's/, Drop\)/)/g; s/Drop, //g; s/\b(BIND_OK|BOUND|CALLER|CALLS|DIRS|ESTABLISHED|FILES|INBOX|IP|LISTENING|NET_CALLS|NET_OK|NOW|PACKETS|PLAYS|POSTS|RESULT|SENT|STATES|WALL)\.lock\(\)/\1.lock().unwrap()/g; s/self\.0\.lock\(\)/self.0.lock().unwrap()/; s/let mut s = STATE\.lock\(\);/let mut s = STATE.lock().unwrap();/; s/\*STATE\.lock\(\) = 0x/\*STATE.lock().unwrap() = 0x/'; echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-bundle2-wireguard && timeout 60 /tmp/diff-bundle2-wireguard
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
@@ -97,6 +97,69 @@ fn main() {
         check!("handshake timestamp replay rejected", handshake_respond(&server_priv,&server_pub,&client_pub,&[0u8;32],&mut last_ts,&replay).is_none());
         let mut bad=make_init({let mut t=ts;t[7]=2;t}); bad[120]^=1;
         check!("handshake bad mac1 rejected", handshake_respond(&server_priv,&server_pub,&client_pub,&[0u8;32],&mut last_ts,&bad).is_none());
+    }
+    // Round 31 bug regressions (mirror LenaOS host test).
+    {
+        let key=[5u8;32];
+        let pkt=transport_encrypt(&key,1,0,b"hello-inner-packet");
+        for byte in 1..4 { let mut bad=pkt.clone(); bad[byte]=1;
+            check!("transport reserved rejected", transport_decrypt(&key,&bad).is_none()); }
+        let limit=u64::MAX-8191;
+        for (counter,ok) in [(limit-1,true),(limit,false),(limit+1,false),(u64::MAX,false),(1u64<<63,true)] {
+            let p=transport_encrypt(&key,1,counter,b"x");
+            check!("transport counter limit", transport_decrypt(&key,&p).is_some()==ok);
+        }
+        // replay boundaries + seeded model
+        let mut max=0u64; let mut window=[0u64;32];
+        check!("replay diff boundaries", replay_check(&mut max,&mut window,4096,false)
+            && replay_check(&mut max,&mut window,4096-2047,true)
+            && !replay_check(&mut max,&mut window,4096-2048,true)
+            && !replay_check(&mut max,&mut window,4096-2049,true)
+            && replay_check(&mut max,&mut window,4096-1024,true));
+        let mut seed=0x123456789abcdef0u64;
+        let mut rng=move||{ seed^=seed<<13; seed^=seed>>7; seed^=seed<<17; seed };
+        let mut max2=0u64; let mut win2=[0u64;32];
+        let mut seen=std::collections::HashSet::new();
+        let mut model_max:Option<u64>=None; let mut base=10000u64; let mut model_ok=true;
+        for step in 0..4000 {
+            if step%97==0 { base+=rng()%3000; }
+            let counter=base+(rng()%5000);
+            let got=replay_check(&mut max2,&mut win2,counter,model_max.is_some());
+            let expect=match model_max{None=>true,Some(m)=>counter>m||(m-counter<2048&&!seen.contains(&counter))};
+            if got!=expect { model_ok=false; break; }
+            if expect { seen.insert(counter); model_max=Some(model_max.map_or(counter,|m|m.max(counter))); }
+        }
+        check!("replay seeded model", model_ok);
+    }
+    {
+        // setpeer validation: /33, bad ip, invalid psk rejected whole
+        let peer_a=host::bundle2::b64_encode(&[9u8;32]);
+        handle_command(&format!("setpeer {} 10.99.0.2/31",peer_a));
+        check!("setpeer /31 ok", status_line().contains("allowed=10.99.0.2/31"));
+        handle_command(&format!("setpeer {} 10.99.0.2/33",peer_a));
+        check!("setpeer /33 rejected", status_line().contains("allowed=10.99.0.2/31"));
+        handle_command(&format!("setpeer {} not-an-ip/32",peer_a));
+        check!("setpeer bad ip rejected", status_line().contains("allowed=10.99.0.2/31"));
+        let peer_b=host::bundle2::b64_encode(&[7u8;32]);
+        let cfg_before=String::from_utf8_lossy(&host::fs::boot_disk::snapshot(CONFIG).unwrap()).into_owned();
+        handle_command(&format!("setpeer {} 10.99.0.2/32 notbase64!!",peer_b));
+        let cfg_after=String::from_utf8_lossy(&host::fs::boot_disk::snapshot(CONFIG).unwrap()).into_owned();
+        check!("setpeer invalid psk rejected whole", cfg_after==cfg_before && !cfg_after.contains(&peer_b));
+        check!("setpeer resets last_timestamp", !cfg_after.contains("last_timestamp="));
+    }
+    {
+        // bind failure: enable does not mark listening, retry binds
+        handle_command("genkey");
+        let peer=host::bundle2::b64_encode(&[9u8;32]);
+        handle_command(&format!("setpeer {} 10.99.0.2/32",peer));
+        host::net::udp::reset();
+        host::net::udp::set_bind_ok(false);
+        handle_command("enable");
+        check!("bind failure unbound", host::net::udp::bound().is_empty());
+        host::net::udp::set_bind_ok(true);
+        handle_command("enable");
+        check!("enable retries bind", host::net::udp::bound().contains(&DEFAULT_PORT));
+        handle_command("disable");
     }
     handle_command("bogus");
 

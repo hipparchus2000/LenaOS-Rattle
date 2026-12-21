@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_wireguard.crate.given use
+  replay_check-given, host-bundle2-hex_decode-given
+from Prim.Native.Nat use ◌≤◌
+from native.List use length
+
+-- Round 31: replay window shift counts i down from
+-- 32; hex_decode steps i by 2 while i+1 < b.len().
+abbrev pub replay_check {𝓁} :
+  replay_check-given {𝓁, _}
+replay_check = record {
+  loop-i = λ now. now.i ≤ 32;
+}
+
+abbrev pub host-bundle2-hex_decode {𝓁} :
+  host-bundle2-hex_decode-given {𝓁, _}
+host-bundle2-hex_decode = record {
+  loop-i = λ now. now.i ≤ length now.b.now;
+}

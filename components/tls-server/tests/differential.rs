@@ -1,41 +1,41 @@
-// Differential tests for src/lib.rt. UNVERIFIED as Rattle;
-// run against the contract-stripped Rust. The test side is a
-// small TLS 1.3 client written from RFC 8446 (key schedule,
-// transcript, Finished and CertificateVerify verification,
-// record protection) using the sibling crypto components, so
-// the server state machine is checked against an independent
-// construction of the protocol, not against its own outputs.
-// The certificate for private scalar 1 is additionally pinned
-// to values verified 20 Dec 2026 with OpenSSL 3.0.13
-// (x509 subject/issuer/dates/extensions, SHA-256 fingerprint,
-// SPKI pin via `openssl pkey -outform DER` + Python hashlib,
-// and `openssl dgst -sha256 -verify` on the TBS: Verified
-// OK). A full OpenSSL-client handshake against the stripped
-// server (openssl s_client over a local socket bridge,
-// TLS 1.3 + ChaCha20-Poly1305 + X25519 +
-// ecdsa_secp256r1_sha256, app data both ways, client
-// close_notify)
-// was also run 20 Dec 2026 and passed; see README. Findings
-// are pinned as-is, not fixed.
+// Differential tests for src/lib.rt. Round 31 (21 Dec 2026):
+// tls-server PROVED on the VM (//tls-server/proved:tls_server)
+// after re-translation from the current LenaOS server.rs,
+// which already contained the crypto-batch-2 fixes; the
+// finding pins of the first translation are inverted below
+// (KeyUpdate answered + body validated, encrypt_app
+// phase-guarded, fatal alerts everywhere, strict ClientHello,
+// RFC record limits, checked X25519). The test side is a
+// small TLS 1.3 client written from RFC 8446 using the
+// sibling crypto components. Certificate scalar-1 pins were
+// verified with OpenSSL 3.0.13 on 20 Dec 2026 and a real
+// openssl s_client handshake passed then; see README.
+// Jeff boundary method: limit-1/limit/limit+1, seeded-random
+// in range, type extremes (record/handshake lengths,
+// session_id, KeyUpdate body, app-data chunking).
 //
-// Strip recipe (sibling components as modules; a
-// DETERMINISTIC TEST DOUBLE for crate::rng -- wiring only,
-// not entropy; alloc:: rewritten to std:: as in ecdsa):
+// Strip recipe (siblings as modules, deterministic rng
+// double -- wiring only, not entropy):
 //   { for m in bignum sha256 hkdf chacha20-poly1305 ecdsa x25519; do
-//       n=$(echo $m | tr - _); echo "pub mod $n {";
-//       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]' \
-//         ../$m/src/lib.rt | sed 's/alloc::/std::/g'; echo '}'; done;
-//     echo 'pub mod rng { use std::sync::atomic::{AtomicU64, Ordering}; static S: AtomicU64 = AtomicU64::new(0x12345678); pub fn fill_bytes(b: &mut [u8]) { for x in b.iter_mut() { let mut v=S.load(Ordering::SeqCst); v^=v<<13; v^=v>>7; v^=v<<17; S.store(v,Ordering::SeqCst); *x=(v>>32) as u8; } } }';
+//       n=$(echo $m | tr - _)
+//       if [ $m = ecdsa ] || [ $m = x25519 ]; then
+//         echo "pub mod $n { use crate::rng; use crate::sha256;";
+//       else echo "pub mod $n {"; fi
+//       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
+//         ../$m/src/lib.rt | sed 's/alloc::/std::/g;
+//         s/^use sha256/use crate::sha256/; s/^use bignum/use crate::bignum/;
+//         s/^use rng/use crate::rng/; s/, Drop)/)/g; s/(Drop, /(/g';
+//       echo '}'; done;
+//     echo 'pub mod rng { ... deterministic fill_bytes double ... }';
 //     echo 'pub mod tls_server {';
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       src/lib.rt | sed 's/alloc::/std::/g'; echo '}'; } > tests/lib.rs
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
+//       src/lib.rt | sed 's/alloc::/std::/g; s/^use chacha20_poly1305/use crate::chacha20_poly1305/;
+//       s/^use rng;/use crate::rng;/; s/^use ecdsa;/use crate::ecdsa;/;
+//       s/^use hkdf;/use crate::hkdf;/; s/^use sha256;/use crate::sha256;/;
+//       s/^use x25519;/use crate::x25519;/; s/, Drop)/)/g; s/(Drop, /(/g';
+//     echo '}'; } > tests/lib.rs
 //   rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-tls-server
 //   /tmp/diff-tls-server
-// (rustc on this machine: ~/.cargo/bin/rustc.) Server log
-// lines ([tls-server] ...) on stdout are the component's own
-// println! calls, kept verbatim. Rattle verification is
-// still outstanding (next VM session) -- a stripped-Rust
-// pass proves the bodies, not the contracts.
 #[path = "lib.rs"]
 mod lib;
 pub use lib::{bignum, chacha20_poly1305, ecdsa, hkdf, rng, sha256, x25519};
@@ -119,6 +119,8 @@ struct Hello {
     share: Option<[u8; 32]>,
     extra_share_ext: bool,
     sigalgs: Vec<u16>,
+    groups: Vec<u16>,
+    omit_share: bool,
     extra_exts: Vec<u8>,
     ext_trailing: Vec<u8>,
     body_trailing: Vec<u8>,
@@ -135,6 +137,8 @@ impl Default for Hello {
             share: None, // filled by caller with the client public key
             extra_share_ext: false,
             sigalgs: vec![0x0403],
+            groups: vec![0x001D],
+            omit_share: false,
             extra_exts: Vec::new(),
             ext_trailing: Vec::new(),
             body_trailing: Vec::new(),
@@ -169,10 +173,17 @@ fn hello_body(h: &Hello, client_public: &[u8; 32]) -> Vec<u8> {
         for v in &h.versions { data.extend_from_slice(&v.to_be_bytes()); }
         exts.extend_from_slice(&ext(0x002B, &data));
     }
-    if let Some(share) = &h.share {
-        exts.extend_from_slice(&key_share_ext(share));
-    } else {
-        exts.extend_from_slice(&key_share_ext(client_public));
+    if !h.groups.is_empty() {
+        let mut data = ((h.groups.len() * 2) as u16).to_be_bytes().to_vec();
+        for g in &h.groups { data.extend_from_slice(&g.to_be_bytes()); }
+        exts.extend_from_slice(&ext(0x000A, &data));
+    }
+    if !h.omit_share {
+        if let Some(share) = &h.share {
+            exts.extend_from_slice(&key_share_ext(share));
+        } else {
+            exts.extend_from_slice(&key_share_ext(client_public));
+        }
     }
     if h.extra_share_ext {
         // A second key_share extension: duplicate, last wins.
@@ -247,6 +258,11 @@ impl Client {
             out.push((inner, content));
         }
         out
+    }
+    fn roll_server_app_secret(&mut self) {
+        let next = hkdf::expand_label(&self.server_app_secret, b"traffic upd", &[], 32);
+        self.server_app_secret.copy_from_slice(&next);
+        self.server_app_seq = 0;
     }
     fn roll_client_app_secret(&mut self) {
         let next = hkdf::expand_label(&self.client_app_secret, b"traffic upd", &[], 32);
@@ -554,33 +570,50 @@ fn main() {
     let (_, plain2) = session.feed(&rec).unwrap();
     check("keyupdate-rolls-client-keys", wire.is_empty() && plain.is_empty()
         && plain2 == b"after key update");
-    // FINDING pin: update_requested=1 gets no KeyUpdate back;
-    // the next server record is application data under the
-    // old keys (RFC 8446 4.6.3 says MUST send KeyUpdate).
+    // update_requested=1: server MUST answer with its own
+    // KeyUpdate (RFC 8446 4.6.3) and roll its sending keys.
     let (mut session, mut client) = established();
     let ku = client.handshake_record_app_keys(&hs_msg(24, &[1]));
     let (wire, _) = session.feed(&ku).unwrap();
     client.roll_client_app_secret();
-    let server_wire = session.encrypt_app(b"still old keys");
-    check("keyupdate-requested-ignored-finding", wire.is_empty()
-        && client.decrypt_server_app(&server_wire)
-            == vec![(23, b"still old keys".to_vec())]);
-    // FINDING pin: KeyUpdate body is never read -- empty body
-    // (and any byte) rolls the keys just the same.
+    check("keyupdate-requested-answered",
+        client.decrypt_server_app(&wire) == vec![(22, hs_msg(24, &[0]))]);
+    client.roll_server_app_secret();
+    let server_wire = session.encrypt_app(b"new server keys");
+    check("keyupdate-answer-rolls-server-keys",
+        client.decrypt_server_app(&server_wire)
+            == vec![(23, b"new server keys".to_vec())]);
+    // KeyUpdate body is exactly one byte, 0 or 1: empty,
+    // 2, and two-byte bodies are illegal_parameter (47),
+    // alerted under application keys.
+    for body in [&[][..], &[2][..], &[0, 0][..]] {
+        let (mut session, mut client) = established();
+        let ku = client.handshake_record_app_keys(&hs_msg(24, body));
+        let err = session.feed(&ku).unwrap_err();
+        let alert = session.take_pending_alert();
+        assert_eq!(err, TlsError::IllegalParameter);
+        assert_eq!(client.decrypt_server_app(&alert), vec![(21, vec![2, 47])]);
+    }
+    check("keyupdate-body-validated", true);
+    // Server-initiated key_update API.
     let (mut session, mut client) = established();
-    let ku = client.handshake_record_app_keys(&hs_msg(24, &[]));
-    session.feed(&ku).unwrap();
-    client.roll_client_app_secret();
-    let rec = client.app_record(b"empty keyupdate body");
-    let (_, plain) = session.feed(&rec).unwrap();
-    check("keyupdate-empty-body-accepted-finding", plain == b"empty keyupdate body");
+    let wire = session.key_update(true);
+    check("key-update-api", client.decrypt_server_app(&wire)
+        == vec![(22, hs_msg(24, &[1]))]);
+    client.roll_server_app_secret();
+    let wire = session.encrypt_app(b"after server ku");
+    check("key-update-api-rolls-keys", client.decrypt_server_app(&wire)
+        == vec![(23, b"after server ku".to_vec())]);
+    let mut session = TlsServerSession::new(&identity());
+    check("key-update-before-established-empty",
+        session.key_update(false).is_empty() && !session.is_closed());
 
     // ----- malformed / refused ClientHellos (alerts) -----
     let mut h = Hello::default();
     h.suites_raw = vec![0x13, 0x01]; // AES-128-GCM only
     let (err, alert) = expect_hello_error(&h);
-    check("no-chacha-suite-alert", err == TlsError::UnsupportedCipherSuite
-        && alert == vec![21, 3, 3, 0, 2, 2, 40]);
+    check("no-chacha-suite-alert-47", err == TlsError::UnsupportedCipherSuite
+        && alert == vec![21, 3, 3, 0, 2, 2, 47]);
     let mut h = Hello::default();
     h.versions = vec![0x0303];
     let (err, alert) = expect_hello_error(&h);
@@ -589,47 +622,57 @@ fn main() {
     let mut h = Hello::default();
     h.share = Some([0u8; 32]); // small-order: shared secret zero
     let (err, alert) = expect_hello_error(&h);
-    check("small-order-share-refused", err == TlsError::HandshakeFailure
-        && alert == vec![21, 3, 3, 0, 2, 2, 40]);
+    check("small-order-share-refused-47", err == TlsError::IllegalParameter
+        && alert == vec![21, 3, 3, 0, 2, 2, 47]);
     let mut h = Hello::default();
     h.sigalgs = vec![0x0804]; // rsa_pss_rsae_sha256 only
     let (err, _) = expect_hello_error(&h);
     check("no-ecdsa-sigalg-refused", err == TlsError::UnsupportedSignatureScheme);
     // No key_share extension at all (no HelloRetryRequest).
     let mut h = Hello::default();
-    h.share = Some([0u8; 32]);
-    h.extra_exts = Vec::new();
-    // Build by hand: default hello minus key_share is easier
-    // via a share of the wrong group -- use extra_exts trick:
-    // instead send a hello whose only share is secp256r1.
-    let mut body = hello_body(&Hello::default(), &{
-        let mut p = [0x11u8; 32]; x25519::public_key_from_private(&mut p)
-    });
-    // Patch group 0x001D -> 0x0017 in the key_share extension.
-    let at = body.windows(2).position(|w| w == [0x00, 0x1D]).unwrap();
-    body[at + 1] = 0x17;
-    let mut session = TlsServerSession::new(&identity());
-    let err = session.feed(&record(22, [3, 1], &hs_msg(1, &body))).unwrap_err();
+    h.omit_share = true;
+    let (err, alert) = expect_hello_error(&h);
     check("no-x25519-share-refused", err == TlsError::HandshakeFailure
-        && session.take_pending_alert() == vec![21, 3, 3, 0, 2, 2, 40]
-        && session.take_pending_alert().is_empty());
-    // Truncated / garbage ClientHello body: parse error maps
-    // to handshake_failure (40), not decode_error (50).
+        && alert == vec![21, 3, 3, 0, 2, 2, 40]);
+    // X25519 share but supported_groups does not list it.
+    let mut h = Hello::default();
+    h.groups = vec![0x0017];
+    let (err, alert) = expect_hello_error(&h);
+    check("share-group-not-supported-refused",
+        err == TlsError::IllegalParameter
+        && alert == vec![21, 3, 3, 0, 2, 2, 47]);
+    let mut h = Hello::default();
+    h.groups = Vec::new();
+    let (err, _) = expect_hello_error(&h);
+    check("no-supported-groups-refused", err == TlsError::IllegalParameter);
+    // Truncated / garbage ClientHello body: decode_error (50).
     let mut session = TlsServerSession::new(&identity());
     let err = session.feed(&record(22, [3, 1], &hs_msg(1, &[0x03, 0x03, 1, 2]))).unwrap_err();
-    check("truncated-hello-alert-40-finding", err == TlsError::InvalidMessage
-        && session.take_pending_alert() == vec![21, 3, 3, 0, 2, 2, 40]);
+    check("truncated-hello-alert-50", err == TlsError::InvalidMessage
+        && session.take_pending_alert() == vec![21, 3, 3, 0, 2, 2, 50]);
 
     // ----- record-layer rejects -----
     let mut session = TlsServerSession::new(&identity());
     check("unknown-record-type-rejects",
         session.feed(&record(99, [3, 3], &[1, 2, 3])).unwrap_err()
             == TlsError::InvalidMessage && session.is_closed());
-    let mut session = TlsServerSession::new(&identity());
-    let mut oversized = vec![22u8, 3, 1];
-    oversized.extend_from_slice(&((16384 + 1025) as u16).to_be_bytes());
-    check("oversized-record-rejects",
-        session.feed(&oversized).unwrap_err() == TlsError::InvalidMessage);
+    // Record limits (Jeff boundaries): plaintext 16384 waits
+    // for the body, 16385 is record_overflow (22); ciphertext
+    // 16640 waits, 16641 overflows; u16::MAX overflows.
+    for (ct, len, ok) in [(22u8, 16384u16, true), (22, 16385, false),
+                          (23, 16640, true), (23, 16641, false),
+                          (22, 65535, false), (23, 65535, false)] {
+        let mut session = TlsServerSession::new(&identity());
+        let mut hdr = vec![ct, 3, 3];
+        hdr.extend_from_slice(&len.to_be_bytes());
+        if ok {
+            assert!(session.feed(&hdr).unwrap().0.is_empty() && !session.is_closed());
+        } else {
+            assert_eq!(session.feed(&hdr).unwrap_err(), TlsError::RecordOverflow);
+            assert_eq!(session.take_pending_alert(), vec![21, 3, 3, 0, 2, 2, 22]);
+        }
+    }
+    check("record-limits-boundaries", true);
     let mut session = TlsServerSession::new(&identity());
     check("plaintext-alert-pre-handshake",
         session.feed(&record(21, [3, 3], &[2, 40])).unwrap_err()
@@ -642,29 +685,42 @@ fn main() {
     check("wrong-handshake-type-rejects",
         session.feed(&record(22, [3, 1], &hs_msg(2, &[0u8; 40]))).unwrap_err()
             == TlsError::InvalidMessage);
-    // Declared handshake length over the 64 KiB cap.
-    let mut session = TlsServerSession::new(&identity());
-    let mut big_msg = vec![1u8, 0x01, 0x00, 0x01]; // 65537
-    big_msg.extend_from_slice(&[0u8; 100]);
-    check("handshake-over-64k-rejects",
-        session.feed(&record(22, [3, 1], &big_msg)).unwrap_err()
-            == TlsError::InvalidMessage);
+    // Declared handshake length: 128 KiB cap (131072 waits
+    // for the body, 131073 and 0xFFFFFF overflow).
+    for (len, ok) in [(131072u32, true), (131073, false), (0xFF_FFFF, false)] {
+        let mut session = TlsServerSession::new(&identity());
+        let mut msg = vec![1u8, (len >> 16) as u8, (len >> 8) as u8, len as u8];
+        msg.extend_from_slice(&[0u8; 100]);
+        if ok {
+            assert!(session.feed(&record(22, [3, 1], &msg)).unwrap().0.is_empty());
+        } else {
+            assert_eq!(session.feed(&record(22, [3, 1], &msg)).unwrap_err(),
+                       TlsError::RecordOverflow);
+        }
+    }
+    check("handshake-msg-cap-boundaries", true);
 
-    // Bad Finished: error, closed, and NO alert to send.
+    // Bad Finished: decrypt_error (51) alert under handshake keys.
     let (mut session, mut client) = start(&Hello::default());
     let bad_fin = encrypt_record(&expand_key(&client.client_hs_secret),
         &expand_iv(&client.client_hs_secret), 0, 22, &hs_msg(20, &[0u8; 32]));
     let err = session.feed(&bad_fin).unwrap_err();
-    check("bad-finished-no-alert-finding", err == TlsError::BadFinished
-        && session.is_closed() && session.take_pending_alert().is_empty());
+    let alert = session.take_pending_alert();
+    let alert_plain = decrypt_record(&expand_key(&client.server_hs_secret),
+        &expand_iv(&client.server_hs_secret), 1,
+        &records(&alert)[0].1, &records(&alert)[0].2);
+    check("bad-finished-alert-51", err == TlsError::BadFinished
+        && session.is_closed() && alert_plain == Some((21, vec![2, 51])));
     // App data before Finished (inner type 23 under hs keys).
     let (mut session, client) = start(&Hello::default());
     let early_app = encrypt_record(&expand_key(&client.client_hs_secret),
         &expand_iv(&client.client_hs_secret), 0, 23, b"too soon");
     check("app-data-before-finished-rejects",
         session.feed(&early_app).unwrap_err() == TlsError::InvalidMessage);
-    // Tampered app record: BadRecordMac, no alert; plaintext
-    // from a good record coalesced before it is lost.
+    // Tampered app record: BadRecordMac with bad_record_mac
+    // (20) alert under app keys; plaintext from a good record
+    // coalesced before it is still lost with the Err
+    // (documented limit, wire bytes preserved in the alert).
     let (mut session, mut client) = established();
     let good = client.app_record(b"lost plaintext");
     let mut bad = client.app_record(b"tampered");
@@ -673,9 +729,10 @@ fn main() {
     let mut both = good;
     both.extend_from_slice(&bad);
     let err = session.feed(&both).unwrap_err();
-    check("tampered-record-no-alert-plain-lost-finding",
+    let alert = session.take_pending_alert();
+    check("tampered-record-alert-20-plain-lost",
         err == TlsError::BadRecordMac && session.is_closed()
-        && session.take_pending_alert().is_empty());
+        && client.decrypt_server_app(&alert) == vec![(21, vec![2, 20])]);
     // Unknown inner content type.
     let (mut session, mut client) = established();
     let weird = encrypt_record(&expand_key(&client.client_app_secret),
@@ -688,74 +745,89 @@ fn main() {
         session.feed(&record(22, [3, 3], &hs_msg(1, &[0u8; 40]))).unwrap_err()
             == TlsError::InvalidMessage);
 
-    // ----- permissive-validation findings -----
-    // FINDING: CCS skipped in any phase, any content; also
-    // zero-length handshake/CCS records ignored.
-    let mut session = TlsServerSession::new(&identity());
-    let mut junk = record(20, [3, 3], &[9, 9, 9]);
-    junk.extend_from_slice(&record(22, [3, 1], &[]));
-    junk.extend_from_slice(&record(20, [3, 3], &[]));
-    junk.extend_from_slice(&hello_record(&Hello::default()));
-    let (wire, _) = session.feed(&junk).unwrap();
-    check("ccs-any-content-any-phase-finding", records(&wire).len() == 3);
-    let (mut session, mut client) = established();
-    let (wire, plain) = session.feed(&record(20, [3, 3], &[7, 7])).unwrap();
-    let rec = client.app_record(b"still alive");
-    let (_, plain2) = session.feed(&rec).unwrap();
-    check("ccs-after-established-ignored-finding",
-        wire.is_empty() && plain.is_empty() && plain2 == b"still alive");
-    // FINDING: plaintext alert kills an Established session.
+    // ----- strict validation (findings fixed) -----
+    // CCS is exactly [1], handshake phase only.
+    for frag in [&[9u8, 9, 9][..], &[][..], &[0][..], &[1, 1][..]] {
+        let mut session = TlsServerSession::new(&identity());
+        assert_eq!(session.feed(&record(20, [3, 3], frag)).unwrap_err(),
+                   TlsError::InvalidMessage);
+        assert_eq!(session.take_pending_alert(), vec![21, 3, 3, 0, 2, 2, 50]);
+    }
+    check("ccs-content-validated", true);
     let (mut session, _client) = established();
-    check("plaintext-alert-after-established-finding",
+    check("ccs-after-established-rejects",
+        session.feed(&record(20, [3, 3], &[1])).unwrap_err()
+            == TlsError::InvalidMessage && session.is_closed());
+    // Plaintext alert kills an Established session (peer done).
+    let (mut session, _client) = established();
+    check("plaintext-alert-after-established",
         session.feed(&record(21, [3, 3], &[1, 0])).unwrap_err()
             == TlsError::AlertReceived && session.is_closed());
-    // FINDING: legacy/record versions and compression never
-    // checked; session_id over 32 bytes echoed.
-    let mut h = Hello::default();
-    h.legacy_version = 0x1234;
-    h.record_version = [0x00, 0x00];
-    h.compression = vec![0x63, 0x64]; // no null compression
-    h.session_id = vec![0xCDu8; 40];
-    let (_session, client) = start(&h);
-    check("versions-compression-sessionid-unchecked-finding",
-        client.sh_session_id == vec![0xCDu8; 40] && client.server_finished_ok);
-    // FINDING: duplicate key_share extension (last wins --
-    // here the duplicate is the real share, the first is
-    // garbage), trailing extension bytes and trailing body
-    // bytes all accepted.
-    let mut h = Hello::default();
-    h.share = Some([0x77u8; 32]);
-    h.extra_share_ext = true;
-    h.ext_trailing = vec![0x00]; // truncated extension header
-    h.body_trailing = vec![0xDE, 0xAD, 0xBE, 0xEF];
-    let (_session, client) = start(&h);
-    check("duplicate-ext-trailing-garbage-finding", client.server_finished_ok);
-    // FINDING: odd-length cipher-suite list false-positives
-    // ChaCha by reading the compression-length byte (0x03)
-    // as the low half of suite 0x1303.
-    let mut h = Hello::default();
-    h.suites_raw = vec![0x13]; // one byte; compression len 3 follows
-    h.compression = vec![0, 0, 0];
-    let (_session, client) = start(&h);
-    check("odd-suites-false-positive-finding", client.server_finished_ok);
-    // FINDING: extra plaintext handshake bytes coalesced
-    // after the ClientHello poison the Finished parse: the
-    // flight is sent, but the leftover second hello is parsed
-    // before the (valid) client Finished and kills it.
-    let (mut session, mut client) = start_suffix(&Hello::default(), &hs_msg(1, &[0u8; 40]));
-    let fin = client.finished_record();
-    check("coalesced-extra-hello-poisons-finished-finding",
-        session.feed(&fin).unwrap_err() == TlsError::InvalidMessage
-        && session.is_closed());
-
-    // FINDING: encrypt_app before the handshake encrypts
-    // under the all-zero key/IV and burns sequence numbers.
+    // Legacy version, record version, compression, session_id
+    // length (0/31/32 ok, 33 illegal) all validated.
+    let mut h = Hello::default(); h.legacy_version = 0x1234;
+    let (err, alert) = expect_hello_error(&h);
+    check("legacy-version-validated", err == TlsError::InvalidMessage
+        && alert == vec![21, 3, 3, 0, 2, 2, 50]);
+    let mut h = Hello::default(); h.record_version = [0x00, 0x00];
+    let (err, _) = expect_hello_error(&h);
+    check("record-version-validated", err == TlsError::InvalidMessage);
+    let mut h = Hello::default(); h.record_version = [0x03, 0x03];
+    let (_s, client) = start(&h);
+    check("record-version-0303-accepted", client.server_finished_ok);
+    let mut h = Hello::default(); h.compression = vec![0x63];
+    let (err, alert) = expect_hello_error(&h);
+    check("compression-validated", err == TlsError::IllegalParameter
+        && alert == vec![21, 3, 3, 0, 2, 2, 47]);
+    for (n, ok) in [(0usize, true), (31, true), (32, true), (33, false), (255, false)] {
+        let mut h = Hello::default(); h.session_id = vec![0xCDu8; n];
+        if ok {
+            let (_s, client) = start(&h);
+            assert_eq!(client.sh_session_id.len(), n);
+            assert!(client.server_finished_ok);
+        } else {
+            assert_eq!(expect_hello_error(&h).0, TlsError::IllegalParameter);
+        }
+    }
+    check("session-id-length-boundaries", true);
+    // Duplicate extensions, trailing extension bytes, trailing
+    // body bytes all rejected.
+    let mut h = Hello::default(); h.extra_share_ext = true;
+    check("duplicate-ext-rejected",
+        expect_hello_error(&h).0 == TlsError::InvalidMessage);
+    let mut h = Hello::default(); h.ext_trailing = vec![0x00];
+    check("ext-trailing-rejected",
+        expect_hello_error(&h).0 == TlsError::InvalidMessage);
+    let mut h = Hello::default(); h.body_trailing = vec![0xDE, 0xAD];
+    check("body-trailing-rejected",
+        expect_hello_error(&h).0 == TlsError::InvalidMessage);
+    // Odd/empty cipher-suite lists rejected (no false positive).
+    let mut h = Hello::default(); h.suites_raw = vec![0x13];
+    check("odd-suites-rejected",
+        expect_hello_error(&h).0 == TlsError::InvalidMessage);
+    let mut h = Hello::default(); h.suites_raw = Vec::new();
+    check("empty-suites-rejected",
+        expect_hello_error(&h).0 == TlsError::InvalidMessage);
+    // Extra plaintext handshake bytes coalesced after the
+    // ClientHello in one record: rejected at once.
     let mut session = TlsServerSession::new(&identity());
-    let wire = session.encrypt_app(b"zero key");
-    let recs = records(&wire);
-    let decrypted = decrypt_record(&[0u8; 32], &[0u8; 12], 0, &recs[0].1, &recs[0].2);
-    check("encrypt-app-before-handshake-zero-key-finding",
-        decrypted == Some((23, b"zero key".to_vec())) && !session.is_established());
+    let mut frag = hs_msg(1, &hello_body(&Hello::default(), &{
+        let mut p = [0x11u8; 32]; x25519::public_key_from_private(&mut p)
+    }));
+    frag.extend_from_slice(&hs_msg(1, &[0u8; 40]));
+    check("coalesced-extra-hello-rejected",
+        session.feed(&record(22, [3, 1], &frag)).unwrap_err()
+            == TlsError::InvalidMessage && session.is_closed());
+
+    // encrypt_app before the handshake: phase-guarded, emits
+    // nothing, burns no sequence numbers -- the handshake and
+    // first app record (seq 0) still work afterwards.
+    let mut session = TlsServerSession::new(&identity());
+    check("encrypt-app-before-handshake-empty",
+        session.encrypt_app(b"zero key").is_empty() && !session.is_closed());
+    let (wire, _) = session.feed(&hello_record(&Hello::default())).unwrap();
+    check("handshake-after-early-encrypt-app", records(&wire).len() == 3);
+
     // close_notify before Established: empty, closed, no alert.
     let mut session = TlsServerSession::new(&identity());
     check("close-notify-before-established-empty",
@@ -768,6 +840,49 @@ fn main() {
     let (_session, client) = start(&h);
     check("ccs-sent-for-empty-session-id", client.flight_types == vec![22, 20, 23]
         && client.sh_session_id.is_empty() && client.server_finished_ok);
+
+    // ----- Jeff seeded-random / extremes -----
+    // App-data roundtrip at chunk boundaries and seeded sizes.
+    let (mut session, mut client) = established();
+    let mut seed: u32 = 0x31_31_31_31;
+    let mut rnd = move || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed >> 8 };
+    for size in [0usize, 1, 16383, 16384, 16385, 32768, 32769] {
+        let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let wire = session.encrypt_app(&data);
+        let parts = client.decrypt_server_app(&wire);
+        let joined: Vec<u8> = parts.iter().flat_map(|p| p.1.clone()).collect();
+        assert_eq!(joined, data, "size {size}");
+    }
+    for _ in 0..3 {
+        let size = (rnd() % 40000) as usize;
+        let data: Vec<u8> = (0..size).map(|_| (rnd() % 256) as u8).collect();
+        let rec = client.app_record(&data[..size.min(16000)]);
+        let (_, plain) = session.feed(&rec).unwrap();
+        assert_eq!(plain, data[..size.min(16000)]);
+    }
+    check("app-data-boundaries-seeded-random", true);
+    // Seeded-random malformed records: never panic; error
+    // closes with an alert, Ok means waiting for more.
+    let mut ok_all = true;
+    for _ in 0..200 {
+        let mut session = TlsServerSession::new(&identity());
+        let n = (rnd() % 300) as usize;
+        let bytes: Vec<u8> = (0..n).map(|_| (rnd() % 256) as u8).collect();
+        match session.feed(&bytes) {
+            Ok(_) => {}
+            Err(e) => {
+                if !session.is_closed() { ok_all = false; }
+                if e != TlsError::AlertReceived && session.take_pending_alert().is_empty() {
+                    ok_all = false;
+                }
+            }
+        }
+    }
+    check("seeded-random-malformed-no-panic-alerts", ok_all);
+    // Empty feed is a no-op in any phase.
+    let mut session = TlsServerSession::new(&identity());
+    check("empty-feed-noop", session.feed(&[]).unwrap() == (Vec::new(), Vec::new())
+        && !session.is_closed());
 
     println!("{pass} checks passed");
 }
