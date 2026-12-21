@@ -1,21 +1,28 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 8eddff50-6dba-566f-b881-1d2bc90c8ac2 component=bundle2-podcast area=bundle2-podcast
 //! podcast subscriptions, RSS/Atom/OPML, download/play, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
-//! is single-line ensures in documented shape.
-//! #[total] not used: allocates, locks, host edges.
+//! UNVERIFIED: not compiled or proved with Rattle yet;
+//! round 28 local prep for the proved build (counted
+//! scan loops, guarded get() slices, saturating resume
+//! arithmetic, #[unconfined] IO callers, host block
+//! trimmed to the surface used, vault-form host
+//! SHA-256 with proofs/Invariants.antt).
+//! Contract clause is single-line ensures in
+//! documented shape. #[total] not used: allocates,
+//! locks, host edges.
 //! Slice B (20 Dec 2026), bundle2/podcast.rs whole;
 //! siblings are boundaries (own components).
 //! Source: kernel/src/common/bundle2/podcast.rs
-//! (492 lines, md5 64454f598aaca7f7b13d72d2db6c2703,
-//! read from ~/workspace/lenaos-beta101/slice6-docs).
+//! (492 lines at translation, md5
+//! 64454f598aaca7f7b13d72d2db6c2703, read from
+//! ~/workspace/lenaos-beta101/slice6-docs); round 28
+//! fixes merged back to LenaOS, both sides in step.
 //! No unsafe in source (grep); none added.
 //! Deviations: D1 alloc:: -> std::; D2 crate/super/
 //! spin edges -> host boundaries; D3 appended host
 //! block (in-memory FS/net, recording drivers,
-//! deterministic crypto stubs; SHA-256/BLAKE2s
-//! boundary copies real); D4 ensures clause.
+//! deterministic crypto stubs; SHA-256 boundary copy
+//! real so vectors check); D4 ensures clause.
 //! Findings pinned, NOT fixed: see README.
 
 
@@ -57,9 +64,13 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State { feeds: Vec::new(), positions: Vec::new(), loaded: false });
 
 fn guid_key(guid: &str) -> String {
-    host::bundle2::hex_encode(&host::crypto::sha256::hash(guid.as_bytes())[..8])
+    // Guarded slice: same 8 bytes (the digest is 32),
+    // no slice-bounds goal resting on the digest length.
+    let digest = host::crypto::sha256::hash(guid.as_bytes());
+    host::bundle2::hex_encode(digest.get(..8).unwrap_or(&[]))
 }
 
+#[unconfined]
 fn load_config() {
     let mut st = STATE.lock();
     if st.loaded {
@@ -72,11 +83,18 @@ fn load_config() {
             if let Some(pos) = line.strip_prefix("pos=") {
                 if let Some((k, v)) = pos.split_once(':') {
                     if let Ok(secs) = v.parse() {
-                        st.positions.push((String::from(k), secs));
+                        // First position for a key wins (play
+                        // finds/updates the first); duplicates
+                        // in a hand-edited file are dropped.
+                        if !st.positions.iter().any(|(key, _)| key == k) {
+                            st.positions.push((String::from(k), secs));
+                        }
                     }
                 }
             } else if line.starts_with("http://") || line.starts_with("https://") {
-                st.feeds.push(Feed { url: String::from(line), title: String::new(), episodes: Vec::new() });
+                if !st.feeds.iter().any(|f| f.url == line) {
+                    st.feeds.push(Feed { url: String::from(line), title: String::new(), episodes: Vec::new() });
+                }
             }
         }
     }
@@ -104,14 +122,18 @@ fn save_config() {
 fn xml_unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
-    while let Some(idx) = rest.find('&') {
-        out.push_str(&rest[..idx]);
-        let tail = &rest[idx..];
+    // Counted loop (round 28): each pass consumes at
+    // least "&;" (2 chars), so s.len() + 1 passes bound
+    // it; guarded get() slices carry no bounds goal.
+    for _step in 0..s.len().saturating_add(1) {
+        let Some(idx) = rest.find('&') else { break };
+        out.push_str(rest.get(..idx).unwrap_or(""));
+        let tail = rest.get(idx..).unwrap_or("");
         let Some(semi) = tail.find(';') else {
             out.push_str(tail);
             return out;
         };
-        let entity = &tail[1..semi];
+        let entity = tail.get(1..semi).unwrap_or("");
         match entity {
             "amp" => out.push('&'),
             "lt" => out.push('<'),
@@ -119,12 +141,12 @@ fn xml_unescape(s: &str) -> String {
             "quot" => out.push('"'),
             "apos" => out.push('\''),
             _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                if let Some(c) = u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32) {
+                if let Some(c) = u32::from_str_radix(entity.get(2..).unwrap_or(""), 16).ok().and_then(char::from_u32) {
                     out.push(c);
                 }
             }
             _ if entity.starts_with('#') => {
-                if let Some(c) = entity[1..].parse::<u32>().ok().and_then(char::from_u32) {
+                if let Some(c) = entity.get(1..).unwrap_or("").parse::<u32>().ok().and_then(char::from_u32) {
                     out.push(c);
                 }
             }
@@ -134,7 +156,7 @@ fn xml_unescape(s: &str) -> String {
                 out.push(';');
             }
         }
-        rest = &tail[semi + 1..];
+        rest = tail.get(semi.saturating_add(1)..).unwrap_or("");
     }
     out.push_str(rest);
     out
@@ -151,9 +173,12 @@ fn strip_cdata(s: &str) -> &str {
 fn tag_text(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{}", tag);
     let mut search = xml;
-    loop {
+    // Counted loop (round 28): a rejected match advances
+    // search past "<tag" (>= 1 char), so xml.len() + 1
+    // passes bound it; guarded get() slices throughout.
+    for _step in 0..xml.len().saturating_add(1) {
         let start = search.find(&open)?;
-        let after = &search[start + open.len()..];
+        let after = search.get(start.saturating_add(open.len())..).unwrap_or("");
         // Next char must end the tag name (>, space, /).
         match after.chars().next() {
             Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('/') => {}
@@ -163,27 +188,48 @@ fn tag_text(xml: &str, tag: &str) -> Option<String> {
             }
         }
         let gt = after.find('>')?;
-        if after[..gt].ends_with('/') {
+        if after.get(..gt).unwrap_or("").ends_with('/') {
             return Some(String::new());
         }
-        let content = &after[gt + 1..];
+        let content = after.get(gt.saturating_add(1)..).unwrap_or("");
         let close = format!("</{}>", tag);
         let end = content.find(&close)?;
-        return Some(xml_unescape(strip_cdata(&content[..end])));
+        return Some(xml_unescape(strip_cdata(content.get(..end).unwrap_or(""))));
     }
+    None
 }
 
 fn attr_value(tag_xml: &str, attr: &str) -> Option<String> {
-    // attr="..." or attr='...'
+    // attr="..." or attr='...'. The attribute name must
+    // start the string or follow whitespace, so a longer
+    // attribute ending in the same name (data-url= when
+    // looking for url=, data-xmlUrl= for xmlUrl=) does
+    // not shadow the real one (round 28 bug: the first
+    // substring match won, enclosure/OPML URLs could be
+    // taken from data-* attributes).
     let needle = format!("{}=", attr);
-    let start = tag_xml.find(&needle)? + needle.len();
-    let rest = &tag_xml[start..];
-    let quote = rest.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
+    let mut search = tag_xml;
+    // Counted loop: a rejected match advances >= 1 char.
+    for _step in 0..tag_xml.len().saturating_add(1) {
+        let start = search.find(&needle)?;
+        let before_ok = start == 0
+            || matches!(
+                search.get(..start).unwrap_or("").chars().last(),
+                Some(' ') | Some('\t') | Some('\n') | Some('\r')
+            );
+        if !before_ok {
+            search = search.get(start.saturating_add(1)..).unwrap_or("");
+            continue;
+        }
+        let rest = search.get(start.saturating_add(needle.len())..).unwrap_or("");
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let end = rest.get(1..).unwrap_or("").find(quote)?;
+        return Some(xml_unescape(rest.get(1..1usize.saturating_add(end)).unwrap_or("")));
     }
-    let end = rest[1..].find(quote)?;
-    Some(xml_unescape(&rest[1..1 + end]))
+    None
 }
 
 /// Parse an RSS 2.0 / Atom feed. Pure; selftest-fed.
@@ -191,8 +237,13 @@ pub fn parse_feed(xml: &str) -> Feed {
     let mut feed = Feed { url: String::new(), title: String::new(), episodes: Vec::new() };
     // Channel/feed title is the first <title> before the first item.
     let first_item = xml.find("<item").unwrap_or(xml.len()).min(xml.find("<entry").unwrap_or(xml.len()));
-    feed.title = tag_text(&xml[..first_item], "title").unwrap_or_default();
+    feed.title = tag_text(xml.get(..first_item).unwrap_or(""), "title").unwrap_or_default();
     for chunk in xml.split("<item").skip(1) {
+        // "<itemized>" etc. is not an item: the char after
+        // "<item" must end the tag name (round 28).
+        if !matches!(chunk.chars().next(), Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('/')) {
+            continue;
+        }
         let item = chunk.split("</item>").next().unwrap_or(chunk);
         let mut ep = Episode {
             title: tag_text(item, "title").unwrap_or_default(),
@@ -201,10 +252,22 @@ pub fn parse_feed(xml: &str) -> Feed {
             duration: tag_text(item, "itunes:duration").unwrap_or_default(),
             url: String::new(),
         };
-        if let Some(enc_start) = item.find("<enclosure") {
-            let enc = &item[enc_start..];
-            let enc_end = enc.find('>').unwrap_or(enc.len());
-            ep.url = attr_value(&enc[..enc_end], "url").unwrap_or_default();
+        // Enclosure scan: "<enclosurex ...>" is not an
+        // enclosure; keep scanning past phantoms. Counted
+        // loop: each pass advances past "<enclosure".
+        let mut search = item;
+        for _step in 0..item.len().saturating_add(1) {
+            let Some(enc_start) = search.find("<enclosure") else { break };
+            let enc = search.get(enc_start..).unwrap_or("");
+            if matches!(
+                enc.get(10..).unwrap_or("").chars().next(),
+                Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('/')
+            ) {
+                let enc_end = enc.find('>').unwrap_or(enc.len());
+                ep.url = attr_value(enc.get(..enc_end).unwrap_or(""), "url").unwrap_or_default();
+                break;
+            }
+            search = enc.get(10..).unwrap_or("");
         }
         if ep.guid.is_empty() {
             ep.guid = ep.url.clone();
@@ -219,6 +282,10 @@ pub fn parse_feed(xml: &str) -> Feed {
     if feed.episodes.is_empty() {
         // Atom entries with <link rel="enclosure" href="..."/>.
         for chunk in xml.split("<entry").skip(1) {
+            // "<entrypoint>" etc. is not an entry.
+            if !matches!(chunk.chars().next(), Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('/')) {
+                continue;
+            }
             let entry = chunk.split("</entry>").next().unwrap_or(chunk);
             let mut ep = Episode {
                 title: tag_text(entry, "title").unwrap_or_default(),
@@ -228,21 +295,34 @@ pub fn parse_feed(xml: &str) -> Feed {
                 url: String::new(),
             };
             let mut search = entry;
-            while let Some(ls) = search.find("<link") {
-                let link = &search[ls..];
+            // Counted loop: each pass advances past the
+            // "<link...>" tag (or the loop bound ends it).
+            for _step in 0..entry.len().saturating_add(1) {
+                let Some(ls) = search.find("<link") else { break };
+                let link = search.get(ls..).unwrap_or("");
                 let end = link.find('>').unwrap_or(link.len());
-                let tag = &link[..end];
-                if attr_value(tag, "rel").as_deref() == Some("enclosure") {
+                let tag = link.get(..end).unwrap_or("");
+                // "<linkfoo ...>" is not a link element.
+                if matches!(
+                    link.get(5..).unwrap_or("").chars().next(),
+                    Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('/')
+                ) && attr_value(tag, "rel").as_deref() == Some("enclosure")
+                {
                     ep.url = attr_value(tag, "href").unwrap_or_default();
                     break;
                 }
-                search = &link[end..];
+                search = link.get(end..).unwrap_or("");
             }
             if ep.guid.is_empty() {
                 ep.guid = ep.url.clone();
             }
             if !ep.url.is_empty() {
                 feed.episodes.push(ep);
+            }
+            // Same 200-episode cap as RSS (round 28: Atom
+            // was uncapped, 201+ entries all kept).
+            if feed.episodes.len() >= 200 {
+                break;
             }
         }
     }
@@ -253,14 +333,28 @@ pub fn parse_feed(xml: &str) -> Feed {
 pub fn parse_opml(xml: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut search = xml;
-    while let Some(idx) = search.find("xmlUrl") {
-        let tail = &search[idx..];
-        if let Some(url) = attr_value(tail, "xmlUrl") {
-            if url.starts_with("http") && !out.contains(&url) {
-                out.push(url);
+    // Counted loop: each pass advances past "xmlUrl".
+    for _step in 0..xml.len().saturating_add(1) {
+        let Some(idx) = search.find("xmlUrl") else { break };
+        let tail = search.get(idx..).unwrap_or("");
+        // "data-xmlUrl=" is not xmlUrl: the tail slice
+        // would hide the name char before the match, so
+        // check it here (round 28).
+        let name_char = match search.get(..idx).unwrap_or("").chars().last() {
+            Some(c) => c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'),
+            None => false,
+        };
+        if !name_char {
+            if let Some(url) = attr_value(tail, "xmlUrl") {
+                // http(s) only: a bare "http" prefix accepted
+                // e.g. "httpevil://..." (round 28), which then
+                // never reloads from /PODCAST.TXT.
+                if (url.starts_with("http://") || url.starts_with("https://")) && !out.contains(&url) {
+                    out.push(url);
+                }
             }
         }
-        search = &tail[6..];
+        search = tail.get(6..).unwrap_or("");
     }
     out
 }
@@ -272,8 +366,9 @@ pub fn make_opml(feeds: &[Feed]) -> String
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\"><head><title>LenaOS podcasts</title></head><body>\n",
     );
     for f in feeds {
-        let title = f.title.replace('&', "&amp;").replace('"', "&quot;");
-        let url = f.url.replace('&', "&amp;").replace('"', "&quot;");
+        // Escape &, <, > and the attribute quote (& first).
+        let title = f.title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+        let url = f.url.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
         out.push_str(&format!("<outline text=\"{}\" type=\"rss\" xmlUrl=\"{}\"/>\n", title, url));
     }
     out.push_str("</body></opml>\n");
@@ -282,6 +377,7 @@ pub fn make_opml(feeds: &[Feed]) -> String
 
 // ============================ operations ============================
 
+#[unconfined]
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     host::bundle2::ensure_network();
     let resp = host::net::http::get(url).map_err(|e| format!("fetch {} failed: {:?}", url, e))?;
@@ -293,6 +389,16 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
 
 #[unconfined]
 pub fn add_feed(url: &str) -> Result<(), String> {
+    // Subscriptions persist one URL per line in
+    // /PODCAST.TXT and reload only http(s) lines: reject
+    // anything else, and any whitespace (a newline in
+    // the URL would inject extra config lines, e.g. a
+    // forged pos= resume position; round 28).
+    if !(url.starts_with("http://") || url.starts_with("https://"))
+        || url.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+    {
+        return Err(String::from("feed URL must be http(s) with no whitespace"));
+    }
     load_config();
     {
         let st = STATE.lock();
@@ -337,7 +443,8 @@ pub fn refresh() {
 }
 
 fn episode_path(ep: &Episode) -> String {
-    format!("/PODCAST/{}.MP3", &guid_key(&ep.guid)[..8].to_ascii_uppercase())
+    let key = guid_key(&ep.guid);
+    format!("/PODCAST/{}.MP3", key.get(..8).unwrap_or(&key).to_ascii_uppercase())
 }
 
 #[unconfined]
@@ -379,8 +486,13 @@ pub fn play(feed_idx: usize, ep_idx: usize) {
         Ok(path) => {
             let (guid, title) = {
                 let st = STATE.lock();
-                let ep = &st.feeds[feed_idx].episodes[ep_idx];
-                (ep.guid.clone(), ep.title.clone())
+                match st.feeds.get(feed_idx).and_then(|f| f.episodes.get(ep_idx)) {
+                    Some(ep) => (ep.guid.clone(), ep.title.clone()),
+                    None => {
+                        println!("[podcast] play FAILED: no such episode");
+                        return;
+                    }
+                }
             };
             let key = guid_key(&guid);
             let resume = STATE
@@ -392,15 +504,19 @@ pub fn play(feed_idx: usize, ep_idx: usize) {
                 .unwrap_or(0);
             println!("[podcast] playing {} (resume {}s)", title, resume);
             let started = host::drivers::timer::elapsed_ms();
-            play_mp3_file(&path, resume * 1000);
-            let played = ((host::drivers::timer::elapsed_ms() - started) / 1000) as u32;
+            // Saturating throughout (round 28): the resume
+            // position comes from /PODCAST.TXT and can be
+            // u32::MAX, where resume * 1000 panicked with
+            // overflow checks (wrapped in release).
+            play_mp3_file(&path, resume.saturating_mul(1000));
+            let played = (host::drivers::timer::elapsed_ms().saturating_sub(started) / 1000).min(u32::MAX as u64) as u32;
             // Blocking playback: if it returned, the episode ended
             // (or failed); record the furthest position reached.
             let mut st = STATE.lock();
             if let Some(slot) = st.positions.iter_mut().find(|(k, _)| *k == key) {
-                slot.1 = resume + played;
+                slot.1 = resume.saturating_add(played);
             } else {
-                st.positions.push((key, resume + played));
+                st.positions.push((key, resume.saturating_add(played)));
             }
             drop(st);
             save_config();
@@ -450,7 +566,20 @@ pub fn handle_command(rest: &str) {
         }
         "refresh" => refresh(),
         "episodes" => {
-            let feed_idx: usize = arg.parse().unwrap_or(0);
+            // Empty arg defaults to feed 0; a present but
+            // unparsable index (incl. overflow) is an
+            // error, not silently feed 0 (round 28).
+            let feed_idx: usize = if arg.is_empty() {
+                0
+            } else {
+                match arg.parse() {
+                    Ok(i) => i,
+                    Err(_) => {
+                        println!("Usage: podcast episodes <feed>");
+                        return;
+                    }
+                }
+            };
             let st = STATE.lock();
             match st.feeds.get(feed_idx) {
                 Some(f) => {
@@ -466,8 +595,22 @@ pub fn handle_command(rest: &str) {
         }
         "download" | "play" => {
             let mut parts = arg.split_whitespace();
-            let feed_idx: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-            let ep_idx: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let mut idx = [0usize; 2];
+            let mut bad = false;
+            for slot in idx.iter_mut() {
+                match parts.next() {
+                    None => {}
+                    Some(v) => match v.parse() {
+                        Ok(i) => *slot = i,
+                        Err(_) => bad = true,
+                    },
+                }
+            }
+            if bad {
+                println!("Usage: podcast download|play <feed> <ep>");
+                return;
+            }
+            let [feed_idx, ep_idx] = idx;
             if sub == "play" {
                 play(feed_idx, ep_idx);
             } else if let Err(e) = download(feed_idx, ep_idx) {
@@ -508,11 +651,11 @@ pub fn handle_command(rest: &str) {
 }
 
 // ------------------------------------------------------------------
-// D3 host boundary block (appended; not source). In-memory /
-// recording / deterministic stubs: FS, net, drivers, crypto
-// edges are boundaries, not I/O or cryptography performed
-// here (SHA-256/BLAKE2s boundary copies are real so vectors
-// check; AEAD/DH/ECDSA/TLS stubs are consistent fakes).
+// D3 host boundary block (appended; not source), trimmed
+// round 28 to the surface this file uses (facepin tactic):
+// in-memory FS, queued HTTP, recording notify/music, timer
+// and MP3-probe stubs, real SHA-256 boundary copy (vault
+// proved form) so guid vectors check.
 // ------------------------------------------------------------------
 #[allow(dead_code)]
 pub mod host {
@@ -613,242 +756,50 @@ pub mod host {
     }
 
     pub mod net {
-        use std::sync::Mutex;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
-        pub struct Ipv4Address([u8; 4]);
-        impl Ipv4Address {
-            pub const fn new(b: [u8; 4]) -> Self { Self(b) }
-            pub fn as_bytes(&self) -> [u8; 4] { self.0 }
-            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a,b,c,d]) }
-            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
-        }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
-        pub struct Port(u16);
-        impl Port { pub fn new(p: u16) -> Self { Self(p) } pub fn as_u16(&self) -> u16 { self.0 } }
-        #[derive(Debug, Clone, Copy, Drop)]
-        pub struct Config { pub ip: Ipv4Address }
-        impl Config { pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] } }
-        static IP: Mutex<[u8; 4]> = Mutex::new([0, 0, 0, 0]);
-        pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock()) } }
-        pub fn set_ip(b: [u8; 4]) { *IP.lock() = b; }
-        pub mod dhcp {
-            use std::sync::Mutex;
-            static RESULT: Mutex<bool> = Mutex::new(true);
-            static CALLS: Mutex<u32> = Mutex::new(0);
-            pub fn start_dhcp() -> bool { *CALLS.lock() += 1; *RESULT.lock() }
-            pub fn set_result(v: bool) { *RESULT.lock() = v; }
-            pub fn calls() -> u32 { *CALLS.lock() }
-            pub fn reset() { set_result(true); *CALLS.lock() = 0; }
-        }
-        pub mod tcp {
-            use super::Port;
-            use std::collections::BTreeMap;
-            use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
-            pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
-            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
-            pub enum TcpState { Established, Closed, LastAck }
-            static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());
-            static INBOX: Mutex<Option<BTreeMap<ConnectionId, Vec<u8>>>> = Mutex::new(None);
-            static SENT: Mutex<Vec<(ConnectionId, Vec<u8>)>> = Mutex::new(Vec::new());
-            static STATES: Mutex<Option<BTreeMap<ConnectionId, TcpState>>> = Mutex::new(None);
-            static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-            pub fn reset() { ESTABLISHED.lock().clear(); *INBOX.lock() = Some(BTreeMap::new()); SENT.lock().clear(); *STATES.lock() = Some(BTreeMap::new()); LISTENING.lock().clear(); }
-            pub fn inject(port: u16, seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
-                ESTABLISHED.lock().push((port, id));
-                INBOX.lock().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
-                STATES.lock().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
-            }
-            pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().clone() }
-            pub fn listening() -> Vec<u16> { LISTENING.lock().clone() }
-            pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().push(port.as_u16()); Ok(()) }
-            pub fn unlisten(port: Port) { LISTENING.lock().retain(|p| *p != port.as_u16()); }
-            pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
-            pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().push((id, data.to_vec())); Ok(data.len()) }
-            pub fn receive(id: ConnectionId, buf: &mut [u8]) -> Result<usize, String> {
-                let mut inbox = INBOX.lock();
-                let q = inbox.get_or_insert_with(BTreeMap::new).entry(id).or_default();
-                let n = q.len().min(buf.len());
-                buf[..n].copy_from_slice(&q[..n]);
-                q.drain(..n);
-                Ok(n)
-            }
-            pub fn established_on(port: Port) -> Vec<ConnectionId> {
-                ESTABLISHED.lock().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
-            }
-            pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().as_ref().and_then(|m| m.get(&id).copied()) }
-        }
-        pub mod udp {
-            use super::{Ipv4Address, Port};
-            use std::sync::Mutex;
-            static INBOX: Mutex<Vec<(u16, Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
-            static SENT: Mutex<Vec<(u16, Ipv4Address, u16, Vec<u8>)>> = Mutex::new(Vec::new());
-            static BOUND: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-            pub fn reset() { INBOX.lock().clear(); SENT.lock().clear(); BOUND.lock().clear(); }
-            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
-            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().clone() }
-            pub fn bound() -> Vec<u16> { BOUND.lock().clone() }
-            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().push(port.as_u16()); Ok(()) }
-            pub fn close(port: Port) { BOUND.lock().retain(|p| *p != port.as_u16()); }
-            pub fn receive_from(port: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
-                let mut inbox = INBOX.lock();
-                let idx = inbox.iter().position(|(p, _, _, _)| *p == port.as_u16())?;
-                let (_, src, src_port, data) = inbox.remove(idx);
-                let n = data.len().min(buf.len());
-                buf[..n].copy_from_slice(&data[..n]);
-                Some((src, src_port, n))
-            }
-            pub fn send_to(port: Port, dst: Ipv4Address, dst_port: Port, data: &[u8]) -> Result<usize, String> {
-                SENT.lock().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
-                Ok(data.len())
-            }
-        }
-        pub mod ip {
-            use std::sync::Mutex;
-            static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().push(p.to_vec()); }
-            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().clone() }
-            pub fn reset() { PACKETS.lock().clear(); }
-        }
         pub mod http {
-            use std::collections::BTreeMap;
             use std::sync::Mutex;
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
-            pub enum Method { Get, Post, Put, Patch, Delete }
             #[derive(Debug, Clone, Drop)]
-            pub struct Request {
-                pub method: Method,
-                pub url: String,
-                pub body: Vec<u8>,
-                pub top_level: bool,
-                pub no_cookies: bool,
-                pub headers: Vec<(String, String)>,
-            }
-            impl Request {
-                pub fn get(url: &str) -> Result<Self, String> {
-                    if url.is_empty() { return Err("empty url".to_string()); }
-                    Ok(Self { method: Method::Get, url: url.to_string(), body: Vec::new(), top_level: true, no_cookies: false, headers: Vec::new() })
-                }
-                pub fn header(&mut self, k: &str, v: &str) { self.headers.push((k.to_string(), v.to_string())); }
-            }
-            #[derive(Debug, Clone, Drop)]
-            pub struct Response { pub status: u16, pub headers: BTreeMap<String, String>, pub body: Vec<u8> }
+            pub struct Response { pub status: u16, pub body: Vec<u8> }
             static QUEUE: Mutex<Vec<Result<Response, String>>> = Mutex::new(Vec::new());
-            static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+            static REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
             pub fn reset() { QUEUE.lock().clear(); REQUESTS.lock().clear(); }
-            pub fn queue(status: u16, headers: &[(&str, &str)], body: &[u8]) {
-                QUEUE.lock().push(Ok(Response { status, headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: body.to_vec() }));
+            pub fn queue(status: u16, body: &[u8]) {
+                QUEUE.lock().push(Ok(Response { status, body: body.to_vec() }));
             }
             pub fn queue_err(e: &str) { QUEUE.lock().push(Err(e.to_string())); }
-            pub fn requests() -> Vec<Request> { REQUESTS.lock().clone() }
-            fn next() -> Result<Response, String> {
+            pub fn requests() -> Vec<String> { REQUESTS.lock().clone() }
+            pub fn get(url: &str) -> Result<Response, String> {
+                if url.is_empty() { return Err("empty url".to_string()); }
+                REQUESTS.lock().push(url.to_string());
                 let mut q = QUEUE.lock();
                 if q.is_empty() { Err("no queued response".to_string()) } else { q.remove(0) }
             }
-            pub fn request(req: &Request) -> Result<Response, String> { REQUESTS.lock().push(req.clone()); next() }
-            pub fn get(url: &str) -> Result<Response, String> { REQUESTS.lock().push(Request::get(url)?); next() }
         }
-        pub fn reset_all() { set_ip([0, 0, 0, 0]); dhcp::reset(); tcp::reset(); udp::reset(); ip::reset(); http::reset(); }
+        pub fn reset_all() { http::reset(); }
     }
 
     pub mod bundle2 {
-        // Faithful copies of bundle2/mod.rs helpers (the sibling
-        // component bundle2 tests them as source; here they are
-        // the host boundary). Sibling services are recording stubs.
+        // hex_encode: bundle2-facepin proved form
+        // (counted loop, guarded get, mask-before-cast,
+        // saturating capacity; invariant in
+        // proofs/Invariants.antt).
         pub fn hex_encode(bytes: &[u8]) -> String {
             const HEX: &[u8; 16] = b"0123456789abcdef";
-            let mut out = String::with_capacity(bytes.len() * 2);
-            for &b in bytes { out.push(HEX[(b >> 4) as usize] as char); out.push(HEX[(b & 0x0f) as usize] as char); }
-            out
-        }
-        pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
-            let b = s.trim().as_bytes();
-            if b.len() % 2 != 0 { return None; }
-            let nib = |c: u8| -> Option<u8> { match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None } };
-            let mut out = Vec::with_capacity(b.len() / 2);
-            for i in (0..b.len()).step_by(2) { out.push((nib(b[i])? << 4) | nib(b[i + 1])?); }
-            Some(out)
-        }
-        const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        pub fn b64_encode(data: &[u8]) -> String {
-            let mut out = String::new();
-            for chunk in data.chunks(3) {
-                let n = chunk.len();
-                let v = ((chunk[0] as u32) << 16) | if n > 1 { (chunk[1] as u32) << 8 } else { 0 } | if n > 2 { chunk[2] as u32 } else { 0 };
-                out.push(B64[(v >> 18) as usize & 63] as char);
-                out.push(B64[(v >> 12) as usize & 63] as char);
-                out.push(if n > 1 { B64[(v >> 6) as usize & 63] as char } else { '=' });
-                out.push(if n > 2 { B64[v as usize & 63] as char } else { '=' });
+            let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+            for i in 0..bytes.len() {
+                let b = bytes.get(i).copied().unwrap_or(0);
+                out.push(HEX[((b >> 4) & 0x0f) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
             }
             out
-        }
-        pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-            let mut vals: Vec<u8> = Vec::new();
-            for c in s.trim().bytes() {
-                if c == b'=' { break; }
-                vals.push(B64.iter().position(|&x| x == c)? as u8);
-            }
-            let mut out = Vec::new();
-            for chunk in vals.chunks(4) {
-                if chunk.len() < 2 { return None; }
-                let v = ((chunk[0] as u32) << 18) | ((chunk[1] as u32) << 12) | if chunk.len() > 2 { (chunk[2] as u32) << 6 } else { 0 } | if chunk.len() > 3 { chunk[3] as u32 } else { 0 };
-                out.push((v >> 16) as u8);
-                if chunk.len() > 2 { out.push((v >> 8) as u8); }
-                if chunk.len() > 3 { out.push(v as u8); }
-            }
-            Some(out)
-        }
-        pub fn read_kv(path: &str) -> Vec<(String, String)> {
-            let mut out = Vec::new();
-            if let Some(data) = super::fs::boot_disk::read_file(path) {
-                let text = String::from_utf8_lossy(&data);
-                for line in text.lines() {
-                    let line = line.trim();
-                    if line.is_empty() || line.starts_with('#') { continue; }
-                    if let Some((k, v)) = line.split_once('=') { out.push((String::from(k.trim()), String::from(v.trim()))); }
-                }
-            }
-            out
-        }
-        pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> { kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()) }
-        pub fn write_kv(path: &str, kv: &[(String, String)]) -> bool {
-            let mut text = String::new();
-            for (k, v) in kv { text.push_str(&format!("{}={}\n", k, v)); }
-            let _sys = super::fs::boot_disk::as_caller(super::fs::boot_disk::WriteCaller::System);
-            super::fs::boot_disk::write_file(path, text.as_bytes())
-        }
-        pub fn kv_set(path: &str, key: &str, value: &str) -> bool {
-            let mut kv = read_kv(path);
-            if let Some(slot) = kv.iter_mut().find(|(k, _)| k == key) { slot.1 = String::from(value); } else { kv.push((String::from(key), String::from(value))); }
-            write_kv(path, &kv)
-        }
-        pub fn parse_ipv4(s: &str) -> Option<super::net::Ipv4Address> {
-            let mut parts = [0u8; 4];
-            let mut it = s.trim().split('.');
-            for p in parts.iter_mut() { *p = it.next()?.parse().ok()?; }
-            if it.next().is_some() { return None; }
-            Some(super::net::Ipv4Address::new(parts))
-        }
-        pub fn fmt_ipv4(ip: super::net::Ipv4Address) -> String { let b = ip.as_bytes(); format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]) }
-        pub fn tcp_send_all(id: super::net::tcp::ConnectionId, data: &[u8]) -> bool {
-            for chunk in data.chunks(1200) { if super::net::tcp::send(id, chunk).is_err() { return false; } }
-            true
-        }
-        pub fn tcp_recv_available(id: super::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize {
-            let mut buf = [0u8; 4096];
-            let mut total = 0;
-            loop {
-                match super::net::tcp::receive(id, &mut buf) {
-                    Ok(n) if n > 0 => { into.extend_from_slice(&buf[..n]); total += n; if n < buf.len() { break; } }
-                    _ => break,
-                }
-            }
-            total
         }
         static NET_OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
         static NET_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-        pub fn ensure_network() -> bool { *NET_CALLS.lock() += 1; *NET_OK.lock() }
+        pub fn ensure_network() -> bool {
+            let mut c = NET_CALLS.lock();
+            *c = c.saturating_add(1);
+            *NET_OK.lock()
+        }
         pub fn set_network_ok(v: bool) { *NET_OK.lock() = v; }
         pub fn network_calls() -> u32 { *NET_CALLS.lock() }
         pub mod notify {
@@ -862,16 +813,26 @@ pub mod host {
             use std::sync::Mutex;
             static PLAYS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
             static RESULT: Mutex<bool> = Mutex::new(true);
-            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool { PLAYS.lock().push((path.to_string(), offset_ms)); *RESULT.lock() }
+            static ADVANCE_MS: Mutex<u64> = Mutex::new(0);
+            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool {
+                PLAYS.lock().push((path.to_string(), offset_ms));
+                // Blocking playback: wall time passes.
+                super::super::drivers::timer::advance_ms(*ADVANCE_MS.lock());
+                *RESULT.lock()
+            }
             pub fn plays() -> Vec<(String, u32)> { PLAYS.lock().clone() }
             pub fn set_result(v: bool) { *RESULT.lock() = v; }
-            pub fn reset() { PLAYS.lock().clear(); set_result(true); }
+            pub fn set_advance_ms(v: u64) { *ADVANCE_MS.lock() = v; }
+            pub fn reset() { PLAYS.lock().clear(); set_result(true); set_advance_ms(0); }
         }
     }
     pub mod crypto {
-
         pub mod sha256 {
-            // Real SHA-256 (boundary copy; vectors are checked).
+            // Real SHA-256 (boundary copy; vectors are
+            // checked). Vault round 26 proved form
+            // verbatim: counted padding/block loops,
+            // wrapping bitlen, saturating block guard;
+            // loop invariants in proofs/Invariants.antt.
             const K: [u32; 64] = [
                 0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
                 0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -883,14 +844,21 @@ pub mod host {
                 0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
             pub fn hash(data: &[u8]) -> [u8; 32] {
                 let mut h: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+                let bitlen = (data.len() as u64).wrapping_mul(8);
                 let mut msg = data.to_vec();
-                let bitlen = (data.len() as u64) * 8;
                 msg.push(0x80);
-                while msg.len() % 64 != 56 { msg.push(0); }
+                for _ in 0..(56 + 64 - msg.len() % 64) % 64 { msg.push(0); }
                 msg.extend_from_slice(&bitlen.to_be_bytes());
-                for chunk in msg.chunks_exact(64) {
+                // Counted form of chunks_exact(64): the guard
+                // base+64 <= len is the index fact the tactic
+                // needs (chunk length was not known to it).
+                let mut base = 0usize;
+                for _block in 0..msg.len() {
+                    // saturating form: same break condition,
+                    // no base + 64 overflow goal (round 22).
+                    if msg.len().saturating_sub(base) < 64 { break; }
                     let mut w = [0u32; 64];
-                    for i in 0..16 { w[i] = u32::from_be_bytes([chunk[i*4],chunk[i*4+1],chunk[i*4+2],chunk[i*4+3]]); }
+                    for i in 0..16 { w[i] = u32::from_be_bytes([msg[base+i*4],msg[base+i*4+1],msg[base+i*4+2],msg[base+i*4+3]]); }
                     for i in 16..64 {
                         let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
                         let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
@@ -906,21 +874,15 @@ pub mod host {
                         let t2 = s0.wrapping_add(maj);
                         hh = g; g = f; f = e; e = d.wrapping_add(t1); d = c; c = b; b = a; a = t1.wrapping_add(t2);
                     }
-                    h = [h[0].wrapping_add(a),h[1].wrapping_add(b),h[2].wrapping_add(c),h[3].wrapping_add(d),h[4].wrapping_add(e),h[5].wrapping_add(f),h[6].wrapping_add(g),h[7].wrapping_add(hh)];
+                    h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+                    h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+                    h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+                    h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+                    base += 64;
                 }
                 let mut out = [0u8; 32];
                 for i in 0..8 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
                 out
-            }
-            pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
-                let mut k = [0u8; 64];
-                if key.len() > 64 { k[..32].copy_from_slice(&hash(key)); } else { k[..key.len()].copy_from_slice(key); }
-                let mut inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
-                inner.extend_from_slice(msg);
-                let ih = hash(&inner);
-                let mut outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
-                outer.extend_from_slice(&ih);
-                hash(&outer)
             }
         }
     }
@@ -928,36 +890,22 @@ pub mod host {
         pub mod timer {
             use std::sync::Mutex;
             static NOW: Mutex<u64> = Mutex::new(0);
-            static WALL: Mutex<Option<u64>> = Mutex::new(None);
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
             pub fn set_ms(v: u64) { *NOW.lock() = v; }
-            pub fn advance_ms(v: u64) { *NOW.lock() += v; }
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
-            pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
-            pub fn reset() { set_ms(0); set_wall(None); }
+            pub fn advance_ms(v: u64) {
+                let mut n = NOW.lock();
+                *n = n.saturating_add(v);
+            }
+            pub fn reset() { set_ms(0); }
         }
         pub mod audio {
-            use std::sync::Mutex;
             pub mod mp3 {
                 use std::sync::Mutex;
-                static DECODED: Mutex<Option<Result<(Vec<i16>, u32, u16), String>>> = Mutex::new(None);
                 static PROBE: Mutex<Option<u32>> = Mutex::new(None);
-                pub fn set_decoded(v: Result<(Vec<i16>, u32, u16), String>) { *DECODED.lock() = Some(v); }
                 pub fn set_probe(v: Option<u32>) { *PROBE.lock() = v; }
-                pub fn decode(_data: &[u8]) -> Result<(Vec<i16>, u32, u16), String> {
-                    DECODED.lock().clone().unwrap_or_else(|| Err("no stub decode".to_string()))
-                }
                 pub fn probe(_data: &[u8]) -> Option<u32> { *PROBE.lock() }
-                pub fn reset() { *DECODED.lock() = None; set_probe(None); }
+                pub fn reset() { set_probe(None); }
             }
-            static PLAYED: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
-            static RESULT: Mutex<Option<Result<String, String>>> = Mutex::new(None);
-            pub fn set_result(v: Result<String, String>) { *RESULT.lock() = Some(v); }
-            pub fn play_pcm(samples: &[i16], rate: u32) -> Result<String, String> {
-                PLAYED.lock().push((samples.len(), rate));
-                RESULT.lock().clone().unwrap_or_else(|| Ok("stub".to_string()))
-            }
-            pub fn played() -> Vec<(usize, u32)> { PLAYED.lock().clone() }
-            pub fn reset() { PLAYED.lock().clear(); *RESULT.lock() = None; mp3::reset(); }
-        }    }
+        }
+    }
 }
