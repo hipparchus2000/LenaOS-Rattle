@@ -183,7 +183,7 @@ impl<'a> RangeDecoder<'a> {
     /// and for CELT allocation debugging.
     #[total]
     pub fn rng(&self) -> u32
-        ensures { result ≡ self.rng }
+        ensures { result ≡ self.now.rng }
     {
         self.rng
     }
@@ -195,7 +195,7 @@ impl<'a> RangeDecoder<'a> {
     /// so callers can conceal rather than crash.
     #[total]
     pub fn error(&self) -> bool
-        ensures { result ≡ self.error }
+        ensures { result ≡ self.now.error }
     {
         self.error
     }

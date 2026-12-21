@@ -158,7 +158,7 @@ impl PacketInfo {
     /// Frame `i`'s bytes out of the packet it was parsed
     /// from (empty slice when out of range).
     pub fn frame_bytes<'a>(&self, packet: &'a [u8], i: usize) -> &'a [u8]
-        ensures { result ≡ self.samples_per_frame * self.frame_count }
+        ensures { result ≡ self.now.samples_per_frame * self.now.frame_count }
 {
         if i >= self.frame_count {
             return &[];
