@@ -1,0 +1,77 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_wallpaper.crate.given use
+  preset_index-given, scale_cover-given, draw-given,
+  draw_preset_fallback-given,
+  host-bundle2-read_kv-given, host-bundle2-kv_get-given,
+  host-bundle2-write_kv-given, host-bundle2-kv_set-given,
+  host-fs-boot_disk-is_system_path-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌, ◌%◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 25: every loop is a counted range loop;
+-- invariants are the counter bounds (plus the
+-- scale_cover output-length cap its ensures needs
+-- and the read_kv one-entry-per-line bound).
+
+abbrev pub preset_index {𝓁} : preset_index-given {𝓁, _}
+preset_index = record {
+  loop-i = λ now. now.i ≤ 8;
+}
+
+abbrev pub scale_cover {𝓁} : scale_cover-given {𝓁, _}
+scale_cover = record {
+  loop-y = λ now.
+    (now.y ≤ now.dh)
+    × (length now.out ≤ 67108864);
+  loop-x = λ now.
+    (now.x ≤ now.dw)
+    × (length now.out ≤ 67108864);
+}
+
+abbrev pub draw {𝓁} : draw-given {𝓁, _}
+draw = record {
+  loop-y = λ now. now.y ≤ now.h;
+  loop-chunk = λ now. now.chunk * 8 ≤ now.w + 7;
+  loop-px = λ now. now.px ≤ now.w;
+}
+
+abbrev pub draw_preset_fallback {𝓁} :
+  draw_preset_fallback-given {𝓁, _}
+draw_preset_fallback = record {
+  loop-y = λ now. now.y ≤ now.h;
+  loop-chunk = λ now. now.chunk * 8 ≤ now.w + 7;
+}
+
+abbrev pub host-bundle2-read_kv {𝓁} :
+  host-bundle2-read_kv-given {𝓁, _}
+host-bundle2-read_kv = record {
+  loop-li = λ now. length now.out ≤ now.li;
+}
+
+abbrev pub host-bundle2-kv_get {𝓁} :
+  host-bundle2-kv_get-given {𝓁, _}
+host-bundle2-kv_get = record {
+  loop-i = λ now. now.i ≤ length now.kv.now;
+}
+
+abbrev pub host-bundle2-write_kv {𝓁} :
+  host-bundle2-write_kv-given {𝓁, _}
+host-bundle2-write_kv = record {
+  loop-i = λ now. now.i ≤ length now.kv.now;
+}
+
+abbrev pub host-bundle2-kv_set {𝓁} :
+  host-bundle2-kv_set-given {𝓁, _}
+host-bundle2-kv_set = record {
+  loop-i = λ now. now.i ≤ length now.kv;
+}
+
+abbrev pub host-fs-boot_disk-is_system_path {𝓁} :
+  host-fs-boot_disk-is_system_path-given {𝓁, _}
+host-fs-boot_disk-is_system_path = record {
+  loop-si = λ now.
+    (now.si ≤ length now.segs)
+    × (length now.parts ≤ now.si);
+}

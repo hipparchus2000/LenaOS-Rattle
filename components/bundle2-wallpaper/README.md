@@ -1,10 +1,33 @@
 # bundle2-wallpaper — wallpaper presets, custom image and dock icon theme
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Offline conversion, no server. Differential tests against
-contract-stripped Rust: **29/29 passed 20 Dec 2026**.
-Preflight (`tools/preflight/preflight.py bundle2-wallpaper`): 1 clause,
-0 errors/warnings — contract lint only, not proof.
+**PROVED 21 Dec 2026 (round 25)** on the Helsinki VM:
+`bazel build //bundle2-wallpaper/proved:bundle2_wallpaper`
+exit 0 (log `~/bundle2-wallpaper-r25e.log` on the VM;
+baseline was 17 errors). Unproved variant also builds.
+Differential tests against contract-stripped Rust
+(overflow-checks on): **815/815 passed 21 Dec 2026**,
+including Jeff boundary (limit-1/limit/limit+1),
+seeded-random and type-boundary (u32::MAX, ±inf,
+NaN) checks. Preflight: 11 clauses, PASS.
+
+Round-25 preparation: counted loops + Invariants.antt,
+saturating arithmetic, float guards with specs fin_le
+ensures (unit/ratio_dim/mul_unit/libm_sin/axis_pos),
+bit-truncation instead of float->int casts, arithmetic
+rgb packing, host block trimmed to the surface this
+component uses (spin, boot-disk kv, counted bundle2 kv
+helpers, VESA stub, image stub; unused net/tcp/hex/b64/
+notify/music stubs removed). No clause weakened; the
+original preset_pixel alpha ensures is unchanged.
+
+Real bugs verified by reproduction before fixing
+(overflow-checks stripped Rust panics): scale_cover
+sw*sh and dw*dh u32 overflow at 65536x65536, draw
+w*h u32 overflow. Fix: u64 area checks, each dim
+capped 16384, area capped 8192x8192 pixels, empty/
+false over cap; preset coordinates clamped to [0,1]
+(NaN -> 0, in-domain unchanged). LenaOS merge of
+these fixes is pending (see round-25 report).
 
 Slice B (20 Dec 2026). Source:
 `kernel/src/common/bundle2/wallpaper.rs`, 454 lines, md5
@@ -31,4 +54,6 @@ translation is verbatim.
 
 ## Files
 - `src/lib.rt` — translation.
-- `tests/differential.rs` — 29 checks, strip recipe in header.
+- `tests/differential.rs` — 815 checks, strip recipe in header.
+- `proofs/Invariants.antt` — counted-loop invariants.
+- `specs/Lib.antt` — fin_le float contract vocabulary.
