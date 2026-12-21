@@ -12,6 +12,12 @@
 //! bodies below are the LenaOS Rust original verbatim (Rust
 //! dialect); the only additions are this header and
 //! `requires`/`ensures` contract clauses. No
+//! Round 17: insert_free/remove_free now require the
+//! single-mem InsertFreePre/RemoveFreePre predicates; the
+//! previous ListInvariant × Insertable/ListedFreeBlock
+//! pair quantified over every coherent ghost mem and was
+//! false as stated (see ../OWNERSHIP-REDESIGN.md). Bodies
+//! unchanged. No
 //! `#[total]` / `#[never_panics]` attribute is claimed anywhere:
 //! termination and panic-freedom are proof obligations for the
 //! compile-later phase, not facts asserted here.
@@ -270,8 +276,7 @@ impl Heap {
     /// the block is not currently in any list.
     unsafe fn insert_free(&mut self, base: usize, size: usize)
         requires {
-            specs.ListInvariant self.old
-                   × specs.InsertableFreeBlock self.old base size }
+            specs.InsertFreePre self.old base size }
         ensures {
             specs.ListInvariant self.new
                   × specs.FreeBlockInserted self.old self.new base size }
@@ -294,8 +299,7 @@ impl Heap {
     /// Unlink a free block from its class list.
     unsafe fn remove_free(&mut self, base: usize, size: usize)
         requires {
-            specs.ListInvariant self.old
-                   × specs.ListedFreeBlock self.old base size }
+            specs.RemoveFreePre self.old base size }
         ensures {
             specs.ListInvariant self.new
                   × specs.FreeBlockRemoved self.old self.new base size }

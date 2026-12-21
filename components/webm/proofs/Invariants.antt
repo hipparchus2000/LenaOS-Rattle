@@ -1,0 +1,124 @@
+from RattleGenerated.Prelude use ThisTarget, ◌⊎◌
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.webm.crate.given use
+  impl-Webm-keyframe_at_or_before-given,
+  impl-Reader-a-read_id-given, impl-Reader-a-read_size-given,
+  impl-Reader-a-uint-given, read_signed_vint-given,
+  read_unsigned_vint-given, impl-Demux-parse_tracks-given,
+  impl-Demux-parse_block-given, impl-Demux-parse_cluster-given,
+  demux-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub impl-Webm-keyframe_at_or_before {𝓁} :
+  impl-Webm-keyframe_at_or_before-given {𝓁, _}
+impl-Webm-keyframe_at_or_before = record {
+  loop-i = λ now.
+    (now.i ≤ length now.self.now.frames)
+    × ((now.best < length now.self.now.frames)
+       ⊎ (now.best ≡ 0));
+}
+
+-- Round 22: Reader has a lifetime, so the given names
+-- carry the -a- segment (round-21 log).
+abbrev pub impl-Reader-a-read_id {𝓁} :
+  impl-Reader-a-read_id-given {𝓁, _}
+impl-Reader-a-read_id = record {
+  loop-i = λ now. now.i ≤ 4;
+}
+
+abbrev pub impl-Reader-a-read_size {𝓁} :
+  impl-Reader-a-read_size-given {𝓁, _}
+impl-Reader-a-read_size = record {
+  loop-i = λ now. now.i ≤ 8;
+  loop-i-2 = λ now. now.i ≤ 8;
+}
+
+abbrev pub impl-Reader-a-uint {𝓁} :
+  impl-Reader-a-uint-given {𝓁, _}
+impl-Reader-a-uint = record {
+  loop-i = λ now. now.i ≤ length (now.self.now.data.now);
+}
+
+abbrev pub read_signed_vint {𝓁} :
+  read_signed_vint-given {𝓁, _}
+read_signed_vint = record {
+  loop-i = λ now. now.i ≤ 8;
+}
+
+abbrev pub read_unsigned_vint {𝓁} :
+  read_unsigned_vint-given {𝓁, _}
+read_unsigned_vint = record {
+  loop-i = λ now. now.i ≤ 8;
+}
+
+-- Track cap: the outer loop carries ≤ 16; the inner
+-- loops are entered only below the cap (the continue
+-- guard), which is what the push after them rests on.
+abbrev pub impl-Demux-parse_tracks {𝓁} :
+  impl-Demux-parse_tracks-given {𝓁, _}
+impl-Demux-parse_tracks = record {
+  loop-r = λ now. length now.self.old.tracks ≤ 16;
+  loop-tr = λ now. length now.self.old.tracks < 16;
+  loop-vr = λ now. length now.self.old.tracks < 16;
+  loop-ar = λ now. length now.self.old.tracks < 16;
+}
+
+abbrev pub impl-Demux-parse_block {𝓁} :
+  impl-Demux-parse_block-given {𝓁, _}
+impl-Demux-parse_block = record {
+  -- Round 23: pos ≤ end through the lace loops
+  -- (the vint readers' ensures carries it in the
+  -- EBML arm) and lace_sizes length tracking the
+  -- counter, so the final lace push stays ≤ 257
+  -- and both li loops preserve their bounds.
+  loop-_li = λ now.
+    (now._li ≤ 256) × (now.pos ≤ now.end)
+    × (length now.lace_sizes ≤ now._li);
+  loop-_step = λ now. now.pos ≤ now.end;
+  loop-_li-in_2 = λ now.
+    (now._li ≤ 256) × (now.pos ≤ now.end)
+    × (length now.lace_sizes ≤ now._li);
+  loop-_li-in_default = λ now.
+    (now._li ≤ 256) × (now.pos ≤ now.end)
+    × (length now.lace_sizes ≤ now._li);
+  loop-li = λ now.
+    (now.li ≤ 257) × (length now.lace_sizes ≤ 257);
+  loop-li-2 = λ now.
+    (now.li ≤ 257) × (length now.lace_sizes ≤ 257)
+    × (length now.self.old.frames ≤ 200000);
+}
+
+-- Frame cap through the cluster loops: parse_block's
+-- requires and this function's ensures rest on it.
+abbrev pub impl-Demux-parse_cluster {𝓁} :
+  impl-Demux-parse_cluster-given {𝓁, _}
+impl-Demux-parse_cluster = record {
+  loop-r = λ now. length now.self.old.frames ≤ 200000;
+  loop-br = λ now. length now.self.old.frames ≤ 200000;
+  -- Round 23: the DiscardPadding byte loop was
+  -- missing from the record (round-22 log).
+  loop-b = λ now. length now.self.old.frames ≤ 200000;
+}
+
+-- Caps through demux's passes: parse_tracks /
+-- parse_cluster requires and the returns clauses.
+abbrev pub demux {𝓁} : demux-given {𝓁, _}
+demux = record {
+  loop-top = λ now.
+    (length now.demux.tracks ≤ 16)
+    × (length now.demux.frames ≤ 200000);
+  loop-r = λ now.
+    (length now.demux.tracks ≤ 16)
+    × (length now.demux.frames ≤ 200000);
+  loop-r-2 = λ now.
+    (length now.demux.tracks ≤ 16)
+    × (length now.demux.frames ≤ 200000);
+  loop-ir = λ now.
+    (length now.demux.tracks ≤ 16)
+    × (length now.demux.frames ≤ 200000);
+  loop-s = λ now.
+    (length now.demux.tracks ≤ 16)
+    × (length now.demux.frames ≤ 200000);
+}

@@ -70,3 +70,75 @@ Unix/Linux (Hurd-style); no syscalls, no I/O.
 - `src/lib.rt` — the translation (789 lines).
 - `tests/differential.rs` — 14 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.
+
+## Round 21 (21 Dec 2026, local, proved-log fix)
+
+Against the round-20 proved log (2 errors). Clause fixes:
+frame_bytes `length (result.now)` (result is a slice
+reference), demux `∧` → `×`. Cap contracts stated on the
+helpers demux's ensures rests on: parse_tracks tracks ≤ 16,
+parse_block/parse_cluster frames ≤ 200000 (requires+ensures,
+push sites already guard exactly those caps); keyframe loop
+invariant carries the best-index bound; parse_block's frame
+loop invariant carries the frames cap. CodecPrivate and
+DiscardPadding reads via get() (ranges are inside data on
+every reachable path; same bytes, no slice goal). No clause
+weakened. Differential re-run (adapted strip): 21/21.
+Preflight clean. Expected remaining: while-loop
+termination/invariant goals in parse_tracks/parse_cluster/
+demux (next_element advance is not yet stated as a clause),
+Reader index goals (pos+width ≤ data length not stated),
+lace-size arithmetic in parse_block.
+
+## Round 22 (21 Dec 2026, local, proved-log fix)
+
+Against the round-21 log (11 errors). Invariant names
+corrected to the log's field lists (impl-Reader-a-*,
+loop-_li-in_2/in_default); cap invariants added for
+parse_tracks (inner loops entered below 16),
+parse_cluster and demux passes (tracks ≤ 16, frames
+≤ 200000 -- the requires/returns facts). Reader/vint/
+block-header indexing via get() (same bytes reachable);
+float() f32→f64 cast bounded with NaN/inf preserved;
+sample_rate saturating cast stated with literal bounds;
+signed vint accumulated in u64 with a bound guard;
+duration quotient stated with literal bounds and a
+hi/lo scale split (same saturating result). REAL BUG
+fixed here, to merge back: EBML lace `prev = first as
+i64` wrapped negative for a first lace size above
+i64::MAX, so crafted deltas could resurrect a size;
+prev is i128 now. No clause weakened.
+Seeded/boundary differential block (seeded truncations,
+keyframe ms i64 boundaries/midpoints): 39/39.
+Preflight clean. Expected remaining: while-loop
+advance/termination facts in next_element consumers,
+lace-size arithmetic, DiscardPadding shifts.
+
+## Round 23 (21 Dec 2026, local, proved-log fix)
+
+Against the round-22 log (4 errors). parse_cluster
+record gains the missing loop-b (DiscardPadding
+bytes, frames cap). parse_block lace loops carry
+pos <= end (vint readers gain the conditional
+ensures pos.old <= end -> pos.new <= end) and
+lace_sizes length tracking the counter; li loop
+bounds corrected to 257 (256 laces plus the
+EBML n_laces == 1 extra final lace -- FINDING
+pinned: n_laces == 1 still reads a first size
+and appends a final lace, yielding 2 frames;
+merge-back candidate). Branch guards state
+pos <= end / lace count before the used-sum
+subtraction and frame loop. parse_tracks /
+parse_block / parse_cluster gain unchanged-table
+ensures (frames/tracks respectively) for the
+demux loop preservation goals. sample_rate and
+duration casts staged through i64/i128 with
+integer clamps (direct float->int Defined goals
+stayed open at the exact bounds; same saturating
+results incl. NaN), duration scale/product/
+quotient split into single operations with bound
+guards. Seeded/boundary block (sample_rate and
+duration at cast bounds + seeded in-range):
+56/56. Preflight clean. Risks: unchanged-table
+ensures frame reasoning, i128 cast Defined at
+the 1e38 guard.
