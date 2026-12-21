@@ -12,7 +12,25 @@
 //! codec/spec conformance is NOT claimed -- the
 //! differential tests pin as-is behaviour, findings
 //! included. #[total] only on plainly non-panicking,
-//! non-allocating helpers.
+//! non-allocating helpers. Round 29 fourth fix
+//! (21 Dec 2026, local only): the gain_q16/log2lin
+//! dependency requires are parenthesised × pairs
+//! ((a ≥ 0) × (a ≤ N)); the ∧ form drew wedge
+//! errors in opus-hybrid, which depends on this
+//! component. Same statement, not weakened.
+//! Round 29 fifth fix (21 Dec 2026, local only):
+//! the requires literals are pos literals now
+//! ((a >= pos 0) x (a <= pos N), the proved
+//! opus-range invariant form: bare literals typed
+//! Nat against the i32/Integer argument, 926/935).
+//! Same domain, not weakened. Call sites state the
+//! domain: decode clamps the gain it hands gain_q16
+//! (identity on reachable state -- prev gains are
+//! private and inductively in 0..=63), and gain_q16
+//! clamps in_log_q7 only inside its stated domain
+//! (identity there, 2090..=3923; out-of-domain pins
+//! unchanged) so log2lin's requires is dischargeable
+//! without the shift arithmetic.
 //!
 //! Target shape: a Rattle userspace library for LenaOS
 //! running in userspace within Unix/Linux (Hurd-style).
@@ -671,7 +689,10 @@ impl SilkDecoder {
                 (2 * delta - 16).max(p + delta - 4).clamp(0, 63)
             };
             log_gains[k] = log_gain;
-            gains_q16[k] = gain_q16(log_gain);
+            // Clamp states gain_q16's requires for the
+            // tactic; identity on reachable state (see
+            // header, fifth fix).
+            gains_q16[k] = gain_q16(log_gain.clamp(0, 63));
             prev_gain = Some(log_gain);
         }
 
@@ -918,16 +939,26 @@ fn shell_split(
 /// Dequantize a log-gain index to Q16 (§4.2.7.4):
 /// `silk_log2lin((0x1D1C71*log_gain>>16) + 2090)`.
 pub fn gain_q16(log_gain: i32) -> i32
-    requires { log_gain ≥ 0 ∧ log_gain ≤ 63 }
+    requires { (log_gain ≥ pos 0) × (log_gain ≤ pos 63) }
 {
     let in_log_q7 = ((0x1D1C71i64 * log_gain as i64) >> 16) as i32 + 2090;
+    // Inside the stated domain in_log_q7 is
+    // 2090..=3923, so the clamp is the identity and
+    // states log2lin's requires; outside it the
+    // value (and the pinned wrap/saturation) is
+    // untouched.
+    let in_log_q7 = if log_gain >= 0 && log_gain <= 63 {
+        in_log_q7.clamp(0, 3966)
+    } else {
+        in_log_q7
+    };
     log2lin(in_log_q7)
 }
 
 /// `silk_log2lin` (log2lin.c): approximate
 /// `2**(in_log_q7/128)`, exact integer form §4.2.7.4.
 pub fn log2lin(in_log_q7: i32) -> i32
-    requires { in_log_q7 ≥ 0 ∧ in_log_q7 ≤ 3966 }
+    requires { (in_log_q7 ≥ pos 0) × (in_log_q7 ≤ pos 3966) }
 {
     if in_log_q7 < 0 {
         return 0;

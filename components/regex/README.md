@@ -1,12 +1,100 @@
 # regex — JS-flavoured backtracking regex engine
 
+**Round 29 fifth fix (21 Dec 2026, local only).**
+parse_atom tactic goal: the name.push guard
+compared byte length with codepoint length (no
+model bound, and it truncated multibyte group
+names); a codepoint counter guards it now
+(`name_len < pattern length`, invariant
+`name_len ≡ length name`), and group_names.push
+is guarded the same way. Identity on reachable
+states, no clause weakened. Differential
+**349/349** (new multibyte-name check).
+Awaiting VM rerun.
+
+**Round 29 fourth fix (21 Dec 2026, local only).**
+node_states/parse_atom tactic goals: guarded
+`out.push`/`next.push` at MAX_STATES, backref
+sums against text length, `branches_len` loop-bi
+invariant, guarded named-group `name.push` with
+`length name ≤ _nc` invariant. No clause weakened,
+behaviour unchanged. Awaiting VM rerun.
+
+**Round 29 fix iteration (21 Dec 2026, local only, not
+pushed, VM not touched).** First proved build
+(`//regex/proved:regex`) gave 14 errors: clause list
+literals `name ≡ [65, 110, 121]` invalid against the
+`&str` model (locale-catalogue class — now
+`name.now ≡ [65, 110, 121]` in `prop_matches`/
+`prop_known`), `'_'` not in scope in `is_word`'s
+clause (now codepoint `c ≡ 95`, the tts form), plus
+tactic goals in compile/exec_from/node_states/
+seq_states/peek_at/next/eat/parse_atom. Fixes, no
+clause weakened, behaviour unchanged: `with_lists`
+default tactic and `#![total(derives)]` (bignum/
+locale forms); counted flags loop in compile with
+`group_count` taken from `group_names.len()` (equal
+by construction — increment and push happen together
+in parse_atom — so the ensures holds definitionally,
+carried through the flags loop by invariant);
+exec_from first state via `get(0)` and `end.max(start)`
+(ends are ≥ start on every reachable state); guarded
+plain arithmetic and `get()`/`get_mut()` in place of
+indexing/saturating forms in node_states/seq_states/
+peek_at/next/eat; out-length `requires`/`ensures`
+(≤ 512 = MAX_STATES) on node_states/seq_states so
+the cap carries across recursion; peek/peek_at/next/
+eat ensures; unique loop variables with complete
+invariant records for compile, exec_from,
+class_matches, node_states (all 13 loops), seq_states
+and parse_atom in `proofs/Invariants.antt` (out is
+`&mut Vec`, so `length now.out.old`). Differential
+**348/348** with overflow-checks on (strip recipe in
+the test header updated for `targets`/`total(derives)`/
+`Drop`), preflight PASS (16 clauses). Remaining
+expected errors on the VM rerun, if any: invariant
+field-path forms (`now.out.old`, `now.rx.group_names`,
+`now.self.chars`, `now.args.pos`), the char model
+behind `c ≡ 95`, and any tactic goal the restructures
+did not reach (recursion depth in node_states/
+parse_atom is structural, not invariant-carried).
+
+**Round 29 prove-prep (21 Dec 2026, local only, not
+pushed, VM not touched).** Counted loops, saturating
+arithmetic, iterative `seq_states` (explicit heap
+stack), parser depth cap `MAX_DEPTH` 512, capture cap
+`MAX_CAPS` 100,000, invariants in
+`proofs/Invariants.antt`; preflight PASS (7 clauses
+in this component). Real bugs fixed in both LenaOS
+and Rattle, each reproduced first: `groups[0]` always
+`None` (now whole match), budget-poisoned completion
+(sticky `a*` now truncates at 199,999 instead of
+`None` at 199,998), empty iterations filtered so
+`(a?)+`/`()+`/`^+` never matched (empty fills `min`),
+unbounded recursion stack-overflow (depth cap +
+iterative seq; 511 nested groups compile, 512 is an
+error; 5,000-char literal matches), `group_count =
+usize::MAX` overflow panic (capped), negative
+lookaround succeeding on budget exhaustion (bounded
+false negative now). Differential **348/348** with
+overflow-checks on, incl. Jeff boundaries (depth
+510/511/512/513 + seeded random, caps, quantifiers,
+`exec_from` offsets incl. `usize::MAX`). The
+findings list below is the pre-round-29 record;
+items fixed above are superseded where they conflict
+(`groups[0]`, budget poisoning, empty-iteration
+filtering, no depth limit). Remaining limits:
+`MAX_STATES` truncation, budget truncation/quadratic
+rescan on no-match, count-major captures, capture
+retention, lenient syntax, semantics vs JS as listed.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the
 documented shape. Never present this slice as verified.
 Converted offline; no server was used. The differential tests
 *have* been run against the contract-stripped Rust (recipe in
-the test header): 296/296 passed 20 Dec 2026 with
+the test header): 348/348 passed 21 Dec 2026 (round 29; was 296/296) with
 `~/.cargo/bin/rustc --edition 2021 -O`. That proves the
 translated bodies behave as the vectors expect — including
 the finding pins below; it proves nothing about the Rattle

@@ -1,39 +1,35 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
+// Differential vectors for src/lib.rt. Round 29 prep
+// (UNVERIFIED as Rattle until the proved build runs);
 // expected results are exact TOC durations/counters and
-// as-is behaviour on zero/0xff fixture packets through the
-// real SILK+CELT sibling chains (the hybrid join this slice
-// lands). The strip recipe builds the ten siblings as
-// modules (as hkdf builds sha256) and re-exports them at
-// the crate root so `crate::opus` etc. resolve unchanged.
-// Findings pinned: starved 1-byte hybrid frames decode the
-// full duration with no error flag, all-0xff hybrid PCM
-// peaks outside [-1, 1], decode_plc silently clamps
-// channels to 1..=2, PLC without history is counted
-// silence, DTX is comfort/silence not a transition, FEC
-// errors by name appending nothing. NOT run against Rattle.
-//   { for m in imdct-fft:imdct_fft opus:opus \
-//       opus-range:opus_range opus-celt-alloc:opus_celt_alloc \
-//       opus-celt-rate:opus_celt_rate \
-//       opus-celt-pvq:opus_celt_pvq \
-//       opus-celt-energy:opus_celt_energy \
-//       opus-celt-synth:opus_celt_synth \
-//       opus-silk:opus_silk \
-//       opus-silk-synth:opus_silk_synth; do \
-//       echo "pub mod ${m#*:} {"; \
-//       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//         ../${m%%:*}/src/lib.rt; echo '}'; done; \
-//     echo 'pub mod opus_hybrid {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-opus-hybrid \
-//     && timeout 60 /tmp/diff-opus-hybrid
-// (Delete tests/lib.rs afterwards; it is generated.)
+// as-is behaviour on zero/0xff fixture packets through
+// the real SILK+CELT sibling chains. Findings pinned:
+// starved 1-byte hybrid frames decode full duration
+// with no error flag, all-0xff hybrid PCM peaks
+// outside [-1, 1], decode_plc silently clamps channels
+// to 1..=2, PLC without history is counted silence,
+// DTX is comfort/silence not a transition, FEC errors
+// by name appending nothing. Jeff boundary method:
+// limit-1/limit/limit+1, seeded-random packets, type
+// extremes (channels usize::MAX, PLC cap 2880).
+// Strip (ensures/requires/total/unconfined/Drop/targets
+// out; sibling paths rewritten to crate::; the five
+// CELT shims are generated alias modules over
+// opus-celt-merged, whose submodules are re-exported
+// at the crate root below):
+//   python3 strip.py <mod> "" <src> tests/lib.rs append
+//   for imdct-fft opus opus-range opus-celt-merged
+//   opus-silk opus-silk-synth opus-hybrid (strip.py as
+//   in bundle2-podcast header, plus sibling rewrite),
+//   then append the two opus_celt_* alias modules.
+//   ~/.cargo/bin/rustc --edition 2021 -O
+//     -C overflow-checks=on tests/differential.rs
+//     -o /tmp/diff-opus-hybrid && timeout 60 it.
+// Delete tests/lib.rs afterwards (generated).
 #[path = "lib.rs"]
 mod lib;
-pub use lib::{imdct_fft, opus, opus_celt_alloc, opus_celt_energy,
-    opus_celt_pvq, opus_celt_rate, opus_celt_synth, opus_hybrid,
-    opus_range, opus_silk, opus_silk_synth};
+pub use lib::opus_celt_merged::{alloc, energy, pvq, rate, synth};
+pub use lib::{imdct_fft, opus, opus_celt_energy, opus_celt_merged,
+    opus_celt_synth, opus_hybrid, opus_range, opus_silk, opus_silk_synth};
 use lib::opus_hybrid::*;
 static mut PASS: u32 = 0;
 static mut FAIL: u32 = 0;
@@ -170,6 +166,68 @@ fn main() {
         }
     }
     check!("sweep all 32 configs exact finite PCM", ok);
+
+    // Round 29 Jeff boundaries + seeded random + extremes.
+    check!("plc sample boundaries 0/1/cap-1/cap/cap+1", {
+        let mut ok = true;
+        for n in [0usize, 1, 2879, 2880, 2881, 5760] {
+            let mut d = OpusPcmDecoder::new();
+            let mut out = Vec::new();
+            if d.decode_plc(n, 1, &mut out) != n || out.len() != n { ok = false; }
+        }
+        ok
+    });
+    check!("plc channel clamp boundaries 0/1/2/3/MAX", {
+        let mut ok = true;
+        for (ch, want) in [(0usize,100usize),(1,100),(2,200),(3,200),(usize::MAX,200)] {
+            let mut d = OpusPcmDecoder::new();
+            let mut out = Vec::new();
+            if d.decode_plc(100, ch, &mut out) != 100 || out.len() != want { ok = false; }
+        }
+        ok
+    });
+    check!("plc cap then silence", {
+        let mut d = OpusPcmDecoder::new();
+        let mut out = Vec::new();
+        let _ = d.decode_packet(&pkt(13, false, 0xff, 100), &mut out);
+        out.clear();
+        let _ = d.decode_plc(2880, 1, &mut out);
+        out.clear();
+        d.decode_plc(960, 1, &mut out) == 960
+            && d.plc_last_kind == PlcKind::Silence && peak(&out) == 0.0
+    });
+    check!("dtx boundaries 0/1/960/9600", {
+        let mut ok = true;
+        for n in [0usize, 1, 960, 9600] {
+            let mut d = OpusPcmDecoder::new();
+            let mut out = Vec::new();
+            if d.decode_plc_dtx(n, 2, &mut out) != n || out.len() != n * 2 { ok = false; }
+        }
+        ok
+    });
+    check!("seeded random packets finite or named error", {
+        let mut st = 0x2545f491u32; let mut ok = true;
+        let mut rnd = move || { st = st.wrapping_mul(1664525).wrapping_add(1013904223); st >> 8 };
+        for _ in 0..200 {
+            let cfg = (rnd() % 32) as u8;
+            let len = (rnd() % 200) as usize;
+            let fill = (rnd() % 256) as u8;
+            let stereo = rnd() % 2 == 0;
+            let p = pkt(cfg, stereo, fill, len);
+            let mut d = OpusPcmDecoder::new();
+            let mut out = Vec::new();
+            match d.decode_packet(&p, &mut out) {
+                Ok(n) => {
+                    let ch = if stereo { 2 } else { 1 };
+                    if out.len() != n * ch || !out.iter().all(|x| x.is_finite()) { ok = false; }
+                }
+                Err(_) => {}
+            }
+            let mut out2 = Vec::new();
+            let _ = d.decode_fec_packet(&p, &mut out2);
+        }
+        ok
+    });
     println!("{}/{} passed", unsafe { PASS }, unsafe { PASS + FAIL });
     if unsafe { FAIL } > 0 { std::process::exit(1); }
 }

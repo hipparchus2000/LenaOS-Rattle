@@ -1,18 +1,27 @@
 # opus-hybrid — unified Opus PCM decoder (RFC 6716 §4.5)
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used.
-The differential tests *have* been run against the
-contract-stripped Rust (recipe in the test header, which builds
-the ten SILK/CELT sibling components as modules exactly as
-hkdf builds sha256): 20/20 passed 20 Dec 2026 with
-`~/.cargo/bin/rustc --edition 2021 -O`, including a sweep over
-all 32 TOC configurations. That proves the translated bodies
-behave as the vectors expect — including the finding pins
-below; it proves nothing about the Rattle contracts.
+**UNVERIFIED — translated, not compiled or proved with Rattle yet.**
+Round 29 local prove-prep (21 Dec 2026): saturating
+counters/capacities, guarded PCM/history indexing,
+channel clamps in PLC helpers, saturating frame-bit
+arithmetic (counted loops were already the shape);
+invariant in `proofs/Invariants.antt`; the two
+channel requires are unparenthesised × pairs
+(`channels ≥ 1 × channels ≤ 2`; wedge form
+rejected, and the parenthesised × form still
+drew 2 wedge errors on the r29 rerun -- no wedge
+anywhere in the component, grep-verified; opus
+audio_hz proved this shape); fixes merged
+back to LenaOS, both sides in step. Differential
+tests against contract-stripped Rust (recipe in the
+test header, SILK/CELT siblings as modules, CELT via
+opus-celt-merged alias modules; overflow-checks on,
+Jeff boundaries + seeded random packets + type
+extremes): **25/25 passed**, including a sweep over
+all 32 TOC configurations. That proves the translated
+bodies behave as the vectors expect — including the
+finding pins below; it proves nothing about the
+Rattle contracts. Preflight: 2 clauses, 0 errors.
 
 **Headline findings: starved frames decode on with no error
 flag, and PLC silently clamps its channel count.** A 1-byte
@@ -24,9 +33,11 @@ erroring. PLC with no history is counted silence of exact
 length, never invented signal; DTX empty frames decode to
 comfort/silence of TOC duration and do not count as mode
 transitions; FEC on CELT-only, empty, multi-frame or no-LBRR
-packets errors by name appending nothing. Fixing any of this
-is a LenaOS source change for Jeff to commission; the
-translation is verbatim.
+packets errors by name appending nothing. Those findings stay pinned. Round 29 verified bug:
+decode_plc(usize::MAX/2, 2) panicked on the
+samples*channels capacity overflow — saturating
+capacity now (a genuinely huge concealment still
+allocates its output; length semantics unchanged).
 
 This is the one decoder for every mode: hybrid frames decode
 SILK below the 8 kHz crossover and CELT bands 17..19/21 above
@@ -77,7 +88,8 @@ userspace library for LenaOS in userspace within Unix/Linux
 
 ## Files
 
-- `src/lib.rt` — the translation (1,101 lines).
-- `tests/differential.rs` — 20 checks; strip recipe (with the
-  ten siblings) in its header. Generated `tests/lib.rs`
-  deleted after each run.
+- `src/lib.rt` — the translation.
+- `tests/differential.rs` — 25 checks; strip recipe in
+  its header. Generated `tests/lib.rs` deleted after
+  each run.
+- `proofs/Invariants.antt` — plc_record loop invariant.

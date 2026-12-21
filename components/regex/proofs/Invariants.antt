@@ -1,0 +1,154 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.regex.crate.given use
+  impl-Regex-compile-given,
+  impl-Regex-exec_from-given,
+  class_matches-given,
+  node_states-given,
+  seq_states-given,
+  impl-Parser-parse_atom-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+-- Round 29 fix iteration invariants: a complete record
+-- for every function that had a tactic goal in the
+-- first proved build, unique loop variable names per
+-- function (no -2 suffix guessing), only bounds the
+-- counted loops and push guards plainly maintain.
+-- Second fix: start/_rep/rgc/rlc were inclusive ranges
+-- (iterators, record field `<var>-iterator`, no `<var>`);
+-- src now uses counted exclusive ranges with the same
+-- sequences, so loop-start/loop-_rep/loop-rgc/loop-rlc
+-- and now.start/now._rep/now.rgc/now.rlc are the
+-- counted-loop fields (ai-eval/net-ip proved form).
+-- parse_atom is &mut self: now.self.old.chars.
+-- Third fix: loop-rgs/loop-rls bound by the bound
+-- states_len local, not `length now.states` --
+-- states is a &Vec (RefValue (List _)), and length
+-- takes a List. Node is an arena of indices now,
+-- so its Clone/Drop/Debug derives are flat.
+-- The out bound is MAX_STATES = 512, matching the
+-- requires/ensures on node_states/seq_states; out is
+-- &mut Vec, so its current list is now.out.old.
+-- Fifth fix: loop-_nc also states the codepoint
+-- counter equals length name (the push guard is
+-- on the counter, not byte length).
+-- Fourth fix: loop-bi bounds by the bound
+-- branches_len local (&Vec, as states_len);
+-- parse_atom carries length name <= _nc.
+-- Recursion (node_states on sub-nodes, parser on
+-- nested groups) is bounded by MAX_DEPTH / structural
+-- descent, not by these.
+
+abbrev pub impl-Regex-compile {𝓁} :
+  impl-Regex-compile-given {𝓁, _}
+impl-Regex-compile = record {
+  -- Flags scan touches only the flag booleans, so the
+  -- group_names/group_count equality the ensures
+  -- states is carried through the loop unchanged.
+  loop-fi = λ now.
+    (now.fi ≤ length now.flag_chars)
+    × (length now.rx.group_names ≡ now.rx.group_count);
+}
+
+abbrev pub impl-Regex-exec_from {𝓁} :
+  impl-Regex-exec_from-given {𝓁, _}
+impl-Regex-exec_from = record {
+  -- Start positions scan first..=chars.len(); start
+  -- never passes one past the end of the text.
+  loop-start = λ now.
+    (now.first ≤ now.start)
+    × (now.start ≤ length now.chars + 1);
+}
+
+abbrev pub class_matches {𝓁} : class_matches-given {𝓁, _}
+class_matches = record {
+  loop-ci = λ now.
+    (now.ci ≤ length now.args.data.now.items);
+}
+
+abbrev pub node_states {𝓁} : node_states-given {𝓁, _}
+node_states = record {
+  -- Backreference char scan stays within the captured
+  -- span length; no out push inside.
+  loop-bri = λ now.
+    (now.bri ≤ now.len)
+    × (length now.out.old ≤ 512);
+  -- Lookbehind start scan stays within 0..=pos.
+  loop-ls = λ now.
+    (now.ls ≤ now.args.pos + 1)
+    × (length now.out.old ≤ 512);
+  loop-lti = λ now.
+    (now.lti ≤ length now.tmp)
+    × (length now.out.old ≤ 512);
+  -- Group state scan: pushes are guarded by
+  -- out.len() < MAX_STATES.
+  loop-gi = λ now.
+    (now.gi ≤ length now.tmp)
+    × (length now.out.old ≤ 512);
+  -- Alternation branches: the recursive calls carry
+  -- the out bound by their ensures.
+  loop-bi = λ now.
+    (now.bi ≤ now.branches_len)
+    × (length now.out.old ≤ 512);
+  -- Repeat expansion: one by_count level per counted
+  -- repetition, cur/empty_states capped at MAX_STATES
+  -- by the push guards and break checks.
+  loop-_rep = λ now.
+    (now._rep ≤ 200001)
+    × (length now.by_count ≤ now._rep + 1)
+    × (length now.cur ≤ 512)
+    × (length now.empty_states ≤ 512)
+    × (length now.out.old ≤ 512);
+  loop-rci = λ now.
+    (now.rci ≤ length now.cur)
+    × (length now.next ≤ 512)
+    × (length now.empty_states ≤ 512)
+    × (length now.out.old ≤ 512);
+  loop-rti = λ now.
+    (now.rti ≤ length now.tmp)
+    × (length now.next ≤ 512)
+    × (length now.empty_states ≤ 512)
+    × (length now.out.old ≤ 512);
+  -- Empty-iteration fill and the greedy/lazy state
+  -- scans: pushes guarded as in loop-gi.
+  loop-rei = λ now.
+    (now.rei ≤ length now.empty_states)
+    × (length now.out.old ≤ 512);
+  loop-rgc = λ now.
+    (now.rgc ≤ now.top - now.min + 1)
+    × (length now.out.old ≤ 512);
+  loop-rgs = λ now.
+    (now.rgs ≤ now.states_len)
+    × (length now.out.old ≤ 512);
+  loop-rlc = λ now.
+    (now.rlc ≤ now.top + 1)
+    × (length now.out.old ≤ 512);
+  loop-rls = λ now.
+    (now.rls ≤ now.states_len)
+    × (length now.out.old ≤ 512);
+}
+
+abbrev pub seq_states {𝓁} : seq_states-given {𝓁, _}
+seq_states = record {
+  -- Counted explicit-stack steps; the step bound is
+  -- (MAX_BUDGET + 1) * (MAX_STATES + 2), derived in
+  -- the seq_states doc comment. Pushes to out are
+  -- guarded, and node_states calls take a fresh tmp
+  -- or carry the bound by their ensures.
+  loop-_step = λ now.
+    (length now.out.old ≤ 512);
+}
+
+abbrev pub impl-Parser-parse_atom {𝓁} :
+  impl-Parser-parse_atom-given {𝓁, _}
+impl-Parser-parse_atom = record {
+  -- Named-group name scan: counted by the pattern
+  -- length, each step consuming at least one char
+  -- or breaking on '>'/end.
+  loop-_nc = λ now.
+    (now._nc ≤ length now.self.old.chars + 1)
+    × (length now.name ≤ now._nc)
+    × (now.name_len ≡ length now.name);
+}

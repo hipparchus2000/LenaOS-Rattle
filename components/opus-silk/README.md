@@ -1,5 +1,21 @@
 # opus-silk — SILK layer decoding (RFC 6716 §4.2)
 
+**Round 29 fifth fix (21 Dec 2026, local only).**
+gain_q16/log2lin requires literals are `pos`
+literals now (`(a ≥ pos 0) × (a ≤ pos N)`, the
+proved opus-range invariant form; bare literals
+typed ℕ against the i32/ℤ argument at 926/935).
+Same domain, not weakened. Call sites state the
+domain (decode clamps the gain, identity on
+reachable private state; gain_q16 clamps
+in_log_q7 only inside its domain, out-of-domain
+pins unchanged). Awaiting VM rerun.
+
+**Round 29 fourth fix (21 Dec 2026, local only).**
+gain_q16/log2lin requires restated as parenthesised
+× pairs (was ∧, which blocked opus-hybrid as a
+dependency). Same statement. Awaiting VM rerun.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the

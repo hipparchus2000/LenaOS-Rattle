@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.opus_hybrid.crate.given use
+  impl-OpusPcmDecoder-plc_record-given
+from Prim.Native.Nat use ◌≤◌
+
+-- Round 29: plc_record's frame loop is counted by
+-- frames = pcm.len() / channels; the inner channel
+-- loop is counted by min(channels, 2) and all history
+-- indexing is guarded, so the frame counter bound is
+-- the invariant the loop head needs.
+abbrev pub impl-OpusPcmDecoder-plc_record {𝓁} :
+  impl-OpusPcmDecoder-plc_record-given {𝓁, _}
+impl-OpusPcmDecoder-plc_record = record {
+  loop-i = λ now. now.i ≤ now.frames;
+}
