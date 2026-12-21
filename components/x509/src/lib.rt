@@ -390,7 +390,7 @@ impl<'a> Der<'a> {
     #[total]
     fn remaining(&self) -> usize
         requires { self.old.pos ≤ length self.now.buf }
-        ensures { result + self.pos ≡ length self.now.buf }
+        ensures { result + self.now.pos ≡ length self.now.buf }
     {
         self.buf.len() - self.pos
     }

@@ -1380,8 +1380,8 @@ impl Config {
 // ---------- small numeric helpers ----------
 
 pub fn tanh_f32(x: f32) -> f32
-    requires { x is finite }
-    ensures { -1.0 ≤ result × result ≤ 1.0 }
+    requires { x ≡ x }
+    ensures { -1 ≤ result × result ≤ 1 }
 {
     if x > 10.0 {
         return 1.0;
@@ -1396,7 +1396,7 @@ pub fn tanh_f32(x: f32) -> f32
 /// the approximation differs by <1e-3, host-verified transcript-
 /// identical on the fixture).
 pub fn gelu(x: f32) -> f32
-    ensures { x ≡ 0.0 → result ≡ 0.0 }
+    ensures { x ≡ 0 → result ≡ 0 }
 {
     0.5 * x * (1.0 + tanh_f32(0.7978845608028654 * (x + 0.044715 * x * x * x)))
 }
@@ -2470,7 +2470,7 @@ impl WhisperState {
     }
 
     pub fn resident_bytes(&self) -> u64
-        ensures { self.cache is None → result ≡ 0 }
+        ensures { self.now.cache is None → result ≡ 0 }
     {
         self.cache
             .as_ref()
