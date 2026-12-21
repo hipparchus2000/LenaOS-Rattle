@@ -16,7 +16,7 @@ from std.Bool use Bool, false, true
 from std.Path use ◌≡◌
 from RattleIeee.Float use Float, binary32, fin, inf, nan
 from RattleIeee.Compare use eq, le, lt
-from RattleIeee.Arithmetic use add
+from RattleIeee.Arithmetic use add, sub
 from RattleIntegers.Integer use pos
 
 abbrev pub fin0 : Float
@@ -70,3 +70,45 @@ abbrev pub is_finite : Float → Bool
 is_finite (fin _ _ _) = true
 is_finite (inf _) = false
 is_finite (nan _ _ _) = false
+
+-- Round 35 attempt 3 additions: -0.0/2/4 for the synced
+-- ai-math helpers, 32768/2^30 for pcm rms, 2^60 as the
+-- activation saturation bound (sat_act ensures / loop
+-- invariants; products of two bounded activations stay
+-- finite at 2^120), 2^100 for the pcm rms accumulator.
+abbrev pub fin_neg0 : Float
+fin_neg0 = fin true 0 (pos 0)
+
+abbrev pub fin2 : Float
+fin2 = fin false 1 (pos 1)
+
+abbrev pub fin_neg2 : Float
+fin_neg2 = fin true 1 (pos 1)
+
+abbrev pub fin4 : Float
+fin4 = fin false 1 (pos 2)
+
+abbrev pub fin_neg4 : Float
+fin_neg4 = fin true 1 (pos 2)
+
+abbrev pub fin32768 : Float
+fin32768 = fin false 1 (pos 15)
+
+abbrev pub fin_neg32768 : Float
+fin_neg32768 = fin true 1 (pos 15)
+
+abbrev pub fin_2pow30 : Float
+fin_2pow30 = fin false 1 (pos 30)
+
+abbrev pub fin_2pow60 : Float
+fin_2pow60 = fin false 1 (pos 60)
+
+abbrev pub fin_neg_2pow60 : Float
+fin_neg_2pow60 = fin true 1 (pos 60)
+
+abbrev pub fin_2pow100 : Float
+fin_2pow100 = fin false 1 (pos 100)
+
+-- binary32 subtraction, for floor_f32's x - 1 clause.
+abbrev pub sub32 : Float → Float → Float
+sub32 x y = sub binary32 x y

@@ -1,0 +1,127 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_vnc.crate.given use
+  convert_pixels-given, permute-given,
+  des_encrypt_block-given, vnc_key-given, be32-given,
+  changed_tiles-given, build_update-given,
+  commit_prev-given, parse_version_digits-given,
+  host-fs-boot_disk-is_system_path-given,
+  host-bundle2-hex_encode-given,
+  host-bundle2-hex_decode-given,
+  host-bundle2-read_kv-given,
+  host-bundle2-kv_get-given,
+  host-bundle2-write_kv-given,
+  host-crypto-rng-fill_bytes-given
+from Prim.Native.Nat use ◌+◌, ◌*◌, ◌≤◌
+from native.List use length
+
+-- Round 35: every loop in these functions is a counted
+-- range loop (unique variable names so field names are
+-- plain); invariants are the counter bounds. The tile
+-- scan bounds are rect origin + frame size + one tile:
+-- entry holds even for an off-frame rect, and the final
+-- saturating_add(TILE) step overshoots the frame edge by
+-- less than TILE (attempt-2: without +64 the invariant
+-- was false, e.g. ry=0, frame_h=65, ty 64 -> 128 > 65). Host kv/hex/rng/boot-disk helpers are the proved
+-- bundle2-wallpaper / bundle2-facepin forms verbatim;
+-- same invariants as there.
+
+abbrev pub convert_pixels {𝓁} : convert_pixels-given {𝓁, _}
+convert_pixels = record {
+  loop-fi = λ now. now.fi ≤ length now.pixels.now;
+  loop-pi = λ now. now.pi ≤ length now.pixels.now;
+}
+
+abbrev pub permute {𝓁} : permute-given {𝓁, _}
+permute = record {
+  loop-ti = λ now. now.ti ≤ length now.table.now;
+}
+
+abbrev pub des_encrypt_block {𝓁} :
+  des_encrypt_block-given {𝓁, _}
+des_encrypt_block = record {
+  loop-si = λ now. now.si ≤ 16;
+  loop-ri = λ now. now.ri ≤ 16;
+  loop-bi = λ now. now.bi ≤ 8;
+}
+
+abbrev pub vnc_key {𝓁} : vnc_key-given {𝓁, _}
+vnc_key = record {
+  loop-ki = λ now. now.ki ≤ 8;
+}
+
+abbrev pub be32 {𝓁} : be32-given {𝓁, _}
+be32 = record {
+  loop-i = λ now. now.i ≤ 4;
+}
+
+abbrev pub parse_version_digits {𝓁} :
+  parse_version_digits-given {𝓁, _}
+parse_version_digits = record {
+  loop-i = λ now. now.i ≤ 3;
+}
+
+abbrev pub changed_tiles {𝓁} : changed_tiles-given {𝓁, _}
+changed_tiles = record {
+  loop-ty = λ now. now.ty ≤ now.ry + now.frame_h + 64;
+  loop-tx = λ now. now.tx ≤ now.rx + now.frame_w + 64;
+  loop-row = λ now. now.row ≤ now.ty + now.th;
+}
+
+abbrev pub build_update {𝓁} : build_update-given {𝓁, _}
+build_update = record {
+  loop-vi = λ now. now.vi ≤ length now.rects.now;
+  loop-ci = λ now. now.ci ≤ length now.valid;
+  loop-ei = λ now. now.ei ≤ length now.valid;
+  loop-row = λ now. now.row ≤ now.y + now.h;
+}
+
+abbrev pub commit_prev {𝓁} : commit_prev-given {𝓁, _}
+commit_prev = record {
+  loop-ri = λ now. now.ri ≤ length now.rects.now;
+  loop-row = λ now. now.row ≤ now.y + now.h;
+}
+
+abbrev pub host-fs-boot_disk-is_system_path {𝓁} :
+  host-fs-boot_disk-is_system_path-given {𝓁, _}
+host-fs-boot_disk-is_system_path = record {
+  loop-si = λ now.
+    (now.si ≤ length now.segs)
+    × (length now.parts ≤ now.si);
+}
+
+abbrev pub host-bundle2-hex_encode {𝓁} :
+  host-bundle2-hex_encode-given {𝓁, _}
+host-bundle2-hex_encode = record {
+  loop-i = λ now. now.i ≤ length now.bytes.now;
+}
+
+abbrev pub host-bundle2-hex_decode {𝓁} :
+  host-bundle2-hex_decode-given {𝓁, _}
+host-bundle2-hex_decode = record {
+  loop-i = λ now. now.i * 2 ≤ length now.b.now;
+}
+
+abbrev pub host-bundle2-read_kv {𝓁} :
+  host-bundle2-read_kv-given {𝓁, _}
+host-bundle2-read_kv = record {
+  loop-li = λ now. length now.out ≤ now.li;
+}
+
+abbrev pub host-bundle2-kv_get {𝓁} :
+  host-bundle2-kv_get-given {𝓁, _}
+host-bundle2-kv_get = record {
+  loop-i = λ now. now.i ≤ length now.kv.now;
+}
+
+abbrev pub host-bundle2-write_kv {𝓁} :
+  host-bundle2-write_kv-given {𝓁, _}
+host-bundle2-write_kv = record {
+  loop-i = λ now. now.i ≤ length now.kv.now;
+}
+
+abbrev pub host-crypto-rng-fill_bytes {𝓁} :
+  host-crypto-rng-fill_bytes-given {𝓁, _}
+host-crypto-rng-fill_bytes = record {
+  loop-i = λ now. now.i ≤ length now.out.old;
+}

@@ -1,3 +1,5 @@
+**PROVED round 35 attempt 6, 21 Dec 2026 — proved build exit 0 on VM.**
+
 # piper — VITS speech-out (Piper voice inference)
 
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
@@ -6,9 +8,14 @@ this is a Rust-dialect translation with contract clauses in the
 documented shape. Never present this slice as verified.
 Converted offline; no server was used, nothing pushed. The
 differential tests *have* been run against the
-contract-stripped Rust (recipe in the test header): 82/82
-passed 20 Dec 2026 with `~/.cargo/bin/rustc --edition 2021 -O`
-under `timeout 60`. That proves the translated bodies behave
+contract-stripped Rust (recipe in the test header): 93/93
+passed 21 Dec 2026 (round 35) with
+`~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on`
+under `timeout 60`, plus the kernel host regression
+`tests/rattle_round35_piper_host_test.rs` in LenaOS
+(12/12, real piper.rs/tts.rs/pcm.rs/math.rs over stubbed
+stream/matmul/timer/fs edges). Preflight piper: 5
+clauses, 0 errors. That proves the translated bodies behave
 as the vectors expect — including the finding pins below; it
 proves nothing about the Rattle contracts.
 
@@ -56,9 +63,11 @@ plus callbacks (`Host`).
     `Host::heap_free`. Tensor reads via duplicated-from
     `matmul::read_f32_tensor` over the byte slice (F32/F16
     only, short → TensorTruncated, extra bytes ignored,
-    dims product saturating, empty dims = 1 element);
-    `StreamError` is the reachable 3-variant subset, Display
-    strings verbatim.
+    dims product saturating, empty dims = 1 element;
+    round 35: element-count cap + checked size before
+    reserve, non-finite weights rejected as canonical
+    matmul round 31); `StreamError` is the reachable
+    4-variant subset, Display strings verbatim.
   - D2 Global state: the two `lazy_static spin::Mutex`
     caches (resident model, voice toggle) → explicit
     `PiperState` fields (Rattle: no static mut/lazy_static).
@@ -82,79 +91,180 @@ plus callbacks (`Host`).
     canonical); `matmul::axpy` scalar branch only
     (SSE2/NEON omitted, identical per-element results);
     `drivers/audio/tts.rs` phonemise chain verbatim in
-    `mod tts` (EXCEPTIONS, number expansion, word rules —
-    573/573 non-blank lines verbatim; the formant half is
-    D4). Sibling components were being converted in
-    parallel; these duplicates should be reconciled with
-    the canonical tts/ai-math components when they land.
+    `mod tts` (EXCEPTIONS, number expansion, word rules;
+    the formant half is D4). Round 35 synced the stale
+    duplicates with canonical tts (café mid-char panic)
+    and ai-math sqrt/ln/exp (inf/NaN/subnormal).
   - D6 Visibility widened for tests (helpers, `Piper` and
     its fields/stage methods); `alloc::` → `std::`.
 - Contracts (5 single-line clauses) claim only bounds:
   id-list length ≤ 220, sigmoid/tanh range, leaky identity
-  on non-negatives, spline tail identity. "The waveform
+  on non-negatives, spline tail identity. Round 35: the
+  sigmoid/tanh clauses were false for x = NaN (result
+  NaN, both fin_le false); bodies gained NaN guards
+  (0.5 / 0.0), clauses unchanged — no weakening. "The waveform
   matches stock Piper" is **not** claimed — the source
   deliberately deviates (mean path, no sampling, peak
   normalisation to 0.89; see its module docs, kept in
   `src/lib.rt`).
 
-## Limits and bugs preserved (honest list)
+## Round 35 fixes / limits kept (honest list)
 
-- **Phoneme-map parsing is exact-spacing JSON scraping:**
-  `map_id` needs `"sym": [` verbatim; `{"h":[99]}`, empty,
-  negative or >u32 ids all fall back silently to the
-  standard table, and a permuted map missing a symbol mixes
-  standard ids into the voice's own map. Symbols in neither
-  map are dropped with no pad (unreachable via `ipa_for`
-  today — every symbol it emits is in `fallback_id`).
-- **Pause/punctuation quirks:** internal `?`/`!` become `.`
-  symbols (SIL run), punctuation not at the trimmed end of
-  the text is lost (`hello.)` ≡ `hello`), `hello..` ≡
-  `hello.`, unknown characters are silently ignored, R is
-  absorbed before a word gap even when the next word is
-  vowel-initial (`far away`). Numbers, £/%, ordinals,
-  leading-zero digit strings and `-5` follow the duplicated
-  phonemiser exactly.
-- **Thin metadata validation:** `inter 0`, zero encoder/flow/
-  WaveNet layers, zero upsample stages and `sample_rate 0`
-  all pass open; sample_rate 0 then panics (integer divide)
-  in `synthesise`. Metadata of the wrong type silently
-  defaults; Uint values truncate to u32; duplicate keys are
-  first-wins. A `dp.flows.0.pre.weight` tensor would be
-  treated as an SDP ConvFlow despite the affine comment.
-  `resblock_kernel.*` values are ignored (kernel comes from
-  tensor dims; only the count 3 matters).
-- **Tensor-shape trust:** conv kernel size is `dims[0]`
-  (empty dims panics once the shape check passes, k=0
-  divides by zero, even kernels pad asymmetrically, surplus
-  weights ignored, short bias zero-filled, unreadable bias
-  or `dp.flows.0.m` silently absent). `conv_transpose`
-  stride>k wraps the pad in release builds (all-bias
-  output; overflow-checked builds panic). Text-encoder ids
-  clamp to the last embedding row; empty embedding panics.
-  Several stage channel counts are unchecked (`dp.proj`
-  conditioning width, WaveNet last res_skip, `conv_flow`
-  proj >29 ignored) — malformed models panic or silently
-  truncate there rather than erroring.
-- **Synthesis arithmetic:** durations are
-  `ceil(exp(clamp(logw, ±4)))`, min 1, so the `frames == 0`
-  check is dead and the 700-frame cap is the only guard;
-  `raw_peak ≤ 1e-6` gives gain 0 (digital silence), gain is
-  otherwise uncapped; the SDP affine `logs` is assumed 0
-  (absent from the GGUF, per source comments).
-- **Shell behaviour:** `cmd_piper` strips any `piper*`
-  prefix (`piperx m.gguf a` loads model `x`); `speak`
-  returns `"piper"`/`"formant"` even when playback fails,
-  writes `/PIPER.WAV` before playing, and falls back to the
-  formant synth on *any* synthesis error; the voice toggle
-  accepts any path without validating it; a failed model
-  load leaves the previously cached model resident.
+Fixed both sides (kernel `piper.rs` + this translation),
+each pinned in the differential suite:
+
+- **Phoneme map:** real JSON-object parse — any spacing,
+  no substring injection from string values/nested
+  objects, duplicate keys first-wins, `\u` escapes. A
+  parseable map is authoritative: missing/invalid
+  symbols are dropped, never mixed with standard
+  fallback ids. Only an unparseable map falls back
+  wholesale. Text capped at 4096 bytes, map at 65536.
+- **Stale duplicates:** tts café panic and ai-math
+  sqrt/ln/exp synced with canonical components.
+- **Activations:** sigmoid/tanh/gelu/leaky/softplus NaN
+  guards (gelu(-inf) was NaN); spline filter=0 and
+  non-finite/huge conditioning return identity instead
+  of NaN; non-finite duration/gain are synthesis errors.
+- **Metadata:** zero/huge/wrong-type/truncating-u64
+  values rejected with caps — inter ≥ 2, sample_rate
+  4000..=192000 (0 was a divide panic), hidden/inter
+  ≤ 2048, heads ≤ 64, layers/blocks ≤ 32, upsample
+  stages ≤ 8, rates 1..=64, total ≤ 1024, dp.flows
+  count ≤ 16/index ≤ 64.
+- **Tensor shapes:** conv empty dims / k=0 / surplus
+  weights / cin,t,dilation 0 error; conv_transpose
+  stride>kernel errors (was pad underflow); short or
+  unreadable bias/norm/affine-m error (were silently
+  zero-filled/dropped); embedding OOV errors (was
+  clamp; empty embedding panicked); exact stage channel
+  counts (attn q/k/v/o, ffn, proj, dp cond, WaveNet
+  res_skip, coupling post, resblocks, conv_post);
+  read_f32_tensor element cap + checked size +
+  non-finite rejection. Kernel side caps in
+  `Piper::weight` before canonical `read_f32_tensor`
+  (matmul.rs itself was outside this slice's scope).
+- **Shell:** `cmd_piper`/`cmd_pipervoice` require a
+  word boundary (`piperx` rejected, was model `x`).
+
+Kept, with justification:
+
+- Internal `?`/`!` become `.` symbols, punctuation not
+  at the trimmed end is lost, unknown characters are
+  ignored, R absorbed before a word gap — phonemiser
+  behaviour, intelligibility-neutral.
+- Zero encoder/flow/WaveNet layers and zero upsample
+  stages open degenerately (panic-free, shape-checked
+  downstream); even conv kernels pad asymmetrically
+  (trained shapes are odd); `resblock_kernel.*` values
+  range-checked but otherwise ignored (kernel from
+  tensor dims).
+- Durations `ceil(exp(clamp(logw, ±4)))` min 1, 700-frame
+  cap; `raw_peak ≤ 1e-6` gain 0 silence; SDP affine
+  `logs` assumed 0 (absent from GGUF).
+- `speak` returns `"piper"`/`"formant"` even when
+  playback fails, writes `/PIPER.WAV` before playing,
+  falls back on any synthesis error; voice toggle path
+  unvalidated; failed load leaves previous cache.
+
+## Round 35 attempt 3 (proved-build goal shaping)
+
+Attempt 2 left 37 functions / 290 tactic goals. Fixed
+with the proved patterns from ai-math/pcm/transformer:
+canonical helper sync (floor/sqrt/f16/exp/ln, pcm
+rms/checksum/wav), counted loops with unique names +
+`proofs/Invariants.antt` (counter bounds + accumulator
+saturation bounds), saturating index arithmetic and
+get-based access, mask/trunc-from-bits/bounded-split
+casts, literal float guards on every float let with
+activations saturated at ±2^60 (`sat_act`), and
+`#[unconfined]` on the host-IO functions. No clause
+weakened (5 original clauses verbatim; synced helpers
+gained canonical ensures; preflight 32 clauses, 0
+errors). Differential 93/93 re-run. Deviation: past
+±2^60 (crafted huge-weight models only; old code made
+inf/NaN and errored downstream) values saturate, and
+`gain_for_peak` errors past 2^60 like non-finite.
+Bit-identical on real-model inputs. Remaining risk:
+invariant field names (`pcm-rms-given`,
+`impl-Piper-2-*`, `now.self.old.*`) and whether grind
+closes the guarded NotNan goals at this context depth
+are unverified until the next VM attempt.
+
+## Round 35 attempt 4 (12-error proved log)
+
+Attempt 3 left 12 errors. Fixes, no clause weakened
+(preflight still 32 clauses, 0 errors; differential
+93/93 re-run):
+
+- Missing `loop-p`: the phoneme iterator loop in
+  `synthesise` is now a counted `sy_ph` loop with an
+  invariant. Pre-emptively (synthesise was unchecked
+  behind that error): `sy_a` bounds are +/-2^60, the
+  false-abstractly `frames`/`dst` caps are dropped
+  from invariants (durations elements carry no bound;
+  the frames cap is checked after the loop), and
+  `raw_peak` is guarded each step.
+- Preserved goals (layer_norm/dds/text_encoder/sdp/
+  wavenet/flow_reverse/decoder): counter invariants
+  now bound against the captured `now.<counter>-end`,
+  not `length` of a mutated vec or a `self.old` field
+  a `&mut self` call abstractly rewrites; accumulator
+  bounds are +/-2^60 (sat_act's ensures exactly; the
+  >= 0 fact is re-guarded after each loop). Counts
+  (`heads`/`enc_layers`/`wn_layers`/`flow_blocks`)
+  and lists (`sdp_flows`/`ups_rates`) are captured/
+  cloned before `&mut self` calls — that also fixes
+  text_encoder's `nonzero_div-head_dim` (the
+  `heads != 0` guard no longer reached the division
+  after `weight(&mut self)`).
+- `floor_checked` (ai-math duplicate): ai-math's
+  proven answers for its three returns goals, with
+  `le_trans`/`sub_one_le` ported into
+  `proofs/Lib.antt`.
+- NotNan goals: gelu `half_x` and ten spline goals
+  take explicit `grind` answers (ai-ask pattern).
+  Spline array elements are now get+guarded before
+  the arithmetic — an indexed element carries no
+  range fact, so `dw`/`dh`/`rw`/`rh`/`cw`/`ch` were
+  false abstractly. Spline sums accumulate through
+  `sat_act` (identity on the guarded range).
+  `cmd_pipertest` clamps `gelu(1.0)` to a failing 0
+  outside [-10, 10] before subtracting (gelu has no
+  ensures, so the goal was false abstractly).
+
+Remaining risk: whether full `grind` closes the
+spline/gelu NotNan goals at this context depth, and
+the synthesise goals hidden behind `loop-p`, are
+unverified until the next VM attempt.
+
+## Round 35 attempt 5 (6-error proved log)
+
+Attempt 4 left 6 errors, all full-`grind` limits
+(steps / case-split depth / type nesting >64) on
+the later NotNan goals: gelu `half_x`, spline
+`rh`/`y_num`/`r`/`num1`/`num2` (`dw`/`dh`/`rw`/
+`cw`/`ch` closed). Those six answers now
+`grind only` the operand bound facts with `fits`
+unfolded, and src restates each bound on a fresh
+alias (`xg`, `hk_g`/`sum_h_g`, `u_g`/`ch0_g`,
+`c_g`/`b_g`, `b_n`/`root_n`) with single-variable
+negated guards, so the hypothesis names are the
+floor/imdct `if-<var>-ge/le/gt` form (`eq0` for
+`b_g == 0`). Restatements are identity on
+reachable values (bounds already guarded above;
+`b != 0` from `|b| >= 1e-12` in the `r` branch).
+No clause weakened (preflight 32 clauses,
+0 errors; differential 93/93 re-run). Remaining
+risk: the generated hypothesis names, unverified
+until the next VM attempt.
 
 ## Files
 
-- `src/lib.rt` — the translation (2550 lines, incl. ~590
+- `src/lib.rt` — the translation (3227 lines, incl. ~590
   lines of duplicated tts phonemiser and ~160 of duplicated
   math/pcm/read helpers), findings in its header.
-- `tests/differential.rs` — 82 checks: id sequences for
+- `tests/differential.rs` — 93 checks: id sequences for
   fixed strings (punctuation, numbers, £/%, ordinals,
   unknown chars, empty, too-long), map-parsing pins,
   activations/spline vs libm and symmetry, duplicated PCM
@@ -162,15 +272,14 @@ plus callbacks (`Host`).
   boundary cases, metadata/open pins, conv/conv_transpose/
   LayerNorm vs naive loops, and end-to-end synthesis on a
   hand-built tiny synthetic model (hidden/inter 2, 1 head/
-  layer/flow/block, ×2 upsample): zero model exact
-  (durations 1, silent PCM, gain 0), bias-only exact
-  (tanh(0.5) peak, normalised PCM ≈ 29163), affine-m
-  durations, pattern model determinism/shape/finiteness/
-  normalisation, frame cap, sample-rate-0 panic, cache/
-  preload/evict semantics, speak fallback and command
-  shell against a recording host harness. Run against
-  stripped Rust, 82/82 passed. `tests/lib.rs` is generated
-  by the recipe and deleted afterwards.
+  layer/flow/block, ×2 upsample): zero/bias-only exact,
+  pattern determinism, frame cap, cache/speak/command
+  shell, plus round-35 boundary/seeded-random/type-
+  extreme checks (map injection, café, NaN/inf maths,
+  metadata caps at limit-1/limit/limit+1, malformed
+  tensors, unbounded text). Run against stripped Rust
+  with overflow checks on, 93/93 passed. `tests/lib.rs`
+  is generated by the recipe and deleted afterwards.
 
 ## Compile-later checklist (VM session)
 
@@ -181,10 +290,10 @@ plus callbacks (`Host`).
 2. Reconcile the duplicated helpers with the canonical
    ai-math / tts / pcm / gguf components when they land;
    the phonemiser duplicate is the big one (~590 lines).
-3. Decide with Jeff whether any pinned findings (map
-   spacing, internal ?/!, sample_rate 0, piperx prefix,
-   silent bias/m) get fixed in the LenaOS source first —
-   then re-translate and invert those pins.
+3. ~~Decide pinned findings~~ — done round 35: map
+   spacing/injection/mixing, sample_rate 0, piperx
+   prefix, silent bias/m and the rest fixed both sides
+   and pins inverted (internal ?/! kept, above).
 4. `rattle build --unproved`, then proved; record any
    clause that had to weaken (a weakening is a finding).
 5. Re-run `tests/differential.rs` against the Rattle build,

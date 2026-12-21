@@ -1,24 +1,31 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 4051e8a6-80f6-53dd-a748-d93da67bf57f component=bundle2-vnc area=bundle2-vnc
 //! VNC/RFB remote desktop over VeNCrypt/TLS, translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Contract clause
-//! is single-line ensures in documented shape.
-//! #[total] not used: allocates, locks, host edges.
-//! Slice B (20 Dec 2026), bundle2/vnc.rs whole;
-//! siblings are boundaries (own components).
-//! Source: kernel/src/common/bundle2/vnc.rs
-//! (1835 lines, md5 b3b7205179e6cdeba573cdf545dac2b3,
-//! read from ~/workspace/lenaos-beta101/slice6-docs).
-//! Source has one unsafe block (pixel fast path,
-//! cfg little-endian); replaced with safe LE loop
-//! (D2), none added.
-//! Deviations: D1 alloc:: -> std::; D2 crate/super/
-//! spin edges -> host boundaries; D3 appended host
-//! block (in-memory FS/net, recording drivers,
-//! deterministic crypto stubs; SHA-256/BLAKE2s
-//! boundary copies real); D4 ensures clause.
-//! Findings pinned, NOT fixed: see README.
+//! UNVERIFIED: round 35 local prep (21 Dec 2026), not yet
+//! compiled or proved with Rattle (no VM in this slice).
+//! Contract clauses are single-line ensures in documented
+//! shape. #[total] not used: allocates, locks, host edges.
+//! Slice B (20 Dec 2026), bundle2/vnc.rs whole; siblings
+//! are boundaries (own components). Source at translation:
+//! kernel/src/common/bundle2/vnc.rs (1835 lines, md5
+//! b3b7205179e6cdeba573cdf545dac2b3, from slice6-docs);
+//! current LenaOS source had diverged only by the GUID
+//! line, plus one dropped is_established check in
+//! service_framebuffer re-translated round 35.
+//! Source has one unsafe block (pixel fast path, cfg
+//! little-endian); replaced with safe LE loop (D2), none
+//! added. Deviations: D1 alloc:: -> std::; D2 crate/super/
+//! spin edges -> host boundaries; D3 appended host block
+//! (trimmed round 35 to the used surface, kv/hex/rng/
+//! boot-disk in proved wallpaper/facepin forms, counted
+//! loops; deterministic TLS stub is a consistent fake, not
+//! cryptography); D4 ensures clauses (5).
+//! Round 35: findings fixed both sides (see README),
+//! #[unconfined] on lock/IO callers, counted/bounded loops
+//! and checked/saturating arithmetic throughout,
+//! proofs/Invariants.antt added. No clause weakened: the
+//! pre-existing server_format clause was strengthened
+//! (depth), four were added.
 
 
 use std::format;
@@ -46,6 +53,27 @@ const MIN_UPDATE_MS: u64 = 100;
 const AUTH_LOCKOUT_MS: u64 = 30_000;
 const AUTH_MAX_FAILS: u32 = 3;
 const HANDSHAKE_TIMEOUT_MS: u64 = 30_000;
+/// Framebuffer caps (round 35): RFB coordinates/counts are
+/// u16 and snapshot/prev/msg/wire each hold a full frame, so
+/// a bogus or huge mode must not force a huge allocation or
+/// truncate ServerInit. 4096x4096 / 5120x2880 fit; 8K does
+/// not (no LenaOS mode is near this).
+const MAX_FB_DIM: u32 = 16_384;
+const MAX_FB_PIXELS: usize = 16_777_216;
+
+/// Pixel count for a framebuffer of w x h, or None if the
+/// mode is empty, over the dimension cap, or over the pixel
+/// cap (checked multiply, no overflow).
+pub(crate) fn framebuffer_pixels(w: u32, h: u32) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → n ≤ 16777216 }
+{
+    if w == 0 || h == 0 || w > MAX_FB_DIM || h > MAX_FB_DIM {
+        return None;
+    }
+    (w as usize)
+        .checked_mul(h as usize)
+        .filter(|&n| n <= MAX_FB_PIXELS)
+}
 
 // ============================ pixel format ============================
 
@@ -66,7 +94,7 @@ pub struct PixelFormat {
 /// The framebuffer's native format: u32 0xAARRGGBB in memory
 /// little-endian (B,G,R,X bytes), red at shift 16.
 pub fn server_format() -> PixelFormat
-    ensures { result.bpp ≡ 32 }
+    ensures { result.bpp ≡ 32 × result.depth ≡ 24 }
 {
     PixelFormat {
         bpp: 32,
@@ -98,7 +126,7 @@ impl PixelFormat {
         b
     }
 
-    fn from_bytes(b: &[u8]) -> Option<Self> {
+    pub(crate) fn from_bytes(b: &[u8]) -> Option<Self> {
         if b.len() < 16 {
             return None;
         }
@@ -115,6 +143,12 @@ impl PixelFormat {
             blue_shift: b[12],
         };
         if !matches!(fmt.bpp, 8 | 16 | 32) || !fmt.true_colour {
+            return None;
+        }
+        // Depth is the significant bits per pixel: 1..=bpp
+        // (24 for 32bpp, 15/16 for 16bpp, 8 for 8bpp).
+        // Round 35: depth 0 / depth > bpp was accepted.
+        if fmt.depth == 0 || fmt.depth > fmt.bpp {
             return None;
         }
         if fmt.red_max == 0 || fmt.green_max == 0 || fmt.blue_max == 0 {
@@ -139,6 +173,17 @@ impl PixelFormat {
     }
 }
 
+/// Scale an 8-bit channel to a channel maximum.
+/// Callers pass v <= 255; clamp+saturating so an out-of-range
+/// v cannot overflow the product (attempt-2 proof fix).
+fn scale_channel(v: u32, max: u16) -> u32 {
+    if max == 255 {
+        v
+    } else {
+        v.min(255).saturating_mul(max as u32) / 255
+    }
+}
+
 /// Append `pixels` (0xAARRGGBB) to `out` in the client's format.
 pub(crate) fn convert_pixels(pixels: &[u32], fmt: &PixelFormat, out: &mut Vec<u8>) {
     if *fmt == server_format() {
@@ -146,34 +191,30 @@ pub(crate) fn convert_pixels(pixels: &[u32], fmt: &PixelFormat, out: &mut Vec<u8
         // themselves (both targets are little-endian as built).
         // D2: source unsafe raw-parts fast path (cfg
         // little-endian) replaced with safe LE bytes.
-        for &p in pixels {
-            out.extend_from_slice(&p.to_le_bytes());
-        }
-        return;
-        for &p in pixels {
+        for fi in 0..pixels.len() {
+            let p = pixels.get(fi).copied().unwrap_or(0);
             out.extend_from_slice(&p.to_le_bytes());
         }
         return;
     }
-    let scale = |v: u32, max: u16| -> u32 {
-        if max == 255 {
-            v
-        } else {
-            v * max as u32 / 255
-        }
-    };
-    for &p in pixels {
-        let r = scale((p >> 16) & 0xFF, fmt.red_max);
-        let g = scale((p >> 8) & 0xFF, fmt.green_max);
-        let b = scale(p & 0xFF, fmt.blue_max);
-        let v = (r << fmt.red_shift) | (g << fmt.green_shift) | (b << fmt.blue_shift);
+    for pi in 0..pixels.len() {
+        let p = pixels.get(pi).copied().unwrap_or(0);
+        let r = scale_channel((p >> 16) & 0xFF, fmt.red_max);
+        let g = scale_channel((p >> 8) & 0xFF, fmt.green_max);
+        let b = scale_channel(p & 0xFF, fmt.blue_max);
+        // Checked shifts (round 35): from_bytes gates shifts
+        // to fit bpp, but a directly-constructed format with
+        // shift >= 32 must not panic; the channel is dropped.
+        let v = r.checked_shl(fmt.red_shift as u32).unwrap_or(0)
+            | g.checked_shl(fmt.green_shift as u32).unwrap_or(0)
+            | b.checked_shl(fmt.blue_shift as u32).unwrap_or(0);
         match fmt.bytes_per_pixel() {
-            1 => out.push(v as u8),
+            1 => out.push((v & 0xFF) as u8),
             2 => {
                 let bytes = if fmt.big_endian {
-                    (v as u16).to_be_bytes()
+                    ((v & 0xFFFF) as u16).to_be_bytes()
                 } else {
-                    (v as u16).to_le_bytes()
+                    ((v & 0xFFFF) as u16).to_le_bytes()
                 };
                 out.extend_from_slice(&bytes);
             }
@@ -279,8 +320,17 @@ const SBOX: [[[u8; 16]; 4]; 8] = [
 /// 1-based FIPS table.
 fn permute(input: u64, in_bits: u32, table: &[u8]) -> u64 {
     let mut out = 0u64;
-    for &pos in table {
-        out = (out << 1) | ((input >> (in_bits - pos as u32)) & 1);
+    for ti in 0..table.len() {
+        let pos = table.get(ti).copied().unwrap_or(0);
+        // Tables are 1-based and within in_bits; guard anyway
+        // so a bad table entry cannot underflow the shift, and
+        // in_bits > 64 cannot overflow the u64 shift.
+        let bit = if pos == 0 || pos as u32 > in_bits || in_bits > 64 {
+            0
+        } else {
+            (input >> (in_bits - pos as u32)) & 1
+        };
+        out = (out << 1) | bit;
     }
     out
 }
@@ -289,28 +339,38 @@ fn permute(input: u64, in_bits: u32, table: &[u8]) -> u64 {
 pub(crate) fn des_encrypt_block(key: &[u8; 8], block: &[u8; 8]) -> [u8; 8] {
     let key64 = u64::from_be_bytes(*key);
     let cd = permute(key64, 64, &PC1);
-    let mut c = (cd >> 28) as u32 & 0x0FFF_FFFF;
-    let mut d = cd as u32 & 0x0FFF_FFFF;
+    let mut c = ((cd >> 28) & 0x0FFF_FFFF) as u32;
+    let mut d = (cd & 0x0FFF_FFFF) as u32;
     let mut subkeys = [0u64; 16];
-    for (i, &shift) in SHIFTS.iter().enumerate() {
+    for si in 0..16 {
+        let shift = SHIFTS.get(si).copied().unwrap_or(1);
         c = ((c << shift) | (c >> (28 - shift))) & 0x0FFF_FFFF;
         d = ((d << shift) | (d >> (28 - shift))) & 0x0FFF_FFFF;
-        subkeys[i] = permute(((c as u64) << 28) | d as u64, 56, &PC2);
+        if let Some(slot) = subkeys.get_mut(si) {
+            *slot = permute(((c as u64) << 28) | d as u64, 56, &PC2);
+        }
     }
 
     let ip = permute(u64::from_be_bytes(*block), 64, &IP);
-    let mut l = (ip >> 32) as u32;
-    let mut r = ip as u32;
-    for &sub in &subkeys {
+    let mut l = ((ip >> 32) & 0xFFFF_FFFF) as u32;
+    let mut r = (ip & 0xFFFF_FFFF) as u32;
+    for ri in 0..16 {
+        let sub = subkeys.get(ri).copied().unwrap_or(0);
         let expanded = permute(r as u64, 32, &E) ^ sub;
         let mut s_out = 0u32;
-        for i in 0..8 {
-            let six = ((expanded >> (42 - 6 * i)) & 0x3F) as usize;
+        for bi in 0..8 {
+            let six = ((expanded >> (42 - 6 * bi)) & 0x3F) as usize;
             let row = ((six & 0x20) >> 4) | (six & 0x01);
             let col = (six >> 1) & 0x0F;
-            s_out = (s_out << 4) | SBOX[i][row][col] as u32;
+            let s_val = SBOX
+                .get(bi)
+                .and_then(|box_| box_.get(row))
+                .and_then(|r_| r_.get(col))
+                .copied()
+                .unwrap_or(0);
+            s_out = (s_out << 4) | s_val as u32;
         }
-        let f = permute(s_out as u64, 32, &P) as u32;
+        let f = (permute(s_out as u64, 32, &P) & 0xFFFF_FFFF) as u32;
         let next = l ^ f;
         l = r;
         r = next;
@@ -325,9 +385,11 @@ pub(crate) fn des_encrypt_block(key: &[u8; 8], block: &[u8; 8]) -> [u8; 8] {
 /// historical RFB quirk every viewer implements.
 pub(crate) fn vnc_key(password: &[u8]) -> [u8; 8] {
     let mut key = [0u8; 8];
-    for (i, slot) in key.iter_mut().enumerate() {
-        let byte = password.get(i).copied().unwrap_or(0);
-        *slot = byte.reverse_bits();
+    for ki in 0..8 {
+        let byte = password.get(ki).copied().unwrap_or(0);
+        if let Some(slot) = key.get_mut(ki) {
+            *slot = byte.reverse_bits();
+        }
     }
     key
 }
@@ -335,8 +397,10 @@ pub(crate) fn vnc_key(password: &[u8]) -> [u8; 8] {
 /// Expected 16-byte response to a 16-byte challenge under `key`.
 fn auth_response(key: &[u8; 8], challenge: &[u8; 16]) -> [u8; 16] {
     let mut out = [0u8; 16];
-    let first: [u8; 8] = challenge[0..8].try_into().unwrap();
-    let second: [u8; 8] = challenge[8..16].try_into().unwrap();
+    let mut first = [0u8; 8];
+    let mut second = [0u8; 8];
+    first.copy_from_slice(&challenge[0..8]);
+    second.copy_from_slice(&challenge[8..16]);
     out[0..8].copy_from_slice(&des_encrypt_block(key, &first));
     out[8..16].copy_from_slice(&des_encrypt_block(key, &second));
     out
@@ -347,7 +411,9 @@ fn auth_response(key: &[u8; 8], challenge: &[u8; 16]) -> [u8; 16] {
 /// PS/2 set-1 scancode for an ASCII character, so the desktop's
 /// keycode pairing (browser keydown/keyup, DOM `code`) sees the
 /// same keycodes a local keyboard would produce. 0 = unknown.
-fn scancode_for_ascii(ascii: u8) -> u16 {
+fn scancode_for_ascii(ascii: u8) -> u16
+    ensures { result ≤ 57 }
+{
     let lower = ascii.to_ascii_lowercase();
     match lower {
         b'1' | b'!' => 0x02,
@@ -416,14 +482,63 @@ fn modifier_keysym(keysym: u32) -> Option<(u8, u16)> {
     }
 }
 
+/// Distinct bit per physical modifier key (round 35):
+/// Shift_L/R, Ctrl_L/R, Alt_L/R and Super_L/R share one
+/// modifier bit each pair, so tracking only the shared bit
+/// cleared the modifier when one side was released while
+/// the other was still held. Conn tracks this mask and
+/// derives the shared bits from it.
+pub(crate) fn modifier_key_index(keysym: u32) -> u16
+    ensures { result ≤ 256 }
+{
+    match keysym {
+        0xFFE1 => 1 << 0, // Shift_L
+        0xFFE2 => 1 << 1, // Shift_R
+        0xFFE3 => 1 << 2, // Control_L
+        0xFFE4 => 1 << 3, // Control_R
+        0xFFE9 => 1 << 4, // Alt_L
+        0xFFEA => 1 << 5, // Alt_R
+        0xFFEB => 1 << 6, // Super_L
+        0xFFEC => 1 << 7, // Super_R
+        0xFE03 => 1 << 8, // ISO_Level3_Shift (AltGr)
+        _ => 0,
+    }
+}
+
+/// Shared modifier bits for a per-key mask (see above).
+pub(crate) fn modifiers_from_keys(keys: u16) -> u8
+    ensures { result ≤ 15 }
+{
+    let mut modifiers = 0u8;
+    if keys & 0b0_0000_0011 != 0 {
+        modifiers |= input::MOD_SHIFT;
+    }
+    if keys & 0b0_0000_1100 != 0 {
+        modifiers |= input::MOD_CTRL;
+    }
+    if keys & 0b0_1111_0000 != 0 {
+        modifiers |= input::MOD_ALT;
+    }
+    if keys & (1 << 8) != 0 {
+        modifiers |= input::MOD_ALTGR;
+    }
+    modifiers
+}
+
 /// Translate one RFB KeyEvent into the kernel's InputEvent, given
 /// the modifier state *after* applying this key (the caller tracks
 /// it). Releases carry ascii 0 like the PS/2 driver, except that
 /// the keycode still identifies the key for keyup pairing.
 /// Returns None for keysyms with no LenaOS equivalent (dead keys,
 /// compose, vendor keys) — they are dropped, not faked.
-pub(crate) fn keysym_to_event(keysym: u32, down: bool, modifiers: u8) -> Option<InputEvent> {
-    let event = |keycode: u16, ascii: u8, unicode: u32| InputEvent {
+fn make_event(
+    down: bool,
+    modifiers: u8,
+    keycode: u16,
+    ascii: u8,
+    unicode: u32,
+) -> InputEvent {
+    InputEvent {
         event_type: if down {
             EventType::KeyPress
         } else {
@@ -437,31 +552,34 @@ pub(crate) fn keysym_to_event(keysym: u32, down: bool, modifiers: u8) -> Option<
         button: 0,
         scroll: 0,
         modifiers,
-    };
+    }
+}
+
+pub(crate) fn keysym_to_event(keysym: u32, down: bool, modifiers: u8) -> Option<InputEvent> {
 
     if let Some((_, keycode)) = modifier_keysym(keysym) {
-        return Some(event(keycode, 0, 0));
+        return Some(make_event(down, modifiers, keycode, 0, 0));
     }
 
     match keysym {
-        0xFF08 => return Some(event(0x0E, 8, 0)),        // BackSpace
-        0xFF09 => return Some(event(0x0F, 9, 0)),        // Tab
-        0xFE20 => return Some(event(0x0F, 9, 0)),        // ISO_Left_Tab
-        0xFF0D | 0xFF8D => return Some(event(0x1C, 10, 0)), // Return / KP_Enter
-        0xFF1B => return Some(event(0x01, 27, 0)),       // Escape
-        0xFFFF => return Some(event(0x53, 0, 0)),        // Delete (as PS/2 E0)
-        0xFF63 => return Some(event(0x52, 0, 0)),        // Insert
-        0xFF50 => return Some(event(0x47, input::KEY_HOME, 0)),
-        0xFF57 => return Some(event(0x4F, input::KEY_END, 0)),
-        0xFF51 => return Some(event(0x4B, input::KEY_LEFT, 0)),
-        0xFF53 => return Some(event(0x4D, input::KEY_RIGHT, 0)),
-        0xFF52 => return Some(event(0x48, input::KEY_UP, 0)),
-        0xFF54 => return Some(event(0x50, input::KEY_DOWN, 0)),
-        0xFF55 => return Some(event(0x49, input::KEY_PGUP, 0)), // Prior
-        0xFF56 => return Some(event(0x51, input::KEY_PGDN, 0)), // Next
-        0xFFE5 => return Some(event(0x3A, 0, 0)),        // Caps_Lock
-        0xFF7F => return Some(event(0x45, 0, 0)),        // Num_Lock
-        0xFF14 => return Some(event(0x46, 0, 0)),        // Scroll_Lock
+        0xFF08 => return Some(make_event(down, modifiers, 0x0E, 8, 0)),        // BackSpace
+        0xFF09 => return Some(make_event(down, modifiers, 0x0F, 9, 0)),        // Tab
+        0xFE20 => return Some(make_event(down, modifiers, 0x0F, 9, 0)),        // ISO_Left_Tab
+        0xFF0D | 0xFF8D => return Some(make_event(down, modifiers, 0x1C, 10, 0)), // Return / KP_Enter
+        0xFF1B => return Some(make_event(down, modifiers, 0x01, 27, 0)),       // Escape
+        0xFFFF => return Some(make_event(down, modifiers, 0x53, 0, 0)),        // Delete (as PS/2 E0)
+        0xFF63 => return Some(make_event(down, modifiers, 0x52, 0, 0)),        // Insert
+        0xFF50 => return Some(make_event(down, modifiers, 0x47, input::KEY_HOME, 0)),
+        0xFF57 => return Some(make_event(down, modifiers, 0x4F, input::KEY_END, 0)),
+        0xFF51 => return Some(make_event(down, modifiers, 0x4B, input::KEY_LEFT, 0)),
+        0xFF53 => return Some(make_event(down, modifiers, 0x4D, input::KEY_RIGHT, 0)),
+        0xFF52 => return Some(make_event(down, modifiers, 0x48, input::KEY_UP, 0)),
+        0xFF54 => return Some(make_event(down, modifiers, 0x50, input::KEY_DOWN, 0)),
+        0xFF55 => return Some(make_event(down, modifiers, 0x49, input::KEY_PGUP, 0)), // Prior
+        0xFF56 => return Some(make_event(down, modifiers, 0x51, input::KEY_PGDN, 0)), // Next
+        0xFFE5 => return Some(make_event(down, modifiers, 0x3A, 0, 0)),        // Caps_Lock
+        0xFF7F => return Some(make_event(down, modifiers, 0x45, 0, 0)),        // Num_Lock
+        0xFF14 => return Some(make_event(down, modifiers, 0x46, 0, 0)),        // Scroll_Lock
         // F1..F12 (0xFFBE..0xFFC9)
         0xFFBE..=0xFFC9 => {
             let n = (keysym - 0xFFBE) as u16; // 0-based
@@ -470,18 +588,18 @@ pub(crate) fn keysym_to_event(keysym: u32, down: bool, modifiers: u8) -> Option<
                 10 => 0x57,
                 _ => 0x58,
             };
-            return Some(event(keycode, 0, 0));
+            return Some(make_event(down, modifiers, keycode, 0, 0));
         }
         // Keypad digits and operators.
         0xFFB0..=0xFFB9 => {
             let ascii = b'0' + (keysym - 0xFFB0) as u8;
-            return Some(event(scancode_for_ascii(ascii), ascii, ascii as u32));
+            return Some(make_event(down, modifiers, scancode_for_ascii(ascii), ascii, ascii as u32));
         }
-        0xFFAA => return Some(event(0x37, b'*', b'*' as u32)), // KP_Multiply
-        0xFFAB => return Some(event(0x4E, b'+', b'+' as u32)), // KP_Add
-        0xFFAD => return Some(event(0x4A, b'-', b'-' as u32)), // KP_Subtract
-        0xFFAE => return Some(event(0x53, b'.', b'.' as u32)), // KP_Decimal
-        0xFFAF => return Some(event(0x35, b'/', b'/' as u32)), // KP_Divide
+        0xFFAA => return Some(make_event(down, modifiers, 0x37, b'*', b'*' as u32)), // KP_Multiply
+        0xFFAB => return Some(make_event(down, modifiers, 0x4E, b'+', b'+' as u32)), // KP_Add
+        0xFFAD => return Some(make_event(down, modifiers, 0x4A, b'-', b'-' as u32)), // KP_Subtract
+        0xFFAE => return Some(make_event(down, modifiers, 0x53, b'.', b'.' as u32)), // KP_Decimal
+        0xFFAF => return Some(make_event(down, modifiers, 0x35, b'/', b'/' as u32)), // KP_Divide
         _ => {}
     }
 
@@ -492,17 +610,17 @@ pub(crate) fn keysym_to_event(keysym: u32, down: bool, modifiers: u8) -> Option<
         // Ctrl+letter arrives as a control code, mirroring the
         // PS/2 driver (Ctrl+C = 3, Ctrl+L = 12, ...).
         if modifiers & input::MOD_CTRL != 0 && ascii.is_ascii_alphabetic() {
-            return Some(event(
+            return Some(make_event(down, modifiers, 
                 scancode_for_ascii(ascii),
                 ascii.to_ascii_lowercase() - b'a' + 1,
                 0,
             ));
         }
-        return Some(event(scancode_for_ascii(ascii), ascii, ascii as u32));
+        return Some(make_event(down, modifiers, scancode_for_ascii(ascii), ascii, ascii as u32));
     }
     // Latin-1 supplement (£, é, ...): unicode carries the char.
     if (0xA0..=0xFF).contains(&keysym) {
-        return Some(event(0, 0, keysym));
+        return Some(make_event(down, modifiers, 0, 0, keysym));
     }
     // Unicode keysyms (0x01000000 + codepoint), sent by viewers
     // for characters outside Latin-1.
@@ -510,7 +628,7 @@ pub(crate) fn keysym_to_event(keysym: u32, down: bool, modifiers: u8) -> Option<
         let cp = keysym - 0x0100_0000;
         if char::from_u32(cp).is_some() && cp >= 0x20 {
             let ascii = if cp < 0x80 { cp as u8 } else { 0 };
-            return Some(event(scancode_for_ascii(ascii), ascii, cp));
+            return Some(make_event(down, modifiers, scancode_for_ascii(ascii), ascii, cp));
         }
     }
     None
@@ -561,6 +679,9 @@ struct Conn {
     // Active-session state:
     fmt: PixelFormat,
     modifiers: u8,
+    /// Per-physical-key modifier mask (modifier_key_index);
+    /// `modifiers` is derived from it (round 35).
+    modifier_keys: u16,
     caps_lock: bool,
     prev_pointer_mask: u8,
     /// (incremental, x, y, w, h) of the outstanding update request.
@@ -589,6 +710,7 @@ impl Conn {
             born_ms: now_ms,
             fmt: server_format(),
             modifiers: 0,
+            modifier_keys: 0,
             caps_lock: false,
             prev_pointer_mask: 0,
             pending_req: None,
@@ -657,6 +779,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     updates_sent: 0,
 });
 
+#[unconfined]
 pub fn enabled() -> bool {
     STATE.lock().enabled
 }
@@ -685,9 +808,15 @@ fn offered_subtype(st: &State) -> Option<u32> {
     }
 }
 
+#[unconfined]
 pub fn status_line() -> String {
     let st = STATE.lock();
-    let active = st.conns.iter().filter(|c| c.stage == Stage::Active).count();
+    let mut active = 0usize;
+    for ci in 0..st.conns.len() {
+        if st.conns.get(ci).map(|c| c.stage) == Some(Stage::Active) {
+            active = active.saturating_add(1);
+        }
+    }
     format!(
         "vnc {} port={} auth={} viewers={} clients_total={} updates_sent={}",
         if st.enabled { "on" } else { "off" },
@@ -700,9 +829,10 @@ pub fn status_line() -> String {
 }
 
 fn fingerprint_line(st: &State) -> Option<String> {
-    st.identity
-        .as_ref()
-        .map(|id| tls_server::fingerprint(&id.cert_der))
+    match st.identity.as_ref() {
+        Some(id) => Some(tls_server::fingerprint(&id.cert_der)),
+        None => None,
+    }
 }
 
 /// TigerVNC's certificate prompt shows pin-sha256 (base64 SPKI
@@ -767,6 +897,7 @@ fn ensure_identity() -> Option<String> {
     Some(fp)
 }
 
+#[unconfined]
 fn start_listening() {
     let mut st = STATE.lock();
     if st.listening {
@@ -776,6 +907,7 @@ fn start_listening() {
     st.listening = true;
 }
 
+#[unconfined]
 fn stop_listening() {
     let mut st = STATE.lock();
     if st.listening {
@@ -791,6 +923,7 @@ fn stop_listening() {
 
 /// Close a connection, sending TLS close_notify first when the
 /// session is established.
+#[unconfined]
 fn close_conn(conn: &mut Conn) {
     if let Some(session) = conn.tls.as_mut() {
         let wire = session.close_notify();
@@ -854,10 +987,34 @@ enum Action {
 }
 
 fn be16(b: &[u8], off: usize) -> u16 {
-    u16::from_be_bytes([b[off], b[off + 1]])
+    // Callers length-check first; guarded so a short buffer
+    // reads as zero rather than panicking.
+    let hi = b.get(off).copied().unwrap_or(0);
+    let lo = b.get(off.saturating_add(1)).copied().unwrap_or(0);
+    u16::from_be_bytes([hi, lo])
 }
 fn be32(b: &[u8], off: usize) -> u32 {
-    u32::from_be_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    let mut bytes = [0u8; 4];
+    for i in 0..4 {
+        bytes[i] = b.get(off.saturating_add(i)).copied().unwrap_or(0);
+    }
+    u32::from_be_bytes(bytes)
+}
+
+/// Parse a 3-digit RFB version field; None on non-digits.
+fn parse_version_digits(b: &[u8]) -> Option<u32> {
+    if b.len() != 3 {
+        return None;
+    }
+    let mut value = 0u32;
+    for i in 0..3 {
+        let c = b.get(i).copied().unwrap_or(0);
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        value = value.saturating_mul(10).saturating_add((c - b'0') as u32);
+    }
+    Some(value)
 }
 
 /// After the client version: offer VeNCrypt (19) and nothing
@@ -906,10 +1063,22 @@ fn start_vencrypt(conn: &mut Conn, actions: &mut Vec<Action>) {
 }
 
 #[unconfined]
-fn auth_failed(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<Action>) {
-    st.fails += 1;
-    if st.fails >= AUTH_MAX_FAILS {
-        st.lockout_until_ms = now_ms + AUTH_LOCKOUT_MS;
+/// Send SecurityResult-failed and drop the connection.
+/// `count` is false when rejecting because a lockout is
+/// already in force (round 35): held connections must not
+/// extend the lockout by trying during it.
+fn auth_failed(
+    st: &mut State,
+    conn: &mut Conn,
+    now_ms: u64,
+    actions: &mut Vec<Action>,
+    count: bool,
+) {
+    if count {
+        st.fails = st.fails.saturating_add(1);
+    }
+    if count && st.fails >= AUTH_MAX_FAILS {
+        st.lockout_until_ms = now_ms.saturating_add(AUTH_LOCKOUT_MS);
         st.fails = 0;
         println!(
             "[vnc] {} failed logins; locking out new attempts for {}s",
@@ -933,8 +1102,18 @@ fn auth_failed(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<A
 }
 
 /// TLS just established: run the subtype's auth phase.
-fn tls_established(st: &mut State, conn: &mut Conn, actions: &mut Vec<Action>) {
-    let _ = st;
+/// Revalidate (round 35): the offered subtype and lockout
+/// are checked again here, not only when the client version
+/// arrived, so a handshake held across a password being set,
+/// none-auth being turned off, or a lockout starting cannot
+/// proceed on the old terms.
+#[unconfined]
+fn tls_established(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<Action>) {
+    if offered_subtype(st) != Some(conn.subtype) || now_ms < st.lockout_until_ms {
+        println!("[vnc] auth terms changed or lockout in force, dropping connection");
+        conn.dead = true;
+        return;
+    }
     if conn.subtype == SUBTYPE_X509_VNC {
         host::crypto::rng::fill_bytes(&mut conn.challenge);
         let challenge = conn.challenge.to_vec();
@@ -991,7 +1170,7 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
             if conn.stage == Stage::TlsHandshake
                 && conn.tls.as_ref().map(|s| s.is_established()) == Some(true)
             {
-                tls_established(st, conn, actions);
+                tls_established(st, conn, now_ms, actions);
                 // Fall through to process any pipelined plaintext.
             }
         } else if !conn.raw_buf.is_empty() {
@@ -1006,23 +1185,23 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
                 }
                 let version = conn.buf[..12].to_vec();
                 conn.buf.drain(..12);
-                let parse = |b: &[u8]| -> Option<u32> {
-                    if b.len() != 3 || !b.iter().all(|c| c.is_ascii_digit()) {
-                        return None;
-                    }
-                    Some(
-                        (b[0] - b'0') as u32 * 100
-                            + (b[1] - b'0') as u32 * 10
-                            + (b[2] - b'0') as u32,
-                    )
-                };
+                let parse = parse_version_digits;
                 if &version[0..4] != b"RFB " || version[7] != b'.' || version[11] != b'\n' {
                     println!("[vnc] bad protocol version, dropping connection");
                     conn.dead = true;
                     return;
                 }
-                let major = parse(&version[4..7]).unwrap_or(0);
-                conn.minor = parse(&version[8..11]).unwrap_or(0);
+                // Strict digits (round 35): non-digits used
+                // to default to 0, so "RFB 003.00x" was
+                // accepted as minor 0.
+                let (Some(major), Some(minor)) =
+                    (parse(&version[4..7]), parse(&version[8..11]))
+                else {
+                    println!("[vnc] bad protocol version digits, dropping connection");
+                    conn.dead = true;
+                    return;
+                };
+                conn.minor = minor;
                 if major != 3 {
                     println!("[vnc] unsupported RFB major version {}, dropping", major);
                     conn.dead = true;
@@ -1122,8 +1301,16 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
                 if conn.buf.len() < 16 {
                     return;
                 }
-                let response: [u8; 16] = conn.buf[..16].try_into().unwrap();
+                let mut response = [0u8; 16];
+                response.copy_from_slice(&conn.buf[..16]);
                 conn.buf.drain(..16);
+                if now_ms < st.lockout_until_ms {
+                    // Round 35: a connection held in Auth
+                    // across the lockout starting must not get
+                    // its attempt (correct password included).
+                    auth_failed(st, conn, now_ms, actions, false);
+                    return;
+                }
                 let ok = match st.key {
                     Some(key) => {
                         let expected = auth_response(&key, &conn.challenge);
@@ -1140,7 +1327,7 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
                         conn.id.remote_addr.as_bytes()
                     );
                 } else {
-                    auth_failed(st, conn, now_ms, actions);
+                    auth_failed(st, conn, now_ms, actions, true);
                     return;
                 }
             }
@@ -1149,6 +1336,16 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
                     return;
                 }
                 let shared = conn.buf.remove(0) != 0;
+                // Revalidate auth terms (round 35): a password
+                // set / cleared or none-auth toggled after this
+                // connection authenticated must not let it in
+                // on the old terms. (Config changes also kick
+                // existing connections; this is the backstop.)
+                if offered_subtype(st) != Some(conn.subtype) {
+                    println!("[vnc] auth terms changed before ClientInit, dropping viewer");
+                    conn.dead = true;
+                    return;
+                }
                 // One viewer at a time. A non-shared request (the
                 // usual viewer default) kicks the current viewer;
                 // a shared request while busy is refused. Kicking
@@ -1172,8 +1369,11 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
                     }
                 }
                 let (w, h) = framebuffer_size();
-                if w == 0 || h == 0 {
-                    println!("[vnc] no framebuffer available, dropping viewer");
+                if framebuffer_pixels(w, h).is_none() {
+                    println!(
+                        "[vnc] framebuffer {}x{} unavailable or over cap, dropping viewer",
+                        w, h
+                    );
                     conn.dead = true;
                     return;
                 }
@@ -1181,10 +1381,10 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
                 conn.init_h = h;
                 conn.stage = Stage::Active;
                 conn.last_clipboard = host::platform::clipboard_get();
-                st.clients_total += 1;
+                st.clients_total = st.clients_total.saturating_add(1);
                 let mut msg = Vec::new();
-                msg.extend_from_slice(&(w as u16).to_be_bytes());
-                msg.extend_from_slice(&(h as u16).to_be_bytes());
+                msg.extend_from_slice(&((w & 0xFFFF) as u16).to_be_bytes());
+                msg.extend_from_slice(&((h & 0xFFFF) as u16).to_be_bytes());
                 msg.extend_from_slice(&server_format().to_bytes());
                 msg.extend_from_slice(&(DESKTOP_NAME.len() as u32).to_be_bytes());
                 msg.extend_from_slice(DESKTOP_NAME.as_bytes());
@@ -1193,6 +1393,13 @@ fn process_conn(st: &mut State, conn: &mut Conn, now_ms: u64, actions: &mut Vec<
             }
             Stage::Active => {
                 if !process_active_message(conn, actions) {
+                    // Peer sent close_notify with an incomplete
+                    // message buffered: no more bytes can come,
+                    // so do not sit as a zombie viewer (Active
+                    // has no handshake timeout).
+                    if conn.tls.as_ref().map(|s| s.is_closed()) == Some(true) {
+                        conn.dead = true;
+                    }
                     return;
                 }
             }
@@ -1270,12 +1477,17 @@ fn process_active_message(conn: &mut Conn, actions: &mut Vec<Action>) -> bool {
             let down = conn.buf[1] != 0;
             let keysym = be32(&conn.buf, 4);
             conn.buf.drain(..8);
-            if let Some((bit, _)) = modifier_keysym(keysym) {
+            // Per-physical-key tracking (round 35): releasing
+            // Shift_L must not clear Shift while Shift_R is
+            // still held (likewise Ctrl/Alt/Super sides).
+            let key_bit = modifier_key_index(keysym);
+            if key_bit != 0 {
                 if down {
-                    conn.modifiers |= bit;
+                    conn.modifier_keys |= key_bit;
                 } else {
-                    conn.modifiers &= !bit;
+                    conn.modifier_keys &= !key_bit;
                 }
+                conn.modifiers = modifiers_from_keys(conn.modifier_keys);
             }
             if keysym == 0xFFE5 && down {
                 conn.caps_lock = !conn.caps_lock;
@@ -1358,6 +1570,7 @@ fn process_active_message(conn: &mut Conn, actions: &mut Vec<Action>) -> bool {
 
 // ============================ framebuffer updates ============================
 
+#[unconfined]
 fn framebuffer_size() -> (u32, u32) {
     let driver = host::drivers::vesa::driver().lock();
     if driver.is_initialized() {
@@ -1369,13 +1582,17 @@ fn framebuffer_size() -> (u32, u32) {
 }
 
 /// Snapshot the whole visible framebuffer as 0xAARRGGBB pixels.
+#[unconfined]
 fn snapshot() -> Option<(u32, u32, Vec<u32>)> {
     let driver = host::drivers::vesa::driver().lock();
     if !driver.is_initialized() {
         return None;
     }
     let info = *driver.info();
-    let mut pixels = std::vec![0u32; (info.width as usize) * (info.height as usize)];
+    // Checked, capped allocation (round 35, preflight
+    // alloc-mul): width*height was unchecked.
+    let count = framebuffer_pixels(info.width, info.height)?;
+    let mut pixels = std::vec![0u32; count];
     if driver.copy_pixels(0, 0, info.width, info.height, &mut pixels) {
         Some((info.width, info.height, pixels))
     } else {
@@ -1393,8 +1610,20 @@ pub(crate) fn changed_tiles(
     rect: (u32, u32, u32, u32),
 ) -> Vec<(u32, u32, u32, u32)> {
     let (rx, ry, rw, rh) = rect;
-    let x1 = (rx + rw).min(frame_w);
-    let y1 = (ry + rh).min(frame_h);
+    // Saturating clip + slice validation (round 35):
+    // rx+rw overflowed near u32::MAX, and prev/cur shorter
+    // than frame_w*frame_h panicked on indexing. A cur that
+    // cannot hold the frame yields no tiles (fail closed);
+    // a prev of a different length means every tile changed.
+    let frame_len = match (frame_w as usize).checked_mul(frame_h as usize) {
+        Some(n) => n,
+        None => return Vec::new(),
+    };
+    if cur.len() < frame_len {
+        return Vec::new();
+    }
+    let x1 = rx.saturating_add(rw).min(frame_w);
+    let y1 = ry.saturating_add(rh).min(frame_h);
     let mut tiles = Vec::new();
     let mut ty = ry;
     while ty < y1 {
@@ -1405,11 +1634,21 @@ pub(crate) fn changed_tiles(
             let changed = prev.len() != cur.len() || {
                 let mut diff = false;
                 for row in ty..ty + th {
-                    let start = (row * frame_w + tx) as usize;
-                    let end = start + tw as usize;
-                    if prev[start..end] != cur[start..end] {
-                        diff = true;
-                        break;
+                    let start = (row as usize)
+                        .saturating_mul(frame_w as usize)
+                        .saturating_add(tx as usize);
+                    let end = start.saturating_add(tw as usize);
+                    match (prev.get(start..end), cur.get(start..end)) {
+                        (Some(a), Some(b)) => {
+                            if a != b {
+                                diff = true;
+                                break;
+                            }
+                        }
+                        _ => {
+                            diff = true;
+                            break;
+                        }
                     }
                 }
                 diff
@@ -1417,37 +1656,78 @@ pub(crate) fn changed_tiles(
             if changed {
                 tiles.push((tx, ty, tw, th));
             }
-            tx += TILE;
+            tx = tx.saturating_add(TILE);
         }
-        ty += TILE;
+        ty = ty.saturating_add(TILE);
     }
     tiles
 }
 
 /// Build a FramebufferUpdate message: header + Raw rectangles.
-fn build_update(
+pub(crate) fn build_update(
     fmt: &PixelFormat,
     rects: &[(u32, u32, u32, u32)],
     cur: &[u32],
     frame_w: u32,
 ) -> Vec<u8> {
-    let pixel_bytes: usize = rects
-        .iter()
-        .map(|&(_, _, w, h)| (w * h) as usize * fmt.bytes_per_pixel())
-        .sum();
-    let mut msg = Vec::with_capacity(4 + rects.len() * 12 + pixel_bytes);
+    // Validate rects before writing the header (round 35):
+    // coordinates/sizes must fit the u16 wire fields, lie
+    // inside frame_w, and be backed by cur pixels, or the
+    // header would promise bytes the body cannot supply
+    // (and indexing panicked). The rect count is capped at
+    // the u16 wire limit instead of truncating.
+    let mut valid: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for vi in 0..rects.len() {
+        let (x, y, w, h) = rects.get(vi).copied().unwrap_or((0, 0, 0, 0));
+        if valid.len() >= u16::MAX as usize {
+            break;
+        }
+        if x > u16::MAX as u32 || y > u16::MAX as u32 || w > u16::MAX as u32 || h > u16::MAX as u32 {
+            continue;
+        }
+        if x.saturating_add(w) > frame_w {
+            continue;
+        }
+        let last = (y.saturating_add(h).saturating_sub(1) as usize)
+            .saturating_mul(frame_w as usize)
+            .saturating_add(x.saturating_add(w) as usize);
+        if h > 0 && w > 0 && last > cur.len() {
+            continue;
+        }
+        valid.push((x, y, w, h));
+    }
+    let mut pixel_bytes: usize = 0;
+    for ci in 0..valid.len() {
+        let (_, _, w, h) = valid.get(ci).copied().unwrap_or((0, 0, 0, 0));
+        pixel_bytes = pixel_bytes.saturating_add(
+            (w as usize)
+                .saturating_mul(h as usize)
+                .saturating_mul(fmt.bytes_per_pixel()),
+        );
+    }
+    let mut msg = Vec::with_capacity(
+        4usize
+            .saturating_add(valid.len().saturating_mul(12))
+            .saturating_add(pixel_bytes),
+    );
     msg.push(0); // FramebufferUpdate
     msg.push(0); // padding
-    msg.extend_from_slice(&(rects.len() as u16).to_be_bytes());
-    for &(x, y, w, h) in rects {
-        msg.extend_from_slice(&(x as u16).to_be_bytes());
-        msg.extend_from_slice(&(y as u16).to_be_bytes());
-        msg.extend_from_slice(&(w as u16).to_be_bytes());
-        msg.extend_from_slice(&(h as u16).to_be_bytes());
+    msg.extend_from_slice(&((valid.len() & 0xFFFF) as u16).to_be_bytes());
+    for ei in 0..valid.len() {
+        let (x, y, w, h) = valid.get(ei).copied().unwrap_or((0, 0, 0, 0));
+        msg.extend_from_slice(&((x & 0xFFFF) as u16).to_be_bytes());
+        msg.extend_from_slice(&((y & 0xFFFF) as u16).to_be_bytes());
+        msg.extend_from_slice(&((w & 0xFFFF) as u16).to_be_bytes());
+        msg.extend_from_slice(&((h & 0xFFFF) as u16).to_be_bytes());
         msg.extend_from_slice(&0i32.to_be_bytes()); // Raw encoding
-        for row in y..y + h {
-            let start = (row * frame_w + x) as usize;
-            convert_pixels(&cur[start..start + w as usize], fmt, &mut msg);
+        for row in y..y.saturating_add(h) {
+            let start = (row as usize)
+                .saturating_mul(frame_w as usize)
+                .saturating_add(x as usize);
+            let end = start.saturating_add(w as usize);
+            if let Some(slice) = cur.get(start..end) {
+                convert_pixels(slice, fmt, &mut msg);
+            }
         }
     }
     msg
@@ -1455,15 +1735,28 @@ fn build_update(
 
 /// Copy the sent rectangles from cur into prev, so prev always
 /// matches what the viewer is actually showing.
-fn commit_prev(prev: &mut Vec<u32>, cur: &[u32], frame_w: u32, rects: &[(u32, u32, u32, u32)]) {
+pub(crate) fn commit_prev(
+    prev: &mut Vec<u32>,
+    cur: &[u32],
+    frame_w: u32,
+    rects: &[(u32, u32, u32, u32)],
+) {
     if prev.len() != cur.len() {
         prev.clear();
         prev.resize(cur.len(), 0);
     }
-    for &(x, y, w, h) in rects {
-        for row in y..y + h {
-            let start = (row * frame_w + x) as usize;
-            prev[start..start + w as usize].copy_from_slice(&cur[start..start + w as usize]);
+    for ri in 0..rects.len() {
+        let (x, y, w, h) = rects.get(ri).copied().unwrap_or((0, 0, 0, 0));
+        for row in y..y.saturating_add(h) {
+            // Guarded (round 35): an out-of-frame rect must
+            // not panic; build_update already filters them.
+            let start = (row as usize)
+                .saturating_mul(frame_w as usize)
+                .saturating_add(x as usize);
+            let end = start.saturating_add(w as usize);
+            if let (Some(dst), Some(src)) = (prev.get_mut(start..end), cur.get(start..end)) {
+                dst.copy_from_slice(src);
+            }
         }
     }
 }
@@ -1508,7 +1801,7 @@ pub fn poll() {
             tcp_recv_available(id, &mut chunk);
             let mut conn = st.conns.remove(i);
             conn.raw_buf.extend_from_slice(&chunk);
-            if conn.raw_buf.len() + conn.buf.len() > MAX_INBUF {
+            if conn.raw_buf.len().saturating_add(conn.buf.len()) > MAX_INBUF {
                 println!("[vnc] input buffer overflow, dropping viewer");
                 conn.dead = true;
             }
@@ -1554,6 +1847,7 @@ pub fn poll() {
     }
 }
 
+#[unconfined]
 fn take_active_conn() -> Option<Conn> {
     let mut st = STATE.lock();
     let pos = st.conns.iter().position(|c| c.stage == Stage::Active)?;
@@ -1569,9 +1863,10 @@ fn service_framebuffer(conn: &mut Conn, now_ms: u64) {
     if !due {
         return;
     }
-    let Some((w, h, cur)) = snapshot() else {
-        return;
-    };
+    // Size first (round 35): snapshot() returns None for an
+    // over-cap mode, which used to leave the request pending
+    // forever instead of dropping for reconnect.
+    let (w, h) = framebuffer_size();
     if w != conn.init_w || h != conn.init_h {
         // No DesktopSize support: drop so the viewer reconnects
         // at the new resolution.
@@ -1582,6 +1877,9 @@ fn service_framebuffer(conn: &mut Conn, now_ms: u64) {
         conn.dead = true;
         return;
     }
+    let Some((_, _, cur)) = snapshot() else {
+        return;
+    };
     let rect = (
         (rx as u32).min(w),
         (ry as u32).min(h),
@@ -1589,7 +1887,27 @@ fn service_framebuffer(conn: &mut Conn, now_ms: u64) {
         (rh as u32).min(h.saturating_sub(ry as u32)),
     );
     if rect.2 == 0 || rect.3 == 0 {
+        // Empty/off-screen request (round 35): answer with
+        // an empty FramebufferUpdate instead of silently
+        // dropping the request -- the viewer sends its next
+        // request only after an update arrives.
         conn.pending_req = None;
+        conn.last_update_ms = now_ms;
+        let msg = build_update(&conn.fmt, &[], &cur, w);
+        let Some(session) = conn.tls.as_mut() else {
+            conn.dead = true;
+            return;
+        };
+        if !session.is_established() {
+            conn.dead = true;
+            return;
+        }
+        let wire = session.encrypt_app(&msg);
+        if tcp::send(conn.id, &wire).is_ok() {
+            { let mut st = STATE.lock(); st.updates_sent = st.updates_sent.saturating_add(1); }
+        } else {
+            conn.dead = true;
+        }
         return;
     }
     let rects = if incremental && conn.have_prev {
@@ -1608,11 +1926,15 @@ fn service_framebuffer(conn: &mut Conn, now_ms: u64) {
         conn.dead = true;
         return;
     };
+    if !session.is_established() {
+        conn.dead = true;
+        return;
+    }
     let wire = session.encrypt_app(&msg);
     // One send call for the whole update: the TCP layer
     // segments it and paces itself.
     if tcp::send(conn.id, &wire).is_ok() {
-        STATE.lock().updates_sent += 1;
+        { let mut st = STATE.lock(); st.updates_sent = st.updates_sent.saturating_add(1); }
         commit_prev(&mut conn.prev_frame, &cur, w, &rects);
         conn.have_prev = true;
         conn.pending_req = None;
@@ -1622,6 +1944,7 @@ fn service_framebuffer(conn: &mut Conn, now_ms: u64) {
     }
 }
 
+#[unconfined]
 fn service_clipboard(conn: &mut Conn, now_ms: u64) {
     if conn.dead || now_ms.saturating_sub(conn.last_clip_check_ms) < 500 {
         return;
@@ -1634,18 +1957,21 @@ fn service_clipboard(conn: &mut Conn, now_ms: u64) {
     conn.last_clipboard = current.clone();
     // ServerCutText is Latin-1; characters outside it become
     // '?', stated rather than silently mangled into bad bytes.
-    let bytes: Vec<u8> = current
-        .chars()
-        .map(|c| if (c as u32) < 0x100 { c as u8 } else { b'?' })
-        .collect();
+    let chars: Vec<char> = current.chars().collect();
+    let mut bytes: Vec<u8> = Vec::new();
+    for ci in 0..chars.len() {
+        let c = chars.get(ci).copied().unwrap_or('?');
+        bytes.push(if (c as u32) < 0x100 { c as u8 } else { b'?' });
+    }
     let mut msg = std::vec![3u8, 0, 0, 0];
-    msg.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    msg.extend_from_slice(&((bytes.len() & 0xFFFF_FFFF) as u32).to_be_bytes());
     msg.extend_from_slice(&bytes);
     let mut actions = Vec::new();
     conn.queue_rfb(&mut actions, msg);
     execute(actions);
 }
 
+#[unconfined]
 fn execute(actions: Vec<Action>) {
     for action in actions {
         match action {
@@ -1669,6 +1995,7 @@ fn execute(actions: Vec<Action>) {
     }
 }
 
+#[unconfined]
 fn drop_conn(id: tcp::ConnectionId) {
     let mut st = STATE.lock();
     if let Some(pos) = st.conns.iter().position(|c| c.id == id) {
@@ -1676,6 +2003,21 @@ fn drop_conn(id: tcp::ConnectionId) {
         drop(st);
         close_conn(&mut conn);
     }
+}
+
+/// Disconnect every connection (round 35): changing the
+/// password (set/clear/rotate) or toggling none-auth when it
+/// changes the offered subtype revokes existing sessions --
+/// an Active viewer has no idle timeout, so without this a
+/// viewer admitted under the old terms stayed indefinitely.
+#[unconfined]
+fn kick_all_conns() -> usize {
+    let conns: Vec<Conn> = STATE.lock().conns.drain(..).collect();
+    let n = conns.len();
+    for mut conn in conns {
+        close_conn(&mut conn);
+    }
+    n
 }
 
 // ============================ shell command ============================
@@ -1708,6 +2050,10 @@ pub fn handle_command(rest: &str) {
             if arg == "clear" {
                 STATE.lock().key = None;
                 persist();
+                let kicked = kick_all_conns();
+                if kicked > 0 {
+                    println!("[vnc] disconnected {} connection(s): password cleared", kicked);
+                }
                 println!("[vnc] password cleared");
                 if enabled() && !STATE.lock().allow_none {
                     STATE.lock().enabled = false;
@@ -1725,6 +2071,10 @@ pub fn handle_command(rest: &str) {
             }
             STATE.lock().key = Some(vnc_key(arg.as_bytes()));
             persist();
+            let kicked = kick_all_conns();
+            if kicked > 0 {
+                println!("[vnc] disconnected {} connection(s): password changed", kicked);
+            }
             println!("[vnc] password set (stored as derived key in {})", CONFIG);
         }
         "none" => {
@@ -1733,8 +2083,15 @@ pub fn handle_command(rest: &str) {
                 println!("Usage: vnc none on|off");
                 return;
             }
+            let offered_before = offered_subtype(&STATE.lock());
             STATE.lock().allow_none = on;
             persist();
+            if offered_subtype(&STATE.lock()) != offered_before {
+                let kicked = kick_all_conns();
+                if kicked > 0 {
+                    println!("[vnc] disconnected {} connection(s): auth terms changed", kicked);
+                }
+            }
             if on {
                 println!("[vnc] WARNING: no-password access allowed (still TLS-encrypted); anyone on the LAN who can reach port {} can view and control this desktop", PORT);
                 println!("[vnc] (a set password still takes precedence and disables none-auth)");
@@ -1794,11 +2151,7 @@ pub fn handle_command(rest: &str) {
             println!("[vnc] remote desktop off");
         }
         "kick" => {
-            let conns: Vec<Conn> = STATE.lock().conns.drain(..).collect();
-            let n = conns.len();
-            for mut conn in conns {
-                close_conn(&mut conn);
-            }
+            let n = kick_all_conns();
             println!("[vnc] disconnected {} connection(s)", n);
         }
         _ => println!("Usage: vnc [status|enable|disable|password <pw>|password clear|none on|off|gencert|fingerprint|kick]"),
@@ -1814,6 +2167,12 @@ pub fn handle_command(rest: &str) {
 // ------------------------------------------------------------------
 #[allow(dead_code)]
 pub mod host {
+    // Round 35: trimmed to the surface vnc uses (dhcp/udp/ip,
+    // b64, kv_set, parse_ipv4, tcp_send_all, notify, music,
+    // fake AEAD/DH/ECDSA, wall clock, vesa drawing, fs dirs/
+    // policy extras removed); kv/hex/rng/boot-disk helpers in
+    // the proved bundle2-wallpaper / bundle2-facepin forms,
+    // counted loops throughout.
 
     pub mod spin {
         #[derive(Drop)]
@@ -1826,28 +2185,27 @@ pub mod host {
 
     pub mod fs {
         pub mod boot_disk {
-            use std::collections::{BTreeMap, BTreeSet};
+            use std::collections::BTreeMap;
             use std::sync::Mutex;
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum WriteCaller { System, User, App }
             #[derive(Drop)]
             pub struct CallerGuard;
             static FILES: Mutex<Option<BTreeMap<String, Vec<u8>>>> = Mutex::new(None);
-            static DIRS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
             static CALLER: Mutex<WriteCaller> = Mutex::new(WriteCaller::System);
             fn files() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, Vec<u8>>>> { FILES.lock() }
-            fn dirs() -> std::sync::MutexGuard<'static, Option<BTreeSet<String>>> { DIRS.lock() }
-            pub fn reset() { *files() = Some(BTreeMap::new()); *dirs() = Some(BTreeSet::new()); *CALLER.lock() = WriteCaller::System; }
+            pub fn reset() { *files() = Some(BTreeMap::new()); *CALLER.lock() = WriteCaller::System; }
             pub fn seed(path: &str, data: &[u8]) { files().get_or_insert_with(BTreeMap::new).insert(path.to_string(), data.to_vec()); }
-            pub fn seed_dir(path: &str) { dirs().get_or_insert_with(BTreeSet::new).insert(path.to_string()); }
             pub fn snapshot(path: &str) -> Option<Vec<u8>> { files().as_ref().and_then(|m| m.get(path).cloned()) }
             pub fn as_caller(c: WriteCaller) -> CallerGuard { *CALLER.lock() = c; CallerGuard }
             pub fn is_system_path(path: &str) -> bool {
                 let p = path.replace('\\', "/");
                 // Resolve .. lexically for the policy stub.
+                // Counted segment loop (round 25).
+                let segs: Vec<&str> = p.split('/').collect();
                 let mut parts: Vec<&str> = Vec::new();
-                for seg in p.split('/') {
-                    match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
+                for si in 0..segs.len() {
+                    match segs[si] { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
                 }
                 let norm = format!("/{}", parts.join("/"));
                 let lower = norm.to_ascii_lowercase();
@@ -1869,44 +2227,6 @@ pub mod host {
                 if !allowed(path) { return false; }
                 seed(path, data); true
             }
-            pub fn delete_file(path: &str) -> bool {
-                if !allowed(path) { return false; }
-                files().get_or_insert_with(BTreeMap::new).remove(path).is_some()
-            }
-            pub fn is_file(path: &str) -> bool { snapshot(path).is_some() }
-            pub fn is_dir(path: &str) -> bool {
-                if dirs().as_ref().map(|d| d.contains(path)).unwrap_or(false) { return true; }
-                let prefix = format!("{}/", path.trim_end_matches('/'));
-                files().as_ref().map(|m| m.keys().any(|k| k.starts_with(&prefix))).unwrap_or(false)
-            }
-            pub fn list_dir(path: &str) -> Option<Vec<String>> {
-                let prefix = format!("{}/", path.trim_end_matches('/'));
-                let mut out: Vec<String> = Vec::new();
-                if let Some(m) = files().as_ref() {
-                    for k in m.keys() {
-                        if let Some(rest) = k.strip_prefix(&prefix) {
-                            let name = rest.split('/').next().unwrap_or(rest).to_string();
-                            if !out.contains(&name) { out.push(name); }
-                        }
-                    }
-                }
-                if let Some(d) = dirs().as_ref() {
-                    for k in d.iter() {
-                        if let Some(rest) = k.strip_prefix(&prefix) {
-                            let name = rest.split('/').next().unwrap_or(rest).to_string();
-                            if !name.is_empty() && !out.contains(&name) { out.push(name); }
-                        }
-                    }
-                }
-                if out.is_empty() && !is_dir(path) { None } else { Some(out) }
-            }
-            pub fn create_dir(path: &str) -> Result<(), String> { seed_dir(path); Ok(()) }
-            pub fn rename_file(old: &str, new: &str) -> Result<(), String> {
-                let data = snapshot(old).ok_or_else(|| "missing".to_string())?;
-                if !write_file(new, &data) { return Err("denied".to_string()); }
-                files().get_or_insert_with(BTreeMap::new).remove(old);
-                Ok(())
-            }
         }
     }
 
@@ -1917,34 +2237,22 @@ pub mod host {
         impl Ipv4Address {
             pub const fn new(b: [u8; 4]) -> Self { Self(b) }
             pub fn as_bytes(&self) -> [u8; 4] { self.0 }
-            pub const fn from_octets(a: u8, b: u8, c: u8, d: u8) -> Self { Self([a,b,c,d]) }
-            pub fn as_u32(&self) -> u32 { u32::from_be_bytes(self.0) }
         }
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
         pub struct Port(u16);
         impl Port { pub fn new(p: u16) -> Self { Self(p) } pub fn as_u16(&self) -> u16 { self.0 } }
         #[derive(Debug, Clone, Copy, Drop)]
         pub struct Config { pub ip: Ipv4Address }
-        impl Config { pub fn is_configured(&self) -> bool { self.ip.0 != [0, 0, 0, 0] } }
         static IP: Mutex<[u8; 4]> = Mutex::new([0, 0, 0, 0]);
         pub fn get_config() -> Config { Config { ip: Ipv4Address(*IP.lock()) } }
         pub fn set_ip(b: [u8; 4]) { *IP.lock() = b; }
-        pub mod dhcp {
-            use std::sync::Mutex;
-            static RESULT: Mutex<bool> = Mutex::new(true);
-            static CALLS: Mutex<u32> = Mutex::new(0);
-            pub fn start_dhcp() -> bool { *CALLS.lock() += 1; *RESULT.lock() }
-            pub fn set_result(v: bool) { *RESULT.lock() = v; }
-            pub fn calls() -> u32 { *CALLS.lock() }
-            pub fn reset() { set_result(true); *CALLS.lock() = 0; }
-        }
         pub mod tcp {
             use super::Port;
             use std::collections::BTreeMap;
             use std::sync::Mutex;
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Drop)]
             pub struct ConnectionId { pub remote_addr: super::Ipv4Address, pub remote_port: super::Port, pub seq: u32 }
-            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add(seq as u16)), seq } } }
+            impl ConnectionId { pub fn new(seq: u32) -> Self { Self { remote_addr: super::Ipv4Address::new([10,0,0,9]), remote_port: super::Port::new(40000u16.wrapping_add((seq & 0xFFFF) as u16)), seq } } }
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
             pub enum TcpState { Established, Closed, LastAck }
             static ESTABLISHED: Mutex<Vec<(u16, ConnectionId)>> = Mutex::new(Vec::new());
@@ -1954,108 +2262,98 @@ pub mod host {
             static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
             pub fn reset() { ESTABLISHED.lock().clear(); *INBOX.lock() = Some(BTreeMap::new()); SENT.lock().clear(); *STATES.lock() = Some(BTreeMap::new()); LISTENING.lock().clear(); }
             pub fn inject(port: u16, seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
-                ESTABLISHED.lock().push((port, id));
+                if !ESTABLISHED.lock().contains(&(port, id)) { ESTABLISHED.lock().push((port, id)); }
                 INBOX.lock().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
                 STATES.lock().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Established);
             }
+            pub fn feed(seq: u32, data: &[u8]) { let id = ConnectionId::new(seq);
+                INBOX.lock().get_or_insert_with(BTreeMap::new).entry(id).or_default().extend_from_slice(data);
+            }
             pub fn sent() -> Vec<(ConnectionId, Vec<u8>)> { SENT.lock().clone() }
+            pub fn sent_to(seq: u32) -> Vec<u8> {
+                let id = ConnectionId::new(seq);
+                let all = SENT.lock().clone();
+                let mut out = Vec::new();
+                for i in 0..all.len() {
+                    if let Some((cid, data)) = all.get(i) {
+                        if *cid == id { out.extend_from_slice(data); }
+                    }
+                }
+                out
+            }
+            pub fn clear_sent() { SENT.lock().clear(); }
             pub fn listening() -> Vec<u16> { LISTENING.lock().clone() }
             pub fn listen(port: Port) -> Result<(), String> { LISTENING.lock().push(port.as_u16()); Ok(()) }
-            pub fn unlisten(port: Port) { LISTENING.lock().retain(|p| *p != port.as_u16()); }
+            pub fn unlisten(port: Port) {
+                let old = LISTENING.lock().clone();
+                let mut kept = Vec::new();
+                for i in 0..old.len() {
+                    let p = old.get(i).copied().unwrap_or(0);
+                    if p != port.as_u16() { kept.push(p); }
+                }
+                *LISTENING.lock() = kept;
+            }
             pub fn close(id: ConnectionId) -> Result<(), String> { STATES.lock().get_or_insert_with(BTreeMap::new).insert(id, TcpState::Closed); Ok(()) }
+            pub fn is_closed(seq: u32) -> bool { state(ConnectionId::new(seq)) == Some(TcpState::Closed) }
             pub fn send(id: ConnectionId, data: &[u8]) -> Result<usize, String> { SENT.lock().push((id, data.to_vec())); Ok(data.len()) }
             pub fn receive(id: ConnectionId, buf: &mut [u8]) -> Result<usize, String> {
                 let mut inbox = INBOX.lock();
                 let q = inbox.get_or_insert_with(BTreeMap::new).entry(id).or_default();
                 let n = q.len().min(buf.len());
-                buf[..n].copy_from_slice(&q[..n]);
+                if let (Some(dst), Some(src)) = (buf.get_mut(..n), q.get(..n)) {
+                    dst.copy_from_slice(src);
+                }
                 q.drain(..n);
                 Ok(n)
             }
             pub fn established_on(port: Port) -> Vec<ConnectionId> {
-                ESTABLISHED.lock().iter().filter(|(p, _)| *p == port.as_u16()).map(|(_, id)| *id).collect()
+                let all = ESTABLISHED.lock().clone();
+                let mut out = Vec::new();
+                for i in 0..all.len() {
+                    if let Some((p, id)) = all.get(i) {
+                        if *p == port.as_u16() && state(*id) == Some(TcpState::Established) {
+                            out.push(*id);
+                        }
+                    }
+                }
+                out
             }
             pub fn state(id: ConnectionId) -> Option<TcpState> { STATES.lock().as_ref().and_then(|m| m.get(&id).copied()) }
         }
-        pub mod udp {
-            use super::{Ipv4Address, Port};
-            use std::sync::Mutex;
-            static INBOX: Mutex<Vec<(u16, Ipv4Address, Port, Vec<u8>)>> = Mutex::new(Vec::new());
-            static SENT: Mutex<Vec<(u16, Ipv4Address, u16, Vec<u8>)>> = Mutex::new(Vec::new());
-            static BOUND: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-            pub fn reset() { INBOX.lock().clear(); SENT.lock().clear(); BOUND.lock().clear(); }
-            pub fn inject(port: u16, src: [u8; 4], src_port: u16, data: &[u8]) { INBOX.lock().push((port, Ipv4Address::new(src), Port::new(src_port), data.to_vec())); }
-            pub fn sent() -> Vec<(u16, Ipv4Address, u16, Vec<u8>)> { SENT.lock().clone() }
-            pub fn bound() -> Vec<u16> { BOUND.lock().clone() }
-            pub fn bind(port: Port) -> Result<(), String> { BOUND.lock().push(port.as_u16()); Ok(()) }
-            pub fn close(port: Port) { BOUND.lock().retain(|p| *p != port.as_u16()); }
-            pub fn receive_from(port: Port, buf: &mut [u8]) -> Option<(Ipv4Address, Port, usize)> {
-                let mut inbox = INBOX.lock();
-                let idx = inbox.iter().position(|(p, _, _, _)| *p == port.as_u16())?;
-                let (_, src, src_port, data) = inbox.remove(idx);
-                let n = data.len().min(buf.len());
-                buf[..n].copy_from_slice(&data[..n]);
-                Some((src, src_port, n))
-            }
-            pub fn send_to(port: Port, dst: Ipv4Address, dst_port: Port, data: &[u8]) -> Result<usize, String> {
-                SENT.lock().push((port.as_u16(), dst, dst_port.as_u16(), data.to_vec()));
-                Ok(data.len())
-            }
-        }
-        pub mod ip {
-            use std::sync::Mutex;
-            static PACKETS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-            pub fn process_ipv4_packet(p: &[u8]) { PACKETS.lock().push(p.to_vec()); }
-            pub fn packets() -> Vec<Vec<u8>> { PACKETS.lock().clone() }
-            pub fn reset() { PACKETS.lock().clear(); }
-        }
-        pub fn reset_all() { set_ip([0, 0, 0, 0]); dhcp::reset(); tcp::reset(); udp::reset(); ip::reset(); }
+        pub fn reset_all() { set_ip([0, 0, 0, 0]); tcp::reset(); }
     }
 
     pub mod bundle2 {
         // Faithful copies of bundle2/mod.rs helpers (the sibling
         // component bundle2 tests them as source; here they are
-        // the host boundary). Sibling services are recording stubs.
+        // the host boundary), in the proved wallpaper/facepin
+        // counted forms.
         pub fn hex_encode(bytes: &[u8]) -> String {
             const HEX: &[u8; 16] = b"0123456789abcdef";
-            let mut out = String::with_capacity(bytes.len() * 2);
-            for &b in bytes { out.push(HEX[(b >> 4) as usize] as char); out.push(HEX[(b & 0x0f) as usize] as char); }
+            let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+            for i in 0..bytes.len() {
+                let b = bytes.get(i).copied().unwrap_or(0);
+                out.push(HEX[((b >> 4) & 0x0f) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
             out
+        }
+        fn nib(c: u8) -> Option<u8> {
+            match c {
+                b'0'..=b'9' => Some(c - b'0'),
+                b'a'..=b'f' => Some(c - b'a' + 10),
+                b'A'..=b'F' => Some(c - b'A' + 10),
+                _ => None,
+            }
         }
         pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
             let b = s.trim().as_bytes();
             if b.len() % 2 != 0 { return None; }
-            let nib = |c: u8| -> Option<u8> { match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None } };
             let mut out = Vec::with_capacity(b.len() / 2);
-            for i in (0..b.len()).step_by(2) { out.push((nib(b[i])? << 4) | nib(b[i + 1])?); }
-            Some(out)
-        }
-        const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        pub fn b64_encode(data: &[u8]) -> String {
-            let mut out = String::new();
-            for chunk in data.chunks(3) {
-                let n = chunk.len();
-                let v = ((chunk[0] as u32) << 16) | if n > 1 { (chunk[1] as u32) << 8 } else { 0 } | if n > 2 { chunk[2] as u32 } else { 0 };
-                out.push(B64[(v >> 18) as usize & 63] as char);
-                out.push(B64[(v >> 12) as usize & 63] as char);
-                out.push(if n > 1 { B64[(v >> 6) as usize & 63] as char } else { '=' });
-                out.push(if n > 2 { B64[v as usize & 63] as char } else { '=' });
-            }
-            out
-        }
-        pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-            let mut vals: Vec<u8> = Vec::new();
-            for c in s.trim().bytes() {
-                if c == b'=' { break; }
-                vals.push(B64.iter().position(|&x| x == c)? as u8);
-            }
-            let mut out = Vec::new();
-            for chunk in vals.chunks(4) {
-                if chunk.len() < 2 { return None; }
-                let v = ((chunk[0] as u32) << 18) | ((chunk[1] as u32) << 12) | if chunk.len() > 2 { (chunk[2] as u32) << 6 } else { 0 } | if chunk.len() > 3 { chunk[3] as u32 } else { 0 };
-                out.push((v >> 16) as u8);
-                if chunk.len() > 2 { out.push((v >> 8) as u8); }
-                if chunk.len() > 3 { out.push(v as u8); }
+            for i in 0..b.len() / 2 {
+                let hi = nib(b.get(i.saturating_mul(2)).copied().unwrap_or(0))?;
+                let lo = nib(b.get(i.saturating_mul(2).saturating_add(1)).copied().unwrap_or(0))?;
+                out.push(((hi & 0x0f) << 4) | (lo & 0x0f));
             }
             Some(out)
         }
@@ -2063,44 +2361,50 @@ pub mod host {
             let mut out = Vec::new();
             if let Some(data) = super::fs::boot_disk::read_file(path) {
                 let text = String::from_utf8_lossy(&data);
-                for line in text.lines() {
-                    let line = line.trim();
+                let lines: Vec<&str> = text.lines().collect();
+                for li in 0..lines.len() {
+                    let line = lines[li].trim();
                     if line.is_empty() || line.starts_with('#') { continue; }
-                    if let Some((k, v)) = line.split_once('=') { out.push((String::from(k.trim()), String::from(v.trim()))); }
+                    if let Some((k, v)) = line.split_once('=') {
+                        out.push((String::from(k.trim()), String::from(v.trim())));
+                    }
                 }
             }
             out
         }
-        pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> { kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()) }
+        pub fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
+            for i in 0..kv.len() {
+                if kv[i].0 == key {
+                    return Some(kv[i].1.as_str());
+                }
+            }
+            None
+        }
         pub fn write_kv(path: &str, kv: &[(String, String)]) -> bool {
             let mut text = String::new();
-            for (k, v) in kv { text.push_str(&format!("{}={}\n", k, v)); }
+            for i in 0..kv.len() {
+                let (k, v) = &kv[i];
+                text.push_str(&format!("{}={}\n", k, v));
+            }
             let _sys = super::fs::boot_disk::as_caller(super::fs::boot_disk::WriteCaller::System);
             super::fs::boot_disk::write_file(path, text.as_bytes())
         }
-        pub fn kv_set(path: &str, key: &str, value: &str) -> bool {
-            let mut kv = read_kv(path);
-            if let Some(slot) = kv.iter_mut().find(|(k, _)| k == key) { slot.1 = String::from(value); } else { kv.push((String::from(key), String::from(value))); }
-            write_kv(path, &kv)
-        }
-        pub fn parse_ipv4(s: &str) -> Option<super::net::Ipv4Address> {
-            let mut parts = [0u8; 4];
-            let mut it = s.trim().split('.');
-            for p in parts.iter_mut() { *p = it.next()?.parse().ok()?; }
-            if it.next().is_some() { return None; }
-            Some(super::net::Ipv4Address::new(parts))
-        }
         pub fn fmt_ipv4(ip: super::net::Ipv4Address) -> String { let b = ip.as_bytes(); format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]) }
-        pub fn tcp_send_all(id: super::net::tcp::ConnectionId, data: &[u8]) -> bool {
-            for chunk in data.chunks(1200) { if super::net::tcp::send(id, chunk).is_err() { return false; } }
-            true
-        }
         pub fn tcp_recv_available(id: super::net::tcp::ConnectionId, into: &mut Vec<u8>) -> usize {
+            // Bounded drain, mirroring kernel bundle2/mod.rs
+            // round 18 (the host copy was the unbounded form).
             let mut buf = [0u8; 4096];
-            let mut total = 0;
-            loop {
+            let mut total = 0usize;
+            for _page in 0..256 {
                 match super::net::tcp::receive(id, &mut buf) {
-                    Ok(n) if n > 0 => { into.extend_from_slice(&buf[..n]); total += n; if n < buf.len() { break; } }
+                    Ok(n) if n > 0 => {
+                        let n = n.min(buf.len());
+                        if let Some(chunk) = buf.get(..n) {
+                            into.extend_from_slice(chunk);
+                        }
+                        total = total.saturating_add(n);
+                        if n < buf.len() { break; }
+                    }
                     _ => break,
                 }
             }
@@ -2108,133 +2412,61 @@ pub mod host {
         }
         static NET_OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
         static NET_CALLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-        pub fn ensure_network() -> bool { *NET_CALLS.lock() += 1; *NET_OK.lock() }
+        pub fn ensure_network() -> bool { let mut c = NET_CALLS.lock(); *c = c.saturating_add(1); *NET_OK.lock() }
         pub fn set_network_ok(v: bool) { *NET_OK.lock() = v; }
         pub fn network_calls() -> u32 { *NET_CALLS.lock() }
-        pub mod notify {
-            use std::sync::Mutex;
-            static POSTS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
-            pub fn post(app: &str, title: &str, body: &str) { POSTS.lock().push((app.to_string(), title.to_string(), body.to_string())); }
-            pub fn posts() -> Vec<(String, String, String)> { POSTS.lock().clone() }
-            pub fn reset() { POSTS.lock().clear(); }
-        }
-        pub mod music {
-            use std::sync::Mutex;
-            static PLAYS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
-            static RESULT: Mutex<bool> = Mutex::new(true);
-            pub fn play_mp3_file(path: &str, offset_ms: u32) -> bool { PLAYS.lock().push((path.to_string(), offset_ms)); *RESULT.lock() }
-            pub fn plays() -> Vec<(String, u32)> { PLAYS.lock().clone() }
-            pub fn set_result(v: bool) { *RESULT.lock() = v; }
-            pub fn reset() { PLAYS.lock().clear(); set_result(true); }
-        }
     }
-    pub mod crypto {
 
+    pub mod crypto {
         pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
             if a.len() != b.len() { return false; }
             let mut diff = 0u8;
-            for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+            for i in 0..a.len() {
+                diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+            }
             diff == 0
         }
         pub mod rng {
             use std::sync::Mutex;
-            static STATE: Mutex<u64> = Mutex::new(0x9E37_79B9_7F4A_7C15);
-            pub fn reset() { *STATE.lock() = 0x9E37_79B9_7F4A_7C15; }
+            static RNG_STATE: Mutex<u64> = Mutex::new(0x9E37_79B9_7F4A_7C15);
+            pub fn reset() { *RNG_STATE.lock() = 0x9E37_79B9_7F4A_7C15; }
             pub fn random_u64() -> u64 {
-                let mut s = STATE.lock();
+                let mut s = RNG_STATE.lock();
                 *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
                 *s
             }
             pub fn fill_bytes(out: &mut [u8]) {
-                for chunk in out.chunks_mut(8) {
-                    let v = random_u64().to_le_bytes();
-                    chunk.copy_from_slice(&v[..chunk.len()]);
+                // Counted loop, bundle2-facepin proved form.
+                let mut v = 0u64;
+                for i in 0..out.len() {
+                    if i % 8 == 0 {
+                        v = random_u64();
+                    }
+                    let shift = ((i % 8) as u32).saturating_mul(8);
+                    if let Some(slot) = out.get_mut(i) {
+                        *slot = ((v >> shift) & 0xff) as u8;
+                    }
                 }
-            }
-        }
-        // Deterministic fake AEAD/DH/ECDSA boundary: consistent
-        // round-trips and tamper rejection, NOT cryptography.
-        pub(crate) fn fake_hash(parts: &[&[u8]]) -> [u8; 32] {
-            let mut h = [0u8; 32];
-            for (pi, part) in parts.iter().enumerate() {
-                for (i, &b) in part.iter().enumerate() {
-                    let j = (i + pi * 7) % 32;
-                    h[j] = h[j].wrapping_add(b).rotate_left(3) ^ (i as u8);
-                    h[(j + 13) % 32] ^= h[j].wrapping_mul(31);
-                }
-            }
-            for i in 0..32 { h[i] ^= (i as u8).wrapping_mul(17); }
-            h
-        }
-        pub(crate) fn fake_xor(key: &[u8], nonce: &[u8], data: &mut [u8]) {
-            let mut stream = fake_hash(&[key, nonce]);
-            for (i, b) in data.iter_mut().enumerate() {
-                if i > 0 && i % 32 == 0 { stream = fake_hash(&[&stream, &(i as u64).to_le_bytes()]); }
-                *b ^= stream[i % 32];
-            }
-        }
-        pub mod x25519 {
-            pub fn generate_keypair() -> ([u8; 32], [u8; 32]) {
-                let mut priv_key = [0u8; 32];
-                super::rng::fill_bytes(&mut priv_key);
-                let pub_key = public_key_from_private(&mut priv_key.clone());
-                (priv_key, pub_key)
-            }
-            pub fn public_key_from_private(priv_key: &mut [u8; 32]) -> [u8; 32] { *priv_key }
-            pub fn shared_secret(priv_key: &[u8; 32], peer_pub: &[u8; 32]) -> [u8; 32] {
-                if priv_key <= peer_pub { super::fake_hash(&[priv_key, peer_pub]) } else { super::fake_hash(&[peer_pub, priv_key]) }
-            }
-        }
-        pub mod chacha20 {
-            #[derive(Drop)]
-            pub struct ChaCha20Poly1305;
-            impl ChaCha20Poly1305 {
-                pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
-                    super::fake_xor(key, nonce, data);
-                    let h = super::fake_hash(&[key, nonce, aad, data]);
-                    let mut tag = [0u8; 16]; tag.copy_from_slice(&h[..16]); tag
-                }
-                pub fn decrypt_in_place(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
-                    let h = super::fake_hash(&[key, nonce, aad, data]);
-                    if h[..16] != *tag { return false; }
-                    super::fake_xor(key, nonce, data);
-                    true
-                }
-            }
-        }
-        pub mod ecdsa {
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
-            pub enum Curve { P256 }
-            pub fn generate_keypair_p256() -> ([u8; 32], [u8; 32], [u8; 32]) {
-                let mut priv_key = [0u8; 32];
-                super::rng::fill_bytes(&mut priv_key);
-                (priv_key, priv_key, super::fake_hash(&[&priv_key]))
-            }
-            pub fn sign_p256(priv_key: &[u8; 32], digest: &[u8; 32]) -> Option<([u8; 32], [u8; 32])> {
-                Some((super::fake_hash(&[priv_key, digest]), super::fake_hash(&[digest, priv_key])))
-            }
-            pub fn verify(_curve: Curve, qx: &[u8; 32], _qy: &[u8; 32], digest: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> bool {
-                *r == super::fake_hash(&[qx, digest]) && *s == super::fake_hash(&[digest, qx])
             }
         }
     }
+
     pub mod platform {
         use std::sync::Mutex;
         static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
         pub fn clipboard_get() -> String { CLIPBOARD.lock().clone() }
         pub fn clipboard_set(text: &str) { *CLIPBOARD.lock() = text.to_string(); }
-        pub fn reset_clipboard() { clipboard_set(""); }    }
+        pub fn reset_clipboard() { clipboard_set(""); }
+    }
+
     pub mod drivers {
         pub mod timer {
             use std::sync::Mutex;
             static NOW: Mutex<u64> = Mutex::new(0);
-            static WALL: Mutex<Option<u64>> = Mutex::new(None);
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
             pub fn set_ms(v: u64) { *NOW.lock() = v; }
-            pub fn advance_ms(v: u64) { *NOW.lock() += v; }
-            pub fn wall_clock_unix() -> Option<u64> { *WALL.lock() }
-            pub fn set_wall(v: Option<u64>) { *WALL.lock() = v; }
-            pub fn reset() { set_ms(0); set_wall(None); }
+            pub fn advance_ms(v: u64) { let mut n = NOW.lock(); *n = n.saturating_add(v); }
+            pub fn reset() { set_ms(0); }
         }
         pub mod vesa {
             #[derive(Debug, Clone, Copy, Drop)]
@@ -2244,30 +2476,28 @@ pub mod host {
                 pub width: u32,
                 pub height: u32,
                 pub initialized: bool,
-                pub blits: Vec<(u32, u32, usize)>,
-                pub rects: Vec<(i32, i32, u32, u32, u32)>,
-                pub texts: Vec<String>,
                 info: Info,
             }
             impl VesaDriver {
-                pub fn new(width: u32, height: u32) -> Self { Self { width, height, initialized: width > 0, blits: Vec::new(), rects: Vec::new(), texts: Vec::new(), info: Info { width, height } } }
-                pub fn set_size(&mut self, width: u32, height: u32) { self.width = width; self.height = height; self.initialized = width > 0; self.info = Info { width, height }; }
+                pub fn new(width: u32, height: u32) -> Self { Self { width, height, initialized: width > 0 && height > 0, info: Info { width, height } } }
+                pub fn set_size(&mut self, width: u32, height: u32) { self.width = width; self.height = height; self.initialized = width > 0 && height > 0; self.info = Info { width, height }; }
                 pub fn is_initialized(&self) -> bool { self.initialized }
                 pub fn info(&self) -> &Info { &self.info }
-                pub fn blit(&mut self, pixels: &[u32], _x: i32, _y: i32, w: u32, h: u32) { self.blits.push((w, h, pixels.len())); }
-                pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, colour: u32) { self.rects.push((x, y, w, h, colour)); }
-                pub fn fill_rounded_rect_border(&mut self, x: i32, y: i32, w: u32, h: u32, _r: u32, _border: u32, fill: u32) { self.rects.push((x, y, w, h, fill)); }
-                pub fn draw_text_prop(&mut self, text: &str, _x: i32, _y: i32, _colour: u32, _scale: u32) { self.texts.push(text.to_string()); }
                 pub fn copy_pixels(&self, _x: u32, _y: u32, _w: u32, _h: u32, out: &mut [u32]) -> bool {
                     if !self.initialized { return false; }
-                    for (i, p) in out.iter_mut().enumerate() { *p = 0xFF00_0000 | (i as u32 & 0xFF_FFFF); }
+                    for i in 0..out.len() {
+                        if let Some(slot) = out.get_mut(i) {
+                            *slot = 0xFF00_0000 | ((i & 0xFF_FFFF) as u32);
+                        }
+                    }
                     true
                 }
             }
             pub fn driver() -> &'static super::super::spin::Mutex<VesaDriver> {
-                static DRIVER: super::super::spin::Mutex<VesaDriver> = super::super::spin::Mutex::new(VesaDriver { width: 0, height: 0, initialized: false, blits: Vec::new(), rects: Vec::new(), texts: Vec::new(), info: Info { width: 0, height: 0 } });
+                static DRIVER: super::super::spin::Mutex<VesaDriver> = super::super::spin::Mutex::new(VesaDriver { width: 0, height: 0, initialized: false, info: Info { width: 0, height: 0 } });
                 &DRIVER
             }
+            pub fn set_size(w: u32, h: u32) { driver().lock().set_size(w, h); }
         }
         pub mod input {
             use std::sync::Mutex;
@@ -2307,6 +2537,7 @@ pub mod host {
             pub fn reset() { MOUSE.lock().clear(); KEYS.lock().clear(); }
         }
     }
+
     pub mod desktop {
         pub mod ui {
             use std::sync::Mutex;
@@ -2316,16 +2547,23 @@ pub mod host {
             pub fn reset() { WHEELS.lock().clear(); }
         }
     }
+
     pub mod tls {
         pub mod server {
+            // Deterministic fake identity/TLS boundary:
+            // consistent round-trips, NOT cryptography.
             #[derive(Debug, Clone, Drop)]
             pub struct ServerIdentity { pub cert_der: Vec<u8>, pub private_key: [u8; 32], pub spki_pin: String }
             fn fake_hash(parts: &[&[u8]]) -> [u8; 32] {
                 let mut h = [0u8; 32];
-                for (pi, part) in parts.iter().enumerate() {
-                    for (i, &b) in part.iter().enumerate() {
-                        let j = (i + pi * 5) % 32;
-                        h[j] = h[j].wrapping_add(b).rotate_left(2) ^ (i as u8);
+                for pi in 0..parts.len() {
+                    let part = parts.get(pi).copied().unwrap_or(&[]);
+                    for i in 0..part.len() {
+                        let b = part.get(i).copied().unwrap_or(0);
+                        let j = (i.saturating_add(pi.saturating_mul(5))) % 32;
+                        if let Some(slot) = h.get_mut(j) {
+                            *slot = slot.wrapping_add(b).rotate_left(2) ^ ((i & 0xff) as u8);
+                        }
                     }
                 }
                 h
@@ -2334,17 +2572,28 @@ pub mod host {
                 let cert_der = fake_hash(&[key, b"cert"]).to_vec();
                 let pin = fake_hash(&[key, b"pin"]);
                 let mut spki_pin = String::new();
-                for b in pin { spki_pin.push_str(&format!("{:02x}", b)); }
+                for i in 0..pin.len() {
+                    let b = pin.get(i).copied().unwrap_or(0);
+                    spki_pin.push_str(&format!("{:02x}", b));
+                }
                 Some(ServerIdentity { cert_der, private_key: *key, spki_pin })
             }
             pub fn generate_identity() -> ServerIdentity {
                 let mut key = [0u8; 32];
                 super::super::crypto::rng::fill_bytes(&mut key);
-                identity_from_private_key(&key).unwrap()
+                match identity_from_private_key(&key) {
+                    Some(id) => id,
+                    None => ServerIdentity { cert_der: Vec::new(), private_key: key, spki_pin: String::new() },
+                }
             }
             pub fn fingerprint(cert_der: &[u8]) -> String {
                 let h = fake_hash(&[cert_der]);
-                h.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(":")
+                let mut out = String::new();
+                for i in 0..h.len() {
+                    if i > 0 { out.push(':'); }
+                    out.push_str(&format!("{:02X}", h.get(i).copied().unwrap_or(0)));
+                }
+                out
             }
             #[derive(Drop)]
             pub struct TlsServerSession { established: bool, closed: bool }

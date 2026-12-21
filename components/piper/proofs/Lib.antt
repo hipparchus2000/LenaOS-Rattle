@@ -1,3 +1,460 @@
+-- Round 35 attempt 4 (12-error proved log): explicit
+-- answers for the goals the default tactic could not
+-- reach. floor_checked is the ai-math duplicate, so
+-- its three returns goals take ai-math's proven
+-- answers verbatim, with le_trans/sub_one_le ported
+-- below (x - 1 <= x for binary32-fit x in range; the
+-- unreachable x - 1 return needs it to contradict
+-- its branch fact). The gelu/spline NotNan goals have
+-- literal-guarded operands in context (spline array
+-- elements are now guarded in src before the op --
+-- an indexed element carries no range fact, so those
+-- goals were false abstractly before); full grind,
+-- as ai-ask/ai-knowledge needed for the same shapes.
+-- No clause weakened.
+-- Attempt 5 (6-error proved log): full grind hit
+-- step/case-split/depth limits (type nests >64) on
+-- gelu half_x and spline rh/y_num/r/num1/num2 --
+-- the later goals in deep contexts; dw/dh/rw/cw/ch
+-- closed. Those six now grind only the operand
+-- bound facts, restated in src on fresh aliases
+-- (xg, hk_g/sum_h_g, u_g/ch0_g, c_g/b_g,
+-- b_n/root_n) with single-variable negated guards
+-- so the hypothesis names are the floor/imdct
+-- if-<var>-ge/le/gt form (eq0 for b_g == 0, tlsf
+-- form); restatements are identity on reachable
+-- values. fits unfolded per the log. No clause
+-- weakened.
+-- Attempt 6 (1-error proved log): the last spline
+-- goal, not_nan_add-out (cw0 + prod, operands
+-- guarded [-6, 6] / [0, 12] in context), same
+-- deep-context shape; cw0_g/prod_g aliases in src
+-- with single-variable negated guards, grind only
+-- those four facts. No clause weakened.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleSpecs.ThisTarget use usize_bits
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌
+from Rattle.piper.specs use
+  fin_lt, fin_le, sub32, fin1,
+  fin_neg_2pow31, fin_2pow31
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleIeee.Float use Float, binary32, fin, inf, low, nan, prec
+from RattleIntegers.Integer use negsuc, pos
+from std.Path use refl, ◌≡◌
+from std.Bool use false, true
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Compare use le, lt
+from RattleTriples.Tests use T
+from RattleSep.Proofs.Ieee.Order use round_mono
+from RattleSep.Proofs.Ieee.Exact use HasValue, round_exact
+from RattleSep.Proofs.Ieee.Numbers use pow-add
+from RattleSep.Proofs.Ieee.Chain use le_in, le_out
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleIeee.Float use down
+from native.Nat use le_of_mul-le-mul_right, mul-le-mul_right
+from native.Decide use dec_le
+from RattleIeee.Round use round
+from Rattle.piper.crate.needs use
+  floor_checked-returns-then-not-x-gt-clause-unnamed-2-goal,
+  floor_checked-returns-then-not-x-x-goal,
+  floor_checked-returns-then-not-x-x-clause-unnamed-3-goal,
+  gelu-not_nan_mul-half_x-goal,
+  spline_inverse-not_nan_sub-dw-goal,
+  spline_inverse-not_nan_sub-dh-goal,
+  spline_inverse-not_nan_div-rw-goal,
+  spline_inverse-not_nan_div-rh-goal,
+  spline_inverse-not_nan_add-cw-goal,
+  spline_inverse-not_nan_add-ch-goal,
+  spline_inverse-not_nan_sub-y_num-goal,
+  spline_inverse-not_nan_div-r-goal,
+  spline_inverse-not_nan_add-num1-goal,
+  spline_inverse-not_nan_sub-num2-goal,
+  spline_inverse-not_nan_add-out-goal
+
+-- le chains (no library lemma by this name;
+-- destructed fin/inf/nan, library idiom).
+pub le_trans : (x y z : Float)
+  → T (le x y) → T (le y z) → fin_le x z
+unfolding le lt fin_le
+le_trans (fin s m e) (fin t n d) (fin u k c)
+    first second =
+  let scaled_first =
+    mul-le-mul_right (down c)
+      (le_out s m e t n d first) in
+  let scaled_second =
+    mul-le-mul_right (down e)
+      (le_out t n d u k c second) in
+  grind_qf only (le_in s m e u k c
+    (le_of_mul-le-mul_right
+      (omega only (scaled_first, scaled_second))
+      (down_pos d)))
+le_trans _ _ _ first second = grind_qf
+
+-- x - 1 <= x in binary32,
+-- for binary32-fit x in floor's range. The fits
+-- hypothesis is essential: for an abstract fin
+-- x between representables at spacing 128,
+-- x - 1 can round above x. Destructed into
+-- fin/inf/nan (library idiom).
+pub sub_one_le : (x : Float)
+  → T (fits binary32 x)
+  → fin_lt fin_neg_2pow31 x
+  → fin_lt x fin_2pow31
+  → fin_le (sub32 x fin1) x
+unfolding fin_lt fin_le sub32 fin1
+  fin_neg_2pow31 fin_2pow31 fits usize_bits
+  sub le lt
+sub_one_le (fin true zero e) fit lo hi =
+  grind only (fit, lo, hi, with_powers)
+    steps 12800000
+sub_one_le (fin true (suc m) (negsuc k)) fit lo hi =
+  let mono_pos : T (le
+      (round binary32 false (suc m) (2 ^ (k + 1)))
+      (round binary32 false
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)))) =
+    round_mono binary32 (suc m) (2 ^ (k + 1))
+      (suc m + 2 ^ (k + 1)) (2 ^ (k + 1))
+      omega omega
+      (mul-le-mul_right (2 ^ (k + 1)) omega) in
+  let mono_neg : T (le
+      (round binary32 true
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)))
+      (round binary32 true (suc m) (2 ^ (k + 1)))) =
+    grind_qf only (mono_pos,
+      with_sign-round true binary32 false
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)),
+      with_sign-round true binary32 false
+        (suc m) (2 ^ (k + 1)))
+      steps 12800000 in
+  let sub_is : sub32
+        (fin true (suc m) (negsuc k)) fin1
+      ≡ round binary32 true
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)) =
+    grind_qf in
+  let short : suc m < 2 ^ prec binary32 =
+    grind only (fit, with_powers)
+      steps 12800000 in
+  let kle : k + 1 ≤ low binary32 =
+    grind only (fit, with_powers)
+      steps 12800000 in
+  let dsum : (k + 1) + (low binary32 - (k + 1))
+        ≡ low binary32 = omega only kle in
+  let in_range : suc m
+        * 2 ^ (low binary32 - (k + 1))
+        < 2 ^ (low binary32 + suc 127) =
+    grind only (fit, dsum, with_powers)
+      steps 12800000 in
+  let exact : suc m * 2 ^ low binary32
+        ≡ suc m * 2 ^ (low binary32 - (k + 1))
+          * 2 ^ (k + 1) =
+    let pow_split : (a dd l : ℕ) → a + dd ≡ l
+          → 2 ^ l ≡ 2 ^ a * 2 ^ dd =
+      λ a dd l sum.
+        rw (← sum) (pow-add 2 a dd) in
+    let exact_split : (s a dd l : ℕ)
+          → a + dd ≡ l
+          → s * 2 ^ l ≡ s * 2 ^ dd * 2 ^ a =
+      λ s a dd l sum.
+        grind only (pow_split a dd l sum) in
+    exact_split (suc m) (k + 1)
+      (low binary32 - (k + 1))
+      (low binary32) dsum in
+  let has_round : HasValue
+      (round binary32 true (suc m) (2 ^ (k + 1)))
+      true (suc m) (2 ^ (k + 1)) =
+    round_exact binary32 true (suc m)
+      (2 ^ (k + 1)) (suc m)
+      (low binary32 - (k + 1)) omega short
+      in_range exact in
+  let le_round : T (le
+      (round binary32 true (suc m) (2 ^ (k + 1)))
+      (fin true (suc m) (negsuc k))) =
+    grind_qf only (has_round) steps 12800000 in
+  let chained : fin_le
+        (round binary32 true
+          (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)))
+        (fin true (suc m) (negsuc k)) =
+    le_trans
+      (round binary32 true
+        (suc m + 2 ^ (k + 1)) (2 ^ (k + 1)))
+      (round binary32 true (suc m) (2 ^ (k + 1)))
+      (fin true (suc m) (negsuc k))
+      mono_neg le_round in
+  rw sub_is chained
+sub_one_le (fin true (suc m) (pos k)) fit lo hi =
+  let mono_pos : T (le
+      (round binary32 false ((suc m) * 2 ^ k) 1)
+      (round binary32 false
+        ((suc m) * 2 ^ k + 1) 1)) =
+    round_mono binary32 ((suc m) * 2 ^ k) 1
+      ((suc m) * 2 ^ k + 1) 1 omega omega omega in
+  let mono_neg : T (le
+      (round binary32 true
+        ((suc m) * 2 ^ k + 1) 1)
+      (round binary32 true ((suc m) * 2 ^ k) 1)) =
+    grind_qf only (mono_pos,
+      with_sign-round true binary32 false
+        ((suc m) * 2 ^ k + 1) 1,
+      with_sign-round true binary32 false
+        ((suc m) * 2 ^ k) 1)
+      steps 12800000 in
+  let sub_is : sub32 (fin true (suc m) (pos k))
+        fin1
+      ≡ round binary32 true
+        ((suc m) * 2 ^ k + 1) 1 = grind_qf in
+  let short : suc m < 2 ^ prec binary32 =
+    grind only (fit, with_powers)
+      steps 12800000 in
+  let in_range : suc m * 2 ^ (k + low binary32)
+        < 2 ^ (low binary32 + suc 127) =
+    grind only (lo, with_powers)
+      steps 12800000 in
+  let has_round : HasValue
+      (round binary32 true ((suc m) * 2 ^ k) 1)
+      true ((suc m) * 2 ^ k) 1 =
+    round_exact binary32 true ((suc m) * 2 ^ k) 1
+      (suc m) (k + low binary32) omega short
+      in_range
+      (omega only (pow-add 2 k (low binary32)))
+      in
+  let le_round : T (le
+      (round binary32 true ((suc m) * 2 ^ k) 1)
+      (fin true (suc m) (pos k))) =
+    grind_qf only (has_round) steps 12800000 in
+  let chained : fin_le
+        (round binary32 true
+          ((suc m) * 2 ^ k + 1) 1)
+        (fin true (suc m) (pos k)) =
+    le_trans
+      (round binary32 true
+        ((suc m) * 2 ^ k + 1) 1)
+      (round binary32 true ((suc m) * 2 ^ k) 1)
+      (fin true (suc m) (pos k))
+      mono_neg le_round in
+  rw sub_is chained
+sub_one_le (inf s) fit lo hi = grind
+sub_one_le (nan s q p) fit lo hi = grind
+
+sub_one_le (fin false zero e) fit lo hi =
+  grind only (fit, lo, hi, with_powers)
+    steps 12800000
+sub_one_le (fin false (suc m) (pos k)) fit lo hi =
+  let mono : T (le
+      (round binary32 false
+        ((suc m) * 2 ^ k - 1) 1)
+      (round binary32 false
+        ((suc m) * 2 ^ k) 1)) =
+    round_mono binary32 ((suc m) * 2 ^ k - 1) 1
+      ((suc m) * 2 ^ k) 1 omega omega omega in
+  let sub_is : sub32 (fin false (suc m) (pos k))
+        fin1
+      ≡ round binary32 false
+        ((suc m) * 2 ^ k - 1) 1 = grind_qf in
+  let short : suc m < 2 ^ prec binary32 =
+    grind only (fit, with_powers)
+      steps 12800000 in
+  let in_range : suc m * 2 ^ (k + low binary32)
+        < 2 ^ (low binary32 + suc 127) =
+    grind only (hi, with_powers)
+      steps 12800000 in
+  let has_round : HasValue
+      (round binary32 false ((suc m) * 2 ^ k) 1)
+      false ((suc m) * 2 ^ k) 1 =
+    round_exact binary32 false ((suc m) * 2 ^ k) 1
+      (suc m) (k + low binary32) omega short
+      in_range
+      (omega only (pow-add 2 k (low binary32)))
+      in
+  let le_round : T (le
+      (round binary32 false ((suc m) * 2 ^ k) 1)
+      (fin false (suc m) (pos k))) =
+    grind_qf only (has_round) steps 12800000 in
+  let chained : fin_le
+        (round binary32 false
+          ((suc m) * 2 ^ k - 1) 1)
+        (fin false (suc m) (pos k)) =
+    le_trans
+      (round binary32 false
+        ((suc m) * 2 ^ k - 1) 1)
+      (round binary32 false ((suc m) * 2 ^ k) 1)
+      (fin false (suc m) (pos k))
+      mono le_round in
+  rw sub_is chained
+
+sub_one_le (fin false (suc m) (negsuc k)) fit lo hi =
+  elim (dec_le (2 ^ (k + 1)) (suc m)) [
+    | yes big ↦
+      let mono : T (le
+          (round binary32 false
+            (suc m - 2 ^ (k + 1)) (2 ^ (k + 1)))
+          (round binary32 false
+            (suc m) (2 ^ (k + 1)))) =
+        round_mono binary32
+          (suc m - 2 ^ (k + 1)) (2 ^ (k + 1))
+          (suc m) (2 ^ (k + 1)) omega omega
+          (mul-le-mul_right (2 ^ (k + 1))
+            (omega only big)) in
+      let sub_is : sub32
+            (fin false (suc m) (negsuc k)) fin1
+          ≡ round binary32 false
+            (suc m - 2 ^ (k + 1)) (2 ^ (k + 1)) =
+        grind_qf only (big) steps 12800000 in
+      let short : suc m < 2 ^ prec binary32 =
+        grind only (fit, with_powers)
+          steps 12800000 in
+      let kle : k + 1 ≤ low binary32 =
+        grind only (fit, with_powers)
+          steps 12800000 in
+      let dsum : (k + 1) + (low binary32 - (k + 1))
+            ≡ low binary32 = omega only kle in
+      let in_range : suc m
+            * 2 ^ (low binary32 - (k + 1))
+            < 2 ^ (low binary32 + suc 127) =
+        grind only (fit, big, dsum, with_powers)
+          steps 12800000 in
+      let exact : suc m * 2 ^ low binary32
+            ≡ suc m * 2 ^ (low binary32 - (k + 1))
+              * 2 ^ (k + 1) =
+        let pow_split : (a dd l : ℕ) → a + dd ≡ l
+              → 2 ^ l ≡ 2 ^ a * 2 ^ dd =
+          λ a dd l sum.
+            rw (← sum) (pow-add 2 a dd) in
+        let exact_split : (s a dd l : ℕ)
+              → a + dd ≡ l
+              → s * 2 ^ l ≡ s * 2 ^ dd * 2 ^ a =
+          λ s a dd l sum.
+            grind only (pow_split a dd l sum) in
+        exact_split (suc m) (k + 1)
+          (low binary32 - (k + 1))
+          (low binary32) dsum in
+      let has_round : HasValue
+          (round binary32 false (suc m) (2 ^ (k + 1)))
+          false (suc m) (2 ^ (k + 1)) =
+        round_exact binary32 false (suc m)
+          (2 ^ (k + 1)) (suc m)
+          (low binary32 - (k + 1)) omega short
+          in_range exact in
+      let le_round : T (le
+          (round binary32 false (suc m) (2 ^ (k + 1)))
+          (fin false (suc m) (negsuc k))) =
+        grind_qf only (has_round) steps 12800000 in
+      let chained : fin_le
+            (round binary32 false
+              (suc m - 2 ^ (k + 1)) (2 ^ (k + 1)))
+            (fin false (suc m) (negsuc k)) =
+        le_trans
+          (round binary32 false
+            (suc m - 2 ^ (k + 1)) (2 ^ (k + 1)))
+          (round binary32 false
+            (suc m) (2 ^ (k + 1)))
+          (fin false (suc m) (negsuc k))
+          mono le_round in
+      rw sub_is chained
+    | no small ↦ grind only (fit, small, with_powers)
+        steps 12800000
+  ]
+
+pub floor_checked-returns-then-not-x-gt-clause-unnamed-2 {𝓁}
+  : floor_checked-returns-then-not-x-gt-clause-unnamed-2-goal {𝓁}
+unfolding fin_le sub32 fin1 fits usize_bits
+floor_checked-returns-then-not-x-gt-clause-unnamed-2 known =
+  grind only (known.args, known.requires,
+    known.ranges, sub_one_le, with_powers)
+    steps 12800000
+
+pub floor_checked-returns-then-not-x-x {𝓁}
+  : floor_checked-returns-then-not-x-x-goal {𝓁}
+unfolding fin_le sub32 fin1 fits usize_bits
+floor_checked-returns-then-not-x-x known =
+  grind only (known.args, known.requires,
+    known.ranges, sub_one_le, with_powers)
+    steps 12800000
+
+pub floor_checked-returns-then-not-x-x-clause-unnamed-3 {𝓁}
+  : floor_checked-returns-then-not-x-x-clause-unnamed-3-goal {𝓁}
+unfolding fin_lt fin_le sub32 fin1
+  fin_neg_2pow31 fin_2pow31 fits usize_bits
+floor_checked-returns-then-not-x-x-clause-unnamed-3 known =
+  grind only (known.args, known.requires,
+    known.ranges, known.if-not-x-gt,
+    known.if-not-x-x,
+    sub_one_le, with_powers) steps 12800000
+
+pub gelu-not_nan_mul-half_x {𝓁}
+  : gelu-not_nan_mul-half_x-goal {𝓁}
+unfolding fits
+gelu-not_nan_mul-half_x known =
+  grind only (known.if-xg-ge, known.if-xg-le)
+    steps 12800000
+
+pub spline_inverse-not_nan_sub-dw {𝓁}
+  : spline_inverse-not_nan_sub-dw-goal {𝓁}
+spline_inverse-not_nan_sub-dw known = grind
+
+pub spline_inverse-not_nan_sub-dh {𝓁}
+  : spline_inverse-not_nan_sub-dh-goal {𝓁}
+spline_inverse-not_nan_sub-dh known = grind
+
+pub spline_inverse-not_nan_div-rw {𝓁}
+  : spline_inverse-not_nan_div-rw-goal {𝓁}
+spline_inverse-not_nan_div-rw known = grind
+
+pub spline_inverse-not_nan_div-rh {𝓁}
+  : spline_inverse-not_nan_div-rh-goal {𝓁}
+unfolding fits
+spline_inverse-not_nan_div-rh known =
+  grind only (known.if-hk_g-gt, known.if-hk_g-le,
+    known.if-sum_h_g-ge, known.if-sum_h_g-le)
+    steps 12800000
+
+pub spline_inverse-not_nan_add-cw {𝓁}
+  : spline_inverse-not_nan_add-cw-goal {𝓁}
+spline_inverse-not_nan_add-cw known = grind
+
+pub spline_inverse-not_nan_add-ch {𝓁}
+  : spline_inverse-not_nan_add-ch-goal {𝓁}
+spline_inverse-not_nan_add-ch known = grind
+
+pub spline_inverse-not_nan_sub-y_num {𝓁}
+  : spline_inverse-not_nan_sub-y_num-goal {𝓁}
+unfolding fits
+spline_inverse-not_nan_sub-y_num known =
+  grind only (known.if-u_g-ge, known.if-u_g-le,
+    known.if-ch0_g-ge, known.if-ch0_g-le)
+    steps 12800000
+
+pub spline_inverse-not_nan_div-r {𝓁}
+  : spline_inverse-not_nan_div-r-goal {𝓁}
+unfolding fits
+spline_inverse-not_nan_div-r known =
+  grind only (known.if-c_g-ge, known.if-c_g-le,
+    known.if-b_g-ge, known.if-b_g-le,
+    known.if-b_g-eq0) steps 12800000
+
+pub spline_inverse-not_nan_add-num1 {𝓁}
+  : spline_inverse-not_nan_add-num1-goal {𝓁}
+unfolding fits
+spline_inverse-not_nan_add-num1 known =
+  grind only (known.if-b_n-ge, known.if-b_n-le,
+    known.if-root_n-gt, known.if-root_n-le)
+    steps 12800000
+
+pub spline_inverse-not_nan_sub-num2 {𝓁}
+  : spline_inverse-not_nan_sub-num2-goal {𝓁}
+unfolding fits
+spline_inverse-not_nan_sub-num2 known =
+  grind only (known.if-b_n-ge, known.if-b_n-le,
+    known.if-root_n-gt, known.if-root_n-le)
+    steps 12800000
+
+pub spline_inverse-not_nan_add-out {𝓁}
+  : spline_inverse-not_nan_add-out-goal {𝓁}
+unfolding fits
+spline_inverse-not_nan_add-out known =
+  grind only (known.if-cw0_g-ge, known.if-cw0_g-le,
+    known.if-prod_g-gt, known.if-prod_g-le)
+    steps 12800000

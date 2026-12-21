@@ -1,0 +1,279 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.piper.crate.given use
+  f16_to_f32-given, sqrt_f32-given, ln_f32-given,
+  axpy-given, add_residual-given, leaky_all-given,
+  pcm-rms-given, pcm-peak-given, pcm-pcm_checksum-given,
+  pcm-wav_encode_mono-given,
+  impl-Piper-conv-given, impl-Piper-conv_transpose-given,
+  impl-Piper-layer_norm-given, impl-Piper-dds-given,
+  spline_inverse-given,
+  impl-Piper-2-text_encoder-given,
+  impl-Piper-2-conv_flow-given, impl-Piper-2-sdp-given,
+  impl-Piper-2-wavenet-given, impl-Piper-2-flow_reverse-given,
+  impl-Piper-2-decoder-given,
+  impl-PiperState-2-synthesise-given
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from native.List use length
+from Rattle.piper.specs use
+  fin_le, fin0, fin1, fin5, fin_2pow60, fin_neg_2pow60,
+  fin_2pow100
+
+-- Round 35 attempt 3: counted loops with unique names
+-- throughout the goal functions; invariants are the
+-- counter bounds plus the saturation bound (+/-2^60,
+-- sat_act) on float accumulators, which the bodies
+-- re-establish each step with literal guards. &mut
+-- self fields read now.self.old.<field> (regex form).
+--
+-- Attempt 4 (12-error log): counter bounds are stated
+-- against the captured loop end (now.<counter>-end),
+-- not length of a mutated vec or a self.old field --
+-- a &mut self call / elementwise write abstractly
+-- rewrites those, so the preserved goals were false
+-- as stated (dd_g/te_layer/te_f/sd_f/wn_layer/
+-- fr_step/dc_stage/dc_v). Accumulator bounds are
+-- +/-2^60 even where the true value is >= 0
+-- (ln_ch2 var, sp_j sums, te_j2 sum, sy_a): sat_act's
+-- ensures give exactly +/-, and the >= 0 fact is
+-- re-established by the literal guard after each
+-- loop, so nothing downstream loses it. The sy_d/
+-- sy_src frames/dst caps are dropped: a durations
+-- element carries no bound, so they were false
+-- abstractly; the frames cap is checked after sy_d.
+
+abbrev pub f16_to_f32 {𝓁} : f16_to_f32-given {𝓁, _}
+f16_to_f32 = record {
+  loop-step = λ now.
+    (1 ≤ now.m) × (now.m ≤ 2046) × (now.step ≤ 10)
+    × (now.e ≤ now.step) × (now.e ≤ 10);
+  loop-step-measure = λ now. 10 - now.step;
+}
+
+abbrev pub sqrt_f32 {𝓁} : sqrt_f32-given {𝓁, _}
+sqrt_f32 = record {
+  loop-_step = λ now.
+    (fin_le fin1 now.y) × (fin_le now.y fin5)
+    × (fin_le fin1 now.m) × (fin_le now.m fin5)
+    × (now._step ≤ 5);
+}
+
+abbrev pub ln_f32 {𝓁} : ln_f32-given {𝓁, _}
+ln_f32 = record {
+  loop-_step = λ now.
+    (fin_le fin0 now.v) × (fin_le now.adj fin0)
+    × (now._step ≤ 1);
+}
+
+abbrev pub axpy {𝓁} : axpy-given {𝓁, _}
+axpy = record {
+  loop-ax_i = λ now. now.ax_i ≤ now.n;
+}
+
+abbrev pub add_residual {𝓁} : add_residual-given {𝓁, _}
+add_residual = record {
+  loop-ar_i = λ now. now.ar_i ≤ now.n;
+}
+
+abbrev pub leaky_all {𝓁} : leaky_all-given {𝓁, _}
+leaky_all = record {
+  loop-la_i = λ now. now.la_i ≤ length now.x.old;
+}
+
+abbrev pub pcm-rms {𝓁} : pcm-rms-given {𝓁, _}
+pcm-rms = record {
+  loop-i = λ now.
+    (now.i ≤ length now.samples.now)
+    × (fin_le fin0 now.acc)
+    × (fin_le now.acc fin_2pow100);
+}
+
+abbrev pub pcm-peak {𝓁} : pcm-peak-given {𝓁, _}
+pcm-peak = record {
+  loop-pk_i = λ now.
+    (now.pk_i ≤ length now.samples.now)
+    × (now.best ≤ 32768);
+}
+
+abbrev pub pcm-pcm_checksum {𝓁} :
+  pcm-pcm_checksum-given {𝓁, _}
+pcm-pcm_checksum = record {
+  loop-i = λ now. now.i ≤ length now.samples.now;
+  loop-b = λ now. now.b ≤ 2;
+}
+
+abbrev pub pcm-wav_encode_mono {𝓁} :
+  pcm-wav_encode_mono-given {𝓁, _}
+pcm-wav_encode_mono = record {
+  loop-i = λ now.
+    (now.i ≤ length now.samples.now)
+    × (length now.out ≡ 44 + now.i * 2);
+}
+
+abbrev pub impl-Piper-conv {𝓁} :
+  impl-Piper-conv-given {𝓁, _}
+impl-Piper-conv = record {
+  loop-cv_o = λ now. now.cv_o ≤ now.cout;
+  loop-cv_v = λ now. now.cv_v ≤ now.t;
+  loop-cv_o2 = λ now. now.cv_o2 ≤ now.cout;
+  loop-cv_ii = λ now. now.cv_ii ≤ now.n_in;
+  loop-cv_kk = λ now. now.cv_kk ≤ now.k;
+}
+
+abbrev pub impl-Piper-conv_transpose {𝓁} :
+  impl-Piper-conv_transpose-given {𝓁, _}
+impl-Piper-conv_transpose = record {
+  loop-ct_o = λ now. now.ct_o ≤ now.cout;
+  loop-ct_v = λ now. now.ct_v ≤ now.t_out;
+  loop-ct_i = λ now. now.ct_i ≤ now.cin;
+  loop-ct_o2 = λ now. now.ct_o2 ≤ now.cout;
+  loop-ct_kk = λ now. now.ct_kk ≤ now.k;
+  loop-ct_tin = λ now. now.ct_tin ≤ now.t;
+}
+
+abbrev pub impl-Piper-layer_norm {𝓁} :
+  impl-Piper-layer_norm-given {𝓁, _}
+impl-Piper-layer_norm = record {
+  loop-ln_tt = λ now. now.ln_tt ≤ now.t;
+  loop-ln_ch = λ now.
+    (now.ln_ch ≤ now.c)
+    × (fin_le fin_neg_2pow60 now.mean)
+    × (fin_le now.mean fin_2pow60);
+  loop-ln_ch2 = λ now.
+    (now.ln_ch2 ≤ now.ln_ch2-end)
+    × (fin_le fin_neg_2pow60 now.var)
+    × (fin_le now.var fin_2pow60);
+  loop-ln_ch3 = λ now. now.ln_ch3 ≤ now.c;
+}
+
+abbrev pub impl-Piper-dds {𝓁} : impl-Piper-dds-given {𝓁, _}
+impl-Piper-dds = record {
+  loop-dd_i = λ now. now.dd_i ≤ now.n;
+  loop-dd_layer = λ now. now.dd_layer ≤ 3;
+  loop-dd_g = λ now. now.dd_g ≤ now.dd_g-end;
+  loop-dd_r = λ now. now.dd_r ≤ now.n;
+}
+
+abbrev pub spline_inverse {𝓁} : spline_inverse-given {𝓁, _}
+spline_inverse = record {
+  loop-sp_h = λ now. now.sp_h ≤ 29;
+  loop-sp_i = λ now.
+    (now.sp_i ≤ 10)
+    × (fin_le fin_neg_2pow60 now.max_w)
+    × (fin_le now.max_w fin_2pow60)
+    × (fin_le fin_neg_2pow60 now.max_h)
+    × (fin_le now.max_h fin_2pow60);
+  loop-sp_j = λ now.
+    (now.sp_j ≤ 10)
+    × (fin_le fin_neg_2pow60 now.sum_w)
+    × (fin_le now.sum_w fin_2pow60)
+    × (fin_le fin_neg_2pow60 now.sum_h)
+    × (fin_le now.sum_h fin_2pow60);
+  loop-sp_k = λ now. now.sp_k ≤ 10;
+  loop-sp_d = λ now. now.sp_d ≤ 9;
+  loop-_sp_step = λ now.
+    (now._sp_step ≤ 10) × (now.bin ≤ 10);
+}
+
+abbrev pub impl-Piper-2-text_encoder {𝓁} :
+  impl-Piper-2-text_encoder-given {𝓁, _}
+impl-Piper-2-text_encoder = record {
+  loop-te_tt = λ now. now.te_tt ≤ now.t;
+  loop-te_ch = λ now. now.te_ch ≤ now.h;
+  loop-te_layer = λ now.
+    now.te_layer ≤ now.te_layer-end;
+  loop-te_head = λ now. now.te_head ≤ now.te_head-end;
+  loop-te_i = λ now. now.te_i ≤ now.t;
+  loop-te_j = λ now.
+    (now.te_j ≤ now.t)
+    × (fin_le fin_neg_2pow60 now.max_s)
+    × (fin_le now.max_s fin_2pow60);
+  loop-te_d = λ now.
+    (now.te_d ≤ now.head_dim)
+    × (fin_le fin_neg_2pow60 now.s)
+    × (fin_le now.s fin_2pow60);
+  loop-te_d2 = λ now.
+    (now.te_d2 ≤ now.head_dim)
+    × (fin_le fin_neg_2pow60 now.rs)
+    × (fin_le now.rs fin_2pow60);
+  loop-te_j2 = λ now.
+    (now.te_j2 ≤ now.t)
+    × (fin_le fin_neg_2pow60 now.sum)
+    × (fin_le now.sum fin_2pow60);
+  loop-te_j3 = λ now. now.te_j3 ≤ now.t;
+  loop-te_i2 = λ now. now.te_i2 ≤ now.t;
+  loop-te_d3 = λ now. now.te_d3 ≤ now.head_dim;
+  loop-te_j4 = λ now.
+    (now.te_j4 ≤ now.t)
+    × (fin_le fin_neg_2pow60 now.acc)
+    × (fin_le now.acc fin_2pow60);
+  loop-te_f = λ now. now.te_f ≤ now.te_f-end;
+}
+
+abbrev pub impl-Piper-2-conv_flow {𝓁} :
+  impl-Piper-2-conv_flow-given {𝓁, _}
+impl-Piper-2-conv_flow = record {
+  loop-cf_tt = λ now. now.cf_tt ≤ now.t;
+  loop-cf_i = λ now. now.cf_i ≤ 29;
+}
+
+abbrev pub impl-Piper-2-sdp {𝓁} :
+  impl-Piper-2-sdp-given {𝓁, _}
+impl-Piper-2-sdp = record {
+  loop-sd_f = λ now. now.sd_f ≤ now.sd_f-end;
+  loop-sd_tt = λ now. now.sd_tt ≤ now.t;
+  loop-sd_tt2 = λ now. now.sd_tt2 ≤ now.t;
+  loop-sd_ch = λ now. now.sd_ch ≤ 2;
+  loop-sd_tt3 = λ now. now.sd_tt3 ≤ now.t;
+}
+
+abbrev pub impl-Piper-2-wavenet {𝓁} :
+  impl-Piper-2-wavenet-given {𝓁, _}
+impl-Piper-2-wavenet = record {
+  loop-wn_layer = λ now.
+    now.wn_layer ≤ now.wn_layer-end;
+  loop-wn_ch = λ now. now.wn_ch ≤ now.c;
+  loop-wn_tt = λ now. now.wn_tt ≤ now.t;
+  loop-wn_i = λ now. now.wn_i ≤ now.ct;
+  loop-wn_i2 = λ now. now.wn_i2 ≤ now.ct;
+}
+
+abbrev pub impl-Piper-2-flow_reverse {𝓁} :
+  impl-Piper-2-flow_reverse-given {𝓁, _}
+impl-Piper-2-flow_reverse = record {
+  loop-fr_step = λ now.
+    now.fr_step ≤ now.fr_step-end;
+  loop-fr_ch = λ now. now.fr_ch ≤ now.c;
+  loop-fr_tt = λ now. now.fr_tt ≤ now.t;
+  loop-fr_i = λ now. now.fr_i ≤ now.half * now.t;
+}
+
+abbrev pub impl-Piper-2-decoder {𝓁} :
+  impl-Piper-2-decoder-given {𝓁, _}
+impl-Piper-2-decoder = record {
+  loop-dc_stage = λ now.
+    now.dc_stage ≤ now.dc_stage-end;
+  loop-dc_j = λ now. now.dc_j ≤ now.dc_j-end;
+  loop-dc_ci = λ now. now.dc_ci ≤ 2;
+  loop-dc_v = λ now. now.dc_v ≤ now.dc_v-end;
+  loop-dc_w = λ now. now.dc_w ≤ now.t;
+}
+
+abbrev pub impl-PiperState-2-synthesise {𝓁} :
+  impl-PiperState-2-synthesise-given {𝓁, _}
+impl-PiperState-2-synthesise = record {
+  loop-sy_ph = λ now. now.sy_ph ≤ now.sy_ph-end;
+  loop-sy_v = λ now. now.sy_v ≤ now.sy_v-end;
+  loop-sy_d = λ now. now.sy_d ≤ now.sy_d-end;
+  loop-sy_src = λ now. now.sy_src ≤ now.sy_src-end;
+  loop-_sy_rep = λ now. now._sy_rep ≤ now._sy_rep-end;
+  loop-sy_ch = λ now. now.sy_ch ≤ now.c;
+  loop-sy_a = λ now.
+    (now.sy_a ≤ now.sy_a-end)
+    × (fin_le fin_neg_2pow60 now.sum_sq)
+    × (fin_le now.sum_sq fin_2pow60)
+    × (fin_le fin_neg_2pow60 now.raw_peak)
+    × (fin_le now.raw_peak fin_2pow60);
+  loop-sy_p = λ now. now.sy_p ≤ now.sy_p-end;
+}
