@@ -112,3 +112,10 @@ boundaries (modulus 0 guard/1/u64::MAX, base u64::MAX,
 exp 0), seeded capturing runner closures (unhex is
 private, exercised via run_tests KATs): differential
 **47/47**. Preflight PASS (net-ip, testing).
+
+## Round 24 proved build (21 Dec 2026)
+
+`bazel build //testing/proved:testing` **passes** (exit 0)
+once x509 was fixed (round 23's 28 errors were all in the
+x509 dependency; no testing code changed this round).
+Differential **47/47** rerun, preflight PASS.

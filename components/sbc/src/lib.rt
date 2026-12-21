@@ -758,7 +758,7 @@ impl SbcEncoder {
                     } else if qf >= 562949953421312.0 {
                         levels_u
                     } else if qf > 0.0 && qf < 562949953421312.0 {
-                        (qf as i64) as u64
+                        trunc_i64(qf).max(0) as u64
                     } else {
                         0u64
                     };
@@ -775,6 +775,15 @@ impl SbcEncoder {
                         bitcount -= 8;
                         frame.push(((bitbuf >> bitcount) & 0xff) as u8);
                     }
+                    // Round 24: drain leaves bitcount
+                    // <= 7 (start <= 56, eight drains
+                    // of 8 or a break below 8), so
+                    // this clamp is a no-op; it states
+                    // the quantise invariant directly
+                    // for the preserved goal.
+                    if bitcount > 7 {
+                        bitcount = 7;
+                    }
                     bitbuf &= 1u64.wrapping_shl(bitcount).wrapping_sub(1);
                 }
             }
@@ -786,6 +795,37 @@ impl SbcEncoder {
         // removed round 17: false for half-used
         // blocks/subbands configs, a debug panic site.)
         frame
+    }
+}
+
+/// trunc(x) for finite x, from the IEEE bits
+/// (round 24): the f32 -> int cast Defined goals
+/// (quantiser q, selftest v) stayed open at
+/// grind's lemma-distance/step limits under
+/// their literal branch bounds, so the integer
+/// part is taken by exponent/mantissa shifts.
+/// Exact: subnormals and |x| < 1 give 0, |x| >=
+/// 2^63 saturates (callers guard far below).
+fn trunc_i64(x: f32) -> i64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) & 0xff) as i64 - 127;
+    let mant = ((bits & 0x007f_ffff) | 0x0080_0000) as u64;
+    let mag = if exp < 0 {
+        0
+    } else if exp >= 63 {
+        i64::MAX as u64
+    } else if exp >= 23 {
+        mant.wrapping_shl((exp - 23) as u32)
+    } else {
+        mant >> (23 - exp) as u32
+    };
+    // mag < 2^63 above, so the mask is a no-op;
+    // it states the i64 range for the cast.
+    let mag = mag & 0x7fff_ffff_ffff_ffff;
+    if bits & 0x8000_0000 != 0 {
+        (mag as i64).wrapping_neg()
+    } else {
+        mag as i64
     }
 }
 
@@ -882,7 +922,7 @@ pub fn selftest() -> (u32, u32) {
             0.0
         };
         let v = if prod >= -32768.0 && prod <= 32767.0 {
-            prod as i16
+            trunc_i64(prod).clamp(-32768, 32767) as i16
         } else {
             0
         };

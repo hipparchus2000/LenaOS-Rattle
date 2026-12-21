@@ -1,5 +1,19 @@
 # webm — WebM (EBML/Matroska subset) demuxer
 
+Round 24 (21 Dec 2026, VM proved): PROVED --
+`bazel build //webm/proved:webm` exit 0.
+parse_cluster loop invariants carry tracks
+length unchanged (returns clause); the two
+f64 -> int cast Defined goals (sample_rate,
+duration) stayed open under grind only from
+their branch bounds (lemma-distance limit,
+also at exact integer-max guards and unsigned
+targets), so both casts are trunc_u64 IEEE-bit
+shifts, exact trunc, guards tightened to the
+saturation points (sr > u32::MAX, q >= 2^64).
+Differential 56/56, preflight clean. No clause
+weakened.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the

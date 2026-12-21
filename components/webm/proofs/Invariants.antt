@@ -95,11 +95,23 @@ impl-Demux-parse_block = record {
 abbrev pub impl-Demux-parse_cluster {𝓁} :
   impl-Demux-parse_cluster-given {𝓁, _}
 impl-Demux-parse_cluster = record {
-  loop-r = λ now. length now.self.old.frames ≤ 200000;
-  loop-br = λ now. length now.self.old.frames ≤ 200000;
+  -- Round 24: tracks length unchanged through
+  -- the loops (parse_block's ensures carries
+  -- it), for the returns clause.
+  loop-r = λ now.
+    (length now.self.old.frames ≤ 200000)
+    × (length now.self.old.tracks
+       ≡ length now.args.self.old.tracks);
+  loop-br = λ now.
+    (length now.self.old.frames ≤ 200000)
+    × (length now.self.old.tracks
+       ≡ length now.args.self.old.tracks);
   -- Round 23: the DiscardPadding byte loop was
   -- missing from the record (round-22 log).
-  loop-b = λ now. length now.self.old.frames ≤ 200000;
+  loop-b = λ now.
+    (length now.self.old.frames ≤ 200000)
+    × (length now.self.old.tracks
+       ≡ length now.args.self.old.tracks);
 }
 
 -- Caps through demux's passes: parse_tracks /

@@ -1,3 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+-- Round 24: no explicit answers. The round-23
+-- cast Defined goals (f64 -> i64/i128) stayed
+-- open under grind only from their branch
+-- bounds (lemma-distance limit, also at exact
+-- integer-max guards and unsigned targets), so
+-- the casts are trunc_u64 bit shifts in the
+-- source; parse_cluster's returns clause is
+-- carried by its loop invariants.
