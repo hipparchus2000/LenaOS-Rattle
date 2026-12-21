@@ -1,0 +1,184 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.bundle2_facepin.crate.given use
+  features_from_pixels-given, sqrt_f32-given,
+  similarity-given, liveness-given, decide-given,
+  template_to_bytes-given, template_from_bytes-given,
+  enrol-given, load_frames-given,
+  host-fs-boot_disk-is_system_path-given,
+  host-bundle2-hex_encode-given,
+  host-bundle2-hex_decode-given,
+  host-bundle2-read_kv-given,
+  host-bundle2-kv_get-given,
+  host-crypto-rng-fill_bytes-given,
+  host-platform-vault-fake_hash-given,
+  host-platform-vault-fake_xor-given,
+  host-platform-vault-pbkdf2_sha256-given
+from Prim.Native.Nat use ◌*◌, ◌≤◌
+from native.List use length
+from Rattle.bundle2_facepin.specs use
+  fin_le, fin0, fin1, fin5, fin4096, fin_neg4096,
+  fin262144, fin_2pow32, fin_neg_2pow32
+
+-- Round 27: every loop is a counted range loop;
+-- invariants are the counter bounds plus the
+-- float accumulator bounds the clamp guards
+-- re-establish each iteration.
+
+abbrev pub features_from_pixels {𝓁} :
+  features_from_pixels-given {𝓁, _}
+features_from_pixels = record {
+  loop-si = λ now.
+    (now.si ≤ now.nsamp)
+    × (fin_le fin_neg_2pow32 now.sum)
+    × (fin_le now.sum fin_2pow32);
+  loop-ci = λ now.
+    (now.ci ≤ now.nsamp)
+    × (fin_le fin_neg_2pow32 now.cx)
+    × (fin_le now.cx fin_2pow32)
+    × (fin_le fin_neg_2pow32 now.cy)
+    × (fin_le now.cy fin_2pow32)
+    × (fin_le fin_neg_2pow32 now.cw)
+    × (fin_le now.cw fin_2pow32);
+  loop-ti = λ now. now.ti ≤ 1024;
+  loop-ai = λ now.
+    (now.ai ≤ 1024)
+    × (fin_le fin_neg_2pow32 now.tsum)
+    × (fin_le now.tsum fin_2pow32);
+  loop-bi = λ now.
+    (now.bi ≤ 1024)
+    × (fin_le fin_neg_2pow32 now.norm_sq)
+    × (fin_le now.norm_sq fin_2pow32);
+  loop-di = λ now. now.di ≤ 1024;
+}
+
+abbrev pub sqrt_f32 {𝓁} : sqrt_f32-given {𝓁, _}
+sqrt_f32 = record {
+  -- ai-math normalised Newton: m in [1, 4), y
+  -- clamped back into [1, 2.5] each step.
+  loop-_step = λ now.
+    (fin_le fin1 now.y) × (fin_le now.y fin5)
+    × (fin_le fin1 now.m) × (fin_le now.m fin5)
+    × (now._step ≤ 5);
+}
+
+abbrev pub similarity {𝓁} : similarity-given {𝓁, _}
+similarity = record {
+  loop-i = λ now.
+    (now.i ≤ length now.a.now)
+    × (fin_le fin_neg4096 now.acc)
+    × (fin_le now.acc fin4096);
+}
+
+abbrev pub liveness {𝓁} : liveness-given {𝓁, _}
+liveness = record {
+  loop-vi = λ now. now.vi ≤ length now.frames.now;
+  loop-pi = λ now.
+    (now.pi ≤ now.total)
+    × (fin_le fin0 now.acc)
+    × (fin_le now.acc fin262144);
+  loop-ti = λ now.
+    (now.ti ≤ length now.frames.now)
+    × (fin_le fin0 now.travel)
+    × (fin_le now.travel fin5);
+}
+
+abbrev pub decide {𝓁} : decide-given {𝓁, _}
+decide = record {
+  loop-fi = λ now. now.fi ≤ length now.frames.now;
+}
+
+abbrev pub template_to_bytes {𝓁} :
+  template_to_bytes-given {𝓁, _}
+template_to_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ length now.t.now)
+    × (length now.out ≤ now.i * 2);
+}
+
+abbrev pub template_from_bytes {𝓁} :
+  template_from_bytes-given {𝓁, _}
+template_from_bytes = record {
+  loop-i = λ now. now.i ≤ 1024;
+  loop-ni = λ now.
+    (now.ni ≤ 1024)
+    × (fin_le fin_neg_2pow32 now.norm_sq)
+    × (fin_le now.norm_sq fin_2pow32);
+  loop-di = λ now. now.di ≤ 1024;
+}
+
+abbrev pub enrol {𝓁} : enrol-given {𝓁, _}
+enrol = record {
+  loop-i = λ now. now.i ≤ length now.pin_b.now;
+  loop-ui = λ now. now.ui ≤ length now.user_b.now;
+  loop-vi = λ now. now.vi ≤ length now.frames.now;
+  loop-ei = λ now. now.ei ≤ 1024;
+  loop-ai = λ now. now.ai ≤ now.total;
+  loop-ni = λ now.
+    (now.ni ≤ 1024)
+    × (fin_le fin_neg_2pow32 now.norm_sq)
+    × (fin_le now.norm_sq fin_2pow32);
+  loop-di = λ now. now.di ≤ 1024;
+}
+
+abbrev pub load_frames {𝓁} : load_frames-given {𝓁, _}
+load_frames = record {
+  loop-i = λ now. now.i ≤ length now.paths.now;
+}
+
+abbrev pub host-fs-boot_disk-is_system_path {𝓁} :
+  host-fs-boot_disk-is_system_path-given {𝓁, _}
+host-fs-boot_disk-is_system_path = record {
+  loop-si = λ now.
+    (now.si ≤ length now.segs)
+    × (length now.parts ≤ now.si);
+}
+
+abbrev pub host-bundle2-hex_encode {𝓁} :
+  host-bundle2-hex_encode-given {𝓁, _}
+host-bundle2-hex_encode = record {
+  loop-i = λ now. now.i ≤ length now.bytes.now;
+}
+
+abbrev pub host-bundle2-hex_decode {𝓁} :
+  host-bundle2-hex_decode-given {𝓁, _}
+host-bundle2-hex_decode = record {
+  loop-i = λ now. now.i * 2 ≤ length now.b.now;
+}
+
+abbrev pub host-bundle2-read_kv {𝓁} :
+  host-bundle2-read_kv-given {𝓁, _}
+host-bundle2-read_kv = record {
+  loop-li = λ now. length now.out ≤ now.li;
+}
+
+abbrev pub host-bundle2-kv_get {𝓁} :
+  host-bundle2-kv_get-given {𝓁, _}
+host-bundle2-kv_get = record {
+  loop-i = λ now. now.i ≤ length now.kv.now;
+}
+
+abbrev pub host-crypto-rng-fill_bytes {𝓁} :
+  host-crypto-rng-fill_bytes-given {𝓁, _}
+host-crypto-rng-fill_bytes = record {
+  loop-i = λ now. now.i ≤ length now.out.old;
+}
+
+abbrev pub host-platform-vault-fake_hash {𝓁} :
+  host-platform-vault-fake_hash-given {𝓁, _}
+host-platform-vault-fake_hash = record {
+  loop-pi = λ now. now.pi ≤ length now.parts.now;
+  loop-i = λ now. now.i ≤ length now.part.now;
+}
+
+abbrev pub host-platform-vault-fake_xor {𝓁} :
+  host-platform-vault-fake_xor-given {𝓁, _}
+host-platform-vault-fake_xor = record {
+  loop-i = λ now. now.i ≤ length now.data.old;
+}
+
+abbrev pub host-platform-vault-pbkdf2_sha256 {𝓁} :
+  host-platform-vault-pbkdf2_sha256-given {𝓁, _}
+host-platform-vault-pbkdf2_sha256 = record {
+  loop-_i = λ now. now._i ≤ 2000;
+}

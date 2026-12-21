@@ -1,0 +1,64 @@
+-- specs/Lib.antt — float contract vocabulary
+-- (round 27, idiom copied from ai-math/wallpaper
+-- specs). fin sign m e is (-1)^sign * m * 2^e, m
+-- odd or zero; fin_le x y is `le x y ≡ true`, so
+-- NaN makes every fin_le false, as in the source.
+
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+from RattleIeee.Float use Float, binary32, fin, inf, nan
+from RattleIeee.Compare use eq, le, lt
+from RattleIntegers.Integer use pos
+
+abbrev pub fin0 : Float
+fin0 = fin false 0 (pos 0)
+
+abbrev pub fin1 : Float
+fin1 = fin false 1 (pos 0)
+
+abbrev pub fin2 : Float
+fin2 = fin false 1 (pos 1)
+
+abbrev pub fin_neg2 : Float
+fin_neg2 = fin true 1 (pos 1)
+
+abbrev pub fin5 : Float
+fin5 = fin false 5 (pos 0)
+
+abbrev pub fin255 : Float
+fin255 = fin false 255 (pos 0)
+
+abbrev pub fin_neg255 : Float
+fin_neg255 = fin true 255 (pos 0)
+
+-- 4096 = 1 * 2^12
+abbrev pub fin4096 : Float
+fin4096 = fin false 1 (pos 12)
+
+abbrev pub fin_neg4096 : Float
+fin_neg4096 = fin true 1 (pos 12)
+
+-- 32768 = 1 * 2^15
+abbrev pub fin32768 : Float
+fin32768 = fin false 1 (pos 15)
+
+-- 262144 = 1 * 2^18
+abbrev pub fin262144 : Float
+fin262144 = fin false 1 (pos 18)
+
+-- 4294967296 = 1 * 2^32
+abbrev pub fin_2pow32 : Float
+fin_2pow32 = fin false 1 (pos 32)
+
+abbrev pub fin_neg_2pow32 : Float
+fin_neg_2pow32 = fin true 1 (pos 32)
+
+abbrev pub fin_le : Float → Float → Type 0
+fin_le x y = le x y ≡ true
+
+abbrev pub fin_lt : Float → Float → Type 0
+fin_lt x y = lt x y ≡ true
+
+-- 16384 = 1 * 2^14
+abbrev pub fin16384 : Float
+fin16384 = fin false 1 (pos 14)
