@@ -1,21 +1,34 @@
 # users — multi-user accounts, authentication and sessions
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Compiles/proves next VM session (bootstrap machine); until then
-this is a Rust-dialect translation with contract clauses in the
-documented shape. Never present this slice as verified.
-Converted offline; no server was used.
-The differential tests *have* been run against the
-contract-stripped Rust (recipe in the test header): 70/70 passed
-20 Dec 2026 with `~/.cargo/bin/rustc --edition 2021 -O`, as one
-sequential main (the manager is a global, as in the source),
-building the sha256 sibling as a module so
-`crate::sha256::Sha256` resolves to the real sibling. The
-preflight checker (`tools/preflight/preflight.py users`) passes
-clean for this component (1 clause, 0 errors/warnings) — a
-contract-layer lint, not proof. That proves the translated
-bodies behave as the vectors expect — including the finding
-pins below; it proves nothing about the Rattle contracts.
+**Proved, round 27 (21 Dec 2026)** — VM
+`bazel build //users/proved:users` exit 0
+(`~/users-r27-final.log` on VM; first attempt 8 errors:
+3 IO callers missing `#[unconfined]`
+(set_user_admin/login/logout), hex_encode ensures,
+3 counter-overflow goals, hash_password sha256
+requires; second attempt 1 error, a dropped return
+type in my pub-login signature edit; then clean).
+Differential tests against contract-stripped Rust
+(overflow-checks on): **128/128** (70 original + Jeff
+boundary username 31/32/33, password 3/4/5, SHA
+padding totals 55/56/64/65, seeded-random 3 good /
+2 above / 2 below, storage-type extremes u32
+0/MAX/2/MAX/MAX+1/-1 and u64 session 0/MAX/2/MAX,
+group-id extremes, flag values). Preflight
+(`tools/preflight/preflight.py users`): **PASS,
+11 clauses, 0 errors/warnings** — contract lint only.
+No clause weakened or corrected; 10 password-length
+requires added (password + 6-byte salt < 2^61, the
+sha256 update/finalize bound) propagated through
+hash_password's callers — contract only, no
+behaviour change, and no LenaOS change for that part.
+
+Round 27 tactic: counted `hex_encode` loop with
+invariant in `proofs/Invariants.antt`
+(`length out ≡ i * 2`, bundle2/ota shape) and
+saturating capacity hint, saturating
+next_user_id/next_session_id/load next_id,
+`#[unconfined]` IO callers above.
 
 **Headline finding: `replace_all_with_admin` has no session
 check.** Every other mutating public API (`create_user`,
@@ -80,6 +93,32 @@ within Unix/Linux (Hurd-style); the boot-disk edge is a
 boundary, not I/O performed here. Setup (891 lines) is the
 next policy file and was left for its own slice rather than
 bundled here.
+
+## Real bugs found, reproduced before fixing
+
+- **Id counters panicked on overflow.** A crafted
+  `/users.txt` line with id `u32::MAX` panicked
+  `init()` at `next_id = id + 1`, and a loaded
+  `MAX-1` made the next `create_user` panic at
+  `next_user_id += 1` (both reproduced stripped-Rust,
+  overflow-checks on, exit 101); `next_session_id`
+  had the same shape. Fixed both sides with
+  `saturating_add(1)` (LenaOS
+  `kernel/src/common/users/mod.rs`, GUID line
+  preserved; regression
+  `tests/rattle_r27_users_host_test.rs` 34/34,
+  `cargo check -p kernel` exit 0). At MAX the next
+  id repeats MAX and overwrites that account —
+  pinned, not wrapped.
+
+### LenaOS merge instructions (coordinator; already applied locally)
+
+In `kernel/src/common/users/mod.rs` (GUID preserved):
+the three saturating counters above. Nothing else:
+the password-length requires and counted hex loop
+are Rattle-side contract/tactic only. The security
+findings below were deliberately NOT fixed — they
+are policy decisions for Jeff (see headline).
 
 ## Provenance
 
@@ -146,15 +185,18 @@ bundled here.
   lowercase long name on FAT.
 - Groups have no API (dead `Group`/map/`next_group_id`);
   session `start_time` always 0; user-id reuse after
-  replace-all; last-admin counts inactive admins; id/session
-  counters increment without overflow checks (a crafted
-  `u32::MAX` id in the file makes `next_id` overflow).
+  replace-all; last-admin counts inactive admins.
+  (Round 27: id/session counters saturate instead of
+  overflowing — at `u32::MAX` the next create repeats
+  MAX and overwrites that account, pinned in tests;
+  no wrap, no panic.)
 - Boundary effects (in-memory exact-case disk, recorded
   caller, forced write failure) are the D3 stub, not source
   behaviour.
 
 ## Files
 
-- `src/lib.rt` — the translation (900 lines).
-- `tests/differential.rs` — 70 checks; strip recipe in its
+- `src/lib.rt` — translation + round 27 tactic (962 lines).
+- `proofs/Invariants.antt` — hex_encode loop invariant.
+- `tests/differential.rs` — 128 checks; strip recipe in its
   header. Generated `tests/lib.rs` deleted after each run.

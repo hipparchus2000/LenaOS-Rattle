@@ -4,16 +4,24 @@ use sha256;
 //! User management system (multi-user accounts,
 //! authentication, sessions), translated Rust ->
 //! Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (compiles/proves next VM session; offline
-//! conversion, no server). Contract clauses are
-//! single-line `requires`/`ensures` in the documented
-//! shape (as in components/permissions/pdf); exact
-//! AnTT syntax to be confirmed against the real
-//! toolchain. Clauses claim only the plain structural
-//! bound stated below; authentication/authorisation
-//! conformance is NOT claimed -- the differential
-//! tests pin as-is behaviour, findings included.
+//! PROVED round 27 (21 Dec 2026): VM bazel build
+//! //users/proved:users exit 0. Round 27 tactic:
+//! counted hex_encode loop + invariant
+//! (proofs/Invariants.antt) and saturating capacity,
+//! saturating next_user_id/next_session_id/load
+//! next_id (overflow panics reproduced pre-fix,
+//! fixed both sides), #[unconfined] on the IO
+//! callers set_user_admin/login/logout, and
+//! password-length requires (password + 6-byte salt
+//! < 2^61, the sha256 update/finalize bound)
+//! propagated through hash_password's callers --
+//! contract only, no behaviour change. No clause
+//! weakened or corrected. Clauses claim only the
+//! plain structural bounds stated; authentication/
+//! authorisation conformance is NOT claimed -- the
+//! differential tests pin as-is behaviour, findings
+//! included (replace_all_with_admin session check
+//! and friends are Jeff's policy call, NOT fixed).
 //! #[total] is not used in this component: it
 //! allocates, locks, hashes and calls host edges, so
 //! no totality is claimed.
@@ -45,7 +53,6 @@ use sha256;
 //! admin, and print helpers. Passwords are a single
 //! SHA-256 of password + fixed salt "WebbOS";
 //! get_current_time is a placeholder returning 0.
-//! Local-only, unpushed.
 //!
 //! Source of truth translated as-is (LenaOS, 20 Dec
 //! 2026):
@@ -96,11 +103,10 @@ use sha256;
 //!   settable write-failure switch, so /users.txt
 //!   persistence and load run end-to-end in tests.
 //!   sha256 is NOT stubbed: it is the real sibling.
-//! D4 contract clause: hex_encode carries an ensures
-//!   stating the result is twice the input length
-//!   (the 64-char hash field the file format needs).
-//!   One signature line gains a clause and a brace
-//!   line. No #[total] (see above).
+//! D4 contract clauses: hex_encode ensures the
+//!   result is twice the input length (the 64-char
+//!   hash field); round 27 adds the password-length
+//!   requires above. No #[total] (see above).
 //! (D5 unused: nothing duplicated. D6 unused: no
 //! visibility widening -- tests use the pub surface
 //! and the boundary block's test hooks.)
@@ -177,8 +183,13 @@ fn hex_encode(bytes: &[u8]) -> String
     ensures { length result ≡ length (bytes.now) * 2 }
 {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
+    // Round 27: counted loop (invariant in
+    // proofs/Invariants.antt), saturating capacity
+    // hint (len * 2 wrapped for a near-usize::MAX
+    // slice; the hash field here is 32 bytes).
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for i in 0..bytes.len() {
+        let b = bytes[i];
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
@@ -293,9 +304,14 @@ impl UserManager {
         home: &str,
         shell: &str,
         is_admin: bool,
-    ) -> UserId {
+    ) -> UserId
+        requires { length (password.now) + 6 < 2305843009213693952 }
+    {
         let id = self.next_user_id;
-        self.next_user_id += 1;
+        // Round 27: saturating (was += 1; a loaded
+        // id near u32::MAX made the next create panic
+        // on overflow -- reproduced, fixed both sides).
+        self.next_user_id = self.next_user_id.saturating_add(1);
         
         let password_hash = hash_password(password);
         
@@ -321,7 +337,9 @@ impl UserManager {
         username: &str,
         password: &str,
         is_admin: bool,
-    ) -> Result<UserId, UserError> {
+    ) -> Result<UserId, UserError>
+        requires { length (password.now) + 6 < 2305843009213693952 }
+    {
         // Check if username already exists
         if self.find_user_by_name(username).is_some() {
             return Err(UserError::UsernameExists);
@@ -428,7 +446,10 @@ impl UserManager {
                 is_active: parts[4] == "1",
             });
             if id >= next_id {
-                next_id = id + 1;
+                // Round 27: saturating (id == u32::MAX
+                // in /users.txt panicked init --
+                // reproduced, fixed both sides).
+                next_id = id.saturating_add(1);
             }
         }
         if loaded.is_empty() {
@@ -441,7 +462,9 @@ impl UserManager {
     }
     
     /// Authenticate user
-    pub fn authenticate(&mut self, username: &str, password: &str) -> Option<UserId> {
+    pub fn authenticate(&mut self, username: &str, password: &str) -> Option<UserId>
+        requires { length (password.now) + 6 < 2305843009213693952 }
+    {
         let password_hash = hash_password(password);
         
         for (id, user) in &self.users {
@@ -457,10 +480,13 @@ impl UserManager {
     
     /// Login user and create session
     #[unconfined]
-    pub fn login(&mut self, username: &str, password: &str) -> Option<u64> {
+    pub fn login(&mut self, username: &str, password: &str) -> Option<u64>
+        requires { length (password.now) + 6 < 2305843009213693952 }
+    {
         if let Some(user_id) = self.authenticate(username, password) {
             let session_id = self.next_session_id;
-            self.next_session_id += 1;
+            // Round 27: saturating, as next_user_id.
+            self.next_session_id = self.next_session_id.saturating_add(1);
             
             let session = Session {
                 session_id,
@@ -520,7 +546,9 @@ impl UserManager {
     
     /// Change password
     #[unconfined]
-    pub fn change_password(&mut self, user_id: UserId, new_password: &str) -> Result<(), UserError> {
+    pub fn change_password(&mut self, user_id: UserId, new_password: &str) -> Result<(), UserError>
+        requires { length (new_password.now) + 6 < 2305843009213693952 }
+    {
         if new_password.len() < 4 {
             return Err(UserError::WeakPassword);
         }
@@ -560,6 +588,7 @@ impl UserManager {
     }
     
     /// Set user active/inactive
+    #[unconfined]
     pub fn set_user_admin(&mut self, user_id: UserId, admin: bool) -> Result<(), UserError> {
         if !admin {
             if let Some(user) = self.users.get(&user_id) {
@@ -617,7 +646,9 @@ static USER_MANAGER: host::lazy::LazyMutex<UserManager> =
     host::lazy::LazyMutex::new(UserManager::new);
 
 /// Hash password using SHA-256
-fn hash_password(password: &str) -> [u8; 32] {
+fn hash_password(password: &str) -> [u8; 32]
+    requires { length (password.now) + 6 < 2305843009213693952 }
+{
     let mut hasher = sha256::Sha256::new();
     hasher.update(password.as_bytes());
     // Add a simple salt
@@ -654,11 +685,15 @@ pub fn init() {
 }
 
 /// Login user
-pub fn login(username: &str, password: &str) -> Option<u64> {
+#[unconfined]
+pub fn login(username: &str, password: &str) -> Option<u64>
+    requires { length (password.now) + 6 < 2305843009213693952 }
+{
     USER_MANAGER.lock().login(username, password)
 }
 
 /// Logout user
+#[unconfined]
 pub fn logout(session_id: u64) -> bool {
     USER_MANAGER.lock().logout(session_id)
 }
@@ -670,7 +705,9 @@ pub fn current_user() -> Option<User> {
 
 /// Create new user (requires admin)
 #[unconfined]
-pub fn create_user(username: &str, password: &str, is_admin: bool) -> Result<UserId, UserError> {
+pub fn create_user(username: &str, password: &str, is_admin: bool) -> Result<UserId, UserError>
+    requires { length (password.now) + 6 < 2305843009213693952 }
+{
     if !session_can_administer() {
         println!("[users] BLOCKED create_user by normal user");
         return Err(UserError::PermissionDenied);
@@ -717,7 +754,9 @@ pub fn set_user_active(user_id: UserId, active: bool) -> Result<(), UserError> {
 
 /// Change password
 #[unconfined]
-pub fn change_password(user_id: UserId, new_password: &str) -> Result<(), UserError> {
+pub fn change_password(user_id: UserId, new_password: &str) -> Result<(), UserError>
+    requires { length (new_password.now) + 6 < 2305843009213693952 }
+{
     // Own password, or an admin/setup session.
     if !session_can_administer()
         && SESSION_USER_ID.load(Ordering::Relaxed) != user_id
@@ -733,7 +772,9 @@ pub fn change_password(user_id: UserId, new_password: &str) -> Result<(), UserEr
 /// and persist. This is what makes the well-known default passwords
 /// stop working on an installed system. Sessions are dropped too.
 #[unconfined]
-pub fn replace_all_with_admin(username: &str, password: &str) -> Result<UserId, UserError> {
+pub fn replace_all_with_admin(username: &str, password: &str) -> Result<UserId, UserError>
+    requires { length (password.now) + 6 < 2305843009213693952 }
+{
     if username.is_empty() || username.len() > 32
         || username.contains(':') || username.contains('\n')
     {

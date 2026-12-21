@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.users.crate.given use hex_encode-given
+from Prim.Native.Nat use ◌*◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length
+
+abbrev pub hex_encode {𝓁} : hex_encode-given {𝓁, _}
+hex_encode = record {
+  -- Two ASCII pushes per input byte (bundle2/ota
+  -- shape); that is what the ensures length bound
+  -- needs at loop exit.
+  loop-i = λ now.
+    (now.i ≤ length now.bytes.now)
+    × (length now.out ≡ now.i * 2);
+}

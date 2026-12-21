@@ -1,5 +1,6 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle;
-// expected results are hand-worked from the source policy
+// Differential vectors for src/lib.rt. Proved round 27
+// (21 Dec 2026); 128 checks. Expected results are
+// hand-worked from the source policy
 // (defaults, session guards, /users.txt persistence) plus
 // as-is behaviour. The strip recipe builds the sha256
 // sibling as a module and re-exports it at the crate root
@@ -22,14 +23,20 @@
 // colon-in-home and malformed lines, duplicate id last
 // wins, bad group ids silently dropped, is_admin only
 // "1", empty/non-UTF8 file leaves current users standing.
-// NOT run against Rattle.
+// Round 27 additions: Jeff boundary method (username
+// 31/32/33, password 3/4/5, SHA padding totals
+// 55/56/64/65, seeded-random 3 good/2 above/2 below,
+// u32/u64 storage extremes) and the id-overflow bug
+// (load MAX / create at MAX saturate, pinned repeat).
 //   { echo 'pub mod sha256 {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       ../sha256/src/lib.rt; echo '}'; \
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
+//       ../sha256/src/lib.rt | sed -E 's/, Drop\)/)/g'; echo '}'; \
 //     echo 'pub mod users {'; \
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
+//       src/lib.rt | sed -E 's/, Drop\)/)/g; s/where fn\(\) -> T: Unconditional//g; s/\.lock\(\)/.lock().unwrap()/g; s/^use sha256;/use crate::sha256;/; s/USER_MANAGER\.lock\(\)\.unwrap\(\)/USER_MANAGER.lock()/g'; \
+//     echo '}'; } > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
+//     -C overflow-checks=on \
 //     tests/differential.rs -o /tmp/diff-users \
 //     && timeout 60 /tmp/diff-users
 // (Delete tests/lib.rs afterwards; it is generated.)
@@ -261,6 +268,149 @@ fn main() {
     check!("replace-weak-password",
         replace_all_with_admin("root", "abc")
             == Err(UserError::WeakPassword));
+
+
+    // --- Round 27: Jeff boundary method. Username
+    // length limit 32 (limit-1/limit/limit+1), password
+    // minimum 4 (3/4/5), seeded-random good values,
+    // random above/below, storage-type extremes.
+    // State here: hank (admin) loaded, no session.
+    check!("r27-no-session", session_can_administer());
+    let u31 = "a".repeat(31);
+    let u32 = "b".repeat(32);
+    let u33 = "c".repeat(33);
+    check!("r27-username-31-ok", create_user(&u31, "pass1234", false).is_ok());
+    check!("r27-username-32-ok", create_user(&u32, "pass1234", false).is_ok());
+    check!("r27-username-33-err",
+        create_user(&u33, "pass1234", false) == Err(UserError::InvalidUsername));
+    check!("r27-username-1-ok", create_user("x", "pass1234", false).is_ok());
+    check!("r27-password-3-err",
+        create_user("pw3", "abc", false) == Err(UserError::WeakPassword));
+    check!("r27-password-4-ok", create_user("pw4", "abcd", false).is_ok());
+    check!("r27-password-5-ok", create_user("pw5", "abcde", false).is_ok());
+    check!("r27-login-pw4", login("pw4", "abcd").map(|sid| logout(sid)) == Some(true));
+    check!("r27-login-pw4-wrong", login("pw4", "abc").is_none());
+    // SHA-256 padding boundaries via password+6 salt:
+    // totals 55/56/64/65 (passwords 49/50/58/59).
+    for (i, plen) in [49usize, 50, 58, 59].iter().enumerate() {
+        let name = format!("pad{}", i);
+        let pw = "p".repeat(*plen);
+        let id = create_user(&name, &pw, false).unwrap();
+        let stored = list_users().iter().find(|u| u.id == id).unwrap().password_hash;
+        let mut msg = pw.clone().into_bytes();
+        msg.extend_from_slice(b"WebbOS");
+        check!(&format!("r27-hash-pad-{}", plen), stored == sha256::hash(&msg));
+        check!(&format!("r27-login-pad-{}", plen),
+            login(&name, &pw).map(|sid| logout(sid)) == Some(true));
+    }
+    // Seeded random (LCG, deterministic): 3 good
+    // username/password lengths, 2 above the username
+    // limit, 2 below the password minimum.
+    let mut seed: u64 = 0x27_2026_1221;
+    let mut rnd = move || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as u32 };
+    for i in 0..3 {
+        let ulen = 1 + (rnd() % 32) as usize;
+        let plen = 4 + (rnd() % 40) as usize;
+        let name = format!("r{}{}", i, "u".repeat(ulen.saturating_sub(2)));
+        let pw = "q".repeat(plen);
+        let id = create_user(&name, &pw, false);
+        check!(&format!("r27-random-good-{}", i), id.is_ok());
+        check!(&format!("r27-random-login-{}", i),
+            login(&name, &pw).map(|sid| logout(sid)) == Some(true));
+        check!(&format!("r27-random-wrong-{}", i), login(&name, "wrongpass").is_none());
+    }
+    for i in 0..2 {
+        let ulen = 33 + (rnd() % 100) as usize;
+        check!(&format!("r27-random-above-username-{}", i),
+            create_user(&"z".repeat(ulen), "pass1234", false)
+                == Err(UserError::InvalidUsername));
+        let plen = (rnd() % 4) as usize;
+        check!(&format!("r27-random-below-password-{}", i),
+            create_user(&format!("below{}", i), &"q".repeat(plen), false)
+                == Err(UserError::WeakPassword));
+    }
+    // Storage-type extremes on the public API (no
+    // session = administer): u32 id 0 / MAX/2 / MAX,
+    // u64 session 0 / MAX/2 / MAX.
+    check!("r27-delete-id-0", delete_user(0) == Err(UserError::UserNotFound));
+    check!("r27-delete-id-half", delete_user(u32::MAX / 2) == Err(UserError::UserNotFound));
+    check!("r27-delete-id-max", delete_user(u32::MAX) == Err(UserError::UserNotFound));
+    check!("r27-change-id-max",
+        change_password(u32::MAX, "pass1234") == Err(UserError::UserNotFound));
+    check!("r27-active-id-0", set_user_active(0, true) == Err(UserError::UserNotFound));
+    check!("r27-admin-id-max", set_user_admin(u32::MAX, true) == Err(UserError::UserNotFound));
+    check!("r27-logout-0", !logout(0));
+    check!("r27-logout-half", !logout(u64::MAX / 2));
+    check!("r27-logout-max", !logout(u64::MAX));
+
+    // --- Round 27 real bug: id overflow in load/create.
+    // Pre-fix, id == u32::MAX in /users.txt panicked
+    // init (id + 1) and a loaded MAX-1 made the next
+    // create panic (next_user_id += 1) -- both
+    // reproduced stripped-Rust, overflow-checks on.
+    // Saturating now; at MAX the next id repeats MAX
+    // and overwrites that account (pinned, no wrap).
+    let max_hash = hex(&sha256::hash(b"maxpassWebbOS"));
+    let load_one = |id: u64, name: &str, groups: &str| {
+        let line = format!("{}:{}:{}:1:1:/home/{}:/bin/shell:{}\n",
+            id, name, max_hash, name, groups);
+        host::fs::boot_disk::write_file("/users.txt", line.as_bytes());
+        init();
+    };
+    load_one(u32::MAX as u64, "maxuser", "0,2147483647,4294967295,4294967296");
+    check!("r27-load-id-max-no-panic", names() == vec!["maxuser"]
+        && list_users()[0].id == u32::MAX);
+    check!("r27-load-groups-extremes",
+        list_users()[0].groups == vec![0, u32::MAX / 2, u32::MAX]);
+    check!("r27-login-maxuser",
+        login("maxuser", "maxpass").map(|sid| logout(sid)) == Some(true));
+    let over = create_user("overflow", "overpass", false).unwrap();
+    check!("r27-create-after-max-repeats-max", over == u32::MAX
+        && names() == vec!["overflow"]);
+    load_one((u32::MAX - 1) as u64, "near", "");
+    check!("r27-load-id-max-minus-1", list_users()[0].id == u32::MAX - 1);
+    let at_max = create_user("atmax", "atmaxpass", false).unwrap();
+    check!("r27-create-to-max-no-panic", at_max == u32::MAX
+        && names() == vec!["near", "atmax"]);
+    let again = create_user("again", "againpass", false).unwrap();
+    check!("r27-create-at-max-repeats", again == u32::MAX
+        && names() == vec!["near", "again"]);
+    load_one(0, "zero", "");
+    check!("r27-load-id-0", list_users()[0].id == 0);
+    check!("r27-next-after-0-is-1000",
+        create_user("afterzero", "zeropass", false) == Ok(1000));
+    load_one(1, "one", "");
+    check!("r27-load-id-1", list_users()[0].id == 1);
+    load_one((u32::MAX / 2) as u64, "half", "");
+    check!("r27-next-after-half",
+        create_user("afterhalf", "halfpass", false) == Ok(u32::MAX / 2 + 1));
+    // id above u32::MAX and negative id: line skipped,
+    // loaded set empty, current users stand.
+    let before = names();
+    load_one(u32::MAX as u64 + 1, "toobig", "");
+    check!("r27-load-id-above-max-skipped", names() == before);
+    let neg = format!("-1:neg:{}:1:1:/home/neg:/bin/shell:\n", max_hash);
+    host::fs::boot_disk::write_file("/users.txt", neg.as_bytes());
+    init();
+    check!("r27-load-id-negative-skipped", names() == before);
+    // Flags: only exactly "1" is true (2 / empty pin).
+    let flags = format!(
+        "4000:flaggy:{}:2::/home/flaggy:/bin/shell:\n", max_hash);
+    host::fs::boot_disk::write_file("/users.txt", flags.as_bytes());
+    init();
+    check!("r27-flags-not-1-false", !list_users()[0].is_admin
+        && !list_users()[0].is_active);
+    check!("r27-inactive-loaded-cannot-login", login("flaggy", "maxpass").is_none());
+    // replace_all boundaries: 32-char name + 4-char
+    // password ok, 33-char name refused (state kept).
+    check!("r27-replace-33-err",
+        replace_all_with_admin(&u33, "pass1234") == Err(UserError::InvalidUsername)
+        && names() == vec!["flaggy"]);
+    check!("r27-replace-32-pw4-ok",
+        replace_all_with_admin(&u32, "abcd") == Ok(1000)
+        && names() == vec![u32.clone()]);
+    check!("r27-replace-login",
+        login(&u32, "abcd").map(|sid| logout(sid)) == Some(true));
 
     unsafe {
         println!("users differential: {}/{} passed",
