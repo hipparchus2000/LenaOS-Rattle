@@ -1,5 +1,7 @@
 # LenaOS-Rattle
 
+**[LenaOS Team showcase — everything playable in the browser](https://hipparchus2000.github.io/)**
+
 LenaOS as **userspace within Unix/Linux** — a Hurd-style set of
 cooperating LenaOS servers running on a Unix/Linux host, with its
 browser, desktop and local inference engine, written in Anthropic
