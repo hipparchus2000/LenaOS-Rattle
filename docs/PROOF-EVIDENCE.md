@@ -1,6 +1,10 @@
 # Proof evidence — LenaOS-Rattle session 2
 
-Snapshot at the end of **round 30, 21 December 2026 ~13:30 GMT** — i.e.
+Final snapshot at the end of **round 37, 22 December 2026** — i.e.
+**124/124 proved (100%)** (see the round-37 update at the end of this
+file; §§2–6 and §7.1/§7.3–§7.6 below remain the round-30 snapshot,
+with round updates appended, while the §1 summary table and §7.2 are
+updated to the final state). The round-30 snapshot was
 **71/124 proved (57.3%)**: round 29 took the count 63 → 64
 (`bundle2-notify`, with `users`/`login-screen` re-proved after the
 security slice) and round 30 took it 64 → 71 (`ai-cmd`, `regex`,
@@ -18,14 +22,14 @@ is marked as a gap rather than filled in.
 
 ## 1. Headline count and its basis
 
-| Measure | Value at round 30 | Basis |
+| Measure | Value at round 37 (final) | Basis |
 |---|---:|---|
-| Proved components | **71/124 (57.3%)** | Components whose **proved build exited 0 on the VM** (Hetzner CCX43, Helsinki, Ubuntu 24.04, 16 cores / 61 GiB), cumulative over rounds 5–30 (63 at round 28, +`bundle2-notify` round 29, +7 round 30). Denominator is the 124 directories under `components/`. |
+| Proved components | **124/124 (100%)** | Components whose **proved build exited 0 on the VM** (Hetzner CCX43, Helsinki, Ubuntu 24.04, 16 cores / 61 GiB), cumulative over rounds 5–37 (71 at round 30, 113 at round 36, +11 round 37, last `tlsf-allocator` tlsf67 exit 0). Denominator is the 124 directories under `components/` (includes 7 re-export shims; real-components basis 117/117). |
 | Unproved build | 124/124 (100%) | Last full unproved census, round 4 (census 10); repeated as “last census” thereafter, not re-run in full every round. |
-| Contract clauses | 956 | Local preflight checker full run at round 30 close: 124 components scanned, 956 contract clauses, 0 errors, 98 warnings, 91 components clean, PASS (round 29: 953 clauses, 100 warnings; round 28: 931). Preflight is a static contract lint, **not** proof checking. |
-| Demo binary | `lena_main`, 986,600 bytes, 72 components linked | **Unproved** demo build (`//lena-main:lena_main` in `/home/rattle/lena-build`, `proved = False`), sha256 `5559900c2d4270fae1683bb4ba25a1176d87920b5ef0b814401e82436d8f4254` (verified local = VM; copied to `session2-logs/lena_main`, runs exit 0 both places). 72 linked = 71 proved − `platform` (excluded, §6) + unproved `fat-read-path` and `tlsf-allocator`. Not a full OS image; no release published. |
-| LenaOS-Rattle head | `a251cb6` at round 29; round 30 not pushed at snapshot | Pushed round 29 (`2f545d0 -> a251cb6`, 5 batches, 38 files). Round 30 work was local/VM only at this snapshot — no push claimed. |
-| LenaOS head (bug merges) | `2a44e97` at round 29; round 30 not pushed at snapshot | Pushed round 29 (`458b76e -> 2a44e97`, 2 batches, 13 files); round-30 bug merges local only at this snapshot. `cargo check -p kernel` exit 0, 16 warnings, at round 30 close. |
+| Contract clauses | 1525 | Local preflight checker full run at round 37 close: 124 components scanned, 1525 contract clauses, 0 errors, 23 warnings, PASS (round 36: 1404 clauses, 43 warnings; round 30: 956 clauses, 98 warnings). Preflight is a static contract lint, **not** proof checking. |
+| Demo binary | `lena_main`, 2,257,768 bytes | **Unproved** demo build (`proved = False`), sha256 `87f19c9f850a9dd94ee291eab49bc28eea5b79ad2df8376711b8eb8c83a1a549` (verified local = VM, runs exit 0, final line `r37 css=true html=true deq=1 layout=true js=4 heap_total=0`). Deps now include `layout` + `js` (`tlsf-allocator` already linked); `platform` still excluded (§6). Not a full OS image; no release published. |
+| LenaOS-Rattle head | round 37 not pushed at snapshot | Rounds 30–36 pushes are recorded in the round updates below; round-37 work was local/VM only at this snapshot — no push claimed. |
+| LenaOS head (bug merges) | round 37 not pushed at snapshot | Round-37 bug merges local only at this snapshot. |
 
 Basis caveats that change how the headline should be read:
 
@@ -331,24 +335,34 @@ Hard tail last — TLSF, `transformer`, `video`, `desktop`, `vorbis`,
 `js`, `layout`. (That hard-tail list is the log's; it is not
 exhaustive of the 53.)
 
-### 7.2 TLSF allocator (`tlsf-allocator`) — the hard case
+### 7.2 TLSF allocator (`tlsf-allocator`) — proved as slab-table (round 37)
 
-Unproved throughout session 2, core **not stubbed**. Error count
-trajectory in the log: 59 errors (round 15) → 44 (round 16) → 48
-after the round-17 existential-ghost correction (regression-checked
-round 21: 48 errors, of which **28 are raw-pointer ownership
-“no-rule” goals**). Round 17 audit showed the original ∀-ghost
-clauses were false as stated (Heap fields do not determine the ghost
-state; counterexamples model-checked in Python) and corrected them to
-a single existential ghost witness plus exactness predicates; ghost
-ownership vocabulary (spans, header/footer/link words) was added, but
-the starred `bytes_at` / `impl Owns` syntax was deliberately not
-guessed locally. 28 raw-pointer deref sites are censused with the
-span each must own; migration order and the `validate`
-ReadableWindow decision are in
-`components/tlsf-allocator/OWNERSHIP-REDESIGN.md`. Until the ownership
-redesign is proved on the VM, there is no proof claim for the
-allocator at all — despite it being linked into the demo binary.
+**Proved exit 0 on the VM, tlsf67, 22 Dec 2026** (log
+`/tmp/r37-tlsf67.log`, `Build completed successfully`), 17 contract
+clauses, no clause weakened. This is **not** a proof of the original
+TLSF design: TLSF was retired and replaced on both sides with a
+provable slab-table allocator (sorted block-descriptor table,
+best-fit, split/coalesce, honest failure, double-free/foreign-pointer
+no-op; directory/GUID name kept for census stability). History: the
+TLSF core was unproved throughout rounds 1–36, core **not stubbed** —
+59 errors (round 15) → 44 (round 16) → 48 after the round-17
+existential-ghost correction (regression-checked round 21: 48
+errors, of which **28 raw-pointer ownership “no-rule” goals**;
+intrusive free lists alias user data, separation vocabulary not
+exposed). Jeff's decision round 37: prove as-is bounded, else replace
+both sides, never weaken contracts. It was stuck at 48, so TLSF was
+retired; the slab-table design then took 67 proved-build attempts
+(tlsf1–tlsf67), closing when both dealloc coalesce branches were
+extracted src-side into one contracted `coalesce_pair` helper proved
+standalone. Loop audit (in
+`components/tlsf-allocator/CONTRACTS.md`): not a whole-proof loop
+(counts fell 20 → 1, sites retired permanently), but a real local
+grind-limit loop tlsf49–57 (nine builds, one subcase), broken by
+structural decomposition tlsf58+ and the src extraction tlsf67.
+Honest limit: the LenaOS kernel `heap.rs` mirror of `coalesce_pair`
+is still pending — algorithm-identical, not yet structure-identical —
+so this proves the Rattle component as written, not yet the kernel
+heap byte-for-byte.
 
 ### 7.3 Kernel / assembly
 
@@ -618,3 +632,55 @@ pdf_pages=0 ttf_cff=false hybrid_new=true video_seek=0.5.
 Unproved demo. Remaining 11: html/css/layout/browser-render/
 browser-session/desktop-ui/js (arena DOM next, Jeff 17:25),
 dequant/transformer/matmul float tail, tlsf-allocator last.
+
+## Round 37 update — 21–22 December 2026 (complete)
+
+Proved **124/124 (100%)**, up from 113/124 (91.1%) at round 36
+(real-components basis 117/117; denominator includes the 7
+re-export shims, §1). Newly proved exit 0 on the VM, all 11
+remaining components: `css`, `dequant`, `browser-session`,
+`browser-render`, `desktop-ui`, `matmul`, `transformer`, `html`,
+`layout`, `js`, `tlsf-allocator`. First-attempt pass **0/11**.
+**Remaining unproved: none.**
+
+- **Arena DOM:** `html` proved on the arena redesign (generation
+  handles); `css`/`layout`/`browser-render`/`browser-session`/
+  `desktop-ui`/`js` followed. Honest limit: the LenaOS-side arena
+  migration is still pending (mapped in `ARENA-MIGRATION.md`) — the
+  proof covers the Rattle components as written, not yet a migrated
+  LenaOS DOM.
+- **Float tail:** `dequant`, `matmul`, `transformer` proved after
+  the loud-Err-on-non-finite semantics and caps (sample/axpy/matmul/
+  transformer), bugs merged both sides. Flagged open, not fixed by
+  this round: `whisper` NaN-x handling and `gguf` `get_u32`
+  truncation remain pinned findings.
+- **TLSF retired → slab-table, 67 attempts:** `tlsf-allocator`
+  attempt 1 was 48 errors (28 raw-pointer no-rule). Per Jeff's
+  decision (prove as-is bounded, else replace both sides, never
+  weaken contracts) TLSF was retired and replaced with the
+  slab-table allocator (§7.2); tlsf67 proved exit 0 on the VM
+  (`Build completed successfully`, log `/tmp/r37-tlsf67.log`),
+  17 clauses, closing move the src-side `coalesce_pair` extraction.
+  Loop audit: not a whole-proof loop (counts fell 20 → 1, sites
+  retired permanently), but a real local grind-limit loop
+  tlsf49–57 (nine builds, one subcase), broken by structural
+  decomposition tlsf58+ and the src extraction tlsf67. LenaOS
+  `heap.rs` mirror of `coalesce_pair` still pending.
+- **Bugs merged both sides** incl. css clamp/hex panic, layout
+  `total_cmp`, js Infinity overflow, float sample/axpy/matmul/
+  transformer caps, html arena, slab allocator.
+- **Preflight (full, local):** PASS — 124 components, 1525 clauses,
+  0 errors, 23 warnings (lint, not proof). No clause weakened.
+- **Demo binary expanded:** `lena_main` 2,257,768 bytes, sha256
+  `87f19c9f850a9dd94ee291eab49bc28eea5b79ad2df8376711b8eb8c83a1a549`
+  verified local = VM, runs exit 0, final line
+  `r37 css=true html=true deq=1 layout=true js=4 heap_total=0`.
+  Deps now include `layout` + `js` (`tlsf-allocator` already
+  linked); `platform` still excluded from the binary (foreign
+  `s3_suspend_asm` needs `--image`, §6). **Unproved demo binary**
+  (`proved = False`), not an OS image, no release published —
+  binary linkage is not proof, and 124/124 proved components does
+  not make this binary a proved OS.
+- Round 37 not pushed at this snapshot; VM still up billing.
+  Next: push batches, Beta 1.02 matrix, capture binaries/image
+  with checksums before any VM deletion.

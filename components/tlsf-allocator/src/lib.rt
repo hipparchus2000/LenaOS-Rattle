@@ -75,6 +75,37 @@ pub struct Block {
     pub allocated: bool,
 }
 
+/// Merge the adjacent pair at `j`, `j + 1` into the
+/// single record `merged` at `j`, removing `j + 1`.
+/// Both `dealloc` coalesce branches are this one
+/// operation (next: `j = i`; prev: `j = i - 1`), so
+/// they share this helper and its contract
+/// (`specs.CoalescePair`: the exact take/set/drop
+/// table shape plus the length drop), proved
+/// standalone in proofs/Lib.antt. Extracted tlsf67:
+/// inline, each branch's guard + size write +
+/// `Vec::remove` was one grind in dealloc's proof and
+/// the prev branch failed at grind's lemma-fitting
+/// limit (tlsf65/66); the dealloc proof now consumes
+/// this contract instead. Behaviour identical: the
+/// caller builds `merged` exactly as the inline code
+/// left the surviving record (left block's base,
+/// saturating size sum, `user = 0`, `allocated =
+/// false` — the prev branch previously kept the free
+/// prev block's `user`, which is 0 in every reachable
+/// state and is never read for a free block: `alloc`
+/// overwrites the whole record, `validate` /
+/// `largest_free` / `live_histogram` ignore it, and
+/// the dealloc search requires `allocated`).
+#[total]
+fn coalesce_pair(blocks: &mut Vec<Block>, j: usize, merged: Block)
+    requires { j + 1 < length (blocks.old) }
+    ensures { specs.CoalescePair blocks.old blocks.new j merged }
+{
+    blocks[j] = merged;
+    blocks.remove(j + 1);
+}
+
 #[derive(Drop)]
 pub struct Heap {
     /// Provenance origin: user pointers are derived from
@@ -228,17 +259,31 @@ impl Heap {
         // above 2^31 previously reached need > total
         // (or checked_add overflow) and returned null
         // unchanged; it still returns null unchanged.
-        if !(align == 16 || align == 32 || align == 64 ||
-            align == 128 || align == 256 || align == 512 ||
-            align == 1024 || align == 2048 || align == 4096 ||
-            align == 8192 || align == 16384 || align == 32768 ||
-            align == 65536 || align == 131072 || align == 262144 ||
-            align == 524288 || align == 1048576 || align == 2097152 ||
+        // The chain is split into four let-bound groups
+        // of seven (tlsf25): as one 28-way || its branch
+        // hypothesis type nests over 64 deep and grind
+        // does not read it at all (align = 17
+        // countermodel at loop entry, tlsf22-25), so the
+        // alignment fact could not reach the loop
+        // invariant. Each group equation is shallow and
+        // the final branch fact is over the four booleans.
+        // Same set of alignments, same behaviour.
+        let align_a = align == 16 || align == 32 ||
+            align == 64 || align == 128 || align == 256 ||
+            align == 512 || align == 1024;
+        let align_b = align == 2048 || align == 4096 ||
+            align == 8192 || align == 16384 ||
+            align == 32768 || align == 65536 ||
+            align == 131072;
+        let align_c = align == 262144 || align == 524288 ||
+            align == 1048576 || align == 2097152 ||
             align == 4194304 || align == 8388608 ||
-            align == 16777216 || align == 33554432 ||
+            align == 16777216;
+        let align_d = align == 33554432 ||
             align == 67108864 || align == 134217728 ||
             align == 268435456 || align == 536870912 ||
-            align == 1073741824 || align == 2147483648) {
+            align == 1073741824 || align == 2147483648;
+        if !(align_a || align_b || align_c || align_d) {
             return core::ptr::null_mut();
         }
         let Some(need_raw) = size.checked_add(align) else {
@@ -340,22 +385,34 @@ impl Heap {
         self.blocks[i].allocated = false;
         self.blocks[i].user = 0;
         // Coalesce with the next physical block.
+        // Saturating size: merged size ≤ total ≤
+        // 2^31-16 on a valid heap, so never saturates;
+        // the plain += overflow goal needed the mutated
+        // element tied back to the valid table. The
+        // write + remove is coalesce_pair (tlsf67), so
+        // this proof consumes its contract.
         if i + 1 < self.blocks.len() && !self.blocks[i + 1].allocated {
-            let next_size = self.blocks[i + 1].size;
-            // Saturating: merged size ≤ total ≤ 2^31-16
-            // on a valid heap, so never saturates; the
-            // plain += overflow goal needed the mutated
-            // element tied back to the valid table.
-            self.blocks[i].size =
-                self.blocks[i].size.saturating_add(next_size);
-            self.blocks.remove(i + 1);
+            let merged = Block {
+                base: self.blocks[i].base,
+                size: self.blocks[i]
+                    .size
+                    .saturating_add(self.blocks[i + 1].size),
+                user: 0,
+                allocated: false,
+            };
+            coalesce_pair(&mut self.blocks, i, merged);
         }
         // Coalesce with the previous physical block.
         if i > 0 && !self.blocks[i - 1].allocated {
-            let size = self.blocks[i].size;
-            self.blocks[i - 1].size =
-                self.blocks[i - 1].size.saturating_add(size);
-            self.blocks.remove(i);
+            let merged = Block {
+                base: self.blocks[i - 1].base,
+                size: self.blocks[i - 1]
+                    .size
+                    .saturating_add(self.blocks[i].size),
+                user: 0,
+                allocated: false,
+            };
+            coalesce_pair(&mut self.blocks, i - 1, merged);
             i -= 1;
         }
         let _ = i;

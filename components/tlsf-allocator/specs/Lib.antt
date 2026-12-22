@@ -35,7 +35,7 @@ from Prim.Native.Nat use ℕ, suc, zero, log2, ◌+◌, ◌-◌, ◌*◌, ◌/�
 from std.Bool use Bool, cond, false, true
 from native.Bool use ltb
 from std.Path use ◌≡◌
-from native.List use length, get_elem?
+from native.List use length, get_elem?, set, take, drop
 from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, [], ◌≥◌, ◌++◌
 from RattleGenerated.Prelude use Result, Ok, Err, Option, Some, None
 from Rattle.tlsf_allocator.types use Heap, Block
@@ -353,6 +353,29 @@ DeallocResult h h' ptr =
      × h'.end ≡ h.end × h'.cap ≡ h.cap
      × ((u : ℕ) → LiveUser h u → (u ≡ ptr → ⊥)
        → LiveUser h' u))
+
+-- Coalesce step (tlsf67, src-side extraction): merging
+-- the adjacent pair at j, j + 1 into the single record
+-- merged at j. Both dealloc coalesce branches are this
+-- one operation (next: j = i; prev: j = i - 1), so it
+-- is one helper with one contract, proved standalone
+-- in proofs/Lib.antt; dealloc's proof consumes this
+-- shape equation instead of grinding guard + size
+-- write + Vec::remove together (the tlsf63-66 branch
+-- grinds, AF prev branch failing tlsf65/66). The
+-- ensures states the full result: the exact
+-- take/set/drop table shape (Vec::remove's operational
+-- form, as the dealloc step lemmas already consume)
+-- and the length drop by one. merged is supplied by
+-- the caller (base of the left block, saturating size
+-- sum, user = 0, allocated = false), so no existential
+-- witness is left for grind to guess.
+abbrev pub CoalescePair :
+  List Block → List Block → ℕ → Block → Type 0
+CoalescePair bs bs' j merged =
+  bs' ≡ take (j + 1) (set bs j merged)
+        ++ drop (j + 2) (set bs j merged)
+  × length bs' + 1 ≡ length bs
 
 -- ------------------------------------------------------------------
 -- Histogram
