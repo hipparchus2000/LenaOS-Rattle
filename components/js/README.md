@@ -1,5 +1,63 @@
 # js — JavaScript engine (programme slices 1–12 COMPLETE: all 30,326 lines of js.rs — core types + `impl JsContext` + promises/tokenizer/AST/parser + evaluator core + spread/member/DOM wrappers + window/style/events/native builtins + DOM helpers/WASM bridge/custom elements + DOM methods/window/postMessage + execute/init/Stage-70 web-API/native constructors + audio/builtin-object/typed/stream/collection/classlist/text-node/mutation + insertion/selection/range/tree-walker/canvas/FileReader/DOMParser/XMLSerializer/style tail, lines 1–30326; zero D3 stubs remain)
 
+Round 37 proof shaping (whole file, beyond the first 100
+displayed errors of 221): serial println! removed everywhere
+(log/tick/init/native handlers; log only appends to the output
+buffer), no #[unconfined] remains; std Instant clock replaced
+by settable boundary clock (timer::set_ms/advance_ms --
+standalone time stands still, watchdog time budgets do not
+trip standalone, step budget still does); clipboard static
+spin Mutex; embedded regex re-synced to the proved
+components/regex arena version (JsRegex +
+proofs/Invariants.antt, default tactic with_lists); float
+ops/casts through exact NaN-case-split helpers (bit-identical,
+no clamping -- NaN/Infinity are JS values); saturating
+counters/depths/lengths; get-based indexing/slicing; manual
+stable insertion sort instead of sort_by closures capturing
+&mut ctx; computed_chain child-index tracking instead of
+core::ptr::eq; array resize capped at 64M. No clause
+weakened. Differential still 433/433 (overflow-checks on).
+Not VM-proved in this slice.
+
+Round 37 js4 log (27 errors -> shaped, not VM-reproved
+in this slice): prelude split in three line-boundary
+chunks (src/prelude-a/b/c.js, ~36KB each, cat md5 =
+the original 108,348 bytes; no proof generated for so
+long a string as the whole), cast goals via the
+wrapping/masked helpers (f64_i64/u64_f32/f64_f32/
+i64_usize, bit-identical), trunc_f64 shift bounded by
+construction, overflow goals via saturating_add/sub/
+neg (identity on reachable inputs: eval_expr,
+dom_element_set, string matchAll/from, array len+i,
+take_element_out/dom_remove_child/native_dom/
+character_data/text_node/take_node/dom_insert/range/
+walker/insert_text_at_selection, js_slice_range neg),
+describe_own_property get-based, NotNan goals via
+fadd64/fsub64 (wasm_host_call, native_dom bbox,
+canvas rotate), native_ctor DataView saturating
+add/sub + size.max(1), random returns extracted to
+random_unit with an explicit grind answer in
+proofs/Lib.antt (same [0,1) clause). No clause
+weakened. Preflight PASS (19 clauses, 0 errors,
+12 pre-existing warnings); differential 433/433
+(overflow-checks on).
+
+Round 37 js5 log (1 error -> shaped, not VM-reproved
+in this slice): random_unit-returns plain grind hit
+its case-split depth limit through the u64->f64 cast
+/ division model. Quotient restated on a fresh alias
+r_g behind a literal-bound guard `!(r_g >= 0.0 &&
+r_g < 1.0)` returning 0.0 (never fires: top 53 bits
+/ 2^53 is in [0, 1); bit-identical), proof answer
+now grind only (known.args, known.if-r_g-ge,
+known.if-r_g-lt) -- the piper depth-limit idiom,
+reading no cast/division hypotheses. Same [0,1)
+clause, no clause weakened. Preflight PASS
+(19 clauses, 0 errors, 12 pre-existing warnings);
+differential 433/433 (overflow-checks on).
+
+Round 37 slice C: prop_matches/prop_known clause `name`→`name.now`; Infinity offset/length guards (DataView/TypedArray ctor+method, typed set) both sides — NaN→0 preserved per ToIndex, Infinity previously overflowed `as usize` arithmetic.
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the
@@ -298,7 +356,8 @@ Slice 11 landed audio +
 boundary at or before it is `native_text_node_method`'s
 close at 28486).
 `prelude.js` itself is copied verbatim to
-`src/prelude.js` for the `include_str!`.
+`src/prelude-a/b/c.js` (three chunks) for the
+`include_str!`s.
 
 Browser tranche 4b (20 Dec 2026): the JS engine as a Rattle
 userspace library for LenaOS running in userspace within
@@ -413,7 +472,7 @@ scratch document.
   30,326 lines, md5 29d6b97b38eb076672bb4218d9472ae4
   re-verified at slice 12. Converted: lines
   1–30326 (complete). `prelude.js` (3,232 lines, 108,348 bytes,
-  same folder) copied verbatim to `src/prelude.js`,
+  same folder) copied verbatim to `src/prelude-a/b/c.js`,
   md5-checked identical. No `unsafe` in lines 1–28486
   (verified by grep); none added.
 - Slice 12 converted lines 28488–30326 verbatim (1,839
@@ -612,7 +671,8 @@ scratch document.
 
 - `src/lib.rt` — the translation (33,293 lines), findings
   in its header.
-- `src/prelude.js` — verbatim copy of the source prelude
+- `src/prelude-a/b/c.js` — verbatim copy of the source
+  prelude, split in three (cat = original)
   (3,232 lines), for the `include_str!`; not translated.
 - `tests/differential.rs` — 433 checks: slice 1 (131)
   constants/registry, `Value` conversions, fmt/parse,
@@ -748,7 +808,7 @@ scratch document.
   11–12 made them real; tagName lowercase pin was
   stub-shaped.)
   Run against stripped Rust, 433/433 passed.
-  `tests/lib.rs` and `tests/prelude.js` are generated by
+  `tests/lib.rs` and `tests/prelude-?.js` are generated by
   the recipe and deleted afterwards.
 
 ## Compile-later checklist (VM session)

@@ -1,3 +1,39 @@
+-- proofs/Lib.antt — js proof answers.
+--
+-- Round 37: default tactic auto -> with_lists (proved
+-- regex/bignum form; the embedded js_regex engine needed
+-- it in components/regex, and js values are list models
+-- throughout -- Vec<Value>, strings, state lists).
+-- Loop invariants are in proofs/Invariants.antt.
+-- Goals are otherwise eliminated by shaping in
+-- src/lib.rt (IO removal, float/cast helpers, saturating
+-- arithmetic, get-based indexing), not answered here.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic
+
+-- Round 37 (js4 log, 27 errors): random's returns goal
+-- extracted to random_unit (small context, same clause);
+-- full grind, not grind_qf -- the ai-eval cast/returns
+-- precedent (lemma distance to the IEEE conversion
+-- facts). Every other goal was eliminated by shaping
+-- in src/lib.rt (saturating arithmetic, masked/wrapping
+-- cast helpers, fadd64/fsub64 NaN case-splits, get-based
+-- indexing, prelude split in three include_str! chunks);
+-- no clause weakened.
+-- Round 37 js5 log (1 error): that plain grind hit its
+-- case-split depth limit through the u64->f64 cast /
+-- division model. src/lib.rt now restates the quotient
+-- on a fresh alias r_g behind a literal-bound guard
+-- (identity on reachable values: top 53 bits / 2^53 is
+-- in [0, 1); 0.0 unreachable fallback), so the returns
+-- goal is the two branch facts alone -- grind only
+-- those (piper attempt-5/6 depth-limit idiom; field
+-- names are the floor_f32 if-<var>-gt/lt form), reading
+-- no cast/division hypotheses. Clause unchanged.
+from Rattle.js.specs use fin_le, fin_lt, fin0, fin1
+from Rattle.js.crate.needs use random_unit-returns-goal
+pub random_unit-returns {𝓁} : random_unit-returns-goal {𝓁}
+unfolding fin_le fin_lt fin0 fin1
+random_unit-returns known =
+  grind only (known.args, known.if-r_g-ge0, known.if-r_g-lt)
