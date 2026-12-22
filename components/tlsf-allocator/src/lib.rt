@@ -120,6 +120,12 @@ pub struct Heap {
     alloc_count: u64,
     alloc_bytes: u64,
     free_count: u64,
+    /// Speedup instrumentation mirror (22 Dec 2026):
+    /// cumulative scan/shift table entries, saturating.
+    /// Re-prove owed before proved claim covers these.
+    alloc_scan_entries: u64,
+    dealloc_scan_entries: u64,
+    shift_entries: u64,
     /// Table capacity (entries); `blocks.len() <= cap`
     /// in every valid heap.
     cap: usize,
@@ -140,6 +146,9 @@ impl Heap {
             alloc_count: 0,
             alloc_bytes: 0,
             free_count: 0,
+            alloc_scan_entries: 0,
+            dealloc_scan_entries: 0,
+            shift_entries: 0,
             cap: 0,
             blocks: Vec::new(),
         }
@@ -170,6 +179,9 @@ impl Heap {
         self.alloc_count = 0;
         self.alloc_bytes = 0;
         self.free_count = 0;
+        self.alloc_scan_entries = 0;
+        self.dealloc_scan_entries = 0;
+        self.shift_entries = 0;
         self.blocks.clear();
         if end < win + MIN_BLOCK {
             self.start = win;
@@ -216,6 +228,18 @@ impl Heap {
         ensures { result ≡ specs.churnCounters self.now }
     {
         (self.alloc_count, self.alloc_bytes, self.free_count)
+    }
+
+    pub fn table(&self) -> (usize, usize) {
+        (self.blocks.len(), self.cap)
+    }
+
+    pub fn scan_stats(&self) -> (u64, u64, u64) {
+        (
+            self.alloc_scan_entries,
+            self.dealloc_scan_entries,
+            self.shift_entries,
+        )
     }
 
     /// Size of the largest contiguous free block.
@@ -301,21 +325,28 @@ impl Heap {
         // Best fit over the table; exact fit exits early.
         let mut best: Option<usize> = None;
         let mut best_size = usize::MAX;
+        let mut scanned = self.blocks.len() as u64;
         for i in 0..self.blocks.len() {
             let b = self.blocks[i];
             if !b.allocated && b.size >= need && b.size < best_size {
                 best = Some(i);
                 best_size = b.size;
                 if b.size == need {
+                    scanned = i as u64 + 1;
                     break;
                 }
             }
         }
+        self.alloc_scan_entries =
+            self.alloc_scan_entries.saturating_add(scanned);
         let Some(i) = best else {
             return core::ptr::null_mut();
         };
         let block = self.blocks[i];
         let alloc_size = if block.size - need >= MIN_BLOCK && self.blocks.len() < self.cap {
+            self.shift_entries = self
+                .shift_entries
+                .saturating_add((self.blocks.len() - (i + 1)) as u64);
             self.blocks.insert(
                 i + 1,
                 Block {
@@ -369,13 +400,17 @@ impl Heap {
         }
         let user = ptr as usize;
         let mut found: Option<usize> = None;
+        let mut scanned = self.blocks.len() as u64;
         for i in 0..self.blocks.len() {
             let b = self.blocks[i];
             if b.allocated && b.user == user {
                 found = Some(i);
+                scanned = i as u64 + 1;
                 break;
             }
         }
+        self.dealloc_scan_entries =
+            self.dealloc_scan_entries.saturating_add(scanned);
         let Some(mut i) = found else {
             return;
         };
@@ -400,6 +435,7 @@ impl Heap {
                 user: 0,
                 allocated: false,
             };
+            self.shift_entries = self.shift_entries.saturating_add(self.blocks.len().saturating_sub(i + 2) as u64);
             coalesce_pair(&mut self.blocks, i, merged);
         }
         // Coalesce with the previous physical block.
@@ -412,6 +448,7 @@ impl Heap {
                 user: 0,
                 allocated: false,
             };
+            self.shift_entries = self.shift_entries.saturating_add(self.blocks.len().saturating_sub(i + 1) as u64);
             coalesce_pair(&mut self.blocks, i - 1, merged);
             i -= 1;
         }
