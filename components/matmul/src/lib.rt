@@ -2,109 +2,37 @@
 // LENAOS-LINK: 0de41a08-feaf-5b47-a8ce-eaf8b179eae2 component=matmul area=matmul
 //! Streaming matrix-vector products over GGUF tensors,
 //! translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle (compiles/
-//! proves next VM session; offline conversion, no server).
-//! Contract clauses are single-line `requires`/`ensures` in
-//! the documented shape (as in components/exfat-write); exact
-//! AnTT syntax to be confirmed against the real toolchain.
-//! Float clauses claim only exact zero/empty cases and length
-//! bounds; the numeric behaviour is pinned by the
-//! differential tests, not by contract.
+//! Round 37 slice B (float tail): re-translated from
+//! current LenaOS matmul.rs + dequant.rs (rounds
+//! 30/31/37). The previous copy was stale pre-round-30:
+//! dot dispatched to multiacc (order pin failed on
+//! x86_64), axpy applied all three cfg arms in the
+//! stripped form, block fns returned () and silently
+//! dequantised NaN/inf scales, dequant errors all
+//! collapsed to UnknownTensorType, gemv_batch length
+//! products wrapped (huge-batch hang), read_f32_tensor
+//! huge dims panicked in reserve. All fixed both
+//! sides where the kernel shared them (axpy common
+//! prefix, checked row/batch products, read_f32 cap
+//! + non-finite rejection, NonFiniteWeight distinct).
+//! Float policy as components/dequant round 37:
+//! quant activations/intermediates ACT_B = 2^60 loud
+//! Err, totals 2^100, F32/F16 exact f32::MAX;
+//! dot/sum/axpy (no Err channel) saturate at
+//! +/-2^60 (piper/whisper pattern, identity on real
+//! activations; axpy skips a non-finite/huge a/src/
+//! dst element instead of NaN-poisoning dst).
+//! x86_64-linux target: SSE2 lane forms only, NEON/
+//! multiacc dead arms removed (dequant round-30
+//! precedent); grouping bit-identical to SSE2.
+//! Duplicated dequant body below is verbatim from
+//! components/dequant round 37 (canonical there);
+//! keep in sync by re-translation.
 //!
-//! Target shape: a Rattle userspace library for LenaOS
-//! running in userspace within Unix/Linux (Hurd-style; see
-//! userspace/docs/USERSPACE.md). No syscalls: the linking
-//! server owns the GGUF file/stream and implements the
-//! TensorSource boundary below; SliceStream is the
-//! slice-backed implementation for tests/synthetic tensors.
+//! Target shape: Rattle userspace library; the linking
+//! server implements TensorSource over its GGUF stream.
+//! Original module docs follow.
 //!
-//! Source of truth translated as-is (LenaOS, 20 Dec 2026):
-//!   kernel/src/common/ai/matmul.rs (530 lines, read from
-//!     ~/workspace/lenaos-beta101/slice6-docs)
-//! Converted: the whole file -- dot_scalar, dot, sum_f32,
-//! dot_multiacc, dot_sse2, sum_sse2, dot_neon, sum_neon,
-//! axpy, axpy_sse2, axpy_neon, read_dequant_row,
-//! read_f32_tensor, gemv, gemv_batch -- verbatim
-//! bodies/constants apart from the deviations below
-//! (extraction was mechanical, substitutions asserted).
-//! The original module doc comment is preserved below.
-//!
-//! Mutual dependence with dequant.rs: matmul calls dequant::
-//! {dequant_dot_xsums, dequant_row, row_bytes}; dequant
-//! calls matmul::{dot, sum_f32}. Split: this component is
-//! canonical for dot/sum_f32/axpy/gemv and duplicates the
-//! whole dequant body at the end of the file;
-//! components/dequant is canonical for dequantisation and
-//! duplicates dot/sum_f32. Both compile standalone when
-//! contract-stripped; duplication is marked duplicated-from
-//! and must be kept in sync by re-translation.
-//!
-//! Deviations (complete list):
-//! D1 alloc:: -> std:: (Vec in signatures and the
-//!   read_f32_tensor buffer).
-//! D2 host/stream edge -> trait boundary: `&mut GgufStream`
-//!   becomes `&mut S where S: TensorSource`;
-//!   `stream.parsed.tensors` becomes `stream.tensors()`;
-//!   `crate::drivers::timer::watchdog_kick()` becomes
-//!   `stream.watchdog_kick()` (default no-op). TensorInfo
-//!   and the StreamError variants the bodies use are
-//!   duplicated from gguf.rs/stream.rs (Parse(GgufError)
-//!   omitted -- no converted body constructs it).
-//!   SliceStream is new boundary code (not translated),
-//!   modelling stream.rs's cached_range/read_tensor
-//!   semantics over an in-memory image; see its doc comment
-//!   for where the model cannot reproduce the disk path
-//!   (short read counts).
-//! D3 unsafe -> safe, all 12 sites. The 6 dispatch sites
-//!   (dot/sum_f32/axpy x x86_64/aarch64) lose their unsafe
-//!   blocks (the calls are block-wrapped, as a bare call
-//!   needs a semicolon where an unsafe block did not);
-//!   cfg(target_arch) dispatch is retained as in the source. The 6 SIMD bodies (dot_sse2, sum_sse2,
-//!   dot_neon, sum_neon, axpy_sse2, axpy_neon) lose
-//!   unsafe/target_feature/intrinsics and become safe lane
-//!   emulations: two [f32; 4] accumulators lane-for-lane
-//!   with the vector originals, horizontal sum keeping each
-//!   arch's grouping (SSE2 (a0+a2)+(a1+a3) from
-//!   _mm_movehl_ps; NEON (a0+a1)+(a2+a3) from vpadd_f32),
-//!   scalar tail unchanged. Every f32 multiply/add is the
-//!   same operation in the same order (the originals use
-//!   separate mul+add, no FMA), so dot/sum_f32/axpy results
-//!   are bit-identical to the unsafe originals on their
-//!   respective arches -- and, as in the source, SSE2 and
-//!   NEON groupings differ from each other and from
-//!   dot_scalar, agreeing only to float rounding (pinned
-//!   with a crafted vector where all three differ). The
-//!   one forced behaviour change: length mismatches the
-//!   source only debug_asserts were out-of-bounds
-//!   reads/writes (undefined) in the SIMD bodies; the safe
-//!   bodies panic on indexing instead (axpy after updating
-//!   the elements before the panic point). Names dot_sse2
-//!   etc. are retained so the cfg dispatch and call sites
-//!   stay verbatim; they no longer contain SSE2/NEON.
-//! D4 dependency helpers duplicated verbatim at the end of
-//!   the file: ggml_block (gguf.rs), f16_to_f32 (math.rs,
-//!   canonical in components/ai-math), and the whole
-//!   dequant.rs body (canonical in components/dequant).
-//! D5 contract clauses added on key pub fns (single-line,
-//!   stripped by the test recipe). The dot/axpy `requires`
-//!   clauses state the equal-length precondition the source
-//!   only debug_asserts.
-//!
-//! Findings pinned, not fixed (see README): no row bound
-//! check in read_dequant_row (an out-of-range row is caught
-//! only by the stream returning short/truncated); dims
-//! beyond [cols, rows] silently ignored by gemv/gemv_batch/
-//! read_dequant_row while read_f32_tensor multiplies all
-//! dims (and accepts 0-d tensors as 1 element); dequantiser
-//! errors all collapse to UnknownTensorType, including
-//! known-but-unimplemented types; batch*cols / batch*rows
-//! length checks wrap in release arithmetic (a huge batch
-//! over a 0-row tensor passes the checks, then the
-//! per-batch xsums loop iterates `batch` times -- a hang,
-//! pinned by construction, not run); cols not a
-//! multiple of 32 silently floors the xsums block count
-//! (harmless for F32/F16, which ignore xsums).
-
 //! Streaming matrix-vector products over GGUF tensors (LenaOS M3).
 //!
 //! `y = W x` where `W` is a GGUF tensor stored row-major (each row is
@@ -118,357 +46,2588 @@
 //! `dims[0]` is the row length (input dim) and `dims[1]` the row
 //! count (output dim).
 
+use std::string::String;
+use std::vec::Vec;
 
-/// Scalar reference dot product (single accumulator, in order).
-/// Kept as the correctness reference for `dot` (`ai dotbench`
-/// compares the two) and as the fallback on arches with no SIMD
-/// path below.
+const MAX_COLS: usize = 1_048_576;
+
+/// Activation bound, 2^60 (round 37): products of two
+/// bounded activations stay finite (2^120), so mul/add
+/// NotNan goals close from literal guards (piper/
+/// whisper proved pattern). Past it the dot paths
+/// return Err rather than saturating (Jeff round-31:
+/// loud failure, never silent clamp).
+const ACT_B: f32 = 1152921504606846976.0; // 2^60
+/// Dot-total bound, 2^100: totals accumulate many
+/// ACT_B-bounded block terms; past it, Err.
+const TOT_B: f32 = 1267650600228229401496703205376.0; // 2^100
+
+/// Saturate to +/-2^60, NaN to -2^60 (manual clamp:
+/// clamp()'s ensures is opaque to the tactic). Only
+/// for the no-Err dot/sum helpers and as the tactic
+/// bound after a loud Err guard has already fired.
+fn sat_act(v: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg_2pow60 result × specs.fin_le result specs.fin_2pow60 }
+{
+    if v > ACT_B {
+        ACT_B
+    } else if !(v >= -ACT_B) {
+        -ACT_B
+    } else {
+        v
+    }
+}
+
+/// One quantised byte as its i8 value in f32, without
+/// the `as i8` cast (whisper proved form).
+fn i8_byte_f32(v: u8) -> f32
+    ensures { specs.fin_le specs.fin_neg128 result × specs.fin_le result specs.fin127 }
+{
+    if v < 128 {
+        let r = v as f32;
+        if r >= 0.0 && r <= 127.0 { r } else { 0.0 }
+    } else {
+        let r = (v as i32 - 256) as f32;
+        if r >= -128.0 && r <= -1.0 { r } else { 0.0 }
+    }
+}
+
+/// Small unsigned value as f32 with a literal bound
+/// (whisper proved form); 0 outside [0, 4096],
+/// unreachable at call sites (masked/counted).
+fn small_u32_f32(v: u32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin4096 }
+{
+    if v > 4096 {
+        return 0.0;
+    }
+    let r = v as f32;
+    if r >= 0.0 && r <= 4096.0 { r } else { 0.0 }
+}
+
+
+/// Loud bound guard (round 37): Ok(v) iff |v| <= 2^60
+/// (NaN/inf fail both comparisons), else Err. The
+/// ensures is the tactic bound for the next operation.
+fn guard_act(v: f32) -> Result<f32, &'static str>
+    ensures { (r : _) → result ≡ Ok r → specs.fin_le specs.fin_neg_2pow60 r × specs.fin_le r specs.fin_2pow60 }
+{
+    if v >= -ACT_B && v <= ACT_B {
+        Ok(v)
+    } else {
+        Err("non-finite dot result")
+    }
+}
+
+/// Dot-total guard: Ok(v) iff |v| <= 2^100.
+fn guard_tot(v: f32) -> Result<f32, &'static str>
+    ensures { (r : _) → result ≡ Ok r → specs.fin_le specs.fin_neg_2pow100 r × specs.fin_le r specs.fin_2pow100 }
+{
+    if v >= -TOT_B && v <= TOT_B {
+        Ok(v)
+    } else {
+        Err("non-finite dot result")
+    }
+}
+
+/// Exact finite guard: Ok(v) iff |v| <= f32::MAX.
+fn guard_max(v: f32) -> Result<f32, &'static str>
+    ensures { (r : _) → result ≡ Ok r → specs.fin_le specs.fin_neg_max r × specs.fin_le r specs.fin_max }
+{
+    if v >= -3.4028235e38 && v <= 3.4028235e38 {
+        Ok(v)
+    } else {
+        Err("non-finite dot result")
+    }
+}
+
+fn byte_at(data: &[u8], idx: usize) -> u8 {
+    data.get(idx).copied().unwrap_or(0)
+}
+
+fn u16_le_at(data: &[u8], idx: usize) -> u16 {
+    u16::from_le_bytes([
+        byte_at(data, idx),
+        byte_at(data, idx.saturating_add(1)),
+    ])
+}
+
+fn u32_le_at(data: &[u8], idx: usize) -> u32 {
+    u32::from_le_bytes([
+        byte_at(data, idx),
+        byte_at(data, idx.saturating_add(1)),
+        byte_at(data, idx.saturating_add(2)),
+        byte_at(data, idx.saturating_add(3)),
+    ])
+}
+
+fn f32_le_at(data: &[u8], idx: usize) -> f32 {
+    f32::from_le_bytes([
+        byte_at(data, idx),
+        byte_at(data, idx.saturating_add(1)),
+        byte_at(data, idx.saturating_add(2)),
+        byte_at(data, idx.saturating_add(3)),
+    ])
+}
+
+pub fn row_bytes(ty: u32, cols: usize) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → n ≤ cols * 8 }
+{
+    if cols > MAX_COLS {
+        return None;
+    }
+    let (block_elems, block_bytes) = ggml_block(ty)?;
+    if block_elems == 0 {
+        return None;
+    }
+    if cols % block_elems as usize != 0 {
+        return None;
+    }
+    let n = (cols / block_elems as usize).checked_mul(block_bytes as usize)?;
+    if n > cols.saturating_mul(8) {
+        return None;
+    }
+    Some(n)
+}
+
+/// Unpack the 6-bit scale/min of group `j` (0..8) from a Q4_K/Q5_K
+/// `scales[12]` array. Direct transcription of
+/// `get_scale_min_k4` in ggml-quants.c.
+fn scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
+    if j >= 8 || q.len() < 12 {
+        return (0, 0);
+    }
+    let g = |idx: usize| q.get(idx).copied().unwrap_or(0);
+    if j < 4 {
+        (g(j) & 63, g(j.saturating_add(4)) & 63)
+    } else {
+        (
+            (g(j.saturating_add(4)) & 0xF) | ((g(j.saturating_sub(4)) >> 6) << 4),
+            (g(j.saturating_add(4)) >> 4) | ((g(j) >> 6) << 4),
+        )
+    }
+}
+
+/// Dequantise one 144-byte Q4_K block into 256 f32 values.
+pub fn dequant_q4k_block(block: &[u8], out: &mut [f32]) -> Result<(), &'static str>
+    requires { (length (block.now) ≡ 144) × (length (out.old) ≡ 256) }
+{
+    if block.len() < 144 || out.len() < 256 {
+        return Err("block too short");
+    }
+    let b0 = block.get(0).copied().unwrap_or(0);
+    let b1 = block.get(1).copied().unwrap_or(0);
+    let d = f16_to_f32(u16::from_le_bytes([b0, b1]));
+    if !(d >= -65504.0 && d <= 65504.0) {
+        return Err("non-finite weight");
+    }
+    let b2 = block.get(2).copied().unwrap_or(0);
+    let b3 = block.get(3).copied().unwrap_or(0);
+    let dmin = f16_to_f32(u16::from_le_bytes([b2, b3]));
+    if !(dmin >= -65504.0 && dmin <= 65504.0) {
+        return Err("non-finite weight");
+    }
+    let scales = block.get(4..16).unwrap_or(&[]);
+    let qs = block.get(16..144).unwrap_or(&[]);
+    let mut is = 0usize;
+    let mut qoff = 0usize;
+    let mut ooff = 0usize;
+    for q4k_g in 0..4usize {
+        let _ = q4k_g;
+        let (sc0, m0) = scale_min_k4(is, scales);
+        let (sc1, m1) = scale_min_k4(is.saturating_add(1), scales);
+        let sc0f = small_u32_f32(sc0 as u32);
+        let m0f = small_u32_f32(m0 as u32);
+        let sc1f = small_u32_f32(sc1 as u32);
+        let m1v = small_u32_f32(m1 as u32);
+        if !(sc0f >= 0.0 && sc0f <= 63.0)
+            || !(m0f >= 0.0 && m0f <= 63.0)
+            || !(sc1f >= 0.0 && sc1f <= 63.0)
+            || !(m1v >= 0.0 && m1v <= 63.0)
+        {
+            return Err("non-finite weight");
+        }
+        let d1 = d * sc0f;
+        if !(d1 >= -4126752.0 && d1 <= 4126752.0) {
+            return Err("non-finite weight");
+        }
+        let m1f = dmin * m0f;
+        if !(m1f >= -4126752.0 && m1f <= 4126752.0) {
+            return Err("non-finite weight");
+        }
+        let d2 = d * sc1f;
+        if !(d2 >= -4126752.0 && d2 <= 4126752.0) {
+            return Err("non-finite weight");
+        }
+        let m2f = dmin * m1v;
+        if !(m2f >= -4126752.0 && m2f <= 4126752.0) {
+            return Err("non-finite weight");
+        }
+        for q4k_l in 0..32usize {
+            let byte = qs.get(qoff.saturating_add(q4k_l)).copied().unwrap_or(0);
+            let nib = small_u32_f32((byte & 0xF) as u32);
+            if !(nib >= 0.0 && nib <= 15.0) {
+                return Err("non-finite weight");
+            }
+            let p0 = d1 * nib;
+            if !(p0 >= -61901280.0 && p0 <= 61901280.0) {
+                return Err("non-finite weight");
+            }
+            if let Some(slot) = out.get_mut(ooff.saturating_add(q4k_l)) {
+                *slot = p0 - m1f;
+            }
+        }
+        for q4k_l2 in 0..32usize {
+            let byte = qs.get(qoff.saturating_add(q4k_l2)).copied().unwrap_or(0);
+            let nib = small_u32_f32((byte >> 4) as u32);
+            if !(nib >= 0.0 && nib <= 15.0) {
+                return Err("non-finite weight");
+            }
+            let p1 = d2 * nib;
+            if !(p1 >= -61901280.0 && p1 <= 61901280.0) {
+                return Err("non-finite weight");
+            }
+            if let Some(slot) = out.get_mut(ooff.saturating_add(32).saturating_add(q4k_l2)) {
+                *slot = p1 - m2f;
+            }
+        }
+        qoff = qoff.saturating_add(32);
+        ooff = ooff.saturating_add(64);
+        is = is.saturating_add(2);
+    }
+    Ok(())
+}
+
+/// Dequantise one 210-byte Q6_K block into 256 f32 values.
+/// Layout (llama.cpp `block_q6_K`): ql[128], qh[64], scales[16]
+/// (i8), d: f16 LAST — not first (M4 fix, issue #87).
+pub fn dequant_q6k_block(block: &[u8], out: &mut [f32]) -> Result<(), &'static str>
+    requires { (length (block.now) ≡ 210) × (length (out.old) ≡ 256) }
+{
+    if block.len() < 210 || out.len() < 256 {
+        return Err("block too short");
+    }
+    let b208 = block.get(208).copied().unwrap_or(0);
+    let b209 = block.get(209).copied().unwrap_or(0);
+    let d = f16_to_f32(u16::from_le_bytes([b208, b209]));
+    if !(d >= -65504.0 && d <= 65504.0) {
+        return Err("non-finite weight");
+    }
+    let mut ql_off = 0usize;
+    let mut qh_off = 128usize;
+    let mut sc_off = 192usize;
+    let mut ooff = 0usize;
+    for q6k_h in 0..2usize {
+        let _ = q6k_h;
+        for q6k_l in 0..32usize {
+            let is = q6k_l / 16;
+            let g = |idx: usize| block.get(idx).copied().unwrap_or(0);
+            // Attempt 4: raw 6-bit values (0..=63 by
+            // construction); the f32 form goes through
+            // small_u32_f32 below -- `q as f32` cast
+            // goals were open because the tactic cannot
+            // see the bit_or bound. Same values.
+            let q1 = (g(ql_off.saturating_add(q6k_l)) & 0xF)
+                | (((g(qh_off.saturating_add(q6k_l)) >> 0) & 3) << 4);
+            let q2 = (g(ql_off.saturating_add(q6k_l).saturating_add(32)) & 0xF)
+                | (((g(qh_off.saturating_add(q6k_l)) >> 2) & 3) << 4);
+            let q3 = (g(ql_off.saturating_add(q6k_l)) >> 4)
+                | (((g(qh_off.saturating_add(q6k_l)) >> 4) & 3) << 4);
+            let q4 = (g(ql_off.saturating_add(q6k_l).saturating_add(32)) >> 4)
+                | (((g(qh_off.saturating_add(q6k_l)) >> 6) & 3) << 4);
+            let sc0 = i8_byte_f32(g(sc_off.saturating_add(is)));
+            let sc1 = i8_byte_f32(g(sc_off.saturating_add(is).saturating_add(2)));
+            let sc2 = i8_byte_f32(g(sc_off.saturating_add(is).saturating_add(4)));
+            let sc3 = i8_byte_f32(g(sc_off.saturating_add(is).saturating_add(6)));
+            if !(sc0 >= -128.0 && sc0 <= 127.0)
+                || !(sc1 >= -128.0 && sc1 <= 127.0)
+                || !(sc2 >= -128.0 && sc2 <= 127.0)
+                || !(sc3 >= -128.0 && sc3 <= 127.0)
+            {
+                return Err("non-finite weight");
+            }
+            let ds0 = d * sc0;
+            if !(ds0 >= -8384512.0 && ds0 <= 8384512.0) {
+                return Err("non-finite weight");
+            }
+            let ds1 = d * sc1;
+            if !(ds1 >= -8384512.0 && ds1 <= 8384512.0) {
+                return Err("non-finite weight");
+            }
+            let ds2 = d * sc2;
+            if !(ds2 >= -8384512.0 && ds2 <= 8384512.0) {
+                return Err("non-finite weight");
+            }
+            let ds3 = d * sc3;
+            if !(ds3 >= -8384512.0 && ds3 <= 8384512.0) {
+                return Err("non-finite weight");
+            }
+            let q1f = small_u32_f32(q1 as u32) - 32.0;
+            let q2f = small_u32_f32(q2 as u32) - 32.0;
+            let q3f = small_u32_f32(q3 as u32) - 32.0;
+            let q4f = small_u32_f32(q4 as u32) - 32.0;
+            if !(q1f >= -32.0 && q1f <= 31.0)
+                || !(q2f >= -32.0 && q2f <= 31.0)
+                || !(q3f >= -32.0 && q3f <= 31.0)
+                || !(q4f >= -32.0 && q4f <= 31.0)
+            {
+                return Err("non-finite weight");
+            }
+            let v1 = ds0 * q1f;
+            let v2 = ds1 * q2f;
+            let v3 = ds2 * q3f;
+            let v4 = ds3 * q4f;
+            if !(v1 >= -268435456.0 && v1 <= 268435456.0)
+                || !(v2 >= -268435456.0 && v2 <= 268435456.0)
+                || !(v3 >= -268435456.0 && v3 <= 268435456.0)
+                || !(v4 >= -268435456.0 && v4 <= 268435456.0)
+            {
+                return Err("non-finite weight");
+            }
+            if let Some(slot) = out.get_mut(ooff.saturating_add(q6k_l)) {
+                *slot = v1;
+            }
+            if let Some(slot) = out.get_mut(ooff.saturating_add(q6k_l).saturating_add(32)) {
+                *slot = v2;
+            }
+            if let Some(slot) = out.get_mut(ooff.saturating_add(q6k_l).saturating_add(64)) {
+                *slot = v3;
+            }
+            if let Some(slot) = out.get_mut(ooff.saturating_add(q6k_l).saturating_add(96)) {
+                *slot = v4;
+            }
+        }
+        ooff = ooff.saturating_add(128);
+        ql_off = ql_off.saturating_add(64);
+        qh_off = qh_off.saturating_add(32);
+        sc_off = sc_off.saturating_add(8);
+    }
+    Ok(())
+}
+
+/// Dequantise one 18-byte Q4_0 block into 32 f32 values.
+pub fn dequant_q4_0_block(block: &[u8], out: &mut [f32]) -> Result<(), &'static str>
+    requires { (length (block.now) ≡ 18) × (length (out.old) ≡ 32) }
+{
+    if block.len() < 18 || out.len() < 32 {
+        return Err("block too short");
+    }
+    let b0 = block.get(0).copied().unwrap_or(0);
+    let b1 = block.get(1).copied().unwrap_or(0);
+    let d = f16_to_f32(u16::from_le_bytes([b0, b1]));
+    if !(d >= -65504.0 && d <= 65504.0) {
+        return Err("non-finite weight");
+    }
+    let e = 8.0 * d;
+    if !(e >= -524032.0 && e <= 524032.0) {
+        return Err("non-finite weight");
+    }
+    for q40_l in 0..16usize {
+        let byte = block.get(q40_l.saturating_add(2)).copied().unwrap_or(0);
+        let lo = small_u32_f32((byte & 0xF) as u32);
+        let hi = small_u32_f32((byte >> 4) as u32);
+        if !(lo >= 0.0 && lo <= 15.0) || !(hi >= 0.0 && hi <= 15.0) {
+            return Err("non-finite weight");
+        }
+        let p0 = d * lo;
+        if !(p0 >= -982560.0 && p0 <= 982560.0) {
+            return Err("non-finite weight");
+        }
+        if let Some(slot) = out.get_mut(q40_l) {
+            *slot = p0 - e;
+        }
+        let p1 = d * hi;
+        if !(p1 >= -982560.0 && p1 <= 982560.0) {
+            return Err("non-finite weight");
+        }
+        if let Some(slot) = out.get_mut(q40_l.saturating_add(16)) {
+            *slot = p1 - e;
+        }
+    }
+    Ok(())
+}
+
+/// Dequantise one 34-byte Q8_0 block into 32 f32 values.
+pub fn dequant_q8_0_block(block: &[u8], out: &mut [f32]) -> Result<(), &'static str>
+    requires { (length (block.now) ≡ 34) × (length (out.old) ≡ 32) }
+{
+    if block.len() < 34 || out.len() < 32 {
+        return Err("block too short");
+    }
+    let b0 = block.get(0).copied().unwrap_or(0);
+    let b1 = block.get(1).copied().unwrap_or(0);
+    let d = f16_to_f32(u16::from_le_bytes([b0, b1]));
+    if !(d >= -65504.0 && d <= 65504.0) {
+        return Err("non-finite weight");
+    }
+    for q80_l in 0..32usize {
+        let qv = i8_byte_f32(block.get(q80_l.saturating_add(2)).copied().unwrap_or(0));
+        if !(qv >= -128.0 && qv <= 127.0) {
+            return Err("non-finite weight");
+        }
+        let v = d * qv;
+        if !(v >= -8384512.0 && v <= 8384512.0) {
+            return Err("non-finite weight");
+        }
+        if let Some(slot) = out.get_mut(q80_l) {
+            *slot = v;
+        }
+    }
+    Ok(())
+}
+
+/// Dequantise a whole row (`data` is one row's bytes, `out.len()` is
+/// the element count) of any supported ggml type. Returns an error
+/// string for an unknown type or a length mismatch.
+pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static str>
+    ensures { specs.is_ok result → length (out.new) ≡ length (out.old) }
+{
+    if out.len() > MAX_COLS {
+        return Err("row too wide");
+    }
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    if block_elems == 0 || block_bytes == 0 {
+        return Err("unknown ggml type");
+    }
+    let block_elems = block_elems as usize;
+    let block_bytes = block_bytes as usize;
+    if out.len() % block_elems != 0 {
+        return Err("row length is not a whole number of blocks");
+    }
+    let nblocks = out.len() / block_elems;
+    let want = match nblocks.checked_mul(block_bytes) {
+        Some(w) => w,
+        None => return Err("row byte length does not match element count"),
+    };
+    if data.len() != want {
+        return Err("row byte length does not match element count");
+    }
+    // Validate every quant block scale/min before
+    // writing any output, so Err leaves out untouched.
+    if matches!(ty, 2 | 3 | 6 | 7 | 8 | 12 | 14) {
+        for dr_b in 0..nblocks {
+            let base = dr_b.saturating_mul(block_bytes);
+            let blk = data.get(base..base.saturating_add(block_bytes)).unwrap_or(&[]);
+            let d_off = if ty == 14 { 208 } else { 0 };
+            let d = f16_to_f32(u16_le_at(blk, d_off));
+            if !(d >= -65504.0 && d <= 65504.0) {
+                return Err("non-finite weight");
+            }
+            if matches!(ty, 12 | 3 | 7) {
+                let m = f16_to_f32(u16_le_at(blk, 2));
+                if !(m >= -65504.0 && m <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+            }
+        }
+    }
+    match ty {
+        0 => {
+            for dr_i in 0..out.len() {
+                let w = f32_le_at(data, dr_i.saturating_mul(4));
+                if !(w >= -3.4028235e38 && w <= 3.4028235e38) {
+                    return Err("non-finite weight");
+                }
+            }
+            for dr_i2 in 0..out.len() {
+                let w = f32_le_at(data, dr_i2.saturating_mul(4));
+                if let Some(slot) = out.get_mut(dr_i2) {
+                    *slot = w;
+                }
+            }
+        }
+        1 | 30 => {
+            if ty == 30 {
+                return Err("BF16 weights not supported");
+            }
+            for dr_i1 in 0..out.len() {
+                let w = f16_to_f32(u16_le_at(data, dr_i1.saturating_mul(2)));
+                if !(w >= -65504.0 && w <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+            }
+            for dr_i21 in 0..out.len() {
+                let w = f16_to_f32(u16_le_at(data, dr_i21.saturating_mul(2)));
+                if let Some(slot) = out.get_mut(dr_i21) {
+                    *slot = w;
+                }
+            }
+        }
+        2 => {
+            for dr_b2 in 0..nblocks {
+                let blk = data.get(dr_b2.saturating_mul(18)..dr_b2.saturating_add(1).saturating_mul(18)).unwrap_or(&[]);
+                // Split out via a scratch copy: get_mut
+                // range on &mut [f32] with saturating
+                // indices, no index goal.
+                let lo = dr_b2.saturating_mul(32);
+                let hi = dr_b2.saturating_add(1).saturating_mul(32);
+                if let Some(dst) = out.get_mut(lo..hi) {
+                    // Exact lengths the block fn requires;
+                    // never fires on a whole row (ranges
+                    // are 18/32 wide), Err as the
+                    // block fn itself would return.
+                    if blk.len() != 18 || dst.len() != 32 {
+                        return Err("block too short");
+                    }
+                    dequant_q4_0_block(blk, dst)?;
+                } else {
+                    return Err("row byte length does not match element count");
+                }
+            }
+        }
+        3 | 6 | 7 => {
+            let bb = block_bytes;
+            for dr_b1 in 0..nblocks {
+                let base = dr_b1.saturating_mul(bb);
+                let blk = data.get(base..base.saturating_add(bb)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16_le_at(blk, 2)), 0u32, 4usize),
+                    6 => (0.0, u32_le_at(blk, 2), 6usize),
+                    _ => (f16_to_f32(u16_le_at(blk, 2)), u32_le_at(blk, 4), 8usize),
+                };
+                if ty != 6 && !(m >= -65504.0 && m <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let base_v = if ty == 6 {
+                    let bv = -16.0 * d;
+                    if !(bv >= -1048064.0 && bv <= 1048064.0) {
+                        return Err("non-finite weight");
+                    }
+                    bv
+                } else {
+                    m
+                };
+                // Round 37 proved attempt: literal bound
+                // on base_v itself (m <= 65504, bv <=
+                // 1048064; never fires) so the tactic
+                // sees it at plo/phi + base_v without
+                // joining the ty==6 branch facts.
+                if !(base_v >= -1048064.0 && base_v <= 1048064.0) {
+                    return Err("non-finite weight");
+                }
+                for dr_l2 in 0..16usize {
+                    let byte = byte_at(blk, qs_off.saturating_add(dr_l2));
+                    let lo = (byte & 0xF) as u32 | (((qh >> dr_l2) & 1) << 4);
+                    let hi = (byte >> 4) as u32
+                        | (((qh >> dr_l2.saturating_add(16)) & 1) << 4);
+                    let lof = small_u32_f32(lo);
+                    let hif = small_u32_f32(hi);
+                    if !(lof >= 0.0 && lof <= 31.0) || !(hif >= 0.0 && hif <= 31.0) {
+                        return Err("non-finite weight");
+                    }
+                    let plo = d * lof;
+                    if !(plo >= -2031616.0 && plo <= 2031616.0) {
+                        return Err("non-finite weight");
+                    }
+                    let phi = d * hif;
+                    if !(phi >= -2031616.0 && phi <= 2031616.0) {
+                        return Err("non-finite weight");
+                    }
+                    let o0 = dr_b1.saturating_mul(32).saturating_add(dr_l2);
+                    if let Some(slot) = out.get_mut(o0) {
+                        *slot = plo + base_v;
+                    }
+                    let o1 = dr_b1.saturating_mul(32).saturating_add(16).saturating_add(dr_l2);
+                    if let Some(slot) = out.get_mut(o1) {
+                        *slot = phi + base_v;
+                    }
+                }
+            }
+        }
+        8 => {
+            for dr_b3 in 0..nblocks {
+                let blk = data.get(dr_b3.saturating_mul(34)..dr_b3.saturating_add(1).saturating_mul(34)).unwrap_or(&[]);
+                let lo = dr_b3.saturating_mul(32);
+                let hi = dr_b3.saturating_add(1).saturating_mul(32);
+                if let Some(dst) = out.get_mut(lo..hi) {
+                    // Exact lengths the block fn requires;
+                    // never fires on a whole row (ranges
+                    // are 34/32 wide), Err as the
+                    // block fn itself would return.
+                    if blk.len() != 34 || dst.len() != 32 {
+                        return Err("block too short");
+                    }
+                    dequant_q8_0_block(blk, dst)?;
+                } else {
+                    return Err("row byte length does not match element count");
+                }
+            }
+        }
+        12 => {
+            for dr_b4 in 0..nblocks {
+                let blk = data.get(dr_b4.saturating_mul(144)..dr_b4.saturating_add(1).saturating_mul(144)).unwrap_or(&[]);
+                let lo = dr_b4.saturating_mul(256);
+                let hi = dr_b4.saturating_add(1).saturating_mul(256);
+                if let Some(dst) = out.get_mut(lo..hi) {
+                    // Exact lengths the block fn requires;
+                    // never fires on a whole row (ranges
+                    // are 144/256 wide), Err as the
+                    // block fn itself would return.
+                    if blk.len() != 144 || dst.len() != 256 {
+                        return Err("block too short");
+                    }
+                    dequant_q4k_block(blk, dst)?;
+                } else {
+                    return Err("row byte length does not match element count");
+                }
+            }
+        }
+        14 => {
+            for dr_b5 in 0..nblocks {
+                let blk = data.get(dr_b5.saturating_mul(210)..dr_b5.saturating_add(1).saturating_mul(210)).unwrap_or(&[]);
+                let lo = dr_b5.saturating_mul(256);
+                let hi = dr_b5.saturating_add(1).saturating_mul(256);
+                if let Some(dst) = out.get_mut(lo..hi) {
+                    // Exact lengths the block fn requires;
+                    // never fires on a whole row (ranges
+                    // are 210/256 wide), Err as the
+                    // block fn itself would return.
+                    if blk.len() != 210 || dst.len() != 256 {
+                        return Err("block too short");
+                    }
+                    dequant_q6k_block(blk, dst)?;
+                } else {
+                    return Err("row byte length does not match element count");
+                }
+            }
+        }
+        _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    Ok(())
+}
+
+/// Fused dequantise-and-dot for one row (Stage 67): `sum(dequant(data) * x)`
+/// without materialising the f32 row. Same values as dequant_row + dot,
+/// one pass over the quantised bytes, no scratch traffic. Q4_K uses the
+/// group structure: per 32-group, d*sc*sum(q*x) - dmin*m*sum(x).
+pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
+    ensures { length (x.now) ≡ 0 × length (data.now) ≡ 0 × (ty ≡ 0 ⊎ ty ≡ 2 ⊎ ty ≡ 12) → result ≡ Ok specs.fin0 }
+    ensures { (v : _) → result ≡ Ok v → specs.fin_le specs.fin_neg_max v × specs.fin_le v specs.fin_max }
+{
+    // Empty row of a supported type is Ok(0.0) by
+    // construction (the ensures above); stated
+    // first so the tactic need not join ggml_block
+    // and the zero-iteration loops to see it.
+    if x.len() == 0 && data.len() == 0 && (ty == 0 || ty == 2 || ty == 12) {
+        return Ok(0.0);
+    }
+    if x.len() > MAX_COLS {
+        return Err("row too wide");
+    }
+    if ty == 30 {
+        return Err("BF16 weights not supported");
+    }
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    if block_elems == 0 || block_bytes == 0 {
+        return Err("unknown ggml type");
+    }
+    let (be, bb) = (block_elems as usize, block_bytes as usize);
+    if x.len() % be != 0 {
+        return Err("row length mismatch");
+    }
+    let nblocks = x.len() / be;
+    let want = match nblocks.checked_mul(bb) {
+        Some(w) => w,
+        None => return Err("row length mismatch"),
+    };
+    if data.len() != want {
+        return Err("row length mismatch");
+    }
+    // Attempt 3: counted loops, get/saturating,
+    // sat_act accumulators (identity on real
+    // activations; a non-finite x is still a loud
+    // Err, as the old NaN total was).
+    let mut total = 0.0f32;
+    match ty {
+        0 => {
+            for dd_i in 0..x.len() {
+                let w = f32_le_at(data, dd_i.saturating_mul(4));
+                if !(w >= -3.4028235e38 && w <= 3.4028235e38) {
+                    return Err("non-finite weight");
+                }
+                let xv = x.get(dd_i).copied().unwrap_or(0.0);
+                if !(xv >= -3.4028235e38 && xv <= 3.4028235e38) {
+                    return Err("non-finite dot result");
+                }
+                // Exact f32::MAX semantics (round-31 pin
+                // Ok(f32::MAX)): finite operands, loud
+                // Err on a non-finite product/total.
+                let prod = w * xv;
+                if !(prod >= -3.4028235e38 && prod <= 3.4028235e38) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -3.4028235e38 && total <= 3.4028235e38) {
+                    return Err("non-finite dot result");
+                }
+                let nt = total + prod;
+                if !(nt >= -3.4028235e38 && nt <= 3.4028235e38) {
+                    return Err("non-finite dot result");
+                }
+                total = nt;
+            }
+        }
+        1 => {
+            for dd_i1 in 0..x.len() {
+                let w = f16_to_f32(u16_le_at(data, dd_i1.saturating_mul(2)));
+                if !(w >= -65504.0 && w <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xv = x.get(dd_i1).copied().unwrap_or(0.0);
+                if !(xv >= -3.4028235e38 && xv <= 3.4028235e38) {
+                    return Err("non-finite dot result");
+                }
+                let prod = w * xv;
+                if !(prod >= -3.4028235e38 && prod <= 3.4028235e38) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -3.4028235e38 && total <= 3.4028235e38) {
+                    return Err("non-finite dot result");
+                }
+                let nt = total + prod;
+                if !(nt >= -3.4028235e38 && nt <= 3.4028235e38) {
+                    return Err("non-finite dot result");
+                }
+                total = nt;
+            }
+        }
+        2 => {
+            for dd_b in 0..nblocks {
+                let base = dd_b.saturating_mul(18);
+                let blk = data.get(base..base.saturating_add(18)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x.get(dd_b.saturating_mul(32)..dd_b.saturating_add(1).saturating_mul(32)).unwrap_or(&[]);
+                let mut s = 0.0f32;
+                let mut xsum = 0.0f32;
+                for dd_l in 0..16usize {
+                    let byte = byte_at(blk, dd_l.saturating_add(2));
+                    let lo = small_u32_f32((byte & 0xF) as u32);
+                    let hi = small_u32_f32((byte >> 4) as u32);
+                    if !(lo >= 0.0 && lo <= 15.0) || !(hi >= 0.0 && hi <= 15.0) {
+                        return Err("non-finite weight");
+                    }
+                    let x0_raw = xb.get(dd_l).copied().unwrap_or(0.0);
+                    if !(x0_raw >= -ACT_B && x0_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let x0 = sat_act(x0_raw);
+                    let x1_raw = xb.get(dd_l.saturating_add(16)).copied().unwrap_or(0.0);
+                    if !(x1_raw >= -ACT_B && x1_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let x1 = sat_act(x1_raw);
+                    if !(x0 >= -ACT_B && x0 <= ACT_B) || !(x1 >= -ACT_B && x1 <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let p0_raw = lo * x0;
+                    if !(p0_raw >= -ACT_B && p0_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let p0 = sat_act(p0_raw);
+                    let p1_raw = hi * x1;
+                    if !(p1_raw >= -ACT_B && p1_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let p1 = sat_act(p1_raw);
+                    if !(p0 >= -ACT_B && p0 <= ACT_B) || !(p1 >= -ACT_B && p1 <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(s >= -ACT_B && s <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let ps_raw = p0 + p1;
+                    if !(ps_raw >= -ACT_B && ps_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let ps = sat_act(ps_raw);
+                    if !(ps >= -ACT_B && ps <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nv = s + ps;
+                    if !(nv >= -ACT_B && nv <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    s = sat_act(nv);
+                    let xs_raw = x0 + x1;
+                    if !(xs_raw >= -ACT_B && xs_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let xs = sat_act(xs_raw);
+                    if !(xs >= -ACT_B && xs <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(xsum >= -ACT_B && xsum <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nv = xsum + xs;
+                    if !(nv >= -ACT_B && nv <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    xsum = sat_act(nv);
+                }
+                if !(s >= -ACT_B && s <= ACT_B) || !(xsum >= -ACT_B && xsum <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let eight_x_raw = 8.0 * xsum;
+                if !(eight_x_raw >= -ACT_B && eight_x_raw <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let eight_x = sat_act(eight_x_raw);
+                if !(eight_x >= -ACT_B && eight_x <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let inner_raw = s - eight_x;
+                if !(inner_raw >= -ACT_B && inner_raw <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let inner = sat_act(inner_raw);
+                if !(inner >= -ACT_B && inner <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let term_raw = d * inner;
+                if !(term_raw >= -ACT_B && term_raw <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let term = sat_act(term_raw);
+                if !(term >= -ACT_B && term <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -ACT_B && total <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -TOT_B && total <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+                let nt = total + term;
+                if !(nt >= -TOT_B && nt <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+                total = nt;
+            }
+        }
+        3 | 6 | 7 => {
+            for dd_b1 in 0..nblocks {
+                let base = dd_b1.saturating_mul(bb);
+                let blk = data.get(base..base.saturating_add(bb)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16_le_at(blk, 2)), 0u32, 4usize),
+                    6 => (0.0, u32_le_at(blk, 2), 6usize),
+                    _ => (f16_to_f32(u16_le_at(blk, 2)), u32_le_at(blk, 4), 8usize),
+                };
+                if ty != 6 && !(m >= -65504.0 && m <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x.get(dd_b1.saturating_mul(32)..dd_b1.saturating_add(1).saturating_mul(32)).unwrap_or(&[]);
+                let base_v = if ty == 6 {
+                    let bv = -16.0 * d;
+                    if !(bv >= -1048064.0 && bv <= 1048064.0) {
+                        return Err("non-finite weight");
+                    }
+                    bv
+                } else {
+                    m
+                };
+                let mut s = 0.0f32;
+                let mut xsum = 0.0f32;
+                for dd_l1 in 0..16usize {
+                    let byte = byte_at(blk, qs_off.saturating_add(dd_l1));
+                    let lo = (byte & 0xF) as u32 | (((qh >> dd_l1) & 1) << 4);
+                    let hi = (byte >> 4) as u32
+                        | (((qh >> dd_l1.saturating_add(16)) & 1) << 4);
+                    let lof = small_u32_f32(lo);
+                    let hif = small_u32_f32(hi);
+                    if !(lof >= 0.0 && lof <= 31.0) || !(hif >= 0.0 && hif <= 31.0) {
+                        return Err("non-finite weight");
+                    }
+                    let x0_raw = xb.get(dd_l1).copied().unwrap_or(0.0);
+                    if !(x0_raw >= -ACT_B && x0_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let x0 = sat_act(x0_raw);
+                    let x1_raw = xb.get(dd_l1.saturating_add(16)).copied().unwrap_or(0.0);
+                    if !(x1_raw >= -ACT_B && x1_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let x1 = sat_act(x1_raw);
+                    if !(x0 >= -ACT_B && x0 <= ACT_B) || !(x1 >= -ACT_B && x1 <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let p0_raw = lof * x0;
+                    if !(p0_raw >= -ACT_B && p0_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let p0 = sat_act(p0_raw);
+                    let p1_raw = hif * x1;
+                    if !(p1_raw >= -ACT_B && p1_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let p1 = sat_act(p1_raw);
+                    if !(p0 >= -ACT_B && p0 <= ACT_B) || !(p1 >= -ACT_B && p1 <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(s >= -ACT_B && s <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let ps_raw = p0 + p1;
+                    if !(ps_raw >= -ACT_B && ps_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let ps = sat_act(ps_raw);
+                    if !(ps >= -ACT_B && ps <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nv = s + ps;
+                    if !(nv >= -ACT_B && nv <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    s = sat_act(nv);
+                    let xs_raw = x0 + x1;
+                    if !(xs_raw >= -ACT_B && xs_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let xs = sat_act(xs_raw);
+                    if !(xs >= -ACT_B && xs <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(xsum >= -ACT_B && xsum <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nv = xsum + xs;
+                    if !(nv >= -ACT_B && nv <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    xsum = sat_act(nv);
+                }
+                if !(s >= -ACT_B && s <= ACT_B) || !(xsum >= -ACT_B && xsum <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let t1_raw = d * s;
+                if !(t1_raw >= -ACT_B && t1_raw <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let t1 = sat_act(t1_raw);
+                let t2_raw = base_v * xsum;
+                if !(t2_raw >= -ACT_B && t2_raw <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let t2 = sat_act(t2_raw);
+                if !(t1 >= -ACT_B && t1 <= ACT_B) || !(t2 >= -ACT_B && t2 <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -ACT_B && total <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -TOT_B && total <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+                let nt = total + t1;
+                if !(nt >= -TOT_B && nt <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+                total = nt;
+                if !(total >= -ACT_B && total <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -TOT_B && total <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+                let nt = total + t2;
+                if !(nt >= -TOT_B && nt <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+                total = nt;
+            }
+        }
+        8 => {
+            for dd_b2 in 0..nblocks {
+                let base = dd_b2.saturating_mul(34);
+                let blk = data.get(base..base.saturating_add(34)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x.get(dd_b2.saturating_mul(32)..dd_b2.saturating_add(1).saturating_mul(32)).unwrap_or(&[]);
+                let mut s = 0.0f32;
+                for dd_l2 in 0..32usize {
+                    let qv = i8_byte_f32(byte_at(blk, dd_l2.saturating_add(2)));
+                    if !(qv >= -128.0 && qv <= 127.0) {
+                        return Err("non-finite weight");
+                    }
+                    let xv_raw = xb.get(dd_l2).copied().unwrap_or(0.0);
+                    if !(xv_raw >= -ACT_B && xv_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let xv = sat_act(xv_raw);
+                    if !(xv >= -ACT_B && xv <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let prod_raw = qv * xv;
+                    if !(prod_raw >= -ACT_B && prod_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let prod = sat_act(prod_raw);
+                    if !(prod >= -ACT_B && prod <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(s >= -ACT_B && s <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nv = s + prod;
+                    if !(nv >= -ACT_B && nv <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    s = sat_act(nv);
+                }
+                if !(s >= -ACT_B && s <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let term_raw = d * s;
+                if !(term_raw >= -ACT_B && term_raw <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                let term = sat_act(term_raw);
+                if !(term >= -ACT_B && term <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -ACT_B && total <= ACT_B) {
+                    return Err("non-finite dot result");
+                }
+                if !(total >= -TOT_B && total <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+                let nt = total + term;
+                if !(nt >= -TOT_B && nt <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+                total = nt;
+            }
+        }
+        12 => {
+            for dd_b3 in 0..nblocks {
+                let base = dd_b3.saturating_mul(144);
+                let blk = data.get(base..base.saturating_add(144)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let dmin = f16_to_f32(u16_le_at(blk, 2));
+                if !(dmin >= -65504.0 && dmin <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let scales = blk.get(4..16).unwrap_or(&[]);
+                let qs = blk.get(16..144).unwrap_or(&[]);
+                let xb = x.get(dd_b3.saturating_mul(256)..dd_b3.saturating_add(1).saturating_mul(256)).unwrap_or(&[]);
+                let mut is = 0usize;
+                for dd_chunk in 0..4usize {
+                    let (sc0, m0) = scale_min_k4(is, scales);
+                    let (sc1, m1) = scale_min_k4(is.saturating_add(1), scales);
+                    let sc0f = small_u32_f32(sc0 as u32);
+                    let m0f = small_u32_f32(m0 as u32);
+                    let sc1f = small_u32_f32(sc1 as u32);
+                    let m1f = small_u32_f32(m1 as u32);
+                    if !(sc0f >= 0.0 && sc0f <= 63.0)
+                        || !(m0f >= 0.0 && m0f <= 63.0)
+                        || !(sc1f >= 0.0 && sc1f <= 63.0)
+                        || !(m1f >= 0.0 && m1f <= 63.0)
+                    {
+                        return Err("non-finite weight");
+                    }
+                    let qoff = dd_chunk.saturating_mul(32);
+                    let xoff = dd_chunk.saturating_mul(64);
+                    let mut s0 = 0.0f32;
+                    let mut s1 = 0.0f32;
+                    let mut x0 = 0.0f32;
+                    let mut x1 = 0.0f32;
+                    for dd_l3 in 0..32usize {
+                        let byte = byte_at(qs, qoff.saturating_add(dd_l3));
+                        let lo = small_u32_f32((byte & 0xF) as u32);
+                        let hi = small_u32_f32((byte >> 4) as u32);
+                        if !(lo >= 0.0 && lo <= 15.0) || !(hi >= 0.0 && hi <= 15.0) {
+                            return Err("non-finite weight");
+                        }
+                        let xa_raw = xb.get(xoff.saturating_add(dd_l3)).copied().unwrap_or(0.0);
+                        if !(xa_raw >= -ACT_B && xa_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let xa = sat_act(xa_raw);
+                        let xbv_raw = xb.get(xoff.saturating_add(32).saturating_add(dd_l3)).copied().unwrap_or(0.0);
+                        if !(xbv_raw >= -ACT_B && xbv_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let xbv = sat_act(xbv_raw);
+                        if !(xa >= -ACT_B && xa <= ACT_B) || !(xbv >= -ACT_B && xbv <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let p0_raw = lo * xa;
+                        if !(p0_raw >= -ACT_B && p0_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let p0 = sat_act(p0_raw);
+                        let p1_raw = hi * xbv;
+                        if !(p1_raw >= -ACT_B && p1_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let p1 = sat_act(p1_raw);
+                        if !(p0 >= -ACT_B && p0 <= ACT_B) || !(p1 >= -ACT_B && p1 <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        if !(s0 >= -ACT_B && s0 <= ACT_B) || !(s1 >= -ACT_B && s1 <= ACT_B)
+                            || !(x0 >= -ACT_B && x0 <= ACT_B) || !(x1 >= -ACT_B && x1 <= ACT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        let nv = s0 + p0;
+                        if !(nv >= -ACT_B && nv <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        s0 = sat_act(nv);
+                        let nv = s1 + p1;
+                        if !(nv >= -ACT_B && nv <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        s1 = sat_act(nv);
+                        let nv = x0 + xa;
+                        if !(nv >= -ACT_B && nv <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        x0 = sat_act(nv);
+                        let nv = x1 + xbv;
+                        if !(nv >= -ACT_B && nv <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        x1 = sat_act(nv);
+                    }
+                    if !(s0 >= -ACT_B && s0 <= ACT_B) || !(s1 >= -ACT_B && s1 <= ACT_B)
+                        || !(x0 >= -ACT_B && x0 <= ACT_B) || !(x1 >= -ACT_B && x1 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    let dsc0 = d * sc0f;
+                    let dm0 = dmin * m0f;
+                    let dsc1 = d * sc1f;
+                    let dm1 = dmin * m1f;
+                    if !(dsc0 >= -4126752.0 && dsc0 <= 4126752.0)
+                        || !(dm0 >= -4126752.0 && dm0 <= 4126752.0)
+                        || !(dsc1 >= -4126752.0 && dsc1 <= 4126752.0)
+                        || !(dm1 >= -4126752.0 && dm1 <= 4126752.0)
+                    {
+                        return Err("non-finite weight");
+                    }
+                    let t1_raw = dsc0 * s0;
+                    if !(t1_raw >= -ACT_B && t1_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let t1 = sat_act(t1_raw);
+                    let t2_raw = dm0 * x0;
+                    if !(t2_raw >= -ACT_B && t2_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let t2 = sat_act(t2_raw);
+                    let t3_raw = dsc1 * s1;
+                    if !(t3_raw >= -ACT_B && t3_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let t3 = sat_act(t3_raw);
+                    let t4_raw = dm1 * x1;
+                    if !(t4_raw >= -ACT_B && t4_raw <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let t4 = sat_act(t4_raw);
+                    if !(t1 >= -ACT_B && t1 <= ACT_B) || !(t2 >= -ACT_B && t2 <= ACT_B)
+                        || !(t3 >= -ACT_B && t3 <= ACT_B) || !(t4 >= -ACT_B && t4 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    if !(total >= -ACT_B && total <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(total >= -TOT_B && total <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nt = total + t1;
+                    if !(nt >= -TOT_B && nt <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    total = nt;
+                    if !(total >= -ACT_B && total <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(total >= -TOT_B && total <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nt = total - t2;
+                    if !(nt >= -TOT_B && nt <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    total = nt;
+                    if !(total >= -ACT_B && total <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(total >= -TOT_B && total <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nt = total + t3;
+                    if !(nt >= -TOT_B && nt <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    total = nt;
+                    if !(total >= -ACT_B && total <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    if !(total >= -TOT_B && total <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let nt = total - t4;
+                    if !(nt >= -TOT_B && nt <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    total = nt;
+                    is = is.saturating_add(2);
+                }
+                // Literal total bound for the outer
+                // loop invariant (total only moves
+                // inside dd_chunk; never fires, every
+                // update above is TOT_B-guarded).
+                if !(total >= -TOT_B && total <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+            }
+        }
+        14 => {
+            for dd_b4 in 0..nblocks {
+                let base = dd_b4.saturating_mul(210);
+                let blk = data.get(base..base.saturating_add(210)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 208));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x.get(dd_b4.saturating_mul(256)..dd_b4.saturating_add(1).saturating_mul(256)).unwrap_or(&[]);
+                let mut ql_off = 0usize;
+                let mut qh_off = 128usize;
+                let mut sc_off = 192usize;
+                let mut ooff = 0usize;
+                for dd_h in 0..2usize {
+                    let _ = dd_h;
+                    let mut acc = [0.0f32; 8];
+                    for dd_l4 in 0..32usize {
+                        let g = dd_l4 / 16;
+                        // Attempt 4: raw 6-bit values via
+                        // small_u32_f32, as dequant_q6k_block.
+                        let q1 = (byte_at(blk, ql_off.saturating_add(dd_l4)) & 0xF)
+                            | (((byte_at(blk, qh_off.saturating_add(dd_l4)) >> 0) & 3) << 4);
+                        let q2 = (byte_at(blk, ql_off.saturating_add(dd_l4).saturating_add(32)) & 0xF)
+                            | (((byte_at(blk, qh_off.saturating_add(dd_l4)) >> 2) & 3) << 4);
+                        let q3 = (byte_at(blk, ql_off.saturating_add(dd_l4)) >> 4)
+                            | (((byte_at(blk, qh_off.saturating_add(dd_l4)) >> 4) & 3) << 4);
+                        let q4 = (byte_at(blk, ql_off.saturating_add(dd_l4).saturating_add(32)) >> 4)
+                            | (((byte_at(blk, qh_off.saturating_add(dd_l4)) >> 6) & 3) << 4);
+                        let q1f = small_u32_f32(q1 as u32) - 32.0;
+                        let q2f = small_u32_f32(q2 as u32) - 32.0;
+                        let q3f = small_u32_f32(q3 as u32) - 32.0;
+                        let q4f = small_u32_f32(q4 as u32) - 32.0;
+                        if !(q1f >= -32.0 && q1f <= 31.0)
+                            || !(q2f >= -32.0 && q2f <= 31.0)
+                            || !(q3f >= -32.0 && q3f <= 31.0)
+                            || !(q4f >= -32.0 && q4f <= 31.0)
+                        {
+                            return Err("non-finite weight");
+                        }
+                        let xa_raw = xb.get(ooff.saturating_add(dd_l4)).copied().unwrap_or(0.0);
+                        if !(xa_raw >= -ACT_B && xa_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let xa = sat_act(xa_raw);
+                        let xbv_raw = xb.get(ooff.saturating_add(32).saturating_add(dd_l4)).copied().unwrap_or(0.0);
+                        if !(xbv_raw >= -ACT_B && xbv_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let xbv = sat_act(xbv_raw);
+                        let xc_raw = xb.get(ooff.saturating_add(64).saturating_add(dd_l4)).copied().unwrap_or(0.0);
+                        if !(xc_raw >= -ACT_B && xc_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let xc = sat_act(xc_raw);
+                        let xd_raw = xb.get(ooff.saturating_add(96).saturating_add(dd_l4)).copied().unwrap_or(0.0);
+                        if !(xd_raw >= -ACT_B && xd_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let xd = sat_act(xd_raw);
+                        if !(xa >= -ACT_B && xa <= ACT_B) || !(xbv >= -ACT_B && xbv <= ACT_B)
+                            || !(xc >= -ACT_B && xc <= ACT_B) || !(xd >= -ACT_B && xd <= ACT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        let p1_raw = q1f * xa;
+                        if !(p1_raw >= -ACT_B && p1_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let p1 = sat_act(p1_raw);
+                        let p2_raw = q2f * xbv;
+                        if !(p2_raw >= -ACT_B && p2_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let p2 = sat_act(p2_raw);
+                        let p3_raw = q3f * xc;
+                        if !(p3_raw >= -ACT_B && p3_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let p3 = sat_act(p3_raw);
+                        let p4_raw = q4f * xd;
+                        if !(p4_raw >= -ACT_B && p4_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let p4 = sat_act(p4_raw);
+                        if !(p1 >= -ACT_B && p1 <= ACT_B) || !(p2 >= -ACT_B && p2 <= ACT_B)
+                            || !(p3 >= -ACT_B && p3 <= ACT_B) || !(p4 >= -ACT_B && p4 <= ACT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        let a0_raw = acc.get(g).copied().unwrap_or(0.0);
+                        if !(a0_raw >= -ACT_B && a0_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let a0 = sat_act(a0_raw);
+                        let a1_raw = acc.get(g.saturating_add(2)).copied().unwrap_or(0.0);
+                        if !(a1_raw >= -ACT_B && a1_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let a1 = sat_act(a1_raw);
+                        let a2_raw = acc.get(g.saturating_add(4)).copied().unwrap_or(0.0);
+                        if !(a2_raw >= -ACT_B && a2_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let a2 = sat_act(a2_raw);
+                        let a3_raw = acc.get(g.saturating_add(6)).copied().unwrap_or(0.0);
+                        if !(a3_raw >= -ACT_B && a3_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let a3 = sat_act(a3_raw);
+                        if !(a0 >= -ACT_B && a0 <= ACT_B) || !(a1 >= -ACT_B && a1 <= ACT_B)
+                            || !(a2 >= -ACT_B && a2 <= ACT_B) || !(a3 >= -ACT_B && a3 <= ACT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        if let Some(slot) = acc.get_mut(g) {
+                            let nv = a0 + p1;
+                            if !(nv >= -ACT_B && nv <= ACT_B) {
+                                return Err("non-finite dot result");
+                            }
+                            *slot = sat_act(nv);
+                        }
+                        if let Some(slot) = acc.get_mut(g.saturating_add(2)) {
+                            let nv = a1 + p2;
+                            if !(nv >= -ACT_B && nv <= ACT_B) {
+                                return Err("non-finite dot result");
+                            }
+                            *slot = sat_act(nv);
+                        }
+                        if let Some(slot) = acc.get_mut(g.saturating_add(4)) {
+                            let nv = a2 + p3;
+                            if !(nv >= -ACT_B && nv <= ACT_B) {
+                                return Err("non-finite dot result");
+                            }
+                            *slot = sat_act(nv);
+                        }
+                        if let Some(slot) = acc.get_mut(g.saturating_add(6)) {
+                            let nv = a3 + p4;
+                            if !(nv >= -ACT_B && nv <= ACT_B) {
+                                return Err("non-finite dot result");
+                            }
+                            *slot = sat_act(nv);
+                        }
+                    }
+                    for dd_g in 0..8usize {
+                        let scv = i8_byte_f32(byte_at(blk, sc_off.saturating_add(dd_g)));
+                        if !(scv >= -128.0 && scv <= 127.0) {
+                            return Err("non-finite weight");
+                        }
+                        let ds = d * scv;
+                        if !(ds >= -8384512.0 && ds <= 8384512.0) {
+                            return Err("non-finite weight");
+                        }
+                        let av_raw = acc.get(dd_g).copied().unwrap_or(0.0);
+                        if !(av_raw >= -ACT_B && av_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let av = sat_act(av_raw);
+                        if !(av >= -ACT_B && av <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let term_raw = ds * av;
+                        if !(term_raw >= -ACT_B && term_raw <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let term = sat_act(term_raw);
+                        if !(term >= -ACT_B && term <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        if !(total >= -ACT_B && total <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        if !(total >= -TOT_B && total <= TOT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let nt = total + term;
+                        if !(nt >= -TOT_B && nt <= TOT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        total = nt;
+                    }
+                    ooff = ooff.saturating_add(128);
+                    ql_off = ql_off.saturating_add(64);
+                    qh_off = qh_off.saturating_add(32);
+                    sc_off = sc_off.saturating_add(8);
+                }
+                // Literal total bound for the outer
+                // loop invariant, as in the 12 arm.
+                if !(total >= -TOT_B && total <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+            }
+        }
+        _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    if !(total >= -3.4028235e38 && total <= 3.4028235e38) {
+        return Err("non-finite dot result");
+    }
+    Ok(total)
+}
+
+/// Fused dequantise-and-dot, Stage 72 fast path. Per-type
+/// dispatch chosen by `ai dotbench` measurement under QEMU TCG
+/// (two runs, 12 Dec 2026; native Pi/NEON may rank differently):
+/// * Q4_0, F32, F16: unpack block levels into a stack
+///   buffer, one SIMD `dot` (SSE2/NEON, see matmul), scale once.
+///   Q4_0 measured ~2x scalar.
+/// * Q5_0/Q4_1/Q5_1, Q6_K, Q4_K: fused multi-accumulator
+///   (`dequant_dot_multiacc`). Q4_K joined this group in Stage 74:
+///   it is most of Qwen2.5-1.5B, and `ai dotbench` measured the
+///   multiacc path at 47.0 Melem/s vs 43.0 for the buffer+SIMD
+///   dispatch (Stage 72 run) — the per-32-group horizontal sums in
+///   `dot` cost more than the 4-wide multiply-adds save. Q5_0
+///   (most of Qwen2.5-0.5B)
+///   measured 1.36x scalar; buffer+SIMD was 0.58-0.76x there —
+///   the stack-buffer stores and per-32 horizontal sums cost
+///   more under TCG than the 4-wide multiply-adds save.
+/// * Q8_0: plain scalar fused was fastest in both runs.
+/// The Stage 67 scalar version (`dequant_dot_scalar`) is kept as
+/// the reference. Same maths throughout, different summation
+/// order: agrees to float rounding (checked by `ai dotbench`).
+pub fn dequant_dot(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
+    ensures { length (x.now) ≡ 0 × length (data.now) ≡ 0 × (ty ≡ 0 ⊎ ty ≡ 2 ⊎ ty ≡ 12) → result ≡ Ok specs.fin0 }
+    ensures { (v : _) → result ≡ Ok v → specs.fin_le specs.fin_neg_max v × specs.fin_le v specs.fin_max }
+{
+    // Empty row: Ok(0.0) by construction, as in
+    // dequant_dot_scalar.
+    if x.len() == 0 && data.len() == 0 && (ty == 0 || ty == 2 || ty == 12) {
+        return Ok(0.0);
+    }
+    if x.len() > MAX_COLS {
+        return Err("row too wide");
+    }
+    if ty == 2 || ty == 3 || ty == 6 || ty == 7 || ty == 12 {
+        let mut xsums: std::vec::Vec<f32> = std::vec::Vec::new();
+        for dot_xs_b in 0..x.len() / 32 {
+            let lo = dot_xs_b.saturating_mul(32);
+            let hi = dot_xs_b.saturating_add(1).saturating_mul(32);
+            xsums.push(sum_f32(x.get(lo..hi).unwrap_or(&[])));
+        }
+        dequant_dot_xsums(ty, data, x, &xsums)
+    } else {
+        dequant_dot_xsums(ty, data, x, &[])
+    }
+}
+
+/// `dequant_dot` with per-32-block sums of x precomputed by the
+/// caller (`xsums[b] = sum(x[b*32..(b+1)*32])`; ignored for
+/// types without a min/base term). A too-short xsums for a
+/// type that needs it is Err (round 30; was a panic).
+pub fn dequant_dot_xsums(
+    ty: u32,
+    data: &[u8],
+    x: &[f32],
+    xsums: &[f32],
+) -> Result<f32, &'static str>
+    ensures { (v : _) → result ≡ Ok v → specs.fin_le specs.fin_neg_max v × specs.fin_le v specs.fin_max }
+{
+    if x.len() > MAX_COLS {
+        return Err("row too wide");
+    }
+    if (ty == 2 || ty == 3 || ty == 6 || ty == 7 || ty == 12)
+        && xsums.len() < x.len() / 32
+    {
+        return Err("xsums too short");
+    }
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    if block_elems == 0 || block_bytes == 0 {
+        return Err("unknown ggml type");
+    }
+    let (be, bb) = (block_elems as usize, block_bytes as usize);
+    if x.len() % be != 0 {
+        return Err("row length mismatch");
+    }
+    let nblocks = x.len() / be;
+    let want = match nblocks.checked_mul(bb) {
+        Some(w) => w,
+        None => return Err("row length mismatch"),
+    };
+    if data.len() != want {
+        return Err("row length mismatch");
+    }
+    match ty {
+        3 | 6 | 7 | 12 | 14 => return dequant_dot_multiacc(ty, data, x, xsums),
+        8 => return dequant_dot_scalar(ty, data, x),
+        30 => return Err("BF16 weights not supported"),
+        _ => {}
+    }
+    // Round 37: guarded scalar accumulation (was a
+    // 128-wide buffer + SIMD dot for F32/F16 and a
+    // 32-wide dot for Q4_0). Summation order is now
+    // the scalar order in this component; the kernel
+    // keeps the SIMD path. Exact f32::MAX semantics
+    // for F32/F16, ACT_B/TOT_B loud bounds for Q4_0.
+    let mut total = 0.0f32;
+    match ty {
+        0 | 1 => {
+            for xs_i in 0..x.len() {
+                let w = if ty == 0 {
+                    f32_le_at(data, xs_i.saturating_mul(4))
+                } else {
+                    f16_to_f32(u16_le_at(data, xs_i.saturating_mul(2)))
+                };
+                if !(w >= -3.4028235e38 && w <= 3.4028235e38) {
+                    return Err("non-finite weight");
+                }
+                let xv = guard_max(x.get(xs_i).copied().unwrap_or(0.0))?;
+                let prod = guard_max(w * xv)?;
+                total = guard_max(total + prod)?;
+            }
+        }
+        2 => {
+            for xs_b2 in 0..nblocks {
+                let base = xs_b2.saturating_mul(18);
+                let blk = data.get(base..base.saturating_add(18)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x
+                    .get(xs_b2.saturating_mul(32)..xs_b2.saturating_add(1).saturating_mul(32))
+                    .unwrap_or(&[]);
+                let mut acc = 0.0f32;
+                for xs_l2 in 0..16usize {
+                    let byte = byte_at(blk, xs_l2.saturating_add(2));
+                    let lo = small_u32_f32((byte & 0xF) as u32);
+                    let hi = small_u32_f32((byte >> 4) as u32);
+                    if !(lo >= 0.0 && lo <= 15.0) || !(hi >= 0.0 && hi <= 15.0) {
+                        return Err("non-finite weight");
+                    }
+                    let x0 = guard_act(xb.get(xs_l2).copied().unwrap_or(0.0))?;
+                    let x1 = guard_act(xb.get(xs_l2.saturating_add(16)).copied().unwrap_or(0.0))?;
+                    let p0 = guard_act(lo * x0)?;
+                    let p1 = guard_act(hi * x1)?;
+                    let ps = guard_act(p0 + p1)?;
+                    acc = guard_act(acc + ps)?;
+                }
+                let xsum = guard_act(xsums.get(xs_b2).copied().unwrap_or(0.0))?;
+                let eight_x = guard_act(8.0 * xsum)?;
+                let inner = guard_act(acc - eight_x)?;
+                let term = guard_act(d * inner)?;
+                total = guard_tot(total + term)?;
+            }
+        }
+        _ => return Err("ggml type known but no dequantiser implemented"),
+    }
+    guard_max(total)
+}
+
+/// Fused dequant-dot with 4 accumulators (Stage 72 bench
+/// variant): same unpack as `dequant_dot_scalar`, but the serial
+/// add chain is split 4 ways so the host CPU (native or TCG
+/// translation) can pipeline the multiply-adds. Only the types
+/// that dominate real models; other types return Err.
+pub fn dequant_dot_multiacc(
+    ty: u32,
+    data: &[u8],
+    x: &[f32],
+    xsums: &[f32],
+) -> Result<f32, &'static str>
+    ensures { (v : _) → result ≡ Ok v → specs.fin_le specs.fin_neg_max v × specs.fin_le v specs.fin_max }
+{
+    if x.len() > MAX_COLS {
+        return Err("row too wide");
+    }
+    if (ty == 2 || ty == 3 || ty == 6 || ty == 7 || ty == 12)
+        && xsums.len() < x.len() / 32
+    {
+        return Err("xsums too short");
+    }
+    if ty == 30 {
+        return Err("BF16 weights not supported");
+    }
+    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
+    if block_elems == 0 || block_bytes == 0 {
+        return Err("unknown ggml type");
+    }
+    let (be, bb) = (block_elems as usize, block_bytes as usize);
+    if x.len() % be != 0 {
+        return Err("row length mismatch");
+    }
+    let nblocks = x.len() / be;
+    let want = match nblocks.checked_mul(bb) {
+        Some(w) => w,
+        None => return Err("row length mismatch"),
+    };
+    if data.len() != want {
+        return Err("row length mismatch");
+    }
+    // Round 37 shaping: counted loops, get/saturating
+    // access, small_u32/i8_byte casts, raw x/xsums
+    // ACT_B-guarded (loud Err, never saturated),
+    // every intermediate ACT_B-guarded, total
+    // TOT_B-guarded. The 4-accumulator grouping of
+    // the original is preserved exactly.
+    let mut total = 0.0f32;
+    match ty {
+        2 => {
+            for ma_b2 in 0..nblocks {
+                let base = ma_b2.saturating_mul(18);
+                let blk = data.get(base..base.saturating_add(18)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x
+                    .get(ma_b2.saturating_mul(32)..ma_b2.saturating_add(1).saturating_mul(32))
+                    .unwrap_or(&[]);
+                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for ma_s2 in 0..4usize {
+                    let l = ma_s2.saturating_mul(4);
+                    // One lane: nibble pair at byte 2+l+j.
+                    let b0 = byte_at(blk, l.saturating_add(2));
+                    let b1 = byte_at(blk, l.saturating_add(3));
+                    let b2 = byte_at(blk, l.saturating_add(4));
+                    let b3 = byte_at(blk, l.saturating_add(5));
+                    let lo0 = small_u32_f32((b0 & 0xF) as u32);
+                    let hi0 = small_u32_f32((b0 >> 4) as u32);
+                    let lo1 = small_u32_f32((b1 & 0xF) as u32);
+                    let hi1 = small_u32_f32((b1 >> 4) as u32);
+                    let lo2 = small_u32_f32((b2 & 0xF) as u32);
+                    let hi2 = small_u32_f32((b2 >> 4) as u32);
+                    let lo3 = small_u32_f32((b3 & 0xF) as u32);
+                    let hi3 = small_u32_f32((b3 >> 4) as u32);
+                    if !(lo0 >= 0.0 && lo0 <= 15.0) || !(hi0 >= 0.0 && hi0 <= 15.0)
+                        || !(lo1 >= 0.0 && lo1 <= 15.0) || !(hi1 >= 0.0 && hi1 <= 15.0)
+                        || !(lo2 >= 0.0 && lo2 <= 15.0) || !(hi2 >= 0.0 && hi2 <= 15.0)
+                        || !(lo3 >= 0.0 && lo3 <= 15.0) || !(hi3 >= 0.0 && hi3 <= 15.0)
+                    {
+                        return Err("non-finite weight");
+                    }
+                    let x0 = guard_act(xb.get(l).copied().unwrap_or(0.0))?;
+                    let x1 = guard_act(xb.get(l.saturating_add(16)).copied().unwrap_or(0.0))?;
+                    let x2 = guard_act(xb.get(l.saturating_add(1)).copied().unwrap_or(0.0))?;
+                    let x3 = guard_act(xb.get(l.saturating_add(17)).copied().unwrap_or(0.0))?;
+                    let x4 = guard_act(xb.get(l.saturating_add(2)).copied().unwrap_or(0.0))?;
+                    let x5 = guard_act(xb.get(l.saturating_add(18)).copied().unwrap_or(0.0))?;
+                    let x6 = guard_act(xb.get(l.saturating_add(3)).copied().unwrap_or(0.0))?;
+                    let x7 = guard_act(xb.get(l.saturating_add(19)).copied().unwrap_or(0.0))?;
+                    // Literal rechecks of guard_act
+                    // results (scalar-arm pattern): the
+                    // tactic does not unfold guard_act's
+                    // fin_le ensures in this context.
+                    // Never fires; guard_act already
+                    // returned Err past ACT_B.
+                    if !(x0 >= -ACT_B && x0 <= ACT_B) || !(x1 >= -ACT_B && x1 <= ACT_B)
+                        || !(x2 >= -ACT_B && x2 <= ACT_B) || !(x3 >= -ACT_B && x3 <= ACT_B)
+                        || !(x4 >= -ACT_B && x4 <= ACT_B) || !(x5 >= -ACT_B && x5 <= ACT_B)
+                        || !(x6 >= -ACT_B && x6 <= ACT_B) || !(x7 >= -ACT_B && x7 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    let p0 = guard_act(lo0 * x0)?;
+                    let p1 = guard_act(hi0 * x1)?;
+                    let p2 = guard_act(lo1 * x2)?;
+                    let p3 = guard_act(hi1 * x3)?;
+                    let p4 = guard_act(lo2 * x4)?;
+                    let p5 = guard_act(hi2 * x5)?;
+                    let p6 = guard_act(lo3 * x6)?;
+                    let p7 = guard_act(hi3 * x7)?;
+                    if !(p0 >= -ACT_B && p0 <= ACT_B) || !(p1 >= -ACT_B && p1 <= ACT_B)
+                        || !(p2 >= -ACT_B && p2 <= ACT_B) || !(p3 >= -ACT_B && p3 <= ACT_B)
+                        || !(p4 >= -ACT_B && p4 <= ACT_B) || !(p5 >= -ACT_B && p5 <= ACT_B)
+                        || !(p6 >= -ACT_B && p6 <= ACT_B) || !(p7 >= -ACT_B && p7 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    let q0 = guard_act(p0 + p1)?;
+                    let q1 = guard_act(p2 + p3)?;
+                    let q2 = guard_act(p4 + p5)?;
+                    let q3 = guard_act(p6 + p7)?;
+                    if !(q0 >= -ACT_B && q0 <= ACT_B) || !(q1 >= -ACT_B && q1 <= ACT_B)
+                        || !(q2 >= -ACT_B && q2 <= ACT_B) || !(q3 >= -ACT_B && q3 <= ACT_B)
+                        || !(s0 >= -ACT_B && s0 <= ACT_B) || !(s1 >= -ACT_B && s1 <= ACT_B)
+                        || !(s2 >= -ACT_B && s2 <= ACT_B) || !(s3 >= -ACT_B && s3 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    s0 = guard_act(s0 + q0)?;
+                    s1 = guard_act(s1 + q1)?;
+                    s2 = guard_act(s2 + q2)?;
+                    s3 = guard_act(s3 + q3)?;
+                    // Literal accumulator bound for the
+                    // ma_s2 loop invariant.
+                    if !(s0 >= -ACT_B && s0 <= ACT_B) || !(s1 >= -ACT_B && s1 <= ACT_B)
+                        || !(s2 >= -ACT_B && s2 <= ACT_B) || !(s3 >= -ACT_B && s3 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                }
+                let h01 = guard_act(s0 + s1)?;
+                let h23 = guard_act(s2 + s3)?;
+                let h = guard_act(h01 + h23)?;
+                let xsum = guard_act(xsums.get(ma_b2).copied().unwrap_or(0.0))?;
+                let eight_x = guard_act(8.0 * xsum)?;
+                let inner = guard_act(h - eight_x)?;
+                let term = guard_act(d * inner)?;
+                if !(term >= -ACT_B && term <= ACT_B)
+                    || !(total >= -TOT_B && total <= TOT_B)
+                {
+                    return Err("non-finite dot result");
+                }
+                total = guard_tot(total + term)?;
+            }
+        }
+        3 | 6 | 7 => {
+            for ma_b367 in 0..nblocks {
+                let base = ma_b367.saturating_mul(bb);
+                let blk = data.get(base..base.saturating_add(bb)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let (m, qh, qs_off) = match ty {
+                    3 => (f16_to_f32(u16_le_at(blk, 2)), 0u32, 4usize),
+                    6 => (0.0, u32_le_at(blk, 2), 6usize),
+                    _ => (f16_to_f32(u16_le_at(blk, 2)), u32_le_at(blk, 4), 8usize),
+                };
+                if ty != 6 && !(m >= -65504.0 && m <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x
+                    .get(ma_b367.saturating_mul(32)..ma_b367.saturating_add(1).saturating_mul(32))
+                    .unwrap_or(&[]);
+                let base_v = if ty == 6 {
+                    let bv = -16.0 * d;
+                    if !(bv >= -1048064.0 && bv <= 1048064.0) {
+                        return Err("non-finite weight");
+                    }
+                    bv
+                } else {
+                    m
+                };
+                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for ma_s367 in 0..4usize {
+                    let l = ma_s367.saturating_mul(4);
+                    let mut lane = [0.0f32; 4];
+                    for ma_lane in 0..4usize {
+                        let j = l.saturating_add(ma_lane);
+                        let byte = byte_at(blk, qs_off.saturating_add(j));
+                        let lo = (byte & 0xF) as u32
+                            | (((qh >> (j.min(31) as u32)) & 1) << 4);
+                        let hi = (byte >> 4) as u32
+                            | (((qh >> (j.saturating_add(16).min(31) as u32)) & 1) << 4);
+                        let lof = small_u32_f32(lo);
+                        let hif = small_u32_f32(hi);
+                        if !(lof >= 0.0 && lof <= 31.0) || !(hif >= 0.0 && hif <= 31.0) {
+                            return Err("non-finite weight");
+                        }
+                        let x0 = guard_act(xb.get(j).copied().unwrap_or(0.0))?;
+                        let x1 = guard_act(xb.get(j.saturating_add(16)).copied().unwrap_or(0.0))?;
+                        let p0 = guard_act(lof * x0)?;
+                        let p1 = guard_act(hif * x1)?;
+                        let ps = guard_act(p0 + p1)?;
+                        if let Some(slot) = lane.get_mut(ma_lane) {
+                            *slot = ps;
+                        }
+                    }
+                    let q0 = lane.get(0).copied().unwrap_or(0.0);
+                    let q1 = lane.get(1).copied().unwrap_or(0.0);
+                    let q2 = lane.get(2).copied().unwrap_or(0.0);
+                    let q3 = lane.get(3).copied().unwrap_or(0.0);
+                    if !(q0 >= -ACT_B && q0 <= ACT_B) || !(q1 >= -ACT_B && q1 <= ACT_B)
+                        || !(q2 >= -ACT_B && q2 <= ACT_B) || !(q3 >= -ACT_B && q3 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    s0 = guard_act(s0 + q0)?;
+                    s1 = guard_act(s1 + q1)?;
+                    s2 = guard_act(s2 + q2)?;
+                    s3 = guard_act(s3 + q3)?;
+                }
+                let h01 = guard_act(s0 + s1)?;
+                let h23 = guard_act(s2 + s3)?;
+                let h = guard_act(h01 + h23)?;
+                let t1 = guard_act(d * h)?;
+                let xsum = guard_act(xsums.get(ma_b367).copied().unwrap_or(0.0))?;
+                let t2 = guard_act(base_v * xsum)?;
+                let term = guard_act(t1 + t2)?;
+                if !(term >= -ACT_B && term <= ACT_B)
+                    || !(total >= -TOT_B && total <= TOT_B)
+                {
+                    return Err("non-finite dot result");
+                }
+                total = guard_tot(total + term)?;
+            }
+        }
+        8 => {
+            for ma_b8 in 0..nblocks {
+                let base = ma_b8.saturating_mul(34);
+                let blk = data.get(base..base.saturating_add(34)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x
+                    .get(ma_b8.saturating_mul(32)..ma_b8.saturating_add(1).saturating_mul(32))
+                    .unwrap_or(&[]);
+                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for ma_s8 in 0..8usize {
+                    let l = ma_s8.saturating_mul(4);
+                    let q0 = i8_byte_f32(byte_at(blk, l.saturating_add(2)));
+                    let q1 = i8_byte_f32(byte_at(blk, l.saturating_add(3)));
+                    let q2 = i8_byte_f32(byte_at(blk, l.saturating_add(4)));
+                    let q3 = i8_byte_f32(byte_at(blk, l.saturating_add(5)));
+                    if !(q0 >= -128.0 && q0 <= 127.0) || !(q1 >= -128.0 && q1 <= 127.0)
+                        || !(q2 >= -128.0 && q2 <= 127.0) || !(q3 >= -128.0 && q3 <= 127.0)
+                    {
+                        return Err("non-finite weight");
+                    }
+                    let x0 = guard_act(xb.get(l).copied().unwrap_or(0.0))?;
+                    let x1 = guard_act(xb.get(l.saturating_add(1)).copied().unwrap_or(0.0))?;
+                    let x2 = guard_act(xb.get(l.saturating_add(2)).copied().unwrap_or(0.0))?;
+                    let x3 = guard_act(xb.get(l.saturating_add(3)).copied().unwrap_or(0.0))?;
+                    if !(x0 >= -ACT_B && x0 <= ACT_B) || !(x1 >= -ACT_B && x1 <= ACT_B)
+                        || !(x2 >= -ACT_B && x2 <= ACT_B) || !(x3 >= -ACT_B && x3 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    let p0 = guard_act(q0 * x0)?;
+                    let p1 = guard_act(q1 * x1)?;
+                    let p2 = guard_act(q2 * x2)?;
+                    let p3 = guard_act(q3 * x3)?;
+                    if !(p0 >= -ACT_B && p0 <= ACT_B) || !(p1 >= -ACT_B && p1 <= ACT_B)
+                        || !(p2 >= -ACT_B && p2 <= ACT_B) || !(p3 >= -ACT_B && p3 <= ACT_B)
+                        || !(s0 >= -ACT_B && s0 <= ACT_B) || !(s1 >= -ACT_B && s1 <= ACT_B)
+                        || !(s2 >= -ACT_B && s2 <= ACT_B) || !(s3 >= -ACT_B && s3 <= ACT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    s0 = guard_act(s0 + p0)?;
+                    s1 = guard_act(s1 + p1)?;
+                    s2 = guard_act(s2 + p2)?;
+                    s3 = guard_act(s3 + p3)?;
+                }
+                let h01 = guard_act(s0 + s1)?;
+                let h23 = guard_act(s2 + s3)?;
+                let h = guard_act(h01 + h23)?;
+                let term = guard_act(d * h)?;
+                if !(term >= -ACT_B && term <= ACT_B)
+                    || !(total >= -TOT_B && total <= TOT_B)
+                {
+                    return Err("non-finite dot result");
+                }
+                total = guard_tot(total + term)?;
+            }
+        }
+        12 => {
+            for ma_b12 in 0..nblocks {
+                let base = ma_b12.saturating_mul(144);
+                let blk = data.get(base..base.saturating_add(144)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 0));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let dmin = f16_to_f32(u16_le_at(blk, 2));
+                if !(dmin >= -65504.0 && dmin <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let scales = blk.get(4..16).unwrap_or(&[]);
+                let qs = blk.get(16..144).unwrap_or(&[]);
+                let xb = x
+                    .get(ma_b12.saturating_mul(256)..ma_b12.saturating_add(1).saturating_mul(256))
+                    .unwrap_or(&[]);
+                for ma_chunk12 in 0..4usize {
+                    let is = ma_chunk12.saturating_mul(2);
+                    let (sc0, m0) = scale_min_k4(is, scales);
+                    let (sc1, m1) = scale_min_k4(is.saturating_add(1), scales);
+                    let sc0f = small_u32_f32(sc0 as u32);
+                    let m0f = small_u32_f32(m0 as u32);
+                    let sc1f = small_u32_f32(sc1 as u32);
+                    let m1f = small_u32_f32(m1 as u32);
+                    if !(sc0f >= 0.0 && sc0f <= 63.0) || !(m0f >= 0.0 && m0f <= 63.0)
+                        || !(sc1f >= 0.0 && sc1f <= 63.0) || !(m1f >= 0.0 && m1f <= 63.0)
+                    {
+                        return Err("non-finite weight");
+                    }
+                    let (mut a0, mut a1, mut a2, mut a3) =
+                        (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    let (mut c0, mut c1, mut c2, mut c3) =
+                        (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    for ma_s12 in 0..8usize {
+                        let l = ma_s12.saturating_mul(4);
+                        let qoff = ma_chunk12.saturating_mul(32);
+                        let xoff = ma_chunk12.saturating_mul(64);
+                        let mut lane_a = [0.0f32; 4];
+                        let mut lane_c = [0.0f32; 4];
+                        for ma_lane12 in 0..4usize {
+                            let j = l.saturating_add(ma_lane12);
+                            let byte = byte_at(qs, qoff.saturating_add(j));
+                            let lo = small_u32_f32((byte & 0xF) as u32);
+                            let hi = small_u32_f32((byte >> 4) as u32);
+                            if !(lo >= 0.0 && lo <= 15.0) || !(hi >= 0.0 && hi <= 15.0) {
+                                return Err("non-finite weight");
+                            }
+                            let xa = guard_act(
+                                xb.get(xoff.saturating_add(j)).copied().unwrap_or(0.0),
+                            )?;
+                            let xbv = guard_act(
+                                xb.get(xoff.saturating_add(32).saturating_add(j))
+                                    .copied()
+                                    .unwrap_or(0.0),
+                            )?;
+                            if !(xa >= -ACT_B && xa <= ACT_B)
+                                || !(xbv >= -ACT_B && xbv <= ACT_B)
+                            {
+                                return Err("non-finite dot result");
+                            }
+                            let pa = guard_act(lo * xa)?;
+                            let pc = guard_act(hi * xbv)?;
+                            if let Some(slot) = lane_a.get_mut(ma_lane12) {
+                                *slot = pa;
+                            }
+                            if let Some(slot) = lane_c.get_mut(ma_lane12) {
+                                *slot = pc;
+                            }
+                        }
+                        let pa0 = lane_a.get(0).copied().unwrap_or(0.0);
+                        let pa1 = lane_a.get(1).copied().unwrap_or(0.0);
+                        let pa2 = lane_a.get(2).copied().unwrap_or(0.0);
+                        let pa3 = lane_a.get(3).copied().unwrap_or(0.0);
+                        let pc0 = lane_c.get(0).copied().unwrap_or(0.0);
+                        let pc1 = lane_c.get(1).copied().unwrap_or(0.0);
+                        let pc2 = lane_c.get(2).copied().unwrap_or(0.0);
+                        let pc3 = lane_c.get(3).copied().unwrap_or(0.0);
+                        if !(pa0 >= -ACT_B && pa0 <= ACT_B)
+                            || !(pa1 >= -ACT_B && pa1 <= ACT_B)
+                            || !(pa2 >= -ACT_B && pa2 <= ACT_B)
+                            || !(pa3 >= -ACT_B && pa3 <= ACT_B)
+                            || !(pc0 >= -ACT_B && pc0 <= ACT_B)
+                            || !(pc1 >= -ACT_B && pc1 <= ACT_B)
+                            || !(pc2 >= -ACT_B && pc2 <= ACT_B)
+                            || !(pc3 >= -ACT_B && pc3 <= ACT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        a0 = guard_act(a0 + pa0)?;
+                        a1 = guard_act(a1 + pa1)?;
+                        a2 = guard_act(a2 + pa2)?;
+                        a3 = guard_act(a3 + pa3)?;
+                        c0 = guard_act(c0 + pc0)?;
+                        c1 = guard_act(c1 + pc1)?;
+                        c2 = guard_act(c2 + pc2)?;
+                        c3 = guard_act(c3 + pc3)?;
+                    }
+                    let ha01 = guard_act(a0 + a1)?;
+                    let ha23 = guard_act(a2 + a3)?;
+                    let ha = guard_act(ha01 + ha23)?;
+                    let hc01 = guard_act(c0 + c1)?;
+                    let hc23 = guard_act(c2 + c3)?;
+                    let hc = guard_act(hc01 + hc23)?;
+                    let dsc0 = d * sc0f;
+                    let dm0 = dmin * m0f;
+                    let dsc1 = d * sc1f;
+                    let dm1 = dmin * m1f;
+                    if !(dsc0 >= -4126752.0 && dsc0 <= 4126752.0)
+                        || !(dm0 >= -4126752.0 && dm0 <= 4126752.0)
+                        || !(dsc1 >= -4126752.0 && dsc1 <= 4126752.0)
+                        || !(dm1 >= -4126752.0 && dm1 <= 4126752.0)
+                    {
+                        return Err("non-finite weight");
+                    }
+                    if !(ha >= -ACT_B && ha <= ACT_B) || !(hc >= -ACT_B && hc <= ACT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    let t1 = guard_act(dsc0 * ha)?;
+                    let xs0 = guard_act(
+                        xsums
+                            .get(ma_b12.saturating_mul(8).saturating_add(ma_chunk12.saturating_mul(2)))
+                            .copied()
+                            .unwrap_or(0.0),
+                    )?;
+                    let t2 = guard_act(dm0 * xs0)?;
+                    let t3 = guard_act(dsc1 * hc)?;
+                    let xs1 = guard_act(
+                        xsums
+                            .get(
+                                ma_b12
+                                    .saturating_mul(8)
+                                    .saturating_add(ma_chunk12.saturating_mul(2))
+                                    .saturating_add(1),
+                            )
+                            .copied()
+                            .unwrap_or(0.0),
+                    )?;
+                    let t4 = guard_act(dm1 * xs1)?;
+                    if !(t1 >= -ACT_B && t1 <= ACT_B) || !(t2 >= -ACT_B && t2 <= ACT_B)
+                        || !(t3 >= -ACT_B && t3 <= ACT_B) || !(t4 >= -ACT_B && t4 <= ACT_B)
+                        || !(total >= -TOT_B && total <= TOT_B)
+                    {
+                        return Err("non-finite dot result");
+                    }
+                    total = guard_tot(total + t1)?;
+                    if !(total >= -TOT_B && total <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    total = guard_tot(total - t2)?;
+                    if !(total >= -TOT_B && total <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    total = guard_tot(total + t3)?;
+                    if !(total >= -TOT_B && total <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                    total = guard_tot(total - t4)?;
+                    // Literal total bound for the
+                    // ma_chunk12 loop invariant (the
+                    // rechecks between the four updates
+                    // above, also after the last one;
+                    // never fires, guard_tot just
+                    // ensured it). Round 37 attempt 3:
+                    // loop-ma_chunk12-preserved was one
+                    // of the last two goals; the tactic
+                    // does not reach guard_tot's fin_le
+                    // ensures through this context.
+                    if !(total >= -TOT_B && total <= TOT_B) {
+                        return Err("non-finite dot result");
+                    }
+                }
+                // Literal total bound for the ma_b12
+                // loop invariant (total only moves
+                // inside ma_chunk12; never fires).
+                if !(total >= -TOT_B && total <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+            }
+        }
+        14 => {
+            for ma_b14 in 0..nblocks {
+                let base = ma_b14.saturating_mul(210);
+                let blk = data.get(base..base.saturating_add(210)).unwrap_or(&[]);
+                let d = f16_to_f32(u16_le_at(blk, 208));
+                if !(d >= -65504.0 && d <= 65504.0) {
+                    return Err("non-finite weight");
+                }
+                let xb = x
+                    .get(ma_b14.saturating_mul(256)..ma_b14.saturating_add(1).saturating_mul(256))
+                    .unwrap_or(&[]);
+                let mut ql_off = 0usize;
+                let mut qh_off = 128usize;
+                let mut sc_off = 192usize;
+                let mut ooff = 0usize;
+                for ma_half14 in 0..2usize {
+                    let _ = ma_half14;
+                    let mut acc = [[0.0f32; 2]; 8];
+                    for ma_l14 in 0..32usize {
+                        let g = ma_l14 / 16;
+                        let q1 = (byte_at(blk, ql_off.saturating_add(ma_l14)) & 0xF)
+                            | (((byte_at(blk, qh_off.saturating_add(ma_l14)) >> 0) & 3) << 4);
+                        let q2 = (byte_at(blk, ql_off.saturating_add(ma_l14).saturating_add(32))
+                            & 0xF)
+                            | (((byte_at(blk, qh_off.saturating_add(ma_l14)) >> 2) & 3) << 4);
+                        let q3 = (byte_at(blk, ql_off.saturating_add(ma_l14)) >> 4)
+                            | (((byte_at(blk, qh_off.saturating_add(ma_l14)) >> 4) & 3) << 4);
+                        let q4 = (byte_at(blk, ql_off.saturating_add(ma_l14).saturating_add(32))
+                            >> 4)
+                            | (((byte_at(blk, qh_off.saturating_add(ma_l14)) >> 6) & 3) << 4);
+                        let q1f = small_u32_f32(q1 as u32) - 32.0;
+                        let q2f = small_u32_f32(q2 as u32) - 32.0;
+                        let q3f = small_u32_f32(q3 as u32) - 32.0;
+                        let q4f = small_u32_f32(q4 as u32) - 32.0;
+                        if !(q1f >= -32.0 && q1f <= 31.0)
+                            || !(q2f >= -32.0 && q2f <= 31.0)
+                            || !(q3f >= -32.0 && q3f <= 31.0)
+                            || !(q4f >= -32.0 && q4f <= 31.0)
+                        {
+                            return Err("non-finite weight");
+                        }
+                        let xa = guard_act(
+                            xb.get(ooff.saturating_add(ma_l14)).copied().unwrap_or(0.0),
+                        )?;
+                        let xbv = guard_act(
+                            xb.get(ooff.saturating_add(32).saturating_add(ma_l14))
+                                .copied()
+                                .unwrap_or(0.0),
+                        )?;
+                        let xc = guard_act(
+                            xb.get(ooff.saturating_add(64).saturating_add(ma_l14))
+                                .copied()
+                                .unwrap_or(0.0),
+                        )?;
+                        let xd = guard_act(
+                            xb.get(ooff.saturating_add(96).saturating_add(ma_l14))
+                                .copied()
+                                .unwrap_or(0.0),
+                        )?;
+                        if !(xa >= -ACT_B && xa <= ACT_B)
+                            || !(xbv >= -ACT_B && xbv <= ACT_B)
+                            || !(xc >= -ACT_B && xc <= ACT_B)
+                            || !(xd >= -ACT_B && xd <= ACT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        let p1 = guard_act(q1f * xa)?;
+                        let p2 = guard_act(q2f * xbv)?;
+                        let p3 = guard_act(q3f * xc)?;
+                        let p4 = guard_act(q4f * xd)?;
+                        let par = ma_l14 & 1;
+                        let a0 = acc
+                            .get(g)
+                            .and_then(|r| r.get(par))
+                            .copied()
+                            .unwrap_or(0.0);
+                        let a1 = acc
+                            .get(g.saturating_add(2))
+                            .and_then(|r| r.get(par))
+                            .copied()
+                            .unwrap_or(0.0);
+                        let a2 = acc
+                            .get(g.saturating_add(4))
+                            .and_then(|r| r.get(par))
+                            .copied()
+                            .unwrap_or(0.0);
+                        let a3 = acc
+                            .get(g.saturating_add(6))
+                            .and_then(|r| r.get(par))
+                            .copied()
+                            .unwrap_or(0.0);
+                        if !(a0 >= -ACT_B && a0 <= ACT_B) || !(a1 >= -ACT_B && a1 <= ACT_B)
+                            || !(a2 >= -ACT_B && a2 <= ACT_B)
+                            || !(a3 >= -ACT_B && a3 <= ACT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        if !(p1 >= -ACT_B && p1 <= ACT_B)
+                            || !(p2 >= -ACT_B && p2 <= ACT_B)
+                            || !(p3 >= -ACT_B && p3 <= ACT_B)
+                            || !(p4 >= -ACT_B && p4 <= ACT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        let n0 = guard_act(a0 + p1)?;
+                        let n1 = guard_act(a1 + p2)?;
+                        let n2 = guard_act(a2 + p3)?;
+                        let n3 = guard_act(a3 + p4)?;
+                        if let Some(slot) =
+                            acc.get_mut(g).and_then(|r| r.get_mut(par))
+                        {
+                            *slot = n0;
+                        }
+                        if let Some(slot) = acc
+                            .get_mut(g.saturating_add(2))
+                            .and_then(|r| r.get_mut(par))
+                        {
+                            *slot = n1;
+                        }
+                        if let Some(slot) = acc
+                            .get_mut(g.saturating_add(4))
+                            .and_then(|r| r.get_mut(par))
+                        {
+                            *slot = n2;
+                        }
+                        if let Some(slot) = acc
+                            .get_mut(g.saturating_add(6))
+                            .and_then(|r| r.get_mut(par))
+                        {
+                            *slot = n3;
+                        }
+                    }
+                    for ma_g14 in 0..8usize {
+                        let scv = i8_byte_f32(byte_at(blk, sc_off.saturating_add(ma_g14)));
+                        if !(scv >= -128.0 && scv <= 127.0) {
+                            return Err("non-finite weight");
+                        }
+                        let ds = d * scv;
+                        if !(ds >= -8384512.0 && ds <= 8384512.0) {
+                            return Err("non-finite weight");
+                        }
+                        let a0 = acc.get(ma_g14).and_then(|r| r.get(0)).copied().unwrap_or(0.0);
+                        let a1 = acc.get(ma_g14).and_then(|r| r.get(1)).copied().unwrap_or(0.0);
+                        if !(a0 >= -ACT_B && a0 <= ACT_B) || !(a1 >= -ACT_B && a1 <= ACT_B) {
+                            return Err("non-finite dot result");
+                        }
+                        let av = guard_act(a0 + a1)?;
+                        let term = guard_act(ds * av)?;
+                        if !(term >= -ACT_B && term <= ACT_B)
+                            || !(total >= -TOT_B && total <= TOT_B)
+                        {
+                            return Err("non-finite dot result");
+                        }
+                        total = guard_tot(total + term)?;
+                    }
+                    ooff = ooff.saturating_add(128);
+                    ql_off = ql_off.saturating_add(64);
+                    qh_off = qh_off.saturating_add(32);
+                    sc_off = sc_off.saturating_add(8);
+                }
+                // Literal total bound for the ma_b14
+                // loop invariant, as in the 12 arm.
+                if !(total >= -TOT_B && total <= TOT_B) {
+                    return Err("non-finite dot result");
+                }
+            }
+        }
+        _ => return Err("multiacc: type not implemented"),
+    }
+    guard_max(total)
+}
+
 pub fn dot_scalar(a: &[f32], b: &[f32]) -> f32
-    requires { length (a.now) ≡ length (b.now) }
     ensures { length (a.now) ≡ 0 → result ≡ specs.fin0 }
 {
-    debug_assert_eq!(a.len(), b.len());
+    if a.len() == 0 {
+        return 0.0;
+    }
+    // Round 37: sat_act operands/accumulator
+    // (identity on real activations; no Err channel).
+    let n = a.len().min(b.len());
     let mut s = 0.0f32;
-    for i in 0..a.len() {
-        s += a[i] * b[i];
+    for ds_i in 0..n {
+        let av = sat_act(a.get(ds_i).copied().unwrap_or(0.0));
+        let bv = sat_act(b.get(ds_i).copied().unwrap_or(0.0));
+        if !(av >= -ACT_B && av <= ACT_B) || !(bv >= -ACT_B && bv <= ACT_B) {
+            continue;
+        }
+        let prod = sat_act(av * bv);
+        if !(prod >= -ACT_B && prod <= ACT_B) {
+            continue;
+        }
+        if !(s >= -ACT_B && s <= ACT_B) {
+            return 0.0;
+        }
+        s = sat_act(s + prod);
     }
     s
 }
 
-/// Dot product, SIMD where the target has it (Stage 72): SSE2 on
-/// x86_64 (the qemu64 CPU has SSE2 and the build enables
-/// +sse,+sse2; cpu::init turns SSE on), NEON on aarch64 (Pi 3/4/5
-/// all have it), 4-accumulator scalar elsewhere. Two vector
-/// accumulators break the add dependency chain as well as going
-/// 4-wide. Summation order differs from `dot_scalar`, so results
-/// agree to float rounding, not bit-exactly.
+
+/// Dot product, SSE2 lane form (x86_64-linux target).
+/// Mismatched lengths dot the common prefix.
 pub fn dot(a: &[f32], b: &[f32]) -> f32
-    requires { length (a.now) ≡ length (b.now) }
     ensures { length (a.now) ≡ 0 → result ≡ specs.fin0 }
 {
-    debug_assert_eq!(a.len(), b.len());
-    dot_multiacc(a, b)
+    if a.len() == 0 {
+        return 0.0;
+    }
+    dot_sse2(a, b)
 }
 
-/// Sum of a slice, same SIMD treatment as `dot` (the dequant-dot
-/// paths need sum(x) per block for the min/base terms).
+/// Sum of a slice, SSE2 lane form.
 pub fn sum_f32(a: &[f32]) -> f32
     ensures { length (a.now) ≡ 0 → result ≡ specs.fin0 }
 {
-    {
-        let mut s = [0.0f32; 4];
-        let mut chunks = a.chunks_exact(4);
-        for c in &mut chunks {
-            for i in 0..4 {
-                s[i] += c[i];
-            }
-        }
-        let mut total = (s[0] + s[1]) + (s[2] + s[3]);
-        for v in chunks.remainder() {
-            total += *v;
-        }
-        total
+    if a.len() == 0 {
+        return 0.0;
     }
-}
-
-fn dot_multiacc(a: &[f32], b: &[f32]) -> f32 {
-    let mut s = [0.0f32; 4];
-    let mut i = 0;
-    while i + 4 <= a.len() {
-        for j in 0..4 {
-            s[j] += a[i + j] * b[i + j];
-        }
-        i += 4;
-    }
-    let mut total = (s[0] + s[1]) + (s[2] + s[3]);
-    while i < a.len() {
-        total += a[i] * b[i];
-        i += 1;
-    }
-    total
+    sum_sse2(a)
 }
 
 fn dot_sse2(a: &[f32], b: &[f32]) -> f32 {
-    // Safe lane emulation of the SSE2 original: acc0/acc1 are
-    // the two vector accumulators lane for lane, and the
-    // horizontal sum keeps the SSE2 grouping (acc[0] + acc[2]) + (acc[1] + acc[3]).
-    // Every multiply and add is the same f32 operation in the
-    // same order as the intrinsics (separate mul+add, no FMA
-    // in either), so the result is bit-identical to the
-    // unsafe original on its arch. Note the SSE2 grouping
-    // (acc[0]+acc[2])+(acc[1]+acc[3]) and the NEON grouping
-    // (acc[0]+acc[1])+(acc[2]+acc[3]) differ from each other,
-    // as they do in the source.
-    let n = a.len();
+    // Safe lane emulation of the SSE2 original, round-37
+    // shaped: sat_act operands/accumulators (identity
+    // on real activations), counted loops, get access.
+    // Grouping preserved: acc[lane] = acc0+acc1, total
+    // (acc[0]+acc[2])+(acc[1]+acc[3]), scalar tail.
+    let n = a.len().min(b.len());
     let mut acc0 = [0.0f32; 4];
     let mut acc1 = [0.0f32; 4];
-    let mut i = 0usize;
-    while i + 8 <= n {
-        for lane in 0..4 {
-            acc0[lane] += a[i + lane] * b[i + lane];
-            acc1[lane] += a[i + 4 + lane] * b[i + 4 + lane];
+    for d8_ci in 0..n / 8 {
+        let i = d8_ci.saturating_mul(8);
+        for d8_lane in 0..4usize {
+            let a0 = sat_act(a.get(i.saturating_add(d8_lane)).copied().unwrap_or(0.0));
+            let b0 = sat_act(b.get(i.saturating_add(d8_lane)).copied().unwrap_or(0.0));
+            let a1 = sat_act(a.get(i.saturating_add(4).saturating_add(d8_lane)).copied().unwrap_or(0.0));
+            let b1 = sat_act(b.get(i.saturating_add(4).saturating_add(d8_lane)).copied().unwrap_or(0.0));
+            if !(a0 >= -ACT_B && a0 <= ACT_B) || !(b0 >= -ACT_B && b0 <= ACT_B)
+                || !(a1 >= -ACT_B && a1 <= ACT_B) || !(b1 >= -ACT_B && b1 <= ACT_B)
+            {
+                continue;
+            }
+            let p0 = sat_act(a0 * b0);
+            let p1 = sat_act(a1 * b1);
+            if !(p0 >= -ACT_B && p0 <= ACT_B) || !(p1 >= -ACT_B && p1 <= ACT_B) {
+                continue;
+            }
+            let c0 = sat_act(acc0.get(d8_lane).copied().unwrap_or(0.0));
+            let c1 = sat_act(acc1.get(d8_lane).copied().unwrap_or(0.0));
+            if !(c0 >= -ACT_B && c0 <= ACT_B) || !(c1 >= -ACT_B && c1 <= ACT_B) {
+                continue;
+            }
+            if let Some(slot) = acc0.get_mut(d8_lane) {
+                *slot = sat_act(c0 + p0);
+            }
+            if let Some(slot) = acc1.get_mut(d8_lane) {
+                *slot = sat_act(c1 + p1);
+            }
         }
-        i += 8;
     }
-    if i + 4 <= n {
-        for lane in 0..4 {
-            acc0[lane] += a[i + lane] * b[i + lane];
+    let mut i = (n / 8).saturating_mul(8);
+    if i.saturating_add(4) <= n {
+        for d8_lane4 in 0..4usize {
+            let a0 = sat_act(a.get(i.saturating_add(d8_lane4)).copied().unwrap_or(0.0));
+            let b0 = sat_act(b.get(i.saturating_add(d8_lane4)).copied().unwrap_or(0.0));
+            if !(a0 >= -ACT_B && a0 <= ACT_B) || !(b0 >= -ACT_B && b0 <= ACT_B) {
+                continue;
+            }
+            let p0 = sat_act(a0 * b0);
+            if !(p0 >= -ACT_B && p0 <= ACT_B) {
+                continue;
+            }
+            let c0 = sat_act(acc0.get(d8_lane4).copied().unwrap_or(0.0));
+            if !(c0 >= -ACT_B && c0 <= ACT_B) {
+                continue;
+            }
+            if let Some(slot) = acc0.get_mut(d8_lane4) {
+                *slot = sat_act(c0 + p0);
+            }
         }
-        i += 4;
+        i = i.saturating_add(4);
     }
-    let acc = [
-        acc0[0] + acc1[0],
-        acc0[1] + acc1[1],
-        acc0[2] + acc1[2],
-        acc0[3] + acc1[3],
-    ];
-    let mut total = (acc[0] + acc[2]) + (acc[1] + acc[3]);
-    while i < n {
-        total += a[i] * b[i];
-        i += 1;
+    let a00 = sat_act(acc0.get(0).copied().unwrap_or(0.0));
+    let a01 = sat_act(acc0.get(1).copied().unwrap_or(0.0));
+    let a02 = sat_act(acc0.get(2).copied().unwrap_or(0.0));
+    let a03 = sat_act(acc0.get(3).copied().unwrap_or(0.0));
+    let a10 = sat_act(acc1.get(0).copied().unwrap_or(0.0));
+    let a11 = sat_act(acc1.get(1).copied().unwrap_or(0.0));
+    let a12 = sat_act(acc1.get(2).copied().unwrap_or(0.0));
+    let a13 = sat_act(acc1.get(3).copied().unwrap_or(0.0));
+    if !(a00 >= -ACT_B && a00 <= ACT_B) || !(a01 >= -ACT_B && a01 <= ACT_B)
+        || !(a02 >= -ACT_B && a02 <= ACT_B) || !(a03 >= -ACT_B && a03 <= ACT_B)
+        || !(a10 >= -ACT_B && a10 <= ACT_B) || !(a11 >= -ACT_B && a11 <= ACT_B)
+        || !(a12 >= -ACT_B && a12 <= ACT_B) || !(a13 >= -ACT_B && a13 <= ACT_B)
+    {
+        return 0.0;
+    }
+    let acc_0 = sat_act(a00 + a10);
+    let acc_1 = sat_act(a01 + a11);
+    let acc_2 = sat_act(a02 + a12);
+    let acc_3 = sat_act(a03 + a13);
+    if !(acc_0 >= -ACT_B && acc_0 <= ACT_B) || !(acc_1 >= -ACT_B && acc_1 <= ACT_B)
+        || !(acc_2 >= -ACT_B && acc_2 <= ACT_B) || !(acc_3 >= -ACT_B && acc_3 <= ACT_B)
+    {
+        return 0.0;
+    }
+    let h02 = sat_act(acc_0 + acc_2);
+    let h13 = sat_act(acc_1 + acc_3);
+    if !(h02 >= -ACT_B && h02 <= ACT_B) || !(h13 >= -ACT_B && h13 <= ACT_B) {
+        return 0.0;
+    }
+    let mut total = sat_act(h02 + h13);
+    for d8_ri in 0..n.saturating_sub(i) {
+        let idx = i.saturating_add(d8_ri);
+        let av = sat_act(a.get(idx).copied().unwrap_or(0.0));
+        let bv = sat_act(b.get(idx).copied().unwrap_or(0.0));
+        if !(av >= -ACT_B && av <= ACT_B) || !(bv >= -ACT_B && bv <= ACT_B) {
+            continue;
+        }
+        let prod = sat_act(av * bv);
+        if !(prod >= -ACT_B && prod <= ACT_B) {
+            continue;
+        }
+        if !(total >= -ACT_B && total <= ACT_B) {
+            return 0.0;
+        }
+        total = sat_act(total + prod);
     }
     total
 }
 
 fn sum_sse2(a: &[f32]) -> f32 {
-    // Safe lane emulation of the SSE2 original: acc0/acc1 are
-    // the two vector accumulators lane for lane, and the
-    // horizontal sum keeps the SSE2 grouping (acc[0] + acc[2]) + (acc[1] + acc[3]).
-    // Every multiply and add is the same f32 operation in the
-    // same order as the intrinsics (separate mul+add, no FMA
-    // in either), so the result is bit-identical to the
-    // unsafe original on its arch. Note the SSE2 grouping
-    // (acc[0]+acc[2])+(acc[1]+acc[3]) and the NEON grouping
-    // (acc[0]+acc[1])+(acc[2]+acc[3]) differ from each other,
-    // as they do in the source.
+    // As dot_sse2, lane-for-lane; grouping preserved.
     let n = a.len();
     let mut acc0 = [0.0f32; 4];
     let mut acc1 = [0.0f32; 4];
-    let mut i = 0usize;
-    while i + 8 <= n {
-        for lane in 0..4 {
-            acc0[lane] += a[i + lane];
-            acc1[lane] += a[i + 4 + lane];
+    for s8_ci in 0..n / 8 {
+        let i = s8_ci.saturating_mul(8);
+        for s8_lane in 0..4usize {
+            let a0 = sat_act(a.get(i.saturating_add(s8_lane)).copied().unwrap_or(0.0));
+            let a1 = sat_act(a.get(i.saturating_add(4).saturating_add(s8_lane)).copied().unwrap_or(0.0));
+            if !(a0 >= -ACT_B && a0 <= ACT_B) || !(a1 >= -ACT_B && a1 <= ACT_B) {
+                continue;
+            }
+            let c0 = sat_act(acc0.get(s8_lane).copied().unwrap_or(0.0));
+            let c1 = sat_act(acc1.get(s8_lane).copied().unwrap_or(0.0));
+            if !(c0 >= -ACT_B && c0 <= ACT_B) || !(c1 >= -ACT_B && c1 <= ACT_B) {
+                continue;
+            }
+            if let Some(slot) = acc0.get_mut(s8_lane) {
+                *slot = sat_act(c0 + a0);
+            }
+            if let Some(slot) = acc1.get_mut(s8_lane) {
+                *slot = sat_act(c1 + a1);
+            }
         }
-        i += 8;
     }
-    if i + 4 <= n {
-        for lane in 0..4 {
-            acc0[lane] += a[i + lane];
+    let mut i = (n / 8).saturating_mul(8);
+    if i.saturating_add(4) <= n {
+        for s8_lane4 in 0..4usize {
+            let a0 = sat_act(a.get(i.saturating_add(s8_lane4)).copied().unwrap_or(0.0));
+            if !(a0 >= -ACT_B && a0 <= ACT_B) {
+                continue;
+            }
+            let c0 = sat_act(acc0.get(s8_lane4).copied().unwrap_or(0.0));
+            if !(c0 >= -ACT_B && c0 <= ACT_B) {
+                continue;
+            }
+            if let Some(slot) = acc0.get_mut(s8_lane4) {
+                *slot = sat_act(c0 + a0);
+            }
         }
-        i += 4;
+        i = i.saturating_add(4);
     }
-    let acc = [
-        acc0[0] + acc1[0],
-        acc0[1] + acc1[1],
-        acc0[2] + acc1[2],
-        acc0[3] + acc1[3],
-    ];
-    let mut total = (acc[0] + acc[2]) + (acc[1] + acc[3]);
-    while i < n {
-        total += a[i];
-        i += 1;
+    let a00 = sat_act(acc0.get(0).copied().unwrap_or(0.0));
+    let a01 = sat_act(acc0.get(1).copied().unwrap_or(0.0));
+    let a02 = sat_act(acc0.get(2).copied().unwrap_or(0.0));
+    let a03 = sat_act(acc0.get(3).copied().unwrap_or(0.0));
+    let a10 = sat_act(acc1.get(0).copied().unwrap_or(0.0));
+    let a11 = sat_act(acc1.get(1).copied().unwrap_or(0.0));
+    let a12 = sat_act(acc1.get(2).copied().unwrap_or(0.0));
+    let a13 = sat_act(acc1.get(3).copied().unwrap_or(0.0));
+    if !(a00 >= -ACT_B && a00 <= ACT_B) || !(a01 >= -ACT_B && a01 <= ACT_B)
+        || !(a02 >= -ACT_B && a02 <= ACT_B) || !(a03 >= -ACT_B && a03 <= ACT_B)
+        || !(a10 >= -ACT_B && a10 <= ACT_B) || !(a11 >= -ACT_B && a11 <= ACT_B)
+        || !(a12 >= -ACT_B && a12 <= ACT_B) || !(a13 >= -ACT_B && a13 <= ACT_B)
+    {
+        return 0.0;
+    }
+    let acc_0 = sat_act(a00 + a10);
+    let acc_1 = sat_act(a01 + a11);
+    let acc_2 = sat_act(a02 + a12);
+    let acc_3 = sat_act(a03 + a13);
+    if !(acc_0 >= -ACT_B && acc_0 <= ACT_B) || !(acc_1 >= -ACT_B && acc_1 <= ACT_B)
+        || !(acc_2 >= -ACT_B && acc_2 <= ACT_B) || !(acc_3 >= -ACT_B && acc_3 <= ACT_B)
+    {
+        return 0.0;
+    }
+    let h02 = sat_act(acc_0 + acc_2);
+    let h13 = sat_act(acc_1 + acc_3);
+    if !(h02 >= -ACT_B && h02 <= ACT_B) || !(h13 >= -ACT_B && h13 <= ACT_B) {
+        return 0.0;
+    }
+    let mut total = sat_act(h02 + h13);
+    for s8_ri in 0..n.saturating_sub(i) {
+        let av = sat_act(a.get(i.saturating_add(s8_ri)).copied().unwrap_or(0.0));
+        if !(av >= -ACT_B && av <= ACT_B) {
+            continue;
+        }
+        if !(total >= -ACT_B && total <= ACT_B) {
+            return 0.0;
+        }
+        total = sat_act(total + av);
     }
     total
 }
 
-fn dot_neon(a: &[f32], b: &[f32]) -> f32 {
-    // Safe lane emulation of the NEON original: acc0/acc1 are
-    // the two vector accumulators lane for lane, and the
-    // horizontal sum keeps the NEON grouping (acc[0] + acc[1]) + (acc[2] + acc[3]).
-    // Every multiply and add is the same f32 operation in the
-    // same order as the intrinsics (separate mul+add, no FMA
-    // in either), so the result is bit-identical to the
-    // unsafe original on its arch. Note the SSE2 grouping
-    // (acc[0]+acc[2])+(acc[1]+acc[3]) and the NEON grouping
-    // (acc[0]+acc[1])+(acc[2]+acc[3]) differ from each other,
-    // as they do in the source.
-    let n = a.len();
-    let mut acc0 = [0.0f32; 4];
-    let mut acc1 = [0.0f32; 4];
-    let mut i = 0usize;
-    while i + 8 <= n {
-        for lane in 0..4 {
-            acc0[lane] += a[i + lane] * b[i + lane];
-            acc1[lane] += a[i + 4 + lane] * b[i + 4 + lane];
-        }
-        i += 8;
-    }
-    if i + 4 <= n {
-        for lane in 0..4 {
-            acc0[lane] += a[i + lane] * b[i + lane];
-        }
-        i += 4;
-    }
-    let acc = [
-        acc0[0] + acc1[0],
-        acc0[1] + acc1[1],
-        acc0[2] + acc1[2],
-        acc0[3] + acc1[3],
-    ];
-    let mut total = (acc[0] + acc[1]) + (acc[2] + acc[3]);
-    while i < n {
-        total += a[i] * b[i];
-        i += 1;
-    }
-    total
-}
-
-fn sum_neon(a: &[f32]) -> f32 {
-    // Safe lane emulation of the NEON original: acc0/acc1 are
-    // the two vector accumulators lane for lane, and the
-    // horizontal sum keeps the NEON grouping (acc[0] + acc[1]) + (acc[2] + acc[3]).
-    // Every multiply and add is the same f32 operation in the
-    // same order as the intrinsics (separate mul+add, no FMA
-    // in either), so the result is bit-identical to the
-    // unsafe original on its arch. Note the SSE2 grouping
-    // (acc[0]+acc[2])+(acc[1]+acc[3]) and the NEON grouping
-    // (acc[0]+acc[1])+(acc[2]+acc[3]) differ from each other,
-    // as they do in the source.
-    let n = a.len();
-    let mut acc0 = [0.0f32; 4];
-    let mut acc1 = [0.0f32; 4];
-    let mut i = 0usize;
-    while i + 8 <= n {
-        for lane in 0..4 {
-            acc0[lane] += a[i + lane];
-            acc1[lane] += a[i + 4 + lane];
-        }
-        i += 8;
-    }
-    if i + 4 <= n {
-        for lane in 0..4 {
-            acc0[lane] += a[i + lane];
-        }
-        i += 4;
-    }
-    let acc = [
-        acc0[0] + acc1[0],
-        acc0[1] + acc1[1],
-        acc0[2] + acc1[2],
-        acc0[3] + acc1[3],
-    ];
-    let mut total = (acc[0] + acc[1]) + (acc[2] + acc[3]);
-    while i < n {
-        total += a[i];
-        i += 1;
-    }
-    total
-}
-
-/// `dst[i] += a * src[i]` (Stage 77): the Piper conv inner
-/// loop and Whisper's attention weighted-sum, SIMD where
-/// the target has it (SSE2 / NEON, 8-wide unrolled), scalar
-/// elsewhere. Bit-exact vs the scalar loop (same per-element
-/// multiply-add order; no FMA contraction in either path).
+/// `dst[i] += a * src[i]`, common prefix only (round
+/// 37; mismatched lengths were OOB in the SIMD kernel
+/// paths). Saturating form: a non-finite/huge `a`
+/// leaves dst untouched, a non-finite/huge src/dst
+/// element is skipped (identity on real activations).
 pub fn axpy(dst: &mut [f32], a: f32, src: &[f32])
-    requires { length (dst.old) ≡ length (src.now) }
-    ensures { length (dst.new.new) ≡ length (dst.new) }
+    ensures { length (dst.new) ≡ length (dst.old) }
 {
-    debug_assert_eq!(dst.len(), src.len());
-        {
-        axpy_sse2(dst, a, src)
+    if !(a >= -ACT_B && a <= ACT_B) {
+        return;
     }
-    {
-        axpy_neon(dst, a, src)
-    }
-    {
-        for (d, s) in dst.iter_mut().zip(src.iter()) {
-            *d += a * s;
+    let n = dst.len().min(src.len());
+    for ax_i in 0..n {
+        let sv_raw = src.get(ax_i).copied().unwrap_or(0.0);
+        if !(sv_raw >= -ACT_B && sv_raw <= ACT_B) {
+            continue;
+        }
+        let sv = sat_act(sv_raw);
+        let prod = sat_act(a * sv);
+        if !(prod >= -ACT_B && prod <= ACT_B) {
+            continue;
+        }
+        let dv_raw = dst.get(ax_i).copied().unwrap_or(0.0);
+        if !(dv_raw >= -ACT_B && dv_raw <= ACT_B) {
+            continue;
+        }
+        let dv = sat_act(dv_raw);
+        if let Some(slot) = dst.get_mut(ax_i) {
+            *slot = sat_act(dv + prod);
         }
     }
 }
 
-fn axpy_sse2(dst: &mut [f32], a: f32, src: &[f32]) {
-    // Safe replacement for the SSE2 original: per-element
-    // dst[i] += a * src[i], the same multiply-add per element
-    // (no FMA in either), bit-identical. One behaviour change
-    // is forced: where the original read/wrote out of bounds
-    // (undefined) when src was shorter than dst, this panics
-    // on the index, after updating the elements before it.
-    for i in 0..dst.len() {
-        dst[i] += a * src[i];
-    }
-}
-
-fn axpy_neon(dst: &mut [f32], a: f32, src: &[f32]) {
-    // Safe replacement for the NEON original: per-element
-    // dst[i] += a * src[i], the same multiply-add per element
-    // (no FMA in either), bit-identical. One behaviour change
-    // is forced: where the original read/wrote out of bounds
-    // (undefined) when src was shorter than dst, this panics
-    // on the index, after updating the elements before it.
-    for i in 0..dst.len() {
-        dst[i] += a * src[i];
-    }
-}
-
-
-// ---------------------------------------------------------------------
-// Boundary types (deviation D2, see header): the minimum of
-// stream.rs / gguf.rs the converted bodies name, as a trait the
-// linking server implements over its real GGUF stream, plus a
-// slice-backed implementation for tests and synthetic tensors.
-// ---------------------------------------------------------------------
-
-/// Errors from streaming GGUF access, subset of
-/// stream::StreamError: every variant the converted bodies
-/// construct or match. The source also has Parse(GgufError),
-/// omitted here because it names the GGUF parser's error type
-/// (gguf tranche); no converted body constructs it.
+/// Errors from streaming GGUF access (stream.rs subset;
+/// Parse(GgufError) omitted, no body constructs it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
 pub enum StreamError {
-    /// The file could not be opened (not found / not mounted).
     NotFound,
-    /// A disk read failed, or the file ended mid-field / mid-tensor.
     Io,
-    /// Tensor index out of range.
     BadTensorIndex,
-    /// Tensor has a ggml type `ggml_block` does not know.
     UnknownTensorType,
-    /// The cluster chain ended before the tensor's bytes did.
     TensorTruncated,
+    /// A weight (or dot total) was NaN/inf, or past the
+    /// round-37 activation bound: rejected loudly
+    /// (Jeff round-31 decision), never clamped.
+    NonFiniteWeight,
 }
 
-/// One tensor descriptor from the tensor table.
-/// duplicated-from: kernel/src/common/ai/gguf.rs TensorInfo
-/// (fields and n_elements/size_bytes verbatim).
+/// One tensor descriptor (duplicated-from gguf.rs).
 #[derive(Debug, Clone, Drop)]
 pub struct TensorInfo {
-    pub name: std::string::String,
-    /// Dimensions as stored (innermost first in the file).
-    pub dims: std::vec::Vec<u64>,
-    /// ggml type id (0 F32, 1 F16, 2 Q4_0, 8 Q8_0, 12 Q4_K, 14 Q6_K, ...).
+    pub name: String,
+    pub dims: Vec<u64>,
     pub ty: u32,
-    /// Byte offset from the start of the tensor-data section.
     pub offset: u64,
 }
 
 impl TensorInfo {
-    /// Number of elements (product of dimensions), saturating.
+    /// Number of elements, saturating (counted loop;
+    /// gguf proved form).
     pub fn n_elements(&self) -> u64 {
-        self.dims.iter().fold(1u64, |a, &d| a.saturating_mul(d))
+        let mut acc = 1u64;
+        for i in 0..self.dims.len() {
+            let d = self.dims.get(i).copied().unwrap_or(0);
+            acc = acc.saturating_mul(d);
+        }
+        acc
     }
 
-    /// Byte size of the tensor data, or None for an unknown type.
+    /// Byte size, or None for an unknown type.
     pub fn size_bytes(&self) -> Option<u64> {
         let (block_elems, block_bytes) = ggml_block(self.ty)?;
+        if block_elems == 0 {
+            return None;
+        }
         let blocks = self.n_elements().div_ceil(block_elems);
         Some(blocks.saturating_mul(block_bytes))
     }
 }
 
-/// The host edge the converted bodies use, replacing
-/// `&mut GgufStream` + `crate::drivers::timer::watchdog_kick`.
-/// Method semantics are stream.rs's: `read_tensor` reads up to
-/// `buf.len()` bytes of tensor `index` at `offset` within the
-/// tensor and returns the count (0 at/past the end);
-/// `cached_range` is the zero-copy RAM-cache view, None when
-/// not cached or the range is invalid (callers then fall back
-/// to read_tensor, which reports the proper error);
-/// `watchdog_kick` is the progress stamp the row loops make
-/// every 4096 rows (default: no-op; the linking server wires
-/// it to its watchdog, tests count it).
+/// Host edge replacing &mut GgufStream + watchdog.
 pub trait TensorSource {
     fn tensors(&self) -> &[TensorInfo];
     fn cached_range(&self, index: usize, offset: u64, len: usize) -> Option<&[u8]>;
@@ -481,25 +2640,11 @@ pub trait TensorSource {
     fn watchdog_kick(&mut self) {}
 }
 
-/// Slice-backed TensorSource over an in-memory image: tensor
-/// bytes live in `data` at `data_offset + tensor.offset`, as
-/// in a GGUF file. `cached` models stream.rs's whole-file RAM
-/// cache: when true, cached_range serves zero-copy views;
-/// when false it always returns None and every read goes
-/// through read_tensor (the disk-streamed path). read_tensor
-/// itself copies from `data` either way -- in the slice model
-/// cache and disk are the same bytes; where the image is
-/// shorter than the tensor claims, it returns
-/// TensorTruncated (stream.rs's cache-path behaviour; the
-/// disk path can also return a short count, which the
-/// converted bodies check -- that branch is exercised in the
-/// tests through a stub TensorSource, not this type).
-/// `kicks` counts watchdog_kick calls so tests can pin the
-/// every-4096-rows cadence.
+/// Slice-backed TensorSource for tests/synthetic tensors.
 #[derive(Drop)]
 pub struct SliceStream {
-    pub tensors: std::vec::Vec<TensorInfo>,
-    pub data: std::vec::Vec<u8>,
+    pub tensors: Vec<TensorInfo>,
+    pub data: Vec<u8>,
     pub data_offset: usize,
     pub cached: bool,
     pub kicks: usize,
@@ -521,7 +2666,8 @@ impl TensorSource for SliceStream {
         }
         let start = (self.data_offset as u64)
             .checked_add(t.offset)?
-            .checked_add(offset)? as usize;
+            .checked_add(offset)?;
+        let start = usize::try_from(start).ok()?;
         self.data.get(start..start.checked_add(len)?)
     }
 
@@ -542,31 +2688,43 @@ impl TensorSource for SliceStream {
         let start = (self.data_offset as u64)
             .checked_add(t.offset)
             .and_then(|o| o.checked_add(offset))
-            .ok_or(StreamError::TensorTruncated)? as usize;
-        let want = (buf.len() as u64).min(size - offset) as usize;
-        if start + want > self.data.len() {
-            return Err(StreamError::TensorTruncated);
-        }
-        buf[..want].copy_from_slice(&self.data[start..start + want]);
+            .ok_or(StreamError::TensorTruncated)?;
+        let start = usize::try_from(start).map_err(|_| StreamError::TensorTruncated)?;
+        let want64 = (buf.len() as u64).min(size.saturating_sub(offset));
+        let want = usize::try_from(want64).map_err(|_| StreamError::TensorTruncated)?;
+        let src = self
+            .data
+            .get(start..start.saturating_add(want))
+            .ok_or(StreamError::TensorTruncated)?;
+        let dst = buf.get_mut(..want).ok_or(StreamError::TensorTruncated)?;
+        dst.copy_from_slice(src);
         Ok(want)
     }
 
     fn watchdog_kick(&mut self) {
-        self.kicks += 1;
+        self.kicks = self.kicks.saturating_add(1);
     }
 }
 
-/// Read row `row` of tensor `idx` and dequantise it into `out`
-/// (`out.len()` must equal the tensor's row length). `row_buf` is a
-/// reusable byte scratch buffer, grown to one row's bytes.
+/// Map a dequant error string to a StreamError, keeping
+/// the non-finite rejection distinct (round 31).
+fn dequant_err(e: &'static str) -> StreamError {
+    if e == "non-finite weight" || e == "non-finite dot result" {
+        StreamError::NonFiniteWeight
+    } else {
+        StreamError::UnknownTensorType
+    }
+}
+
+/// Read row `row` of tensor `idx`, dequantise into `out`.
 pub fn read_dequant_row<S: TensorSource>(
     stream: &mut S,
     idx: usize,
     row: usize,
     out: &mut [f32],
-    row_buf: &mut std::vec::Vec<u8>,
+    row_buf: &mut Vec<u8>,
 ) -> Result<(), StreamError>
-    ensures { specs.is_ok result → length (out.now.new) ≡ length (out.now) }
+    ensures { specs.is_ok result → length (out.new) ≡ length (out.old) }
 {
     let (cols, ty) = {
         let t = stream
@@ -576,80 +2734,99 @@ pub fn read_dequant_row<S: TensorSource>(
         if t.dims.len() < 2 {
             return Err(StreamError::BadTensorIndex);
         }
-        (t.dims[0] as usize, t.ty)
+        let cols64 = t.dims.get(0).copied().unwrap_or(0);
+        let cols = usize::try_from(cols64).map_err(|_| StreamError::BadTensorIndex)?;
+        (cols, t.ty)
     };
     if out.len() != cols {
         return Err(StreamError::BadTensorIndex);
     }
     let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
-    if let Some(bytes) = stream.cached_range(idx, (row * rb) as u64, rb) {
-        return dequant_row(ty, bytes, out).map_err(|_| StreamError::UnknownTensorType);
+    // Checked row offset (round 37): row * rb wrapped
+    // in usize and aliased a low row.
+    let off = (row as u64)
+        .checked_mul(rb as u64)
+        .ok_or(StreamError::TensorTruncated)?;
+    if let Some(bytes) = stream.cached_range(idx, off, rb) {
+        return dequant_row(ty, bytes, out).map_err(dequant_err);
     }
     if row_buf.len() < rb {
         row_buf.resize(rb, 0);
     }
-    let n = stream.read_tensor(idx, (row * rb) as u64, &mut row_buf[..rb])?;
+    let n = {
+        let buf = row_buf.get_mut(..rb).ok_or(StreamError::TensorTruncated)?;
+        stream.read_tensor(idx, off, buf)?
+    };
     if n != rb {
         return Err(StreamError::TensorTruncated);
     }
-    dequant_row(ty, &row_buf[..rb], out).map_err(|_| StreamError::UnknownTensorType)
+    let bytes = row_buf.get(..rb).ok_or(StreamError::TensorTruncated)?;
+    dequant_row(ty, bytes, out).map_err(dequant_err)
 }
 
-/// Read a whole small tensor (norm weights, biases) as f32. Only F32
-/// and F16 tensors are accepted — quantised tensors go through
-/// `read_dequant_row` / `gemv` instead.
+/// Read a whole small tensor as f32 (F32/F16 only).
+/// Non-finite weights rejected at load (round 31);
+/// element cap + checked size before allocating
+/// (round 37: huge dims panicked in reserve / wrapped
+/// the byte size). Cap 64M elements: norm/bias tensors
+/// are KB, whisper's largest read is 33.5M.
 pub fn read_f32_tensor<S: TensorSource>(
     stream: &mut S,
     idx: usize,
-    out: &mut std::vec::Vec<f32>,
+    out: &mut Vec<f32>,
 ) -> Result<(), StreamError> {
-    let (n, ty) = {
+    let (n64, ty) = {
         let t = stream
             .tensors()
             .get(idx)
             .ok_or(StreamError::BadTensorIndex)?;
-        (t.n_elements() as usize, t.ty)
+        (t.n_elements(), t.ty)
     };
     if ty != 0 && ty != 1 {
         return Err(StreamError::UnknownTensorType);
     }
-    let elem_bytes = if ty == 0 { 4 } else { 2 };
-    let size = n * elem_bytes;
-    let mut buf = std::vec![0u8; size];
+    if n64 > 67_108_864 {
+        return Err(StreamError::TensorTruncated);
+    }
+    let n = usize::try_from(n64).map_err(|_| StreamError::TensorTruncated)?;
+    let elem_bytes = if ty == 0 { 4usize } else { 2usize };
+    let size = n
+        .checked_mul(elem_bytes)
+        .ok_or(StreamError::TensorTruncated)?;
+    let mut buf = vec![0u8; size];
     let got = stream.read_tensor(idx, 0, &mut buf)?;
     if got != size {
         return Err(StreamError::TensorTruncated);
     }
     out.clear();
     out.reserve(n);
-    for i in 0..n {
-        if ty == 0 {
-            out.push(f32::from_le_bytes(
-                buf[i * 4..i * 4 + 4].try_into().unwrap(),
-            ));
+    for rf_i in 0..n {
+        let v = if ty == 0 {
+            f32_le_at(&buf, rf_i.saturating_mul(4))
         } else {
-            out.push(f16_to_f32(u16::from_le_bytes(
-                buf[i * 2..i * 2 + 2].try_into().unwrap(),
-            )));
+            f16_to_f32(u16_le_at(&buf, rf_i.saturating_mul(2)))
+        };
+        if !(v >= -3.4028235e38 && v <= 3.4028235e38) {
+            out.clear();
+            return Err(StreamError::NonFiniteWeight);
         }
+        out.push(v);
     }
     Ok(())
 }
 
-/// `y = W x` for tensor `idx` (`W` is `[rows, cols]`, `x.len() ==
-/// cols`, `y.len() == rows`). Streams one row at a time; `row_buf`
-/// and `deq` are reusable scratch buffers.
+/// `y = W x` for tensor `idx`, one row at a time.
 pub fn gemv<S: TensorSource>(
     stream: &mut S,
     idx: usize,
     x: &[f32],
     y: &mut [f32],
-    row_buf: &mut std::vec::Vec<u8>,
-    deq: &mut std::vec::Vec<f32>,
+    row_buf: &mut Vec<u8>,
+    deq: &mut Vec<f32>,
 ) -> Result<(), StreamError>
-    ensures { specs.is_ok result → length (y.now.new) ≡ length (y.now) }
+    ensures { specs.is_ok result → length (y.new) ≡ length (y.old) }
 {
-    let (cols, rows) = {
+    let (cols, rows, ty) = {
         let t = stream
             .tensors()
             .get(idx)
@@ -657,77 +2834,75 @@ pub fn gemv<S: TensorSource>(
         if t.dims.len() < 2 {
             return Err(StreamError::BadTensorIndex);
         }
-        (t.dims[0] as usize, t.dims[1] as usize)
+        let cols = usize::try_from(t.dims.get(0).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        let rows = usize::try_from(t.dims.get(1).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        (cols, rows, t.ty)
     };
     if x.len() != cols || y.len() != rows {
         return Err(StreamError::BadTensorIndex);
     }
-    // Per-32-block sums of x, computed once for the whole matrix
-    // (the min/base terms need them; per-row recomputation was
-    // measurably slower than the scalar path, Stage 72 bench).
-    // Stored in the caller's `deq` scratch.
+    // row_bytes first: cols past MAX_COLS refused
+    // before the xsums scratch is sized (round 37).
+    let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
     let nblocks = cols / 32;
     if deq.len() < nblocks {
         deq.resize(nblocks, 0.0);
     }
-    for b in 0..nblocks {
-        deq[b] = sum_f32(&x[b * 32..(b + 1) * 32]);
+    for gemv_b in 0..nblocks {
+        let lo = gemv_b.saturating_mul(32);
+        let hi = gemv_b.saturating_add(1).saturating_mul(32);
+        let v = sum_f32(x.get(lo..hi).unwrap_or(&[]));
+        if let Some(slot) = deq.get_mut(gemv_b) {
+            *slot = v;
+        }
     }
-    let ty = stream.tensors()[idx].ty;
-    let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
     if row_buf.len() < rb {
         row_buf.resize(rb, 0);
     }
-    for r in 0..rows {
-        // Stage 74: a disk-streamed 1.5B forward pass reads
-        // ~1.1 GB and can exceed the 120 s watchdog between the
-        // per-token kicks in transformer::forward; stamp
-        // progress inside the row loop too (cheap atomic store).
-        if r % 4096 == 0 {
+    for gemv_r in 0..rows {
+        if gemv_r % 4096 == 0 {
             stream.watchdog_kick();
         }
-        // Zero-copy row view when RAM-cached (Stage 74): no
-        // per-row memcpy of the weights.
-        if let Some(bytes) = stream.cached_range(idx, (r * rb) as u64, rb) {
-            y[r] = dequant_dot_xsums(ty, bytes, x, &deq[..nblocks])
-                .map_err(|_| StreamError::UnknownTensorType)?;
-            continue;
+        let off = (gemv_r as u64)
+            .checked_mul(rb as u64)
+            .ok_or(StreamError::TensorTruncated)?;
+        let v = if let Some(bytes) = stream.cached_range(idx, off, rb) {
+            dequant_dot_xsums(ty, bytes, x, deq.get(..nblocks).unwrap_or(&[]))
+                .map_err(dequant_err)?
+        } else {
+            let n = {
+                let buf = row_buf.get_mut(..rb).ok_or(StreamError::TensorTruncated)?;
+                stream.read_tensor(idx, off, buf)?
+            };
+            if n != rb {
+                return Err(StreamError::TensorTruncated);
+            }
+            let bytes = row_buf.get(..rb).ok_or(StreamError::TensorTruncated)?;
+            dequant_dot_xsums(ty, bytes, x, deq.get(..nblocks).unwrap_or(&[]))
+                .map_err(dequant_err)?
+        };
+        if let Some(slot) = y.get_mut(gemv_r) {
+            *slot = v;
         }
-        let n = stream.read_tensor(idx, (r * rb) as u64, &mut row_buf[..rb])?;
-        if n != rb {
-            return Err(StreamError::TensorTruncated);
-        }
-        y[r] = dequant_dot_xsums(ty, &row_buf[..rb], x, &deq[..nblocks])
-            .map_err(|_| StreamError::UnknownTensorType)?;
     }
     Ok(())
 }
 
-/// Batched GEMV for prefill (Stage 72): `ys[b] = W xs[b]` for
-/// `batch` activation vectors sharing one weight matrix. Each
-/// weight row is READ once, then the fused dequant-dot runs per
-/// activation vector. Measured reasoning: on a disk-streamed
-/// model the row-read sharing is a ~5x prefill win (mid toy,
-/// `ai dotbench`); on a RAM-cached model, dequantising the row
-/// to an f32 buffer and SIMD-dotting it per token was SLOWER
-/// than the fused per-token dot (buffer+SIMD Q5_0 measured
-/// 0.58x fused), so the unpack is deliberately not shared —
-/// batched then costs about the same compute as single-token
-/// prefill and never much worse. `xs` is flat `[batch][cols]`,
-/// `ys` flat `[batch][rows]`; `deq` is scratch for the
-/// per-batch x block sums.
+/// Batched GEMV: `ys[b] = W xs[b]`, row read once.
 pub fn gemv_batch<S: TensorSource>(
     stream: &mut S,
     idx: usize,
     xs: &[f32],
     ys: &mut [f32],
     batch: usize,
-    row_buf: &mut std::vec::Vec<u8>,
-    deq: &mut std::vec::Vec<f32>,
+    row_buf: &mut Vec<u8>,
+    deq: &mut Vec<f32>,
 ) -> Result<(), StreamError>
-    ensures { specs.is_ok result → length (ys.now.new) ≡ length (ys.now) }
+    ensures { specs.is_ok result → length (ys.new) ≡ length (ys.old) }
 {
-    let (cols, rows) = {
+    let (cols, rows, ty) = {
         let t = stream
             .tensors()
             .get(idx)
@@ -735,89 +2910,101 @@ pub fn gemv_batch<S: TensorSource>(
         if t.dims.len() < 2 {
             return Err(StreamError::BadTensorIndex);
         }
-        (t.dims[0] as usize, t.dims[1] as usize)
+        let cols = usize::try_from(t.dims.get(0).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        let rows = usize::try_from(t.dims.get(1).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        (cols, rows, t.ty)
     };
-    if batch == 0 || xs.len() != batch * cols || ys.len() != batch * rows {
+    // Checked products (round 37): batch * cols wrapped
+    // to 0 for batch = 2^63 over a 0-row tensor and the
+    // xsums loop then iterated batch times (a hang).
+    let xs_need = batch
+        .checked_mul(cols)
+        .ok_or(StreamError::BadTensorIndex)?;
+    let ys_need = batch
+        .checked_mul(rows)
+        .ok_or(StreamError::BadTensorIndex)?;
+    if batch == 0 || xs.len() != xs_need || ys.len() != ys_need {
         return Err(StreamError::BadTensorIndex);
     }
-    let ty = stream.tensors()[idx].ty;
     let rb = row_bytes(ty, cols).ok_or(StreamError::UnknownTensorType)?;
+    let nblocks = cols / 32;
+    let deq_need = batch
+        .checked_mul(nblocks)
+        .ok_or(StreamError::BadTensorIndex)?;
+    if deq.len() < deq_need {
+        deq.resize(deq_need, 0.0);
+    }
+    for gb_b in 0..batch {
+        for gb_blk in 0..nblocks {
+            let lo = gb_b
+                .saturating_mul(cols)
+                .saturating_add(gb_blk.saturating_mul(32));
+            let hi = lo.saturating_add(32);
+            let v = sum_f32(xs.get(lo..hi).unwrap_or(&[]));
+            let slot_idx = gb_b.saturating_mul(nblocks).saturating_add(gb_blk);
+            if let Some(slot) = deq.get_mut(slot_idx) {
+                *slot = v;
+            }
+        }
+    }
     if row_buf.len() < rb {
         row_buf.resize(rb, 0);
     }
-    // Per-batch, per-32-block sums of x (min/base terms).
-    let nblocks = cols / 32;
-    if deq.len() < batch * nblocks {
-        deq.resize(batch * nblocks, 0.0);
-    }
-    for b in 0..batch {
-        for blk in 0..nblocks {
-            deq[b * nblocks + blk] =
-                sum_f32(&xs[b * cols + blk * 32..b * cols + (blk + 1) * 32]);
-        }
-    }
-    for r in 0..rows {
-        if r % 4096 == 0 {
+    for gb_r in 0..rows {
+        if gb_r % 4096 == 0 {
             stream.watchdog_kick();
         }
-        // Zero-copy row view when RAM-cached (Stage 74), as in gemv.
-        if let Some(bytes) = stream.cached_range(idx, (r * rb) as u64, rb) {
-            for b in 0..batch {
-                ys[b * rows + r] = dequant_dot_xsums(
-                    ty,
-                    bytes,
-                    &xs[b * cols..(b + 1) * cols],
-                    &deq[b * nblocks..(b + 1) * nblocks],
-                )
-                .map_err(|_| StreamError::UnknownTensorType)?;
+        let off = (gb_r as u64)
+            .checked_mul(rb as u64)
+            .ok_or(StreamError::TensorTruncated)?;
+        // Copy the row bytes out of the cache/buffer so
+        // the per-batch dots do not borrow the stream.
+        let mut row_bytes_buf = vec![0u8; rb];
+        if let Some(bytes) = stream.cached_range(idx, off, rb) {
+            let src = bytes.get(..rb).ok_or(StreamError::TensorTruncated)?;
+            row_bytes_buf.copy_from_slice(src);
+        } else {
+            let n = stream.read_tensor(idx, off, &mut row_bytes_buf)?;
+            if n != rb {
+                return Err(StreamError::TensorTruncated);
             }
-            continue;
         }
-        let n = stream.read_tensor(idx, (r * rb) as u64, &mut row_buf[..rb])?;
-        if n != rb {
-            return Err(StreamError::TensorTruncated);
-        }
-        for b in 0..batch {
-            ys[b * rows + r] = dequant_dot_xsums(
+        for gb_b2 in 0..batch {
+            let xlo = gb_b2.saturating_mul(cols);
+            let xhi = xlo.saturating_add(cols);
+            let xrow = xs.get(xlo..xhi).unwrap_or(&[]);
+            let dlo = gb_b2.saturating_mul(nblocks);
+            let dhi = dlo.saturating_add(nblocks);
+            let v = dequant_dot_xsums(
                 ty,
-                &row_buf[..rb],
-                &xs[b * cols..(b + 1) * cols],
-                &deq[b * nblocks..(b + 1) * nblocks],
+                &row_bytes_buf,
+                xrow,
+                deq.get(dlo..dhi).unwrap_or(&[]),
             )
-            .map_err(|_| StreamError::UnknownTensorType)?;
+            .map_err(dequant_err)?;
+            let yidx = gb_b2.saturating_mul(rows).saturating_add(gb_r);
+            if let Some(slot) = ys.get_mut(yidx) {
+                *slot = v;
+            }
         }
     }
     Ok(())
 }
 
-// ---------------------------------------------------------------------
-// Duplicated dependency helpers (marked duplicated-from; see README).
-// This component must compile standalone, so the minimum it calls
-// from other LenaOS modules is copied here verbatim apart from
-// the contract clauses (and, in components/dequant, the safe lane
-// rewrites of dot/sum_f32 documented in components/matmul).
-// Canonical homes: components/ai-math (f16_to_f32),
-// components/dequant (dequant body), components/matmul
-// (dot/sum_f32); ggml_block has no component yet (gguf tranche).
-// ---------------------------------------------------------------------
 
-// duplicated-from: kernel/src/common/ai/gguf.rs (ggml_block)
-/// (elements per block, bytes per block) for the ggml types this reader
-/// knows. Returns None for types it does not know (IQ variants other
-/// than IQ4_NL, vendor types, ...).
-///
-/// Type ids are llama.cpp's ggml_type enum, WITH the removed types
-/// keeping their numbers (Q4_2=4, Q4_3=5 are reserved, support
-/// removed — "always add types at the end ... to keep backward
-/// compatibility"). M4, issue #87: the M3 table was off by one for
-/// everything from Q5_0 on (it read 11=Q4_K, 13=Q6_K, 29=BF16),
-/// which the toy writer copied, so M3 passed self-consistently —
-/// but the real Qwen file uses 12=Q4_K, 14=Q6_K (proven by the
-/// tensor-offset chain: 338/338 offsets chain exactly under this
-/// table and the total is byte-exact; under the M3 table it was
-/// 140/338). A real llama.cpp file was unreadable until this fix.
+// ---- duplicated-from gguf.rs / math.rs ----
+
+#[total]
 pub fn ggml_block(ty: u32) -> Option<(u64, u64)>
-    ensures { (e : ℕ) (b : ℕ) → result ≡ Some (e, b) → 1 ≤ e ∧ e ≤ 256 ∧ 1 ≤ b ∧ b ≤ 292 }
+    ensures { ty ≡ 0 → result ≡ Some (1, 4) }
+    ensures { ty ≡ 2 → result ≡ Some (32, 18) }
+    ensures { ty ≡ 12 → result ≡ Some (256, 144) }
+    ensures { ty ≡ 4 → result ≡ None }
+    ensures { ty ≡ 5 → result ≡ None }
+    ensures { ty ≡ 30 → result ≡ Some (1, 2) }
+    ensures { (e : ℕ) (b : ℕ) → result ≡ Some (e, b) → (1 ≤ e) × (e ≤ 256) × (1 ≤ b) × (b ≤ 292) }
 {
     Some(match ty {
         0 => (1, 4),      // F32
@@ -853,8 +3040,7 @@ pub fn ggml_block(ty: u32) -> Option<(u64, u64)>
     })
 }
 
-// duplicated-from: kernel/src/common/ai/math.rs via components/ai-math (f16_to_f32)
-/// subnormals, infinities and NaNs).
+#[total]
 pub fn f16_to_f32(h: u16) -> f32
     ensures { h ≡ 0x3C00 → result ≡ specs.fin1 }
     ensures { h ≡ 0x0000 → result ≡ specs.fin0 }
@@ -866,21 +3052,22 @@ pub fn f16_to_f32(h: u16) -> f32
         if mant == 0 {
             sign << 31
         } else {
-            // Subnormal: value = mant * 2^-24. Normalise: shift left
-            // `e` times until bit 10 is set, so the value is
-            // (1.frac) * 2^(-14-e) and the f32 exponent field is
-            // 127-14-e. (M4, issue #87: this was 127-15-e, one less,
-            // so every subnormal converted to exactly HALF its true
-            // value. Real Qwen2.5 Q4_K/Q6_K blocks routinely have
-            // subnormal `d` (~1e-5..5e-5, below the f16 normal floor
-            // 2^-14): attn_q row 0 read -11.42 instead of -0.09 and
-            // attn_v row 0 read exactly half, while token_embd row 0
-            // — normal `d` — passed, which hid it.)
-            let mut e = 0i32;
+            // Subnormal: counted form (ai-math proved shape).
+            // mant in 1..=0x3FF; 10 shifts always reach bit
+            // 0x400, e counts shifts taken. m < 1024, not
+            // the bit test (ai-math round 23: identical
+            // while the invariant m <= 2046 holds, and the
+            // preserved goal is then plain arithmetic;
+            // the bit form left grind abstracting bit_and
+            // with a spurious counterexample — round 37
+            // attempt 3, loop-f16_step-preserved).
+            let mut e = 0u32;
             let mut m = mant;
-            while m & 0x400 == 0 {
-                m <<= 1;
-                e += 1;
+            for f16_step in 0..10usize {
+                if m < 1024 {
+                    m <<= 1;
+                    e += 1;
+                }
             }
             m &= 0x3FF;
             (sign << 31) | (((127 - 14 - e) as u32) << 23) | (m << 13)
@@ -891,735 +3078,4 @@ pub fn f16_to_f32(h: u16) -> f32
         (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13)
     };
     f32::from_bits(bits)
-}
-
-// duplicated-from: kernel/src/common/ai/dequant.rs via components/dequant (whole body: row_bytes, scale_min_k4, block dequantisers, dequant_row, dequant_dot[_scalar|_xsums|_multiacc])
-/// Bytes of one row of `cols` elements of ggml type `ty`, or None for
-/// an unknown type / a column count that is not a whole number of
-/// blocks. (K-quant rows need `cols % 256 == 0`; Q4_0/Q8_0 need
-/// `cols % 32 == 0`.)
-pub fn row_bytes(ty: u32, cols: usize) -> Option<usize>
-    ensures { (n : ℕ) → result ≡ Some n → n ≤ cols * 8 }
-{
-    let (block_elems, block_bytes) = ggml_block(ty)?;
-    if cols % block_elems as usize != 0 {
-        return None;
-    }
-    Some(cols / block_elems as usize * block_bytes as usize)
-}
-
-/// Unpack the 6-bit scale/min of group `j` (0..8) from a Q4_K/Q5_K
-/// `scales[12]` array. Direct transcription of
-/// `get_scale_min_k4` in ggml-quants.c.
-fn scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
-    if j < 4 {
-        (q[j] & 63, q[j + 4] & 63)
-    } else {
-        (
-            (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4),
-            (q[j + 4] >> 4) | ((q[j] >> 6) << 4),
-        )
-    }
-}
-
-/// Dequantise one 144-byte Q4_K block into 256 f32 values.
-pub fn dequant_q4k_block(block: &[u8], out: &mut [f32])
-    requires { length (block.now) ≡ 144 ∧ length (out.old) ≡ 256 }
-{
-    debug_assert_eq!(block.len(), 144);
-    debug_assert_eq!(out.len(), 256);
-    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-    let dmin = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
-    let scales = &block[4..16];
-    let qs = &block[16..144];
-    let mut is = 0usize;
-    let mut qoff = 0usize;
-    let mut ooff = 0usize;
-    for _ in 0..4 {
-        let (sc0, m0) = scale_min_k4(is, scales);
-        let (sc1, m1) = scale_min_k4(is + 1, scales);
-        let d1 = d * sc0 as f32;
-        let m1f = dmin * m0 as f32;
-        let d2 = d * sc1 as f32;
-        let m2f = dmin * m1 as f32;
-        for l in 0..32 {
-            out[ooff + l] = d1 * (qs[qoff + l] & 0xF) as f32 - m1f;
-        }
-        for l in 0..32 {
-            out[ooff + 32 + l] = d2 * (qs[qoff + l] >> 4) as f32 - m2f;
-        }
-        qoff += 32;
-        ooff += 64;
-        is += 2;
-    }
-}
-
-/// Dequantise one 210-byte Q6_K block into 256 f32 values.
-/// Layout (llama.cpp `block_q6_K`): ql[128], qh[64], scales[16]
-/// (i8), d: f16 LAST — not first (M4 fix, issue #87).
-pub fn dequant_q6k_block(block: &[u8], out: &mut [f32])
-    requires { length (block.now) ≡ 210 ∧ length (out.old) ≡ 256 }
-{
-    debug_assert_eq!(block.len(), 210);
-    debug_assert_eq!(out.len(), 256);
-    let d = f16_to_f32(u16::from_le_bytes([block[208], block[209]]));
-    // ql[128] at 0..128, qh[64] at 128..192, scales[16] (i8) at 192..208.
-    let mut ql_off = 0usize;
-    let mut qh_off = 128usize;
-    let mut sc_off = 192usize;
-    let mut ooff = 0usize;
-    for _ in 0..2 {
-        for l in 0..32 {
-            let is = l / 16;
-            let q1 = ((block[ql_off + l] & 0xF) | (((block[qh_off + l] >> 0) & 3) << 4)) as i32
-                - 32;
-            let q2 = ((block[ql_off + l + 32] & 0xF)
-                | (((block[qh_off + l] >> 2) & 3) << 4)) as i32
-                - 32;
-            let q3 = ((block[ql_off + l] >> 4) | (((block[qh_off + l] >> 4) & 3) << 4)) as i32
-                - 32;
-            let q4 = ((block[ql_off + l + 32] >> 4)
-                | (((block[qh_off + l] >> 6) & 3) << 4)) as i32
-                - 32;
-            out[ooff + l] = d * block[sc_off + is] as i8 as f32 * q1 as f32;
-            out[ooff + l + 32] = d * block[sc_off + is + 2] as i8 as f32 * q2 as f32;
-            out[ooff + l + 64] = d * block[sc_off + is + 4] as i8 as f32 * q3 as f32;
-            out[ooff + l + 96] = d * block[sc_off + is + 6] as i8 as f32 * q4 as f32;
-        }
-        ooff += 128;
-        ql_off += 64;
-        qh_off += 32;
-        sc_off += 8;
-    }
-}
-
-/// Dequantise one 18-byte Q4_0 block into 32 f32 values.
-pub fn dequant_q4_0_block(block: &[u8], out: &mut [f32])
-    requires { length (block.now) ≡ 18 ∧ length (out.old) ≡ 32 }
-{
-    debug_assert_eq!(block.len(), 18);
-    debug_assert_eq!(out.len(), 32);
-    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-    for l in 0..16 {
-        out[l] = d * (block[2 + l] & 0xF) as f32 - 8.0 * d;
-        out[16 + l] = d * (block[2 + l] >> 4) as f32 - 8.0 * d;
-    }
-}
-
-/// Dequantise one 34-byte Q8_0 block into 32 f32 values.
-pub fn dequant_q8_0_block(block: &[u8], out: &mut [f32])
-    requires { length (block.now) ≡ 34 ∧ length (out.old) ≡ 32 }
-{
-    debug_assert_eq!(block.len(), 34);
-    debug_assert_eq!(out.len(), 32);
-    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-    for l in 0..32 {
-        out[l] = d * block[2 + l] as i8 as f32;
-    }
-}
-
-/// Dequantise a whole row (`data` is one row's bytes, `out.len()` is
-/// the element count) of any supported ggml type. Returns an error
-/// string for an unknown type or a length mismatch.
-pub fn dequant_row(ty: u32, data: &[u8], out: &mut [f32]) -> Result<(), &'static str>
-    ensures { specs.is_ok result → length (out.new.new) ≡ length (out.new) }
-{
-    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
-    let block_elems = block_elems as usize;
-    let block_bytes = block_bytes as usize;
-    if out.len() % block_elems != 0 {
-        return Err("row length is not a whole number of blocks");
-    }
-    if data.len() != out.len() / block_elems * block_bytes {
-        return Err("row byte length does not match element count");
-    }
-    match ty {
-        0 => {
-            // F32
-            for (i, o) in out.iter_mut().enumerate() {
-                *o = f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
-            }
-        }
-        1 | 30 => {
-            // F16 / BF16: BF16 is truncated f32, not f16 — only F16
-            // is decoded here; BF16 falls through to the same path
-            // only if the caller meant F16. (Real Qwen files do not
-            // use BF16 weights; this arm is F16.)
-            if ty == 30 {
-                return Err("BF16 weights not supported");
-            }
-            for (i, o) in out.iter_mut().enumerate() {
-                *o = f16_to_f32(u16::from_le_bytes(
-                    data[i * 2..i * 2 + 2].try_into().unwrap(),
-                ));
-            }
-        }
-        2 => {
-            for b in 0..out.len() / 32 {
-                dequant_q4_0_block(&data[b * 18..(b + 1) * 18], &mut out[b * 32..(b + 1) * 32]);
-            }
-        }
-        3 | 6 | 7 => {
-            // Q4_1 (3): d,m f16 + qs[16], value d*nibble + m.
-            // Q5_0 (6): d f16 + qh u32 + qs[16], value
-            //   d*((qh_bit<<4)|nibble - 16). Qwen2.5-0.5B Q4_K_M is
-            //   mostly Q5_0 (small-model recipe) — Stage 67.
-            // Q5_1 (7): d,m f16 + qh u32 + qs[16], value
-            //   d*((qh_bit<<4)|nibble) + m.
-            let bb = block_bytes;
-            for b in 0..out.len() / 32 {
-                let blk = &data[b * bb..(b + 1) * bb];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let (m, qh, qs_off) = match ty {
-                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
-                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
-                    _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
-                          u32::from_le_bytes(blk[4..8].try_into().unwrap()), 8),
-                };
-                for l in 0..16 {
-                    let lo = (blk[qs_off + l] & 0xF) as u32 | (((qh >> l) & 1) << 4);
-                    let hi = (blk[qs_off + l] >> 4) as u32 | (((qh >> (l + 16)) & 1) << 4);
-                    let base = if ty == 6 { -16.0 * d } else { m };
-                    out[b * 32 + l] = d * lo as f32 + base;
-                    out[b * 32 + 16 + l] = d * hi as f32 + base;
-                }
-            }
-        }
-        8 => {
-            // ggml type 8 = Q8_0 (7 is Q5_1) — Stage 67 fix: this
-            // arm was keyed 7, so real Q8_0 tensors (Qwen2.5-0.5B
-            // embeddings) failed as unknown type.
-            for b in 0..out.len() / 32 {
-                dequant_q8_0_block(&data[b * 34..(b + 1) * 34], &mut out[b * 32..(b + 1) * 32]);
-            }
-        }
-        12 => {
-            for b in 0..out.len() / 256 {
-                dequant_q4k_block(&data[b * 144..(b + 1) * 144], &mut out[b * 256..(b + 1) * 256]);
-            }
-        }
-        14 => {
-            for b in 0..out.len() / 256 {
-                dequant_q6k_block(&data[b * 210..(b + 1) * 210], &mut out[b * 256..(b + 1) * 256]);
-            }
-        }
-        _ => return Err("ggml type known but no dequantiser implemented"),
-    }
-    Ok(())
-}
-
-/// Fused dequantise-and-dot for one row (Stage 67): `sum(dequant(data) * x)`
-/// without materialising the f32 row. Same values as dequant_row + dot,
-/// one pass over the quantised bytes, no scratch traffic. Q4_K uses the
-/// group structure: per 32-group, d*sc*sum(q*x) - dmin*m*sum(x).
-pub fn dequant_dot_scalar(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
-    ensures { length (x.now) ≡ 0 × (ty ≡ 0 ⊎ ty ≡ 2 ⊎ ty ≡ 12) → result ≡ Ok specs.fin0 }
-{
-    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
-    let (be, bb) = (block_elems as usize, block_bytes as usize);
-    if x.len() % be != 0 || data.len() != x.len() / be * bb {
-        return Err("row length mismatch");
-    }
-    let mut total = 0.0f32;
-    match ty {
-        0 => {
-            for (i, &xv) in x.iter().enumerate() {
-                total += f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap()) * xv;
-            }
-        }
-        1 => {
-            for (i, &xv) in x.iter().enumerate() {
-                total += f16_to_f32(u16::from_le_bytes(data[i * 2..i * 2 + 2].try_into().unwrap())) * xv;
-            }
-        }
-        2 => {
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * 18..(b + 1) * 18];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let xb = &x[b * 32..(b + 1) * 32];
-                let mut s = 0.0f32;
-                for l in 0..16 {
-                    s += (blk[2 + l] & 0xF) as f32 * xb[l]
-                        + (blk[2 + l] >> 4) as f32 * xb[16 + l];
-                }
-                let xsum: f32 = xb.iter().sum();
-                total += d * (s - 8.0 * xsum);
-            }
-        }
-        3 | 6 | 7 => {
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * bb..(b + 1) * bb];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let (m, qh, qs_off) = match ty {
-                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
-                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
-                    _ => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
-                          u32::from_le_bytes(blk[4..8].try_into().unwrap()), 8),
-                };
-                let xb = &x[b * 32..(b + 1) * 32];
-                let base = if ty == 6 { -16.0 * d } else { m };
-                let mut s = 0.0f32;
-                let mut xsum = 0.0f32;
-                for l in 0..16 {
-                    let lo = (blk[qs_off + l] & 0xF) as u32 | (((qh >> l) & 1) << 4);
-                    let hi = (blk[qs_off + l] >> 4) as u32 | (((qh >> (l + 16)) & 1) << 4);
-                    s += lo as f32 * xb[l] + hi as f32 * xb[16 + l];
-                    xsum += xb[l] + xb[16 + l];
-                }
-                total += d * s + base * xsum;
-            }
-        }
-        8 => {
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * 34..(b + 1) * 34];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let xb = &x[b * 32..(b + 1) * 32];
-                let mut s = 0.0f32;
-                for l in 0..32 {
-                    s += blk[2 + l] as i8 as f32 * xb[l];
-                }
-                total += d * s;
-            }
-        }
-        12 => {
-            for b in 0..x.len() / 256 {
-                let blk = &data[b * 144..(b + 1) * 144];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
-                let scales = &blk[4..16];
-                let qs = &blk[16..144];
-                let xb = &x[b * 256..(b + 1) * 256];
-                let mut is = 0usize;
-                for chunk in 0..4 {
-                    let (sc0, m0) = scale_min_k4(is, scales);
-                    let (sc1, m1) = scale_min_k4(is + 1, scales);
-                    let qoff = chunk * 32;
-                    let xoff = chunk * 64;
-                    let mut s0 = 0.0f32;
-                    let mut s1 = 0.0f32;
-                    let mut x0 = 0.0f32;
-                    let mut x1 = 0.0f32;
-                    for l in 0..32 {
-                        let byte = qs[qoff + l];
-                        s0 += (byte & 0xF) as f32 * xb[xoff + l];
-                        s1 += (byte >> 4) as f32 * xb[xoff + 32 + l];
-                        x0 += xb[xoff + l];
-                        x1 += xb[xoff + 32 + l];
-                    }
-                    total += d * sc0 as f32 * s0 - dmin * m0 as f32 * x0
-                        + d * sc1 as f32 * s1 - dmin * m1 as f32 * x1;
-                    is += 2;
-                }
-            }
-        }
-        14 => {
-            for b in 0..x.len() / 256 {
-                let blk = &data[b * 210..(b + 1) * 210];
-                let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
-                let xb = &x[b * 256..(b + 1) * 256];
-                let mut ql_off = 0usize;
-                let mut qh_off = 128usize;
-                let mut sc_off = 192usize;
-                let mut ooff = 0usize;
-                for _ in 0..2 {
-                    // Four 32-lanes, each split into two 16-groups by scale.
-                    let mut acc = [0.0f32; 8];
-                    for l in 0..32 {
-                        let g = l / 16;
-                        let q1 = ((blk[ql_off + l] & 0xF) | (((blk[qh_off + l] >> 0) & 3) << 4)) as i32 - 32;
-                        let q2 = ((blk[ql_off + l + 32] & 0xF) | (((blk[qh_off + l] >> 2) & 3) << 4)) as i32 - 32;
-                        let q3 = ((blk[ql_off + l] >> 4) | (((blk[qh_off + l] >> 4) & 3) << 4)) as i32 - 32;
-                        let q4 = ((blk[ql_off + l + 32] >> 4) | (((blk[qh_off + l] >> 6) & 3) << 4)) as i32 - 32;
-                        acc[g] += q1 as f32 * xb[ooff + l];
-                        acc[2 + g] += q2 as f32 * xb[ooff + 32 + l];
-                        acc[4 + g] += q3 as f32 * xb[ooff + 64 + l];
-                        acc[6 + g] += q4 as f32 * xb[ooff + 96 + l];
-                    }
-                    for g in 0..8 {
-                        total += d * blk[sc_off + g] as i8 as f32 * acc[g];
-                    }
-                    ooff += 128;
-                    ql_off += 64;
-                    qh_off += 32;
-                    sc_off += 8;
-                }
-            }
-        }
-        _ => return Err("ggml type known but no dequantiser implemented"),
-    }
-    Ok(total)
-}
-
-/// Fused dequantise-and-dot, Stage 72 fast path. Per-type
-/// dispatch chosen by `ai dotbench` measurement under QEMU TCG
-/// (two runs, 12 Dec 2026; native Pi/NEON may rank differently):
-/// * Q4_0, F32, F16: unpack block levels into a stack
-///   buffer, one SIMD `dot` (SSE2/NEON, see matmul), scale once.
-///   Q4_0 measured ~2x scalar.
-/// * Q5_0/Q4_1/Q5_1, Q6_K, Q4_K: fused multi-accumulator
-///   (`dequant_dot_multiacc`). Q4_K joined this group in Stage 74:
-///   it is most of Qwen2.5-1.5B, and `ai dotbench` measured the
-///   multiacc path at 47.0 Melem/s vs 43.0 for the buffer+SIMD
-///   dispatch (Stage 72 run) — the per-32-group horizontal sums in
-///   `dot` cost more than the 4-wide multiply-adds save. Q5_0
-///   (most of Qwen2.5-0.5B)
-///   measured 1.36x scalar; buffer+SIMD was 0.58-0.76x there —
-///   the stack-buffer stores and per-32 horizontal sums cost
-///   more under TCG than the 4-wide multiply-adds save.
-/// * Q8_0: plain scalar fused was fastest in both runs.
-/// The Stage 67 scalar version (`dequant_dot_scalar`) is kept as
-/// the reference. Same maths throughout, different summation
-/// order: agrees to float rounding (checked by `ai dotbench`).
-pub fn dequant_dot(ty: u32, data: &[u8], x: &[f32]) -> Result<f32, &'static str>
-    ensures { length (x.now) ≡ 0 × (ty ≡ 0 ⊎ ty ≡ 2 ⊎ ty ≡ 12) → result ≡ Ok specs.fin0 }
-{
-    // Types with a min/base term need sum(x) per 32-element
-    // block; computing it inside the row loop would re-sum x for
-    // every weight row. `gemv` precomputes it once per matrix
-    // via dequant_dot_xsums; this wrapper is for one-off calls.
-    if matches!(ty, 2 | 3 | 6 | 7 | 12) {
-        let xsums: std::vec::Vec<f32> =
-            x.chunks_exact(32).map(|c| sum_f32(c)).collect();
-        dequant_dot_xsums(ty, data, x, &xsums)
-    } else {
-        dequant_dot_xsums(ty, data, x, &[])
-    }
-}
-
-/// `dequant_dot` with per-32-block sums of x precomputed by the
-/// caller (`xsums[b] = sum(x[b*32..(b+1)*32])`; ignored for
-/// types without a min/base term).
-pub fn dequant_dot_xsums(
-    ty: u32,
-    data: &[u8],
-    x: &[f32],
-    xsums: &[f32],
-) -> Result<f32, &'static str>
-    requires { length (xsums.now) ≥ length (x.now) / 32 ∨ ¬ (ty ≡ 2 ∨ ty ≡ 3 ∨ ty ≡ 6 ∨ ty ≡ 7 ∨ ty ≡ 12) }
-{
-    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
-    let (be, bb) = (block_elems as usize, block_bytes as usize);
-    if x.len() % be != 0 || data.len() != x.len() / be * bb {
-        return Err("row length mismatch");
-    }
-    // Per-type dispatch (see doc comment above).
-    match ty {
-        3 | 6 | 7 | 12 | 14 => return dequant_dot_multiacc(ty, data, x, xsums),
-        8 => return dequant_dot_scalar(ty, data, x),
-        _ => {}
-    }
-    let mut total = 0.0f32;
-    match ty {
-        0 | 1 => {
-            // F32 / F16: convert in 128-element chunks, SIMD dot.
-            let mut q = [0.0f32; 128];
-            let mut i = 0usize;
-            while i < x.len() {
-                let n = (x.len() - i).min(128);
-                for j in 0..n {
-                    q[j] = if ty == 0 {
-                        f32::from_le_bytes(
-                            data[(i + j) * 4..(i + j) * 4 + 4].try_into().unwrap(),
-                        )
-                    } else {
-                        f16_to_f32(u16::from_le_bytes(
-                            data[(i + j) * 2..(i + j) * 2 + 2].try_into().unwrap(),
-                        ))
-                    };
-                }
-                total += dot(&q[..n], &x[i..i + n]);
-                i += n;
-            }
-        }
-        2 => {
-            // Q4_0: value d*(nibble-8).
-            let mut q = [0.0f32; 32];
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * 18..(b + 1) * 18];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                for l in 0..16 {
-                    q[l] = (blk[2 + l] & 0xF) as f32;
-                    q[16 + l] = (blk[2 + l] >> 4) as f32;
-                }
-                let xb = &x[b * 32..(b + 1) * 32];
-                total += d * (dot(&q, xb) - 8.0 * xsums[b]);
-            }
-        }
-        3 | 6 | 7 => {
-            // Q4_1 / Q5_0 / Q5_1 (Q5_0 is most of Qwen2.5-0.5B).
-            let mut q = [0.0f32; 32];
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * bb..(b + 1) * bb];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let (m, qh, qs_off) = match ty {
-                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
-                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
-                    _ => (
-                        f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
-                        u32::from_le_bytes(blk[4..8].try_into().unwrap()),
-                        8,
-                    ),
-                };
-                for l in 0..16 {
-                    q[l] = ((blk[qs_off + l] & 0xF) as u32 | (((qh >> l) & 1) << 4)) as f32;
-                    q[16 + l] =
-                        ((blk[qs_off + l] >> 4) as u32 | (((qh >> (l + 16)) & 1) << 4)) as f32;
-                }
-                let xb = &x[b * 32..(b + 1) * 32];
-                let base = if ty == 6 { -16.0 * d } else { m };
-                total += d * dot(&q, xb) + base * xsums[b];
-            }
-        }
-        8 => {
-            // Q8_0: value d*i8.
-            let mut q = [0.0f32; 32];
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * 34..(b + 1) * 34];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                for l in 0..32 {
-                    q[l] = blk[2 + l] as i8 as f32;
-                }
-                total += d * dot(&q, &x[b * 32..(b + 1) * 32]);
-            }
-        }
-        12 => {
-            // Q4_K: eight 32-groups, value d*sc*q - dmin*m.
-            let mut q = [0.0f32; 32];
-            for b in 0..x.len() / 256 {
-                let blk = &data[b * 144..(b + 1) * 144];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
-                let scales = &blk[4..16];
-                let qs = &blk[16..144];
-                let xb = &x[b * 256..(b + 1) * 256];
-                let mut is = 0usize;
-                for chunk in 0..4 {
-                    let (sc0, m0) = scale_min_k4(is, scales);
-                    let (sc1, m1) = scale_min_k4(is + 1, scales);
-                    for l in 0..32 {
-                        q[l] = (qs[chunk * 32 + l] & 0xF) as f32;
-                    }
-                    let x0 = &xb[chunk * 64..chunk * 64 + 32];
-                    total += d * sc0 as f32 * dot(&q, x0) - dmin * m0 as f32 * xsums[b * 8 + chunk * 2];
-                    for l in 0..32 {
-                        q[l] = (qs[chunk * 32 + l] >> 4) as f32;
-                    }
-                    let x1 = &xb[chunk * 64 + 32..chunk * 64 + 64];
-                    total += d * sc1 as f32 * dot(&q, x1) - dmin * m1 as f32 * xsums[b * 8 + chunk * 2 + 1];
-                    is += 2;
-                }
-            }
-        }
-        14 => {
-            // Q6_K: value d*scale16*(q-32), scales per 16 elements.
-            let mut q = [0.0f32; 256];
-            for b in 0..x.len() / 256 {
-                let blk = &data[b * 210..(b + 1) * 210];
-                let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
-                let xb = &x[b * 256..(b + 1) * 256];
-                let mut ql_off = 0usize;
-                let mut qh_off = 128usize;
-                let mut ooff = 0usize;
-                for _ in 0..2 {
-                    for l in 0..32 {
-                        q[ooff + l] = (((blk[ql_off + l] & 0xF)
-                            | (((blk[qh_off + l] >> 0) & 3) << 4)) as i32
-                            - 32) as f32;
-                        q[ooff + 32 + l] = (((blk[ql_off + l + 32] & 0xF)
-                            | (((blk[qh_off + l] >> 2) & 3) << 4)) as i32
-                            - 32) as f32;
-                        q[ooff + 64 + l] = (((blk[ql_off + l] >> 4)
-                            | (((blk[qh_off + l] >> 4) & 3) << 4)) as i32
-                            - 32) as f32;
-                        q[ooff + 96 + l] = (((blk[ql_off + l + 32] >> 4)
-                            | (((blk[qh_off + l] >> 6) & 3) << 4)) as i32
-                            - 32) as f32;
-                    }
-                    ooff += 128;
-                    ql_off += 64;
-                    qh_off += 32;
-                }
-                for g in 0..16 {
-                    let scale = blk[192 + g] as i8 as f32;
-                    total += d * scale * dot(&q[g * 16..(g + 1) * 16], &xb[g * 16..(g + 1) * 16]);
-                }
-            }
-        }
-        _ => return Err("ggml type known but no dequantiser implemented"),
-    }
-    Ok(total)
-}
-
-/// Fused dequant-dot with 4 accumulators (Stage 72 bench
-/// variant): same unpack as `dequant_dot_scalar`, but the serial
-/// add chain is split 4 ways so the host CPU (native or TCG
-/// translation) can pipeline the multiply-adds. Only the types
-/// that dominate real models; other types return Err.
-pub fn dequant_dot_multiacc(
-    ty: u32,
-    data: &[u8],
-    x: &[f32],
-    xsums: &[f32],
-) -> Result<f32, &'static str>
-    requires { length (xsums.now) ≥ length (x.now) / 32 ∨ ¬ (ty ≡ 2 ∨ ty ≡ 3 ∨ ty ≡ 6 ∨ ty ≡ 7 ∨ ty ≡ 12) }
-{
-    let (block_elems, block_bytes) = ggml_block(ty).ok_or("unknown ggml type")?;
-    let (be, bb) = (block_elems as usize, block_bytes as usize);
-    if x.len() % be != 0 || data.len() != x.len() / be * bb {
-        return Err("row length mismatch");
-    }
-    let mut total = 0.0f32;
-    match ty {
-        2 => {
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * 18..(b + 1) * 18];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let xb = &x[b * 32..(b + 1) * 32];
-                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                for l in (0..16).step_by(4) {
-                    macro_rules! term {
-                        ($j:expr, $acc:ident) => {
-                            $acc += (blk[2 + l + $j] & 0xF) as f32 * xb[l + $j]
-                                + (blk[2 + l + $j] >> 4) as f32 * xb[16 + l + $j]
-                        };
-                    }
-                    term!(0, s0);
-                    term!(1, s1);
-                    term!(2, s2);
-                    term!(3, s3);
-                }
-                total += d * (((s0 + s1) + (s2 + s3)) - 8.0 * xsums[b]);
-            }
-        }
-        3 | 6 | 7 => {
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * bb..(b + 1) * bb];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let (m, qh, qs_off) = match ty {
-                    3 => (f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])), 0u32, 4),
-                    6 => (0.0, u32::from_le_bytes(blk[2..6].try_into().unwrap()), 6),
-                    _ => (
-                        f16_to_f32(u16::from_le_bytes([blk[2], blk[3]])),
-                        u32::from_le_bytes(blk[4..8].try_into().unwrap()),
-                        8,
-                    ),
-                };
-                let xb = &x[b * 32..(b + 1) * 32];
-                let base = if ty == 6 { -16.0 * d } else { m };
-                // Named accumulators (array indexing by l&3
-                // measurably blocked pipelining/vectorisation).
-                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                for l in (0..16).step_by(4) {
-                    macro_rules! term {
-                        ($j:expr, $acc:ident) => {{
-                            let lo = (blk[qs_off + l + $j] & 0xF) as u32
-                                | (((qh >> (l + $j)) & 1) << 4);
-                            let hi = (blk[qs_off + l + $j] >> 4) as u32
-                                | (((qh >> (l + $j + 16)) & 1) << 4);
-                            $acc += lo as f32 * xb[l + $j] + hi as f32 * xb[16 + l + $j];
-                        }};
-                    }
-                    term!(0, s0);
-                    term!(1, s1);
-                    term!(2, s2);
-                    term!(3, s3);
-                }
-                total += d * ((s0 + s1) + (s2 + s3)) + base * xsums[b];
-            }
-        }
-        8 => {
-            for b in 0..x.len() / 32 {
-                let blk = &data[b * 34..(b + 1) * 34];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let xb = &x[b * 32..(b + 1) * 32];
-                let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                for l in (0..32).step_by(4) {
-                    s0 += blk[2 + l] as i8 as f32 * xb[l];
-                    s1 += blk[3 + l] as i8 as f32 * xb[l + 1];
-                    s2 += blk[4 + l] as i8 as f32 * xb[l + 2];
-                    s3 += blk[5 + l] as i8 as f32 * xb[l + 3];
-                }
-                total += d * ((s0 + s1) + (s2 + s3));
-            }
-        }
-        12 => {
-            for b in 0..x.len() / 256 {
-                let blk = &data[b * 144..(b + 1) * 144];
-                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
-                let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
-                let scales = &blk[4..16];
-                let qs = &blk[16..144];
-                let xb = &x[b * 256..(b + 1) * 256];
-                let mut is = 0usize;
-                for chunk in 0..4 {
-                    let (sc0, m0) = scale_min_k4(is, scales);
-                    let (sc1, m1) = scale_min_k4(is + 1, scales);
-                    let (mut a0, mut a1, mut a2, mut a3) =
-                        (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                    let (mut c0, mut c1, mut c2, mut c3) =
-                        (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                    for l in (0..32).step_by(4) {
-                        macro_rules! term {
-                            ($j:expr, $aa:ident, $cc:ident) => {{
-                                let byte = qs[chunk * 32 + l + $j];
-                                $aa += (byte & 0xF) as f32 * xb[chunk * 64 + l + $j];
-                                $cc += (byte >> 4) as f32 * xb[chunk * 64 + 32 + l + $j];
-                            }};
-                        }
-                        term!(0, a0, c0);
-                        term!(1, a1, c1);
-                        term!(2, a2, c2);
-                        term!(3, a3, c3);
-                    }
-                    total += d * sc0 as f32 * ((a0 + a1) + (a2 + a3))
-                        - dmin * m0 as f32 * xsums[b * 8 + chunk * 2]
-                        + d * sc1 as f32 * ((c0 + c1) + (c2 + c3))
-                        - dmin * m1 as f32 * xsums[b * 8 + chunk * 2 + 1];
-                    is += 2;
-                }
-            }
-        }
-        14 => {
-            for b in 0..x.len() / 256 {
-                let blk = &data[b * 210..(b + 1) * 210];
-                let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
-                let xb = &x[b * 256..(b + 1) * 256];
-                let mut ql_off = 0usize;
-                let mut qh_off = 128usize;
-                let mut sc_off = 192usize;
-                let mut ooff = 0usize;
-                for _ in 0..2 {
-                    let mut acc = [[0.0f32; 2]; 8];
-                    for l in 0..32 {
-                        let g = l / 16;
-                        let q1 = ((blk[ql_off + l] & 0xF)
-                            | (((blk[qh_off + l] >> 0) & 3) << 4)) as i32
-                            - 32;
-                        let q2 = ((blk[ql_off + l + 32] & 0xF)
-                            | (((blk[qh_off + l] >> 2) & 3) << 4)) as i32
-                            - 32;
-                        let q3 = ((blk[ql_off + l] >> 4)
-                            | (((blk[qh_off + l] >> 4) & 3) << 4)) as i32
-                            - 32;
-                        let q4 = ((blk[ql_off + l + 32] >> 4)
-                            | (((blk[qh_off + l] >> 6) & 3) << 4)) as i32
-                            - 32;
-                        acc[g][l & 1] += q1 as f32 * xb[ooff + l];
-                        acc[2 + g][l & 1] += q2 as f32 * xb[ooff + 32 + l];
-                        acc[4 + g][l & 1] += q3 as f32 * xb[ooff + 64 + l];
-                        acc[6 + g][l & 1] += q4 as f32 * xb[ooff + 96 + l];
-                    }
-                    for g in 0..8 {
-                        total += d * blk[sc_off + g] as i8 as f32 * (acc[g][0] + acc[g][1]);
-                    }
-                    ooff += 128;
-                    ql_off += 64;
-                    qh_off += 32;
-                    sc_off += 8;
-                }
-            }
-        }
-        _ => return Err("multiacc: type not implemented"),
-    }
-    Ok(total)
 }

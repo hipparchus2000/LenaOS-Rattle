@@ -1,7 +1,11 @@
 // Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
 // Sequential main: global DESKTOP_UI and host stubs shared.
-//   { echo 'pub mod desktop_ui {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-desktop-ui && timeout 60 /tmp/diff-desktop-ui
+// Strip recipe (round 37: unconfined/targets/ensures lines
+// dropped, Drop derive and the Unconditional bound removed,
+// std-Mutex lock() unwrapped with the spin-Mutex sites
+// reverted -- DESKTOP_UI, vesa driver(), DRIVER, LazyMutex):
+//   { echo 'pub mod desktop_ui {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined)\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/#\[derive\(Drop\)\]//g; s/, Drop\)/)/g; s/where fn\(\) -> T: Unconditional//g; s/ \+ Drop//g; s/\.lock\(\)/.lock().unwrap()/g; s/DESKTOP_UI\.lock\(\)\.unwrap\(\)/DESKTOP_UI.lock()/g; s/driver\(\)\.lock\(\)\.unwrap\(\)/driver().lock()/g; s/DRIVER\.lock\(\)\.unwrap\(\)/DRIVER.lock()/g; s/\)\)\.lock\(\)\.unwrap\(\)/)).lock()/g'; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on tests/differential.rs -o /tmp/diff-desktop-ui && timeout 60 /tmp/diff-desktop-ui
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
 mod lib;
@@ -54,7 +58,7 @@ fn main() {
     check!("desktop folder labels", texts().iter().any(|t| t=="documents"));
 
     // Dock: Browser opens hello.html, URL bar focused+selected
-    check!("dock browser click", ui.handle_click(288,746));
+    check!("dock browser click", ui.handle_click(352,746));
     check!("browser navigated hello", host::browser::navigations()==vec!["file:///hello.html".to_string()]);
     check!("announce Browser", host::platform::accessibility::announced().iter().any(|a| a.1=="Browser"));
     // Ctrl-C copies selected URL
@@ -76,7 +80,7 @@ fn main() {
     reset();
     let mut ui = DesktopUI::new();
     host::platform::permissions::seed_prompt(7,"evil-app","camera");
-    check!("modal swallows dock click", ui.handle_click(288,746));
+    check!("modal swallows dock click", ui.handle_click(352,746));
     check!("no navigation under modal", host::browser::navigations().is_empty());
     check!("modal swallows key", ui.handle_key(b'x'));
     check!("prompt still pending", host::platform::permissions::pending_prompts().len()==1);
@@ -87,10 +91,10 @@ fn main() {
     check!("allow once click", ui.handle_click(350+20+10,446+10));
     check!("once resolved", host::platform::permissions::resolved().last().map(|r| r.1)==Some(host::platform::permissions::GrantMode::Once));
 
-    // Launcher: Apps dock icon (i=9, centre 864,746), Enter launches Writer
+    // Launcher: Apps dock icon (i=8 of 10, centre 800,746), Enter launches Writer
     reset();
     let mut ui = DesktopUI::new();
-    check!("apps dock click", ui.handle_click(864,746));
+    check!("apps dock click", ui.handle_click(800,746));
     check!("launcher announced", host::platform::accessibility::announced().iter().any(|a| a.0=="Launcher" && a.1=="Apps"));
     check!("launcher key modal", ui.handle_key(b'z'));
     check!("launcher enter", ui.handle_key(b'\n'));
@@ -99,22 +103,22 @@ fn main() {
     // from Writer covers the dock at y=746)
     reset();
     let mut ui = DesktopUI::new();
-    check!("games dock click", ui.handle_click(928,746));
+    check!("games dock click", ui.handle_click(864,746));
     check!("launcher esc", ui.handle_key(27));
     check!("key after esc not consumed by launcher", !ui.handle_key(b'z'));
 
-    // Snip: dock Snip (i=11 centre 992,746), Esc cancels
+    // Snip: dock Snip (i=9 centre 928,746), Esc cancels
     reset();
     let mut ui = DesktopUI::new();
-    check!("snip dock click", ui.handle_click(992,746));
+    check!("snip dock click", ui.handle_click(928,746));
     check!("snip esc", ui.handle_key(27));
 
-    // File manager via dock Files (352,746); seeded entries drawn
+    // File manager via dock Files (416,746); seeded entries drawn
     reset();
     host::fs::boot_disk::seed("/hello.txt", b"hi");
     host::fs::boot_disk::create_dir("/docs").unwrap();
     let mut ui = DesktopUI::new();
-    check!("files dock click", ui.handle_click(352,746));
+    check!("files dock click", ui.handle_click(416,746));
     check!("fm announced", host::platform::accessibility::announced().iter().any(|a| a.1=="Files, /"));
     draw(&mut ui);
     check!("fm entry drawn", texts().iter().any(|t| t.contains("hello.txt")));
@@ -130,7 +134,7 @@ fn main() {
     // Notepad typing incl non-ASCII char
     reset();
     let mut ui = DesktopUI::new();
-    check!("notepad dock", ui.handle_click(416,746));
+    check!("notepad dock", ui.handle_click(480,746));
     for c in "hi".bytes() { ui.handle_key(c); }
     check!("non-ascii char consumed", ui.handle_char('\u{00a3}'));
     draw(&mut ui);
@@ -140,9 +144,10 @@ fn main() {
     ui.handle_key(b'X');
     draw(&mut ui);
     check!("selection replaced", texts().iter().any(|t| t=="X") || texts().iter().any(|t| t.starts_with('X')));
-    // One app window only: opening Terminal discards Notepad state
-    check!("terminal dock replaces app", ui.handle_click(480,746));
-    check!("notepad dock again", ui.handle_click(416,746));
+    // One app window only: opening Tasks discards Notepad state
+    // (Terminal left the dock 20 Dec; Tasks is i=4, centre 608)
+    check!("tasks dock replaces app", ui.handle_click(608,746));
+    check!("notepad dock again", ui.handle_click(480,746));
     host::drivers::vesa::reset();
     draw(&mut ui);
     check!("note state discarded finding", !texts().iter().any(|t| t=="X"));
@@ -163,7 +168,7 @@ fn main() {
     // Wheel / pointer over browser page
     reset();
     let mut ui = DesktopUI::new();
-    ui.handle_click(288,746);
+    ui.handle_click(352,746);
     check!("wheel over page", ui.handle_wheel(400,400,120));
     check!("wheel outside page", !ui.handle_wheel(10,400,120));
     check!("right press page", ui.handle_mouse_button_press(400,400,2));
@@ -184,9 +189,37 @@ fn main() {
     draw(&mut ui); draw(&mut ui);
     check!("hc draw frames", host::drivers::vesa::driver().lock().presents>=2);
 
+    // Round 37 boundary shaping: extreme geometry/input
+    // must not panic under overflow-checks (saturating
+    // arithmetic, clamped casts, guarded denominators).
+    reset();
+    let mut ui = DesktopUI::new();
+    ui.update_mouse(i32::MAX, i32::MIN);
+    check!("mouse extreme stored", ui.mouse_position()==(i32::MAX,i32::MIN));
+    draw(&mut ui);
+    check!("extreme draw frames", host::drivers::vesa::driver().lock().presents>=1);
+    ui.handle_click(i32::MAX, i32::MIN);
+    ui.handle_click(i32::MIN, i32::MAX);
+    ui.handle_double_click(i32::MAX, i32::MAX);
+    check!("extreme wheel outside", !ui.handle_wheel(i32::MAX, i32::MIN, i32::MAX));
+    ui.update_mouse(640,400);
+    draw(&mut ui);
+    check!("draw after extremes", host::drivers::vesa::driver().lock().presents>=2);
+    {
+        let mut d = host::drivers::vesa::driver().lock();
+        for loc in host::platform::Locale::ALL {
+            draw_flag(&mut d, i32::MAX-4, i32::MIN+4, loc);
+            draw_flag(&mut d, -12, -8, loc);
+        }
+    }
+    check!("flag extremes drawn", host::drivers::vesa::driver().lock().rects>0);
+    handle_click(i32::MAX, i32::MIN);
+    handle_key(27);
+    check!("global extremes survived", true);
+
     // Uninitialised driver: global handlers no-op
     host::drivers::vesa::set_mode(false,1280,800);
-    handle_click(288,746); handle_key(b'x'); show();
+    handle_click(352,746); handle_key(b'x'); show();
     check!("uninit no navigation", host::browser::navigations().is_empty());
 
     unsafe { println!("{}/{} passed", PASS, PASS+FAIL); if FAIL>0 { std::process::exit(1); } }

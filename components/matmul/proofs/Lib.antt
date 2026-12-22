@@ -1,3 +1,53 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Round 37: synced from components/dequant's proved
+-- attempt-3 answers (/tmp/r37-dequant-3.log: 2 errors
+-- left, both loop-preserved goals the default tactic
+-- does not reach; dequant then proved exit 0).
+-- No clause or invariant weakened.
+--
+-- f16_to_f32-loop-f16_step-preserved: same invariant
+-- and answer as ai-math's proved f16 loop (src now
+-- tests m < 1024 instead of m & 0x400, ai-math round
+-- 23 shaping; the bit form abstracted bit_and).
+-- dequant_dot_multiacc-loop-ma_chunk12-preserved:
+-- counter < 4 plus guard_tot's fin_le ensures on the
+-- final total; full grind over only those hypotheses
+-- (the whole multiacc context is what defeats the
+-- default tactic; sibling ma_g14/dd_chunk preserved
+-- goals close from the same guard ensures in smaller
+-- contexts). Src also rechecks the literal TOT_B
+-- bound after the last chunk12 update, as between
+-- the earlier ones.
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleSpecs.ThisTarget use usize_bits
+from Prim.Native.Nat use ℕ, bit_and, ◌≤◌
+from native.Bits use bit_and-two-pow-sub-one
+from Rattle.matmul.specs use
+  fin_le, fin_neg_2pow100, fin_2pow100
+from Rattle.matmul.crate.needs use
+  dequant_dot_multiacc-loop-ma_chunk12-preserved-goal,
+  f16_to_f32-loop-f16_step-preserved-goal
+
+pub bit_and_1023_le : (n : ℕ) → bit_and n 1023 ≤ 1023
+bit_and_1023_le n = omega only (bit_and-two-pow-sub-one 10 n)
+
+pub dequant_dot_multiacc-loop-ma_chunk12-preserved {𝓁}
+  : dequant_dot_multiacc-loop-ma_chunk12-preserved-goal {𝓁}
+unfolding fin_le fin_neg_2pow100 fin_2pow100 usize_bits
+dequant_dot_multiacc-loop-ma_chunk12-preserved known =
+  grind only (known.loop-ma_chunk12,
+    known.loop-ma_chunk12-test,
+    known.guard_tot-total-in_12-4,
+    known.in_ok-total-7,
+    known.wide_words, known.target-width,
+    with_powers) steps 12800000
+
+pub f16_to_f32-loop-f16_step-preserved {𝓁}
+  : f16_to_f32-loop-f16_step-preserved-goal {𝓁}
+unfolding usize_bits
+f16_to_f32-loop-f16_step-preserved known =
+  grind (bit_and_1023_le, with_powers)
+    steps 12800000

@@ -21,7 +21,7 @@ abbrev pub isContinuation : ℕ → Bool
 isContinuation b = cond (ltb b 128) false (ltb b 192)
 
 abbrev pub charCount : List ℕ → ℕ
-charCount [] = 0
+charCount (std.List.[]) = 0
 charCount (b ∷ bs) = cond (isContinuation b) (charCount bs) (charCount bs + 1)
 
 -- Float contract vocabulary (round 7, 21 Dec 2026): see
@@ -78,7 +78,37 @@ fin_eq x y = eq x y ≡ true
 abbrev pub add32 : Float → Float → Float
 add32 x y = add binary32 x y
 
+-- f32::MAX = (2^24 - 1) * 2^104 (round 31 Err contract:
+-- Ok dot results are finite, i.e. within +-f32::MAX).
+abbrev pub fin_max : Float
+fin_max = fin false 16777215 (pos 104)
+
+abbrev pub fin_neg_max : Float
+fin_neg_max = fin true 16777215 (pos 104)
+
 abbrev pub is_finite : Float → Bool
 is_finite (fin _ _ _) = true
 is_finite (inf _) = false
 is_finite (nan _ _ _) = false
+
+-- Round 37 activation/total bounds (2^60 / 2^100).
+abbrev pub fin_2pow60 : Float
+fin_2pow60 = fin false 1 (pos 60)
+
+abbrev pub fin_neg_2pow60 : Float
+fin_neg_2pow60 = fin true 1 (pos 60)
+
+abbrev pub fin_2pow100 : Float
+fin_2pow100 = fin false 1 (pos 100)
+
+abbrev pub fin_neg_2pow100 : Float
+fin_neg_2pow100 = fin true 1 (pos 100)
+
+abbrev pub fin127 : Float
+fin127 = fin false 127 (pos 0)
+
+abbrev pub fin_neg128 : Float
+fin_neg128 = fin true 1 (pos 7)
+
+abbrev pub fin4096 : Float
+fin4096 = fin false 1 (pos 12)

@@ -191,3 +191,117 @@ where the API allows / leave in hard tail).
 Differential 97/97 stripped, overflow-checks on
 (Jeff boundary + seeded random + type extremes +
 NaN/inf). Preflight clean, 12 clauses.
+
+## Round 37 slice B (float tail)
+
+Math duplicates synced to ai-math proved bodies.
+ACT_B=2^60 activation checks in forward/
+forward_batch: non-finite/past-bound weights or
+activations are Err(NonFiniteWeight), never silent
+NaN logits. sample NaN/inf poisoning fixed both
+sides (NaN excluded, +inf first wins, all-non-
+finite/non-finite temp greedy). from_parsed caps
+(embd 16384, layers/heads 256, ff 65536, vocab/
+max_pos 1M, rope_base <= 1e9); get_u32 truncation
+refused (kernel gguf.rs same cast flagged).
+Differential 106/106, preflight clean. Not yet
+VM-proved; sort/partial_cmp and cast goals are
+expected remaining risk.
+
+## Round 37 proved attempt — 1 error, synced to proved dequant shaping (local only)
+
+VM attempt (`/tmp/r37-transformer.log`): 1 error.
+Synced the shared surface to components/dequant's
+proved round-37 shaping, no clause weakened
+(dot/dot_scalar gain the empty ensures —
+strengthening, true by the new early return):
+
+- dot_scalar/dot: `length (a.now) ≡ 0 → result ≡
+  specs.fin0` ensures + empty early Ok-form return
+  (0.0), dequant's proved pattern; loop-di
+  invariant gains di/di-end ≡ 0 → s ≡ fin0 clauses
+  (dequant ds_i pattern).
+- proofs/Invariants.antt imported
+  Rattle.transformer.specs.Lib — the only component
+  in the corpus with the .Lib suffix; every proved
+  component imports Rattle.<component>.specs.
+  Aligned to Rattle.transformer.specs.
+- sat_act/guard_act bodies already identical to
+  dequant's proved forms; math duplicates already
+  synced to ai-math proved bodies (slice B).
+
+Preflight clean, differential 106/106 stripped,
+overflow-checks on. Not yet re-proved on the VM;
+no VM/push in this slice. If the single VM error
+was not the specs import / dot empty case, its
+log line is needed to shape the actual goal.
+
+## Round 37 attempt 7 — 8 errors addressed locally (not VM-proved)
+
+Log `/tmp/r37-transformer-7.log`: 2 missing
+`loop-bias` invariant fields (forward_logits/
+forward_batch array-of-tuples bias loops; trivial
+`0 ≤ 0` invariants added) and 6 fns with goals
+(10 goals). No clause weakened; differential
+111/111 stripped, overflow-checks on (106 + 5 new
+rope_base f64→f32 bit-exactness checks); preflight
+clean, 40 clauses. No VM/push in this slice.
+
+- `floor_checked` (3 goals): ai-math's proved
+  `le_trans`/`sub_one_le` lemmas + answers copied
+  verbatim into proofs/Lib.antt (was default tactic
+  only); same duplicated floor body.
+- `meta_f32` cast-result: `v as f32` exact-
+  conversion goal is false for general f64 (0.1);
+  replaced by `f64_to_f32_bits`, bit rounding
+  (imdct-fft/browser-render idiom widened to full
+  binary32 range), bit-identical to the cast on
+  the guarded range incl. subnormals (also checked
+  against the cast on 1.88M random in-range f64s
+  locally, outside the differential suite).
+- `kv_bytes` returns: `and_then` closures hid each
+  checked_mul's SomeIf ensures; nested matches
+  expose them, plus a full-grind answer.
+- `rmsnorm` loop-rsi / `sample` loop-spi/sci/sti
+  preserved: accumulator invariant lower bound
+  0 was false given only sat_act's ±2^60 ensures
+  (no sign fact); corrected to -2^60 (body guards
+  recheck ≥ 0 before use), grind-only answers
+  over the invariant/test/sat_act hypotheses.
+- `apply_rope` sin_cos requires: angle guard was
+  inclusive at ±2^33, sin_cos requires strict;
+  guard made strict (identity: sin_cos returns
+  (0,1) there, an identity rotation, as is the
+  continue), grind_qf answer unfolding fin_lt.
+- `sample` returns-in-Some: first_inf id return
+  now guarded by `id < logits.len()` (identity on
+  reachable inputs; invariant does not track
+  first_inf), else argmax.
+
+## Round 37 attempt 8 — 3 errors addressed locally (not VM-proved)
+
+Log `/tmp/r37-transformer-8.log`: 3 errors. No
+clause weakened; differential 112/112 stripped,
+overflow-checks on (111 + 1 new kv_bytes check);
+preflight clean, 40 clauses. No VM/push in this
+slice.
+
+- `kv_bytes` returns grind hit its instance limit
+  — and the clause was false for the checked_mul
+  body: n_layer = max_pos = 2^32, kv_dim = 0
+  overflowed the first checked_mul and returned
+  MAX while the product is 0, violating
+  result <= product. Body is now a saturating_mul
+  chain (exact product capped at MAX; semantics
+  change only in that overflow-then-zero case),
+  answer is grind-only over the three
+  saturating_mul facts. Kernel-side kv_bytes may
+  want the same sync.
+- `forward_logits` loop-fwp2-preserved and
+  `forward_batch` loop-bp2-preserved: softmax sum
+  invariant lower bound 0 was false given only
+  sat_act's +-2^60 ensures (as rmsnorm/sample in
+  attempt 7); corrected to -2^60 (body rechecks
+  sum >= 0 each iteration, sum > 0 after the
+  loop), grind-only answers over the
+  invariant/test/saturating_add/sat_act facts.

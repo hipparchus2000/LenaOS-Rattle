@@ -193,3 +193,63 @@ for prefill, as a Rattle userspace library.
    activations differentially against the Rust original,
    including a real GGUF file through the eventual stream
    component.
+
+## Round 37 slice B (float tail)
+
+Was stale pre-round-30: rebuilt on round-37
+dequant segment. StreamError::NonFiniteWeight,
+read_f32 cap 64M + non-finite Err, checked
+row/batch products, axpy common-prefix (kernel
+SIMD OOB fixed both sides; Rattle axpy saturates/
+skips non-finite, kernel exact). Differential
+28/28 overflow-checks, preflight clean, invariants
+added. Not yet VM-proved.
+
+## Round 37 proved attempt 2 — 11 errors, synced to proved dequant (local only)
+
+VM attempt (`/tmp/r37-matmul-2.log`): 11 errors.
+components/dequant then proved exit 0 after its
+attempt-1/3 shaping; this copy of the duplicated
+dequant body predated that shaping. Synced verbatim
+from dequant (bodies now identical; doc comments
+only differ), no clause weakened — ggml_block gains
+ty 0/2 ensures (strengthening):
+
+- dequant_row exact blk/dst length guards + literal
+  |base_v| <= 1048064 guard; dequant_dot_scalar /
+  dequant_dot / dot_scalar / dot / sum_f32 empty
+  early returns; dequant_dot_multiacc literal
+  ACT_B/TOT_B rechecks; f16_to_f32 #[total] +
+  m < 1024 subnormal test.
+- proofs/Invariants.antt: dequant's strengthened
+  dd_i/dd_b/dd_b3/ds_i empty clauses and inner-loop
+  TOT_B bounds (dd_chunk/dd_h/dd_l4/dd_g,
+  ma_chunk12/ma_half14/ma_l14/ma_g14); fin0 import.
+- proofs/Lib.antt: dequant's attempt-3 grind
+  answers ported (ma_chunk12-preserved,
+  f16_step-preserved, bit_and_1023_le) under
+  Rattle.matmul.* — hypothesis names are fn-local
+  and the fn bodies are identical, but this is
+  unverified until the VM run.
+
+Preflight clean, differential 28/28 stripped,
+overflow-checks on. Not yet re-proved on the VM;
+no VM/push in this slice.
+
+## Round 37 proved attempt 7 — 3 errors, hidden String binder (local only)
+
+VM attempt (`/tmp/r37-matmul-7.log`): 3 errors, all in
+`proofs/Invariants.antt` — `read_f32_tensor-given`,
+`gemv-given` and `gemv_batch-given` hide
+`string-String-read` (generic over `S: TensorSource`;
+`tensors()` returns `TensorInfo` with a `String` name),
+so citing definitions must take that binder too.
+Fixed in gguf's proved `parse_from_opts` form: import
+`string-String-read-Hidden` from `Rattle.std.contracts`
+plus each fn's `-contract` from `Rattle.matmul.contracts`,
+take `⦃the-string-String-read⦄` and the contract's
+`Generics` argument, pass `generics` to the given.
+Invariant fields unchanged; no clause weakened, no
+src change. Preflight clean (34 clauses), differential
+28/28 stripped, overflow-checks on. Not yet re-proved
+on the VM; no VM/push in this slice.

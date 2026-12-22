@@ -7,15 +7,15 @@
 // checked for consistency (gemv vs dequant_row + naive dot)
 // and one crafted Q4_K spot value pins the copy in sync.
 // Run against contract-stripped Rust:
-//   grep -v -E '^\s*(ensures|requires) \{|^//!' \
-//     src/lib.rt > tests/lib.rs
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[(targets|total)' \
+//     src/lib.rt | sed -e 's/, Drop)/)/g' > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
-//     tests/differential.rs -o /tmp/diff-matmul \
-//     && /tmp/diff-matmul
+//     -C overflow-checks=on tests/differential.rs \
+//     -o /tmp/diff-matmul && timeout 60 /tmp/diff-matmul
 // (Delete tests/lib.rs afterwards; it is generated.)
-// Panic pins assume a release build (debug_assert off), as
-// in the recipe. The huge-batch pin additionally assumes
-// 64-bit usize wrapping arithmetic in release.
+// Round 37: re-synced to kernel rounds 30/31/37;
+// mismatch/huge-dims/hang pins inverted (fixed),
+// non-finite Err + ACT_B boundary checks at the end.
 #[path = "lib.rs"]
 mod lib;
 use lib::*;
@@ -162,31 +162,20 @@ fn main() {
         axpy(&mut dst, 0.5, &[2.0, 4.0, 6.0, 8.0, 10.0]);
         dst == [2.0, 4.0, 6.0, 8.0, 10.0]
     });
-    // Length mismatches (debug_assert only in source): the
-    // safe bodies ignore extra b/src and panic on short
-    // b/src, where the SIMD originals read/wrote OOB (UB).
+    // Length mismatches: common prefix only (round
+    // 30 dot, round 37 axpy; was panic / SIMD OOB).
     check("dot-axpy-length-mismatch", {
         let a = [1.0f32, 2.0, 3.0];
         let b_long = [4.0f32, 5.0, 6.0, 100.0];
         let mut dst = [0.0f32; 2];
         axpy(&mut dst, 1.0, &b_long);
+        let mut d = [10.0f32; 4];
+        axpy(&mut d, 1.0, &[1.0, 2.0]);
         dot(&a, &b_long) == 32.0 && dot_scalar(&a, &b_long) == 32.0
             && dst == [4.0, 5.0]
-            && panics(|| { dot(&a, &[1.0, 2.0]); })
-            && panics(|| { dot_scalar(&a, &[1.0]); })
-            && panics(|| {
-                let mut d = [0.0f32; 4];
-                axpy(&mut d, 1.0, &[1.0, 2.0]);
-            })
-    });
-    check("axpy-partial-update-before-panic", {
-        // As-is safe-rewrite behaviour: elements before the
-        // panic point are already updated.
-        let mut d = [10.0f32; 4];
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            axpy(&mut d, 1.0, &[1.0, 2.0]);
-        }));
-        r.is_err() && d == [11.0, 12.0, 10.0, 10.0]
+            && dot(&a, &[1.0, 2.0]) == 5.0
+            && dot_scalar(&a, &[1.0]) == 1.0
+            && d == [11.0, 12.0, 10.0, 10.0]
     });
 
     // gemv on synthetic matrices vs naive triple loop:
@@ -431,22 +420,21 @@ fn main() {
             && y == [0.0, 0.0, 0.0];
         a && b
     });
-    // Pinned by construction, not run: gemv_batch with
-    // batch = 2^63 over dims [2, 0] passes the length checks
-    // (batch*cols and batch*rows wrap to 0 in release usize
-    // arithmetic, xs/ys empty), then the per-batch xsums
-    // loop iterates `batch` times with an empty inner loop
-    // -- effectively a hang, not an Err. Verified by reading
-    // the body; running it would not terminate.
-    check("read-f32-huge-dims-panics", {
-        // n = 2^62, size = n*4 wraps to 0, read succeeds
-        // empty, then out.reserve(n) panics (capacity
-        // overflow) instead of erroring. As-is.
+    // Round 37: huge batch is a checked-product Err,
+    // not a wrap-to-zero hang (pin inverted, now run).
+    check("gemv-batch-huge-batch-err", {
+        let mut s = stream(vec![tensor(&[2, 0], 0, 0)], vec![], false);
+        let (mut rb, mut deq) = (Vec::new(), Vec::new());
+        gemv_batch(&mut s, 0, &[], &mut [], 1usize << 63, &mut rb, &mut deq)
+            == Err(StreamError::BadTensorIndex)
+    });
+    check("read-f32-huge-dims-err", {
+        // n = 2^62: element cap Err, was reserve panic.
         let mut s = stream(vec![tensor(&[1u64 << 62], 0, 0)], vec![], false);
-        panics(|| {
-            let mut out = Vec::new();
-            let _ = read_f32_tensor(&mut s, 0, &mut out);
-        })
+        let mut out = Vec::new();
+        read_f32_tensor(&mut s, 0, &mut out)
+            == Err(StreamError::TensorTruncated)
+            && out.is_empty()
     });
     check("watchdog-kick-cadence", {
         // 5000 rows: kicks at r=0 and r=4096.
@@ -486,9 +474,76 @@ fn main() {
             blk[16 + i] = (((i % 16) as u8) << 4) | ((i * 7) % 16) as u8;
         }
         let mut out = [0.0f32; 256];
-        dequant_q4k_block(&blk, &mut out);
+        dequant_q4k_block(&blk, &mut out).unwrap();
         out[0] == -4.0 && out[255] == 913.5
             && dequant_dot(12, &blk, &[1.0; 256]) == Ok(38656.0)
+    });
+
+
+    // Round 37 Jeff boundary: non-finite weights/x are
+    // NonFiniteWeight (distinct from UnknownTensorType),
+    // ACT_B limit-1/limit/limit+1 on quant gemv,
+    // read_f32 cap boundary, axpy saturation, seeded
+    // random gemv vs naive.
+    check("r37-nonfinite-and-boundary", {
+        let act = 1152921504606846976.0f32;
+        let above = f32::from_bits(act.to_bits() + 1);
+        // NaN scale Q8_0 gemv -> NonFiniteWeight.
+        let mut data = vec![0u8; 34];
+        data[0..2].copy_from_slice(&0x7e00u16.to_le_bytes());
+        data[2] = 1;
+        let mut s = stream(vec![tensor(&[32, 1], 8, 0)], data.clone(), true);
+        let (mut y, mut rb, mut deq) = (vec![0.0; 1], Vec::new(), Vec::new());
+        let nan_scale = gemv(&mut s, 0, &[1.0; 32], &mut y, &mut rb, &mut deq)
+            == Err(StreamError::NonFiniteWeight);
+        // Finite zero scale, x at/above ACT_B.
+        let mut data0 = vec![0u8; 34];
+        data0[2] = 1;
+        let mut s = stream(vec![tensor(&[32, 1], 8, 0)], data0, true);
+        let at = gemv(&mut s, 0, &[act; 32], &mut y, &mut rb, &mut deq).is_ok();
+        let over = gemv(&mut s, 0, &[above; 32], &mut y, &mut rb, &mut deq)
+            == Err(StreamError::NonFiniteWeight);
+        let nan_x = gemv(&mut s, 0, &[f32::NAN; 32], &mut y, &mut rb, &mut deq)
+            == Err(StreamError::NonFiniteWeight);
+        // read_f32: NaN element Err + out cleared; cap+1 Err.
+        let nan_data: Vec<u8> = [1.0f32, f32::NAN]
+            .iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut s = stream(vec![tensor(&[2], 0, 0)], nan_data, false);
+        let mut out = vec![9.0];
+        let nan_read = read_f32_tensor(&mut s, 0, &mut out)
+            == Err(StreamError::NonFiniteWeight) && out.is_empty();
+        let mut s = stream(vec![tensor(&[67_108_865], 0, 0)], vec![], false);
+        let cap = read_f32_tensor(&mut s, 0, &mut out)
+            == Err(StreamError::TensorTruncated);
+        // axpy: NaN a leaves dst; NaN src element skipped.
+        let mut d = [1.0f32, 2.0];
+        axpy(&mut d, f32::NAN, &[1.0, 1.0]);
+        let ax_nan_a = d == [1.0, 2.0];
+        axpy(&mut d, 1.0, &[f32::NAN, 10.0]);
+        nan_scale && at && over && nan_x && nan_read && cap
+            && ax_nan_a && d == [1.0, 12.0]
+    });
+    check("r37-seeded-gemv-batch-vs-naive", {
+        let mut ok = true;
+        for (ty, cols, rows) in [(2u32, 64usize, 3usize), (8, 64, 3),
+            (12, 256, 2), (14, 256, 2)] {
+            let data = quant_matrix(ty, cols, rows, 0x3700 + ty);
+            let batch = 3usize;
+            let xs = lcg_x(batch * cols, 0x99 + ty);
+            let mut s = stream(
+                vec![tensor(&[cols as u64, rows as u64], ty, 0)],
+                data.clone(), false);
+            let (mut ys, mut rb, mut deq) =
+                (vec![0.0; batch * rows], Vec::new(), Vec::new());
+            gemv_batch(&mut s, 0, &xs, &mut ys, batch, &mut rb, &mut deq).unwrap();
+            for b in 0..batch {
+                let expect = naive_gemv(ty, &data, cols, rows,
+                    &xs[b * cols..(b + 1) * cols]);
+                ok &= ys[b * rows..(b + 1) * rows].iter()
+                    .zip(&expect).all(|(a, e)| close(*a, *e));
+            }
+        }
+        ok
     });
 
     println!("{pass} passed");
