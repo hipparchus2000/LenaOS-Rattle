@@ -1,76 +1,87 @@
--- proofs/Invariants.antt — loop invariants (round 15).
+-- proofs/Invariants.antt — loop invariants.
 --
--- Only the two walks whose invariant and measure are
--- arithmetic over fields already in the loop record:
--- live_histogram's tiling walk (addr advances by a checked
--- block size toward end) and validate's two walks (same
--- tiling walk, then the free-list count bounded by the
--- tiling free_count, which is what its list_count + 1
--- overflow goal needs).
+-- Round 37 proved build (/tmp/r37-tlsf3.log): 6 errors,
+-- every loop invariant was ⊤, so each scan's exit state
+-- carried nothing the returns/overflow goals could
+-- consume. Each invariant below is the function's
+-- ensures statement restricted to the scanned prefix
+-- (specs takeN i blocks; see the prefix predicates at
+-- the end of specs/Lib.antt), plus the index bound.
+-- Loop-exit i ≡ length then makes the invariant the
+-- ensures itself; the alloc/dealloc exact-fit/found
+-- breaks exit through the after-loop branch, whose
+-- element facts join the invariant there.
 --
--- Deliberately absent:
---  * largest_free / find_block_fallback loop-cur: cur
---    advances by reading mem[cur + 8] through a raw
---    pointer. Until the by-hand read ensures connect that
---    value to the ghost mem (ListChain's next), no honest
---    invariant or measure over cur is provable -- the read
---    value is unconstrained in the goal context.
---  * Every by-hand read/write site (28 in the round-14
---    log): the log's hint is a definition
---    `impl-Heap-<fn>-read-ptr_at {𝓁} :
---    impl-Heap-<fn>-read-ptr_at-given {𝓁, _}` here, of
---    type (e : Entry impl-Heap-<fn>-subject) →
---    impl-Heap-<fn>-read-ptr_at-goal e. No component in
---    the tree answers such a goal yet, and the Entry /
---    goal vocabulary (owned bytes, points-to) is not
---    confirmed available to specs or proofs, so writing
---    one would be inventing the separation-logic surface
---    and claiming a proof that was never checked. The
---    ghost side is ready for it: OwnedSeparation +
---    ListChain bounds (round 14), ChainContains empty-list
---    fix and IsFreeBlockAt window bound (round 15).
+-- Field shapes are from the round-37 goal dump:
+-- &self methods now.args.self.now.*, &mut self methods
+-- now.args.self.old.*, loop variables now.<var>, alloc's
+-- need is now.need, dealloc's user is now.user.
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.tlsf_allocator.crate.given use
-  impl-Heap-live_histogram-given, impl-Heap-validate-given
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
-from std.Path use ◌≡◌
+  impl-Heap-largest_free-given,
+  impl-Heap-alloc-given,
+  impl-Heap-dealloc-given,
+  impl-Heap-live_histogram-given,
+  impl-Heap-validate-given
+from Rattle.tlsf_allocator.specs use
+  LargestFreePrefix, BestPrefix, FoundPrefix,
+  HistPrefix, ValidatePrefix, isPow2AlignBool, maxNat
+from Prim.Native.Nat use ◌≤◌
 from native.List use length
+from std.Path use ◌≡◌
+from std.Bool use true
+
+abbrev pub impl-Heap-largest_free {𝓁} :
+  impl-Heap-largest_free-given {𝓁, _}
+impl-Heap-largest_free = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.now.blocks)
+    × LargestFreePrefix now.args.self.now.blocks
+        now.i now.best;
+}
+
+abbrev pub impl-Heap-alloc {𝓁} :
+  impl-Heap-alloc-given {𝓁, _}
+impl-Heap-alloc = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.old.blocks)
+    × BestPrefix now.args.self.old.blocks
+        now.i now.need now.best now.best_size
+    -- tlsf21: carry the alignment-chain fact through
+    -- the scan. It is in no named known field at the
+    -- final return, where plain grind over the whole
+    -- known hit nesting/distance limits (tlsf19-21);
+    -- at loop entry the known is small and the
+    -- need-total answer already proves through the
+    -- same branch fact there. The returns answer
+    -- then reads it from known.loop-i, grind only.
+    × isPow2AlignBool (maxNat now.args.align 16)
+        ≡ true;
+}
+
+abbrev pub impl-Heap-dealloc {𝓁} :
+  impl-Heap-dealloc-given {𝓁, _}
+impl-Heap-dealloc = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.old.blocks)
+    × FoundPrefix now.args.self.old.blocks
+        now.i now.user now.found;
+}
 
 abbrev pub impl-Heap-live_histogram {𝓁} :
   impl-Heap-live_histogram-given {𝓁, _}
 impl-Heap-live_histogram = record {
-  -- addr starts at start (≤ end under WindowCoherent) and
-  -- advances only by a size checked addr + size ≤ end;
-  -- out is the 26-bucket array throughout.
-  loop-addr = λ now.
-    (now.addr ≤ now.args.self.now.end)
-    × (length now.out ≡ 26);
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.now.blocks)
+    × HistPrefix now.out now.args.self.now.blocks now.i;
 }
 
 abbrev pub impl-Heap-validate {𝓁} :
   impl-Heap-validate-given {𝓁, _}
 impl-Heap-validate = record {
-  -- Tiling walk: addr ≤ end as above; used_sum and
-  -- free_count are bounded by the window total
-  -- (≤ 2^31 - 16 under WindowCoherent), stated at the
-  -- looser 2^31 so establishment needs only that bound.
-  loop-addr = λ now.
-    (now.addr ≤ now.args.self.now.end)
-    × (now.used_sum ≤ 2147483648)
-    × (now.free_count ≤ 2147483648);
-  -- List walk: list_count never exceeds the tiling
-  -- free_count at a loop head -- the iteration that would
-  -- push it past returns Err instead of continuing. This
-  -- is the bound the list_count + 1 overflow goal needs,
-  -- and free_count + 1 - list_count is the measure.
-  loop-fl = λ now.
-    (now.list_count ≤ now.free_count)
-    × (now.free_count ≤ 2147483648);
-  loop-sl = λ now.
-    (now.list_count ≤ now.free_count)
-    × (now.free_count ≤ 2147483648);
-  loop-cur = λ now.
-    (now.list_count ≤ now.free_count)
-    × (now.free_count ≤ 2147483648);
+  loop-i = λ now.
+    (now.i ≤ length now.args.self.now.blocks)
+    × ValidatePrefix now.args.self.now
+        now.addr now.used_sum now.prev_free now.i;
 }

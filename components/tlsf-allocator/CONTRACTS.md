@@ -1,5 +1,483 @@
 # TLSF allocator — contracts and proof status
 
+> **Round 37 tlsf22 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf22 proved build: **3 errors**, all `grind` goals
+> in `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. (1) Alloc loop-init chain component: plain
+> grind listing `isPow2AlignBool_of_chain` explored the
+> eqNatBool cond chain (align = 18 countermodel) and
+> never reached the branch fact; now the lemma is
+> applied in term mode so the inner plain grind's goal
+> is the chain disjunction itself, at loop entry where
+> the known is small. (2) Alloc returns shape premise:
+> passed tlsf21, failed tlsf22 after the invariant
+> component enlarged the known plain grind reads
+> (nesting over 64, ranges facts uninstantiated,
+> length terms unlooked); hints trimmed to the records
+> the shape consumes, length lemmas added, still plain
+> so the split path condition stays in reach.
+> (3) Dealloc returns shape premise: `grind only`
+> fences off the neighbour-allocated path conditions
+> (in no named known field; plain passed tlsf19); back
+> to plain grind over the trimmed list plus
+> `deref-size` and the length lemmas. Preflight PASS
+> (15 clauses, 0/0). Differential re-run: Python port,
+> 42,000 random ops, PASS. **Not proved** — next VM
+> build decides.
+>
+> **Round 37 tlsf21 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf21 proved build: **2 errors**; no src/spec change,
+> no clause weakened. (1) Alloc returns chain premise:
+> plain grind over args/max-align/ranges-returned facts
+> still hit nesting over 64, no instance of
+> ranges-returned-self-blocks-facts.1 — the alignment
+> branch fact is in no named known field and the
+> final-return known is too large for plain grind to
+> reach it. Now the fact is carried through the scan:
+> the alloc loop invariant (`proofs/Invariants.antt`)
+> gains `isPow2AlignBool (maxNat align 16) ≡ true`,
+> proved at loop entry (plain grind listing
+> `isPow2AlignBool_of_chain`, as the passing need-total
+> answer does at the same point; init is now the
+> invariant tuple, bound/BestPrefix components the
+> previous mega-grind unchanged), preserved and read
+> at the return by `grind only` over `known.loop-i`.
+> (2) Dealloc returns shape premise: `grind only` hit
+> its distance limit; the listed set carried
+> fields/lemmas the shape never consumes (user,
+> saturating_add-free_count, ranges-after-if-i-gt0
+> facts, `minNat_spec (free_count + 1)`, with_powers)
+> — dropped, leaving args/in-Some/element-value, the
+> two after-if branch records, len-2,
+> borrow-deref_mut-2, end-self and take/drop/set.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops, PASS.
+> **Not proved** — next VM build decides.
+>
+> **Round 37 tlsf20 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf20 proved build: **2 errors**, both edge-of-limit
+> grinds in `proofs/Lib.antt`; no src/spec change, no
+> clause weakened. Alloc returns chain premise: plain
+> grind over `isPow2AlignBool_of_chain` +
+> args/max-align/elements read the whole known, hit
+> nesting over 64, no instance of
+> ranges-returned-self-blocks-facts.1; now the lemma
+> applied in term mode, inner plain grind goal is the
+> chain disjunction itself, listing args/max-align +
+> the ranges-returned facts, elements dropped.
+> Dealloc returns shape premise: plain grind hit the
+> instance limit (passed tlsf19); now `grind only`
+> over exactly its already-listed fields. Preflight
+> PASS (15 clauses, 0/0). Differential re-run:
+> Python port, 42,000 random ops, PASS. **Not
+> proved** — next VM build decides.
+>
+> **Round 37 tlsf19 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf19 proved build: **2 errors**, both single
+> premises of the term-mode success lemmas in
+> `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. Alloc returns needFor premise: plain
+> grind over both chain lemmas plus the connecting
+> records hit the instance limit (nesting over 64,
+> needFor = None countermodel); now
+> `needFor_some_of_chain` in term mode — chain
+> premise plain grind over just
+> `isPow2AlignBool_of_chain` + args/max-align (chain
+> fact in no named field, tlsf16), formula premise
+> `grind only` over exactly the passing else-best
+> `needFor_cases` fields. Dealloc returns used
+> premise: grind listed no bound instance, never
+> looked into `get_elem?` (old = new = 0, size = 1
+> countermodel); now standalone `dealloc_used_eq`
+> (valid + get + allocated + new.used = old.used −
+> b.size; bound via `get_elem_inblocks` /
+> `inblocks_alloc_size_le_usedSum`) in term mode,
+> premises mirroring the passing ones. Preflight
+> PASS (15 clauses, 0/0). Differential re-run:
+> Python port, 42,000 random ops, PASS. **Not
+> proved** — next VM build decides.
+>
+> **Round 37 tlsf18 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf18 proved build: **3 errors**, all in
+> `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. Alloc else-best `BestPrefix` extraction:
+> invariant is in `known.loop-i`, unlisted (grind
+> never looked into `length blocks`); now term-mode
+> `bestPrefix_at_length` mirroring
+> `foundPrefix_at_length`, invariant (loop-i listed)
+> and i = length each a small `grind only`. Alloc
+> returns plain grind hit the instance limit again
+> (nesting over 64, `Structural h'` countermodel):
+> now `alloc_success_result` applied in term mode,
+> each of its 17 premises a small grind — needFor
+> plain (alignment-chain fact is in no named field),
+> get/free/fit plain over loop-i/after-loop-i/
+> in-Some-best/deref-block, field equations plain
+> over end-self/saturating records, shape plain over
+> after-if-size-ge32/deref_mut/end-self plus
+> take/drop/set lemmas. Dealloc returns plain grind
+> hit the instance limit (`Structural h'`,
+> replicate/zip_with not unfolded, no instance of
+> ranges-after-if-i-gt0 facts): now
+> `dealloc_success_result` in term mode likewise
+> (15 premises), replicate/zip_with unfolded, shape
+> grind lists after-if-i-gt0/after-if-i-len-5/len-2/
+> borrow-deref_mut-2 and the ranges facts named.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops, PASS.
+> **Not proved** — next VM build decides.
+>
+> **Round 37 tlsf17 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf17 proved build: **4 errors**, all in
+> `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. Dealloc prev-coalesce `DeallocResult`
+> mega-grind hit the step limit; prev and both
+> (same shape, both at the edge) are now term-mode
+> tuples mirroring next-coalesce, with standalone
+> `dealloc_no_live_after_coalesce_prev` / `_both`
+> and `inblocks_coalesce_prev_frame` / `_both_frame`
+> stated at j (b at j+1, c at j+2; new
+> `dropN_add_three`). Alloc else-best need formula:
+> the checked_add/map intermediates are named known
+> fields (`checked_add-need_raw`, `in-Some`,
+> `checked_add`, `map-need`) and were unlisted
+> (field-0 = 33 countermodel); listed now, answer
+> unfolds `maxNat`/`roundUp16`/`alignUp16`. Alloc
+> returns plain grind hit the instance limit
+> (passed tlsf16): now unfolds only
+> `maxNat`/`roundUp16`/`alignUp16`/`replicate`/
+> `zip_with`, lists `needFor_some_of_chain` +
+> `isPow2AlignBool_of_chain`, the
+> ranges-returned facts the log named and the
+> connecting records; generic take/drop/set lemmas
+> dropped. Dealloc else-found `FoundPrefix`
+> extraction: invariant is in `known.loop-i`,
+> unlisted (tlsf16's len/ranges/end-self changed
+> nothing); `loop-i` listed there and in the
+> i = length grind.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops, PASS.
+> **Not proved** — next VM build decides.
+>
+> **Round 37 tlsf16 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf16 proved build: **4 errors**, all in
+> `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. Alloc no-split `user + size` bound:
+> copied from split (newB.size = need), no-split
+> newB.size = b.size, so that grind now also lists
+> `hfit` (need ≤ b.size). Dealloc next-coalesce
+> suffix: `tiling_decomp` at i+1 gives `Tiling`
+> over `dropN (i + 1 + 1)`, lemma states
+> `dropN (i + 2)`, not definitionally equal; new
+> `dropN_add_two` (induction) + transport grind
+> for that argument. Alloc else-best chain premise:
+> the alignment-chain branch fact is in no named
+> known field (align = 17 countermodel), and is not
+> needed — bad alignment is already an
+> honest-failure reason in `AllocResult`;
+> `alloc_else_best_result` now takes
+> `needFor ≡ None ⊎ needFor ≡ Some need` (new
+> `needFor_cases` from the need formula alone).
+> Dealloc else-found `FoundPrefix` extraction now
+> also lists `len`, `ranges-after-loop-i` and
+> `end-self`, mirroring the passing alloc
+> else-best BestPrefix extraction.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops, PASS.
+> **Not proved** — next VM build decides.
+>
+> **Round 37 tlsf15 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf15 proved build: **4 errors**, all in
+> `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. Alloc no-split `AllocResult` (instance
+> limit) and dealloc next-coalesce `DeallocResult`
+> (step limit) were the last two mega-grinds; both are
+> now term-mode tuples mirroring the passing split /
+> no-coalesce branches, with new standalone
+> `dealloc_no_live_after_coalesce_next` (append-case
+> elim; suffix from `tiling_decomp` at i+1 plus the
+> dropN head equation) and
+> `inblocks_coalesce_next_frame` (induction, d ≠ b/c).
+> Prev/both-coalesce branches passed tlsf15 and are
+> untouched. Alloc else-best `needFor` premise: plain
+> grind read the whole known (nesting/instance limit);
+> now `needFor_some_of_chain` in term mode, chain and
+> formula premises each `grind only` over the
+> already-named connecting fields. Dealloc else-found
+> `FoundPrefix` premise: grind could not unfold it;
+> new term-mode `foundPrefix_user_eq` transfers the
+> invariant at `user.result` to `ptr.address`.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops, PASS.
+> **Not proved** — next VM build decides.
+>
+> **Round 37 tlsf14 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf14 proved build: **6 errors**, all in
+> `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. Alloc split `InBlocks hs.0 h'.blocks`:
+> `hget` was unlisted, so `alloc_split_blocks_eq`
+> stayed conditional (countermodel `get_elem? = None`);
+> both lemmas now fully applied (`inl refl`).
+> `dealloc_no_live_after_replace`: one `grind only`
+> over partially applied tiling/injectivity lemmas
+> never looked into `Tiling`/`InBlocks`; now `elim`
+> the append cases in term mode (prefix / replacement
+> / suffix), each branch fully applied tiling facts +
+> injectivity, `replicate`/`zip_with` unfolded.
+> Alloc/dealloc loop-preserved: the goal is the
+> invariant pair `(i+1) % address_space ≤ length ×
+> Prefix`, not the prefix alone, so the wrapper's
+> implicit `m` never unified; both answers are now
+> that pair (bound grind, wrapper), pinning
+> `m = address_space`. Dealloc's loop-i record has no
+> `found` field (i/is-between/invariant; invariant
+> pins `found = None`), so found/found' are `None`.
+> Alloc else-best `needFor` premise: `grind only`
+> never tied `field-0` to size/align (unnamed
+> checked_add/map intermediates); plain grind, as in
+> the passing need-total answer. Dealloc else-found
+> `FoundPrefix` premise: grind would not unfold it /
+> instantiate its forall; new term-mode
+> `foundPrefix_at_length` applied at `after-loop-i.i`.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops, PASS.
+> **Not proved** — next VM build decides.
+
+"> **Round 37 tlsf13 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf13 proved build: **8 errors**, all in
+> `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. Alloc split / dealloc no-coalesce term
+> tuples: `LiveBlockOf` is one component, so its
+> three parts are now a nested tuple (9-vs-7 and
+> 5-vs-3 component errors); alloc no-live grinds
+> list `hlive` (`hlive.0.user ≡ user` was unlisted).
+> `dealloc_no_live_after_replace`: `tiling_decomp`
+> now applied to `htil hget` before projecting the
+> prefix flag. Alloc/dealloc loop-preserved and
+> alloc else-best / dealloc else-found: one
+> `grind only` over every connecting field still hit
+> distance/instance limits, and dealloc preserved
+> named nonexistent `known.after-if-allocated` (the
+> record is `known.not-then-allocated`; goal found
+> is `None`). All four answers are now term-mode
+> applications of their wrapper lemma, each premise
+> a small `grind only` over just its fields; the
+> preserved wrappers take the `(i + 1) % m` index
+> with `m` implicit (unified from the goal) and the
+> mod equation as a premise, and the else wrappers
+> take `ValidHeap` of the new heap plus `SameState`
+> as premises. Preflight PASS (15 clauses, 0/0).
+> Differential re-run: Python port, 42,000 random
+> ops, PASS. **Not proved** — next VM build decides.
+>
+> **Round 37 tlsf12 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf12 proved build: **6 errors**, all grind limits
+> in `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. Alloc split `AllocResult` and dealloc
+> no-coalesce `DeallocResult` components are now built
+> in term mode (inr tuple, field equations as
+> components), each remaining subgoal a small
+> `grind only` or a standalone lemma at concrete
+> arguments: new `inblocks_split_frame` (induction)
+> and `dealloc_no_live_after_replace` (tiling position
+> exclusion), `tiling_free_range_no_live` applied
+> directly, concrete InBlocks instances for the
+> dealloc frame; no generic lemma is listed. Alloc
+> loop-preserved (distance limit) now connects the
+> branch record to one `alloc_best_step` wrapper
+> stated just before the answer, plus max-align /
+> if-need-total. Alloc else-best, dealloc
+> loop-preserved and dealloc else-found were plain
+> grind reading the whole known; all three are now
+> `grind only` over the named known fields plus one
+> wrapper lemma stated just before the answer
+> (`alloc_else_best_result`, `dealloc_found_step`,
+> `dealloc_else_found_result`); dealloc preserved
+> names `known.after-if-allocated` / `.found` by the
+> same naming as alloc's `after-if-not-allocated`.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops, PASS.
+> **Not proved** — next VM build decides.
+
+> **Round 37 tlsf11 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf11 proved build: **6 errors**, all grind
+> instance limits in `proofs/Lib.antt`; no src/spec
+> change, no clause weakened. Alloc split and dealloc
+> no-coalesce success lemmas: one grind over
+> ValidHeap + result together was too much, so both
+> success lemmas (all six branches) now build
+> `((Structural, WindowCoherent), result)` in term
+> mode, each component a separate `grind only` with
+> only the instances it consumes. New
+> `alloc_split_blocks_eq` (induction) gives the
+> canonical takeN-append form of the set(insert)
+> blocks equation. Alloc loop-preserved is now
+> `grind only` over the loop/element/branch records
+> (plain grind read the whole known, nesting over
+> 64) and neither preserved answer unfolds its
+> prefix predicate, so the step lemmas match the
+> goal term for term. Alloc else-best / dealloc
+> else-found: the connecting known fields
+> (after-loop-i, in-None-best/in-None, end-self,
+> len, user) were unlisted and the result predicates
+> were unfolded, so grind explored the saturating
+> counter disjunct; both now list those fields,
+> unfold almost nothing, and
+> `bestPrefix_none_no_fits` takes any bestSize.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops, PASS.
+> **Not proved** — next VM build decides.
+
+> **Round 37 tlsf10 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf10 proved build: **7 errors**, all in
+> `proofs/Lib.antt`; no src/spec change, no clause
+> weakened. `dealloc_none_result` is now term-mode
+> (grind could not synthesise the `LiveUser → ⊥`
+> lambda from partially applied instances; its
+> countermodel explored the saturating right
+> disjunct at `free_count = u64::MAX`).
+> `alloc_success_result`/`dealloc_success_result`
+> grind instance limits: both now `elim` the shape
+> disjunction first (split/no-split; four coalesce
+> cases), each branch `grind only` over the common
+> premises, that branch, and lemma instances
+> partially applied to the concrete prefix/suffix/
+> block terms instead of generic forall lemmas;
+> alloc no longer unfolds `needFor`/`eqNatBool`/
+> `roundUp16` (the 27-case chain expansion) —
+> standalone `needFor_facts` extracts chain/need
+> facts once. New helpers: `valid_heap_facts`
+> (non-empty Structural/WindowCoherent facts, win
+> existential carried), `tiling_prevFree_weaken`,
+> `get_elem_of_dropN_head`,
+> `tilingTo_prefix_prevFree_false`. Alloc loop
+> preserved drops `only` (it fenced off ranges/deref
+> facts; generic step lemmas found no term) and
+> applies both step lemmas to
+> blocks/i/need/best/best_size/element, plain grind
+> like validate-preserved; dealloc preserved is the
+> single `foundPrefix_step_keep` instance at
+> `found=None` (loop-head value; a found block
+> breaks) with known fields named. Alloc
+> need-total/else-best early returns: mega-grind
+> (30 generic lemmas, every unfolding) hit case/
+> instance limits on the alignment-chain branches;
+> now standalone `alloc_failure_result`,
+> `bestPrefix_none_no_fits`,
+> `isPow2AlignBool_of_chain`,
+> `needFor_some_of_chain`, answers plain grind over
+> just those instances, narrowed unfoldings.
+> Preflight PASS (15 clauses, 0/0). Differential
+> re-run: Python port, 42,000 random ops over 7
+> windows incl. huge alignments, chain equivalence,
+> tiling/used/largest/histogram oracle,
+> honest-failure unchanged, double/foreign free
+> no-op, free-all restores one block. **Not proved**
+> — next VM build decides.
+
+> **Round 37 tlsf9 fix (22 Dec 2026, local, UNVERIFIED).**
+> tlsf9 proved build: **8 errors**. Five term-mode
+> projection-shape errors in `proofs/Lib.antt` (tuple/
+> sigma components project by flattened index `h.1`,
+> `h.2`, … `h.8`, not nested pairs; forall-append
+> helpers take the quantified block fixed), fixed with
+> direct components and a standalone
+> `bestPrefix_forall_fit_le`. `pow2_align16` was
+> unprovable as stated — grind treats `bit_and` as
+> uninterpreted apart from the mask lemma, and no mask
+> instance connects `bit_and a (a - 1)` to `a % 16`
+> (countermodel `a = 17`) — so alloc's alignment test
+> and `specs needFor` now state the power-of-two
+> alignments explicitly as the equality chain
+> 16, 32, …, 2³¹ (bucketOf threshold shape). Observable
+> behaviour identical: a power-of-two align above 2³¹
+> previously reached need > total (or checked_add
+> overflow) and returned null unchanged, and still
+> does; only the `AllocResult` failure reason there is
+> now `needFor ≡ None` instead of Some-need-over-total,
+> success having already been impossible. No clause
+> weakened. The two dealloc-returns grind instance
+> limits: total-eq0 drops `only` and unfolds
+> replicate/zip_with per the log; else-found goes
+> through standalone `dealloc_none_result` with
+> `grind only` over the named known fields.
+> Preflight PASS (15 clauses, 0/0). Differential:
+> Python port updated to the chain, 42,000 random ops
+> incl. huge alignments, chain-vs-bit-test equivalence
+> with the >2³¹ null argument, tiling/used/largest/
+> histogram oracle, honest-failure unchanged,
+> double/foreign free no-op, free-all restores one
+> block. **Not proved** — next VM build decides; label
+> movement possible from the alloc if-chain.
+> LenaOS mirror note: kernel `heap.rs` bit test is
+> observably equivalent; no mirror change needed for
+> behaviour, only if exact source identity is wanted.
+
+> **Round 37 tactic-goal fix (21 Dec 2026, local, UNVERIFIED).**
+> First proved build of the slab-table design
+> (`/tmp/r37-tlsf3.log`): **6 errors**, all tactic goals —
+> init 3, largest_free 1, alloc 14, dealloc 7,
+> live_histogram 5, validate 10 — and **zero raw-pointer
+> errors** (TLSF had 28). Every loop invariant was ⊤.
+> This round: prefix-predicate loop invariants for all
+> five scans (`proofs/Invariants.antt`, predicates at the
+> end of `specs/Lib.antt`), list/tiling lemmas by
+> induction and explicit answers for the 44 retained/
+> created goal labels (`proofs/Lib.antt`), and
+> value-preserving shaping so code and spec arithmetic
+> match term for term (division alignment, bit-test
+> power-of-two in `needFor`, bucket thresholds in
+> `bucketOf`; equivalences checked in the differential).
+> Two goals were **false as stated**, fixed at the
+> source, neither a weakening of a headline property:
+> (1) churn counters overflowed at u64::MAX — they now
+> saturate, exact until saturation, stated in
+> `AllocResult`/`DeallocResult` (no `ValidHeap` bound is
+> closed under +1, so exact-+1 + no-overflow + preserved
+> validity was unsatisfiable); (2) `validate` returned
+> Ok on a misaligned-start table, so Ok → `Structural`
+> was false — it now checks start/end alignment.
+> Implied bounds (`used ≤ total`, start/end % 16,
+> `cap ≤ 5592404`) are explicit in
+> `Structural`/`WindowCoherent`; validity unchanged.
+> Preflight PASS (15 clauses, 0/0). Differential: Python
+> port, 42,000 random ops over 7 windows incl. unaligned
+> base, tiling/used/largest/histogram oracle after every
+> op, honest-failure state-unchanged, double/foreign
+> free no-op, free-all restores one block, plus shaping
+> equivalences and the saturation/validate
+> counterexamples. **Not proved** — only the next VM
+> proved build can say that; expect label movement from
+> the shaping (alloc not-power-of-two return, histogram
+> leading-zeros goals gone, counter-overflow goals gone).
+> LenaOS mirror note: kernel `heap.rs` needs the same
+> saturating counters and validate alignment check to
+> stay identical; not done here (component only).
+
+
+> **TLSF RETIRED — slab-table replacement, 21 Dec 2026.**
+> Round 37 proved build: 48 errors, 28 raw-pointer derefs
+> with no proving rule (intrusive free lists alias user
+> data; separation vocabulary not yet exposed). Jeff's
+> decision: prove as-is bounded, else replace both sides
+> with a provable slab/arena allocator, never weaken
+> contracts. It was stuck, so TLSF is retired on both
+> sides (LenaOS `kernel/src/common/mm/heap.rs` and this
+> component; directory/GUID name kept for census
+> stability). New design: sorted block-descriptor table
+> (`Vec<Block>` here, packed u32 arrays in the kernel
+> window prefix), best-fit, split/coalesce, honest
+> failure, double-free/foreign-pointer no-op. Zero
+> raw-pointer dereferences remain; contracts are over
+> the table field, no ghost memory. UNVERIFIED: no VM
+> proved build of the new design yet. Host evidence:
+> LenaOS allocator host test passes (326,972 checks,
+> incl. keystroke-churn and table-exhaustion
+> regressions); Python spec model matches the Rust heap
+> trace exactly over 3,000 random ops. Below this note,
+> TLSF-era text is historical.
+
+
 **UNVERIFIED. Compile pending.** Every contract below is stated, none
 is proved, and no Rattle/AnTT toolchain has been run. `src/lib.rt`
 carries the `requires`/`ensures` clauses; `specs/Lib.antt`

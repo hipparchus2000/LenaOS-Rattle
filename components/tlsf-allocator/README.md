@@ -1,5 +1,28 @@
 # tlsf-allocator — LenaOS/Rattle slice 2
 
+> **TLSF RETIRED — slab-table replacement, 21 Dec 2026.**
+> Round 37 proved build: 48 errors, 28 raw-pointer derefs
+> with no proving rule (intrusive free lists alias user
+> data; separation vocabulary not yet exposed). Jeff's
+> decision: prove as-is bounded, else replace both sides
+> with a provable slab/arena allocator, never weaken
+> contracts. It was stuck, so TLSF is retired on both
+> sides (LenaOS `kernel/src/common/mm/heap.rs` and this
+> component; directory/GUID name kept for census
+> stability). New design: sorted block-descriptor table
+> (`Vec<Block>` here, packed u32 arrays in the kernel
+> window prefix), best-fit, split/coalesce, honest
+> failure, double-free/foreign-pointer no-op. Zero
+> raw-pointer dereferences remain; contracts are over
+> the table field, no ghost memory. UNVERIFIED: no VM
+> proved build of the new design yet. Host evidence:
+> LenaOS allocator host test passes (326,972 checks,
+> incl. keystroke-churn and table-exhaustion
+> regressions); Python spec model matches the Rust heap
+> trace exactly over 3,000 random ops. Below this note,
+> TLSF-era text is historical.
+
+
 > **Update 19 Dec 2026 (evening):** body compiled unproved on the
 > bootstrap VM; `specs/Lib.antt` transcribed from the pseudo-AnTT
 > prose, still UNVERIFIED. See `../../docs/CONTRACT-FIXES.md`.

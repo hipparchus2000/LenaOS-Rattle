@@ -1,83 +1,44 @@
--- specs/Lib.antt — TLSF allocator specification model.
+-- specs/Lib.antt — slab-table allocator specification.
 --
--- UNVERIFIED, best-effort AnTT transcribed 19 Dec 2026 from
--- the pseudo-AnTT prose formerly in specs/heap_spec.antt
--- (preserved verbatim as comments at the end of this file),
--- after the bootstrap VM proved build stopped at undefined
--- `specs.*` predicates: heap_spec.antt was never included as
--- specs/Lib.antt. Nothing here has been checked by AnTT yet.
--- Confirm first on the next VM session (docs/CONTRACT-FIXES.md):
--- import modules, the generated-types path/name
--- (Rattle.tlsf.types — crate name follows the bazel target
--- name, so the proved target must be named `tlsf`),
--- recursive `abbrev` definitions, record/tuple syntax, and
--- whether `mem : ℕ → ℕ` (byte address → word) is the right
--- ghost memory shape for the separation-logic proof phase.
+-- UNVERIFIED locally. First proved build of this design
+-- (round 37, /tmp/r37-tlsf3.log): 6 errors, all tactic
+-- goals (init, largest_free, alloc, dealloc,
+-- live_histogram, validate), zero raw-pointer errors.
+-- This round: loop-prefix predicates below, value-
+-- preserving model shaping (needFor/bucketOf stated in
+-- the code's bit-test/threshold terms), churn counters
+-- saturating at u64::MAX stated explicitly (the exact
+-- +1 clauses were false at a maxed counter), and
+-- implied bounds made explicit in Structural/
+-- WindowCoherent (validity unchanged). Replaces the TLSF
+-- ghost-memory model (21 Dec 2026, Jeff's decision after
+-- round 37: 48 errors, 28 raw-pointer derefs with no
+-- proving rule; see ../OWNERSHIP-REDESIGN.md for the
+-- TLSF audit and ../src/lib.rt for the redesign).
 --
--- THE GHOST-STATE PROBLEM (from the prose, still the main
--- design task). Heap's fields alone cannot state "allocations
--- do not overlap": the real state also lives in the window's
--- memory (headers/footers, list pointers, base words) and in
--- the live-allocation history. Predicates below therefore
--- quantify over ghost state (mem, live):
---   ValidHeap h        = ∃ mem live, GhostValid h mem live
---   AllocResult h h' … = ∀ mem live, GhostValid h mem live →
---                        ∃ mem' live', GhostValid h' mem' live' × …
--- Known weakness of this encoding: a clause conjoining two
--- existential predicates (ListInvariant h × ListedFreeBlock
--- h base size) does not by itself force the same mem in both;
--- ListedFreeBlock/InsertableFreeBlock are therefore stated
--- ∀ mem (coherent mem → …) so they apply to ListInvariant's
--- witness. The proper fix is a ghost field / Model on Heap
--- carrying (mem, live) so self.old/self.new carry the ghost
--- state; the predicates are written to transfer unchanged.
+-- The point of the redesign, formally: Heap fields now
+-- determine the allocator state. The block table is a
+-- field, so ValidHeap is a predicate over the fields
+-- alone — no ghost (mem, live), no existential witness,
+-- none of the round-17 false-as-stated ∀-ghost clauses.
+-- Contracts below are at least as strong as the TLSF
+-- headline properties (non-overlap via tiling + live
+-- user frame, honest failure, coalescing via no-adjacent
+-- -free, exact used/churn accounting); double-free and
+-- foreign-pointer no-op is now stated unconditionally,
+-- which TLSF could not guarantee after coalescing.
 --
--- Round 10 (21 Dec 2026), separation-frame pass, still
--- UNVERIFIED and not compiled: MemFrameOutside/LinkWordOfFree
--- frame (the previous alloc/dealloc frames were false --
--- list splices write link words outside the footprint);
--- ListCoherence split so ListInvariant holds mid-alloc/
--- mid-dealloc/at init (count clause now in Structural);
--- floorLog2 extended past 2^31; WindowCoherent/ValidWindow
--- sentinel and headroom bounds; InsertableFreeBlock footprint
--- disjointness; explicit splice values and conditional frames
--- in FreeBlockInserted/Removed; named split-remainder and
--- merged-block witnesses; fallback only on bitmap miss.
--- Remaining proved blockers are unchanged in kind: the
--- number-to-pointer casts in src/lib.rt (addresses stored as
--- usize, provenance discarded at init) and the tactic goals.
--- No points-to vocabulary is invented here; see the
--- separation-frame section for why.
---
--- Round 17 (21 Dec 2026), ∀-ghost audit: every predicate
--- below that quantified over *every* ghost (mem, live)
--- with ListCoherence/GhostValid was false as stated --
--- Heap fields do not determine the ghost (a coherent mem'
--- can resize a listed block inside its class; a ghost-
--- valid (mem', live') can shift block boundaries by 16
--- inside classes or move a live user pointer). Concrete
--- counterexamples are modelled in OWNERSHIP-REDESIGN.md.
--- Those predicates now carry a single existential ghost
--- witness, which is the intended meaning in the prose at
--- the end of this file; no intended clause was weakened.
--- GhostValid also gained FreeListExact (free tiling
--- blocks are exactly the list members), which the count
--- clause alone did not imply. Ownership vocabulary
--- (Span/BytesAtGhost) is ghost-layer groundwork for the
--- starred bytes_at / impl Owns redesign; it invents no
--- Rattle syntax and changes no behaviour.
---
--- Models: integers and raw pointers are ℕ; arrays are List;
--- (usize, usize) is ℕ × ℕ; Option/Result as usual.
+-- Models: integers and raw pointers are ℕ; Vec<Block>
+-- is List Block; arrays are List.
 
 from Prim.Native.Nat use ℕ, suc, zero, log2, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
 from std.Bool use Bool, cond, false, true
 from native.Bool use ltb
 from std.Path use ◌≡◌
-from native.List use length
-from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, [], ◌≥◌
+from native.List use length, get_elem?
+from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, [], ◌≥◌, ◌++◌
 from RattleGenerated.Prelude use Result, Ok, Err, Option, Some, None
-from Rattle.tlsf_allocator.types use Heap
+from Rattle.tlsf_allocator.types use Heap, Block
 
 -- ------------------------------------------------------------------
 -- Arithmetic helpers
@@ -92,595 +53,187 @@ minNat a b = cond (ltb a b) a b
 abbrev pub maxNat : ℕ → ℕ → ℕ
 maxNat a b = cond (ltb a b) b a
 
--- Round 12: pow2 n is 2 ^ n outright (same values as the
--- recursive form), so model terms match the shift/division
--- form goals present code in (x >> k is x / 2 ^ k).
 abbrev pub pow2 : ℕ → ℕ
 pow2 n = 2 ^ n
 
--- floor(log2 n) for n >= 32 (round 10: extended past 2^31,
--- where the code returns fl = 26+ and find_block treats it as
--- past the table; round 12: stated with Prim log2 instead of
--- a 64-way cond chain, same values -- log2 is floor log2, and
--- core's LeadingZeros record is stated in terms of it, which
--- is what mapping_insert/mapping_search proofs consume).
--- Below 32 it returns 5, matching mapping_insert's domain;
--- mapping_search only calls it above 32.
-abbrev pub floorLog2 : ℕ → ℕ
-floorLog2 n = cond (ltb n 32) 5 (log2 n)
-
-abbrev pub ceilLog2 : ℕ → ℕ
-ceilLog2 n = cond (eqNatBool (pow2 (floorLog2 n)) n)
-  (floorLog2 n) (floorLog2 n + 1)
-
--- Power of two, fuel-bounded (alignments are usize; 64
--- halvings always suffice).
-abbrev pub IsPowerOfTwoFuel : ℕ → ℕ → Type 0
-IsPowerOfTwoFuel zero n = n ≡ 1
-IsPowerOfTwoFuel (suc fuel) n =
-  n ≡ 1 ⊎ (2 ≤ n × n % 2 ≡ 0 × IsPowerOfTwoFuel fuel (n / 2))
-
-abbrev pub IsPowerOfTwo : ℕ → Type 0
-IsPowerOfTwo n = IsPowerOfTwoFuel 64 n
-
 abbrev pub alignUp16 : ℕ → ℕ
-alignUp16 a = ((a + 15) / 16) * 16
+alignUp16 n = ((n + 15) / 16) * 16
 
 abbrev pub alignDown16 : ℕ → ℕ
-alignDown16 a = (a / 16) * 16
+alignDown16 n = (n / 16) * 16
 
 abbrev pub roundUp16 : ℕ → ℕ
-roundUp16 a = alignUp16 a
-
--- ------------------------------------------------------------------
--- Size-class mapping (computable, exactly as heap.rt)
--- ------------------------------------------------------------------
-
-abbrev pub InsertableSize : ℕ → Type 0
-InsertableSize s = s % 16 ≡ 0 × 32 ≤ s × s < 2147483648
-
-abbrev pub mappingInsert : ℕ → ℕ × ℕ
-mappingInsert s =
-  (floorLog2 s - 5, (s / pow2 (floorLog2 s - 3)) % 8)
-
-abbrev pub mappingSearch : ℕ → ℕ × ℕ
-mappingSearch need =
-  cond (ltb need 33) (0, 0)
-    (mappingInsert
-      (((need + pow2 (floorLog2 need - 3) - 1)
-        / pow2 (floorLog2 need - 3)) * pow2 (floorLog2 need - 3)))
+roundUp16 n = alignUp16 n
 
 abbrev pub isPowerOfTwoBoolFuel : ℕ → ℕ → Bool
 isPowerOfTwoBoolFuel zero n = eqNatBool n 1
 isPowerOfTwoBoolFuel (suc fuel) n =
   cond (eqNatBool n 1) true
-    (cond (ltb n 2) false
-      (cond (eqNatBool (n % 2) 0) (isPowerOfTwoBoolFuel fuel (n / 2)) false))
+    (cond (eqNatBool (n % 2) 0)
+      (cond (eqNatBool n 0) false (isPowerOfTwoBoolFuel fuel (n / 2)))
+      false)
 
 abbrev pub isPowerOfTwoBool : ℕ → Bool
 isPowerOfTwoBool n = isPowerOfTwoBoolFuel 64 n
 
+-- needFor size align: None when the promoted alignment
+-- is not a power of two (alloc returns null), else the
+-- block size alloc searches for: round16(size + align),
+-- minimum 32. align < 16 silently promotes to 16.
+-- The power-of-two alignments are stated explicitly,
+-- 16 through 2^31, the same equality chain alloc
+-- checks (bucketOf threshold shape): grind treats
+-- bit_and as uninterpreted apart from the mask lemma,
+-- so the bit test form had no connecting lemma
+-- (tlsf9 countermodel a = 17). A power-of-two align
+-- above 2^31 is None here where the bit-test form gave
+-- Some need with need over total; alloc returns null
+-- with state unchanged either way and success was
+-- already impossible (need > total, total ≤ 2^31 - 16),
+-- so the observable contract is unchanged.
+abbrev pub isPow2AlignBool : ℕ → Bool
+isPow2AlignBool a =
+  cond (eqNatBool a 16) true
+  (cond (eqNatBool a 32) true
+  (cond (eqNatBool a 64) true
+  (cond (eqNatBool a 128) true
+  (cond (eqNatBool a 256) true
+  (cond (eqNatBool a 512) true
+  (cond (eqNatBool a 1024) true
+  (cond (eqNatBool a 2048) true
+  (cond (eqNatBool a 4096) true
+  (cond (eqNatBool a 8192) true
+  (cond (eqNatBool a 16384) true
+  (cond (eqNatBool a 32768) true
+  (cond (eqNatBool a 65536) true
+  (cond (eqNatBool a 131072) true
+  (cond (eqNatBool a 262144) true
+  (cond (eqNatBool a 524288) true
+  (cond (eqNatBool a 1048576) true
+  (cond (eqNatBool a 2097152) true
+  (cond (eqNatBool a 4194304) true
+  (cond (eqNatBool a 8388608) true
+  (cond (eqNatBool a 16777216) true
+  (cond (eqNatBool a 33554432) true
+  (cond (eqNatBool a 67108864) true
+  (cond (eqNatBool a 134217728) true
+  (cond (eqNatBool a 268435456) true
+  (cond (eqNatBool a 536870912) true
+  (cond (eqNatBool a 1073741824) true
+  (cond (eqNatBool a 2147483648) true false)))))))))))))))))))))))))))
 
--- needFor size align: None when the promoted alignment is
--- not a power of two (alloc then returns null), else the
--- block size alloc searches for. Overhead a + 8 where
--- a = max(align, 16); align < 16 silently promotes to 16.
 abbrev pub needFor : ℕ → ℕ → Option ℕ
 needFor size align =
-  cond (isPowerOfTwoBool (maxNat align 16))
-    (Some (maxNat 32 (roundUp16 (size + maxNat align 16 + 8))))
+  cond (isPow2AlignBool (maxNat align 16))
+    (Some (maxNat 32 (roundUp16 (size + maxNat align 16))))
     None
 
 abbrev pub AllocArgsInRange : ℕ → ℕ → Type 0
 AllocArgsInRange size align =
-  size + maxNat align 16 + 23 ≤ 18446744073709551615
+  size + maxNat align 16 + 15 ≤ 18446744073709551615
 
 -- ------------------------------------------------------------------
--- Ghost state: live entries, blocks in memory
+-- The block table: tiling, accounting, membership
 -- ------------------------------------------------------------------
 
-pub record LiveEntry : Type 0 where
-  base : ℕ
-  block_size : ℕ
-  user : ℕ
-  req_size : ℕ
-  req_align : ℕ
+abbrev pub InBlocks : Block → List Block → Type 0
+InBlocks b [] = ⊥
+InBlocks b (x ∷ xs) = b ≡ x ⊎ InBlocks b xs
 
-abbrev pub InLive : LiveEntry → List LiveEntry → Type 0
-InLive e [] = ⊥
-InLive e (x ∷ xs) = e ≡ x ⊎ InLive e xs
+abbrev pub BlockOk : Block → Type 0
+BlockOk b =
+  32 ≤ b.size × b.size % 16 ≡ 0 × b.base % 16 ≡ 0
+  × (b.allocated ≡ true
+     → b.base ≤ b.user × b.user < b.base + b.size
+       × b.user % 16 ≡ 0)
 
--- Header word at a block base: size | allocated bit.
-abbrev pub blockSize : (ℕ → ℕ) → ℕ → ℕ
-blockSize mem a = (mem a / 16) * 16
+-- Blocks tile [addr, end) in order; prevFree forbids
+-- adjacent free blocks (coalescing invariant).
+abbrev pub Tiling : List Block → ℕ → ℕ → Bool → Type 0
+Tiling [] addr end prevFree = addr ≡ end
+Tiling (b ∷ bs) addr end prevFree =
+  b.base ≡ addr × BlockOk b × addr + b.size ≤ end
+  × (prevFree ≡ true → b.allocated ≡ true)
+  × Tiling bs (addr + b.size) end (cond b.allocated false true)
 
-abbrev pub blockAllocated : (ℕ → ℕ) → ℕ → Type 0
-blockAllocated mem a = mem a % 2 ≡ 1
+abbrev pub usedSum : List Block → ℕ
+usedSum [] = 0
+usedSum (b ∷ bs) =
+  cond b.allocated (b.size + usedSum bs) (usedSum bs)
 
-abbrev pub blockFreeBool : (ℕ → ℕ) → ℕ → Bool
-blockFreeBool mem a = cond (ltb (mem a % 2) 1) true false
+abbrev pub allocBlockCount : List Block → ℕ
+allocBlockCount [] = 0
+allocBlockCount (b ∷ bs) =
+  cond b.allocated (1 + allocBlockCount bs) (allocBlockCount bs)
 
-abbrev pub headerFooter : (ℕ → ℕ) → ℕ → Type 0
-headerFooter mem a = mem (a + blockSize mem a - 8) ≡ mem a
+abbrev pub largestFreeOf : List Block → ℕ
+largestFreeOf [] = 0
+largestFreeOf (b ∷ bs) =
+  cond b.allocated (largestFreeOf bs)
+    (maxNat b.size (largestFreeOf bs))
 
--- ReachBlock h mem addr target fuel: walking blocks from
--- addr reaches target as a block start.
-abbrev pub ReachBlock : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
-ReachBlock h mem addr target zero = addr ≡ target
-ReachBlock h mem addr target (suc fuel) =
-  addr ≡ target
-  ⊎ (addr < h.end × 32 ≤ blockSize mem addr
-     × ReachBlock h mem (addr + blockSize mem addr) target fuel)
+-- A live user pointer: carried by an allocated entry.
+-- Tiling makes live blocks disjoint, so live user
+-- pointers are distinct and their blocks do not overlap.
+abbrev pub LiveUser : Heap → ℕ → Type 0
+LiveUser h u =
+  (b : Block) × InBlocks b h.blocks
+  × b.allocated ≡ true × b.user ≡ u
 
-abbrev pub BlockStart : Heap → (ℕ → ℕ) → ℕ → Type 0
-BlockStart h mem a =
-  h.start ≤ a × a < h.end × a % 16 ≡ 0
-  × ReachBlock h mem h.start a (h.total / 32 + 1)
-
--- Round 15: the block fits inside the window. Tiling gives
--- this at every construction site, but consumers (alloc's
--- base + need split point, dealloc's coalesce bounds) could
--- not recover it from BlockStart alone, so alloc's
--- overflow_add-base goal had nothing to consume.
-abbrev pub IsFreeBlockAt : Heap → (ℕ → ℕ) → ℕ → Type 0
-IsFreeBlockAt h mem a =
-  BlockStart h mem a × mem a % 2 ≡ 0 × headerFooter mem a
-  × a + blockSize mem a ≤ h.end
-
-abbrev pub IsAllocatedBlockAt : Heap → (ℕ → ℕ) → ℕ → Type 0
-IsAllocatedBlockAt h mem a =
-  BlockStart h mem a × blockAllocated mem a × headerFooter mem a
-  × a + blockSize mem a ≤ h.end
+abbrev pub LiveBlockOf : Heap → ℕ → Block → Type 0
+LiveBlockOf h u b =
+  InBlocks b h.blocks × b.allocated ≡ true × b.user ≡ u
 
 -- ------------------------------------------------------------------
--- Separation frame (round 10). The allocator owns, and may
--- rewrite, three kinds of word: the footprint [lo, hi) it is
--- splitting/merging, and the intrusive next/prev link words
--- (+8/+16) of free blocks, which insert_free/remove_free splice
--- even when the spliced neighbour lies outside that footprint.
--- Everything else -- in particular every live user region and
--- every header/footer/base word outside the footprint -- is
--- framed: mem' agrees with mem there. The round-9 AllocResult/
--- DeallocResult frame clauses omitted the link-word exception
--- and were therefore false as stated (remove_free writes the
--- chosen block's list neighbours' link words; inserting a split
--- remainder or a coalesced block writes the old class head's
--- prev word, all outside the chosen/freed footprint).
--- This is stated over the total ghost mem, not with a points-to
--- connective: no separation-logic vocabulary from the Rattle
--- library is confirmed available to specs yet, and inventing
--- one would break the typechecking round 9 reached. When that
--- vocabulary is confirmed, LinkWordOfFree is the owned region
--- and MemFrameOutside is the frame rule, unchanged in content.
+-- Structural validity and window coherence
 -- ------------------------------------------------------------------
 
-abbrev pub LinkWordOfFree : Heap → (ℕ → ℕ) → ℕ → Type 0
-LinkWordOfFree h mem a =
-  (b : ℕ) × IsFreeBlockAt h mem b × (a ≡ b + 8 ⊎ a ≡ b + 16)
+-- What validate checks: table tiles the window, used
+-- accounting exact, count within capacity.
+-- start/end % 16 and used ≤ total in the right branch
+-- are implied by Tiling + BlockOk + usedSum (first
+-- block base is start, sizes are multiples of 16,
+-- allocated sizes are part of the tiling sum); stated
+-- explicitly so validate/alloc goals can consume them
+-- without a tiling induction first. Validity unchanged.
+abbrev pub Structural : Heap → Type 0
+Structural h =
+  ((h.total ≡ 0 × h.used ≡ 0 × h.blocks ≡ [])
+   ⊎ (h.start ≤ h.end × h.total ≡ h.end - h.start
+      × h.start % 16 ≡ 0 × h.end % 16 ≡ 0
+      × h.used ≤ h.total
+      × 1 ≤ length h.blocks × length h.blocks ≤ h.cap
+      × Tiling h.blocks h.start h.end false
+      × usedSum h.blocks ≡ h.used))
 
-abbrev pub MemFrameOutside :
-  Heap → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → Type 0
-MemFrameOutside h mem mem' lo hi =
-  (a : ℕ) → (a < lo ⊎ hi ≤ a) → (LinkWordOfFree h mem a → ⊥)
-    → mem' a ≡ mem a
-
--- Live user bytes are framed explicitly as well as via
--- MemFrameOutside, so a caller need not re-derive disjointness
--- of a user region from free-block link words at every use.
-abbrev pub LiveBytesPreserved :
-  (ℕ → ℕ) → (ℕ → ℕ) → List LiveEntry → Type 0
-LiveBytesPreserved mem mem' live =
-  (e : LiveEntry) → InLive e live → (a : ℕ)
-    → e.user ≤ a → a < e.user + e.req_size → mem' a ≡ mem a
-
--- ------------------------------------------------------------------
--- Structural validity: tiling, used accounting, free lists
--- ------------------------------------------------------------------
-
--- Blocks tile [addr, h.end); prevFree forbids adjacent free.
-abbrev pub Tiling : Heap → (ℕ → ℕ) → ℕ → Bool → ℕ → Type 0
-Tiling h mem addr prevFree zero = addr ≡ h.end
-Tiling h mem addr prevFree (suc fuel) =
-  addr ≡ h.end
-  ⊎ (32 ≤ blockSize mem addr × blockSize mem addr % 16 ≡ 0
-     × addr + blockSize mem addr ≤ h.end
-     × headerFooter mem addr
-     × (prevFree ≡ true → blockAllocated mem addr)
-     × Tiling h mem (addr + blockSize mem addr)
-         (blockFreeBool mem addr) fuel)
-
-abbrev pub UsedSum : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
-UsedSum h mem addr zero = 0
-UsedSum h mem addr (suc fuel) =
-  cond (eqNatBool addr h.end) 0
-    (cond (blockFreeBool mem addr)
-      (UsedSum h mem (addr + blockSize mem addr) fuel)
-      (blockSize mem addr + UsedSum h mem (addr + blockSize mem addr) fuel))
-
-abbrev pub AllocBlockCount : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
-AllocBlockCount h mem addr zero = 0
-AllocBlockCount h mem addr (suc fuel) =
-  cond (eqNatBool addr h.end) 0
-    (cond (blockFreeBool mem addr)
-      (AllocBlockCount h mem (addr + blockSize mem addr) fuel)
-      (1 + AllocBlockCount h mem (addr + blockSize mem addr) fuel))
-
-abbrev pub Nth : {A : Type 0} → List A → ℕ → A → Type 0
-Nth [] i x = ⊥
-Nth (y ∷ ys) zero x = x ≡ y
-Nth (y ∷ ys) (suc i) x = Nth ys i x
-
-abbrev pub HeadAt : Heap → ℕ → ℕ → ℕ → Type 0
-HeadAt h fl sl head =
-  (row : List ℕ) × Nth h.heads fl row × Nth row sl head
-
-abbrev pub SlBitmapAt : Heap → ℕ → ℕ → Type 0
-SlBitmapAt h fl bits = Nth h.sl_bitmap fl bits
-
-abbrev pub bitSet : ℕ → ℕ → Type 0
-bitSet bits i = (bits / pow2 i) % 2 ≡ 1
-
--- One free list: doubly linked via mem[base+8] (next) and
--- mem[base+16] (prev), every block free, in class (fl, sl),
--- inside the window. Fuel bounds the walk.
--- Round 14: block-size bounds are part of the chain clause.
--- Without 32 ≤ blockSize and head + blockSize ≤ end, a list
--- member of size 16 satisfied ListCoherence (mappingInsert 16
--- is class (0, 4)), so remove_free's mapping_insert call
--- (requires 32 ≤ size) and its base+8/base+16 writes were
--- unprovable from ListInvariant alone -- false safety by
--- omission, same shape as round 12's bitmap ranges. Real
--- members are tiling blocks, so both bounds hold at every
--- call site (alloc/dealloc neighbours, split remainder,
--- init's single block).
-abbrev pub ListChain : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-ListChain h mem head prev fl sl zero = head ≡ 0
-ListChain h mem head prev fl sl (suc fuel) =
-  head ≡ 0
-  ⊎ (h.start ≤ head × head + 32 ≤ h.end × head % 16 ≡ 0
-     × 32 ≤ blockSize mem head
-     × head + blockSize mem head ≤ h.end
-     × mem head % 2 ≡ 0 × headerFooter mem head
-     × mappingInsert (blockSize mem head) ≡ (fl, sl)
-     × mem (head + 16) ≡ prev
-     × ListChain h mem (mem (head + 8)) head fl sl fuel)
-
--- Round 15: head ≡ 0 is the empty list and contains
--- nothing. The previous form counted b ≡ 0 as contained in
--- an empty list (head ≡ target with both 0), which made
--- InsertableFreeBlock's disjointness clause false at init:
--- it quantifies over every coherent mem, and mem 0 is
--- arbitrary there, so b + blockSize mem b ≤ base failed
--- for b ≡ 0. That left init's insert_free-requires goal
--- unprovable because it was false as stated.
-abbrev pub ChainContains : (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
-ChainContains mem head target zero = ⊥
-ChainContains mem head target (suc fuel) =
-  (head ≡ 0 → ⊥)
-  × (head ≡ target
-     ⊎ ChainContains mem (mem (head + 8)) target fuel)
-
-abbrev pub ChainLength : (ℕ → ℕ) → ℕ → ℕ → ℕ
-ChainLength mem head zero = 0
-ChainLength mem head (suc fuel) =
-  cond (eqNatBool head 0) 0 (1 + ChainLength mem (mem (head + 8)) fuel)
-
-abbrev pub FreeBlockCount : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
-FreeBlockCount h mem addr zero = 0
-FreeBlockCount h mem addr (suc fuel) =
-  cond (eqNatBool addr h.end) 0
-    (cond (blockFreeBool mem addr)
-      (1 + FreeBlockCount h mem (addr + blockSize mem addr) fuel)
-      (FreeBlockCount h mem (addr + blockSize mem addr) fuel))
-
--- Bitmaps match list emptiness; every list is a valid chain.
--- Round 10: the "total list length equals the tiling
--- free-block count" clause moved out of ListCoherence into
--- Structural (below), where it still holds at every public
--- boundary. Inside ListCoherence it made ListInvariant false
--- at its own call sites: mid-alloc the chosen block's header
--- still reads free while it is already unlinked, mid-dealloc
--- the coalescing neighbours are unlinked while their headers
--- still read free, and at init's insert_free the window memory
--- is uninitialised, so the tiling free count is arbitrary.
--- The list invariant insert_free/remove_free actually preserve
--- is chains + bitmaps alone; "free blocks are exactly the list
--- members, each once, in its class" is Structural's count
--- clause together with ListChain's class discipline.
-abbrev pub nthNat : List ℕ → ℕ → ℕ
-nthNat [] i = 0
-nthNat (x ∷ xs) zero = x
-nthNat (x ∷ xs) (suc i) = nthNat xs i
-
-abbrev pub nthRow : List (List ℕ) → ℕ → List ℕ
-nthRow [] i = []
-nthRow (row ∷ rows) zero = row
-nthRow (row ∷ rows) (suc i) = nthRow rows i
-
-abbrev pub headLength : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
-headLength h mem fl sl =
-  ChainLength mem (nthNat (nthRow h.heads fl) sl) (h.total / 32 + 1)
-
-abbrev pub RowLengthSum : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
-RowLengthSum h mem zero fl sl = 0
-RowLengthSum h mem (suc fuel) fl sl =
-  headLength h mem fl sl + RowLengthSum h mem fuel fl (sl + 1)
-
-abbrev pub ListLengthSum : Heap → (ℕ → ℕ) → ℕ → ℕ → ℕ
-ListLengthSum h mem zero fl = 0
-ListLengthSum h mem (suc fuel) fl =
-  RowLengthSum h mem 8 fl 0 + ListLengthSum h mem fuel (fl + 1)
-
--- Round 12: bitmap ranges are part of coherence. Without
--- fl_bitmap < 2^26 and sl_bitmap[fl] < 256 the spec allowed
--- bits the code never sets (insert_free sets fl < 26, sl < 8
--- under InsertableSize; remove_free only clears; init/empty
--- zero them), and find_block's trailing_zeros could then
--- land at >= 26 / >= 8 and index out of bounds under a
--- supposedly valid heap -- a false safety claim by omission.
-abbrev pub ListCoherence : Heap → (ℕ → ℕ) → Type 0
-ListCoherence h mem =
-  h.fl_bitmap < 67108864
-  × ((fl : ℕ) → fl < 26 → (bits : ℕ) → SlBitmapAt h fl bits → bits < 256)
-  ×
-  ((fl : ℕ) → fl < 26 → (sl : ℕ) → sl < 8 →
-    (head : ℕ) → HeadAt h fl sl head →
-    ListChain h mem head 0 fl sl (h.total / 32 + 1)
-    × ((bits : ℕ) → SlBitmapAt h fl bits →
-      (bitSet bits sl × (head ≡ 0 → ⊥) ⊎ (bitSet bits sl → ⊥) × head ≡ 0)))
-  × ((fl : ℕ) → fl < 26 →
-      (bitSet h.fl_bitmap fl
-        × ((sl : ℕ) × sl < 8 × (head : ℕ) × HeadAt h fl sl head × (head ≡ 0 → ⊥)))
-      ⊎ ((bitSet h.fl_bitmap fl → ⊥)
-        × ((sl : ℕ) → sl < 8 → (head : ℕ) → HeadAt h fl sl head → head ≡ 0)))
-
-abbrev pub AllZero : List ℕ → Type 0
-AllZero [] = Unit {0}
-AllZero (x ∷ xs) = x ≡ 0 × AllZero xs
-
-abbrev pub AllZeroRows : List (List ℕ) → Type 0
-AllZeroRows [] = Unit {0}
-AllZeroRows (row ∷ rows) = AllZero row × AllZeroRows rows
-
--- Non-empty window (round 10): start ≥ 16, so no block base
--- or user pointer is 0, the free-list/null sentinel (init now
--- requires base ≥ 1; a window at address 0 would make the
--- first free block's head indistinguishable from an empty
--- list); and end ≤ usize::MAX - 2^31, the headroom ValidWindow
--- gives init, carried here so alloc's base + 16 + align - 1
--- cannot wrap under ValidHeap alone (AllocArgsInRange bounds
--- align, this bounds base). Both are facts init establishes,
--- stated where the proof consumes them.
--- Round 12: the empty branch now says what empty/init-small
--- actually establish (used and both bitmaps and all heads
--- zero). Before, ReadableWindow admitted a total = 0 heap
--- with nonzero bitmaps, validate returned Ok for it, and
--- ValidateResult's Ok -> StructuralExists was false.
--- Provenance coherence (round 11 origin, stated round 12):
--- origin_addr is origin's address, at most start, less than
--- 16 below it (start is align_up16 of the init base; empty
--- has both 0), so ptr_at's addr - origin_addr offset for an
--- in-window addr is the byte offset from the window base.
+-- Window arithmetic: origin provenance, table-prefix
+-- accounting (start = aligned window base + cap * 12,
+-- cap = window / 384 rounded down to a multiple of 4,
+-- as in the kernel), bounds and headroom so no address
+-- arithmetic in alloc/dealloc can wrap.
 abbrev pub WindowCoherent : Heap → Type 0
 WindowCoherent h =
-  ((h.total ≡ 0 × h.start ≡ h.end × h.used ≡ 0
-    × h.fl_bitmap ≡ 0 × AllZero h.sl_bitmap × AllZeroRows h.heads)
-   ⊎ (16 ≤ h.start × h.start % 16 ≡ 0 × h.end % 16 ≡ 0
-      × h.total ≡ h.end - h.start × 32 ≤ h.total
-      × h.total ≤ 2147483648 - 16
-      × h.end ≤ 18446744073709551615 - 2147483648))
-  × h.origin.address ≡ h.origin_addr
-  × h.origin_addr ≤ h.start × h.start < h.origin_addr + 16
-
-abbrev pub Structural : Heap → (ℕ → ℕ) → Type 0
-Structural h mem =
-  (h.total ≡ 0 × h.used ≡ 0 × h.start ≡ h.end
-   × h.fl_bitmap ≡ 0 × AllZero h.sl_bitmap × AllZeroRows h.heads
-   × h.origin.address ≡ h.origin_addr
-   × h.origin_addr ≤ h.start × h.start < h.origin_addr + 16)
-  ⊎ (WindowCoherent h × 32 ≤ h.total
-     × Tiling h mem h.start false (h.total / 32 + 1)
-     × UsedSum h mem h.start (h.total / 32 + 1) ≡ h.used
-     × ListCoherence h mem
-     × ListLengthSum h mem 26 0
-         ≡ FreeBlockCount h mem h.start (h.total / 32 + 1))
-
--- ------------------------------------------------------------------
--- Live correspondence and churn history
--- ------------------------------------------------------------------
-
-abbrev pub LiveEntryOk : Heap → (ℕ → ℕ) → LiveEntry → Type 0
-LiveEntryOk h mem e =
-  IsAllocatedBlockAt h mem e.base
-  × blockSize mem e.base ≡ e.block_size
-  × IsPowerOfTwo (maxNat e.req_align 16)
-  × e.user % maxNat e.req_align 16 ≡ 0
-  × e.base + 16 ≤ e.user × e.user ≤ e.base + maxNat e.req_align 16
-  × mem (e.user - 8) ≡ e.base
-  × e.user + e.req_size ≤ e.base + e.block_size - 8
-
-abbrev pub RegionsDisjoint : LiveEntry → LiveEntry → Type 0
-RegionsDisjoint a b =
-  a.user + a.req_size ≤ b.user ⊎ b.user + b.req_size ≤ a.user
-
-abbrev pub LiveCorrespondence :
-  Heap → (ℕ → ℕ) → List LiveEntry → Type 0
-LiveCorrespondence h mem live =
-  length live ≡ AllocBlockCount h mem h.start (h.total / 32 + 1)
-  × ((e : LiveEntry) → InLive e live → LiveEntryOk h mem e)
-  × ((a : ℕ) → IsAllocatedBlockAt h mem a →
-      (e : LiveEntry) × InLive e live × e.base ≡ a)
-  × ((x y : LiveEntry) → InLive x live → InLive y live →
-      (x ≡ y → ⊥) → RegionsDisjoint x y)
-
-abbrev pub ChurnConsistent : Heap → List LiveEntry → Type 0
-ChurnConsistent h live =
-  h.alloc_count ≡ h.free_count + length live
-  × (freedBytes : ℕ) × h.alloc_bytes ≡ h.used + freedBytes
-
--- Owned-bytes separation (round 14). The window's words
--- partition into allocator-owned words (block headers and
--- footers, free-list link words, the base word before each
--- user pointer, free-block interiors and alignment slack)
--- and user-owned words (the live regions [user, user +
--- req_size)). Every dereference in src/lib.rt touches an
--- allocator-owned word; no allocator write lands in a user
--- region. That is the fact the by-hand raw-pointer proofs
--- (28 sites in the round-13 log) need stated over the ghost
--- mem, since the requires*/ensures* owned-bytes vocabulary
--- is not confirmed available to specs and inventing it
--- would break the typechecking rounds 9-13 reached. The
--- clause is implied by Structural + LiveCorrespondence
--- (tiling blocks are disjoint, user regions lie inside
--- their allocated block before its footer), so conjoining
--- it into GhostValid strengthens the statement consumers
--- can cite without changing which heaps are valid; the
--- frame clauses (MemFrameOutside/LiveBytesPreserved) are
--- its dynamic counterpart. Stated as disjointness of each
--- allocator word/span from each user region, in the
--- ≤-disjunction form the rest of this file uses.
-abbrev pub OwnedSeparation :
-  Heap → (ℕ → ℕ) → List LiveEntry → Type 0
-OwnedSeparation h mem live =
-  ((b : ℕ) → IsFreeBlockAt h mem b →
-    (e : LiveEntry) → InLive e live →
-    b + blockSize mem b ≤ e.user
-    ⊎ e.user + e.req_size ≤ b)
-  × ((e x : LiveEntry) → InLive e live → InLive x live →
-      (e.base < x.user ⊎ x.user + x.req_size ≤ e.base)
-      × (e.base + e.block_size - 8 < x.user
-         ⊎ x.user + x.req_size ≤ e.base + e.block_size - 8)
-      × (e.user - 8 < x.user
-         ⊎ x.user + x.req_size ≤ e.user - 8))
-
--- Round 17: free tiling blocks are exactly the free-list
--- members. Structural's count clause does not imply this:
--- a fabricated chain member inside an allocated block's
--- slack (header/footer/next/prev words in interior words,
--- span disjoint from the user region) satisfies coherence
--- and the count while the real free block is unlisted.
--- The prose ("free blocks are exactly the members of the
--- free lists") always intended both directions; stating
--- them completes GhostValid rather than strengthening the
--- intended contract. Dealloc's coalescing neighbours and
--- alloc's fallback choice consume the forward direction.
-abbrev pub FreeListExact : Heap → (ℕ → ℕ) → Type 0
-FreeListExact h mem =
-  ((a : ℕ) → IsFreeBlockAt h mem a →
-    (head : ℕ) × HeadAt h (mappingInsert (blockSize mem a)).0
-        (mappingInsert (blockSize mem a)).1 head
-      × ChainContains mem head a (h.total / 32 + 1))
-  × ((fl sl head b : ℕ) → HeadAt h fl sl head →
-      ChainContains mem head b (h.total / 32 + 1) →
-      IsFreeBlockAt h mem b
-      × mappingInsert (blockSize mem b) ≡ (fl, sl))
-
-abbrev pub GhostValid : Heap → (ℕ → ℕ) → List LiveEntry → Type 0
-GhostValid h mem live =
-  Structural h mem × LiveCorrespondence h mem live
-  × ChurnConsistent h live × OwnedSeparation h mem live
-  × FreeListExact h mem
+  h.origin.address ≡ h.origin_addr
+  × ((h.total ≡ 0 × h.start ≡ h.end × h.cap ≡ 0
+      × h.origin_addr ≤ h.start × h.start < h.origin_addr + 16)
+     ⊎ (16 ≤ h.start × h.start % 16 ≡ 0 × h.end % 16 ≡ 0
+        × h.total ≡ h.end - h.start × 32 ≤ h.total
+        × h.total ≤ 2147483648 - 16
+        × h.end ≤ 18446744073709551615 - 2147483648
+        × (win : ℕ) × h.origin_addr ≤ win × win < h.origin_addr + 16
+          × win % 16 ≡ 0 × h.start ≡ win + h.cap * 12
+          × h.cap ≡ ((h.end - win) / 384) - (((h.end - win) / 384) % 4)
+          × 8 ≤ h.cap × h.cap ≤ 5592404))
 
 abbrev pub ValidHeap : Heap → Type 0
-ValidHeap h = (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
-
-abbrev pub ListInvariant : Heap → Type 0
-ListInvariant h =
-  WindowCoherent h × (mem : ℕ → ℕ) × ListCoherence h mem
-
--- ------------------------------------------------------------------
--- Ownership vocabulary, ghost layer (round 17 groundwork).
---
--- This names, over the ghost mem, the exact spans the
--- starred bytes_at / impl Owns redesign must own at each
--- of the 28 raw-pointer sites (census and migration order
--- in OWNERSHIP-REDESIGN.md). It deliberately invents no
--- Rattle surface syntax: BytesAtGhost is the ghost content
--- a future bytes_at clause must agree with, and
--- SpanDisjoint/SpanInsideWindow are the separation facts
--- its starred decomposition must establish. When the
--- BY_HAND vocabulary is confirmed on the VM, each span
--- below maps to one starred clause; until then these
--- definitions let proof lemmas state frame/ownership
--- content without claiming raw_bytes ownership.
--- A Span is (lo, len) in bytes, word-granular like mem.
--- ------------------------------------------------------------------
-
-abbrev pub Span : Type 0
-Span = ℕ × ℕ
-
-abbrev pub SpanDisjoint : Span → Span → Type 0
-SpanDisjoint a b =
-  a.0 + a.1 ≤ b.0 ⊎ b.0 + b.1 ≤ a.0
-
-abbrev pub SpanInsideWindow : Heap → Span → Type 0
-SpanInsideWindow h s =
-  h.start ≤ s.0 × s.0 + s.1 ≤ h.end
-
--- Ghost word content of a span, low address first: the
--- model a bytes_at clause's bytes must refine. Byte-level
--- refinement is a VM-confirmed-vocabulary question, not
--- assumed here.
-abbrev pub wordList : (ℕ → ℕ) → ℕ → ℕ → List ℕ
-wordList mem lo zero = []
-wordList mem lo (suc n) = mem lo ∷ wordList mem (lo + 1) n
-
-abbrev pub BytesAtGhost : (ℕ → ℕ) → Span → List ℕ → Type 0
-BytesAtGhost mem s bytes = bytes ≡ wordList mem s.0 s.1
-
--- The spans each dereference site touches. Header/footer/
--- link/base words are allocator-owned; the user span is
--- the only span handed out (alloc) and taken back
--- (dealloc); a free block's whole span is allocator-owned
--- while listed, which insert_free/remove_free splice
--- under.
-abbrev pub headerSpan : ℕ → Span
-headerSpan base = (base, 8)
-
-abbrev pub footerSpan : ℕ → ℕ → Span
-footerSpan base size = (base + size - 8, 8)
-
-abbrev pub linkSpans : ℕ → Span × Span
-linkSpans base = ((base + 8, 8), (base + 16, 8))
-
-abbrev pub baseWordSpan : ℕ → Span
-baseWordSpan user = (user - 8, 8)
-
-abbrev pub blockSpan : ℕ → ℕ → Span
-blockSpan base size = (base, size)
-
-abbrev pub userSpan : LiveEntry → Span
-userSpan e = (e.user, e.req_size)
-
--- Allocator ownership of the whole window, ghost form:
--- a valid ghost plus every live user span inside the
--- window and disjoint from every free block span. This
--- is the invariant an impl Owns Heap (or starred
--- bytes_at origin total threaded through methods) must
--- carry as real ownership; here it is a predicate over
--- the ghost, implied by GhostValid's OwnedSeparation
--- and LiveEntryOk bounds, stated in span form so the
--- migration can replace it clause by clause.
-abbrev pub OwnsWindowGhost :
-  Heap → (ℕ → ℕ) → List LiveEntry → Type 0
-OwnsWindowGhost h mem live =
-  GhostValid h mem live
-  × ((e : LiveEntry) → InLive e live →
-      SpanInsideWindow h (userSpan e)
-      × ((b : ℕ) → IsFreeBlockAt h mem b →
-          SpanDisjoint (blockSpan b (blockSize mem b))
-            (userSpan e)))
-
--- ------------------------------------------------------------------
--- Simple projections
--- ------------------------------------------------------------------
+ValidHeap h = Structural h × WindowCoherent h
 
 abbrev pub EmptyHeap : Heap → Type 0
 EmptyHeap h =
   h.origin.address ≡ 0 × h.origin_addr ≡ 0
   × h.start ≡ 0 × h.end ≡ 0 × h.total ≡ 0 × h.used ≡ 0
   × h.alloc_count ≡ 0 × h.alloc_bytes ≡ 0 × h.free_count ≡ 0
-  × h.fl_bitmap ≡ 0 × AllZero h.sl_bitmap × AllZeroRows h.heads
+  × h.cap ≡ 0 × h.blocks ≡ []
 
 abbrev pub usedBytes : Heap → ℕ
 usedBytes h = h.used
@@ -691,700 +244,301 @@ totalBytes h = h.total
 abbrev pub churnCounters : Heap → ℕ × ℕ × ℕ
 churnCounters h = (h.alloc_count, h.alloc_bytes, h.free_count)
 
--- Relational form of the prose's largestFreeBlock: n is the
--- largest free-block size (0 when none). Not total - used.
--- Round 17: ∃ ghost, not ∀ ghost (see header). The ∀ form
--- was false: boundary-shifted ghost-valid mem' has a
--- different largest free block for the same fields.
 abbrev pub LargestFreeBlock : Heap → ℕ → Type 0
 LargestFreeBlock h n =
-  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
-  × (n ≡ 0 ⊎ (a : ℕ) × IsFreeBlockAt h mem a × blockSize mem a ≡ n)
-  × ((a : ℕ) → IsFreeBlockAt h mem a → blockSize mem a ≤ n)
+  n ≡ largestFreeOf h.blocks
+  × (n ≡ 0
+     ⊎ (b : Block) × InBlocks b h.blocks
+       × b.allocated ≡ false × b.size ≡ n)
+  × ((b : Block) → InBlocks b h.blocks
+     → b.allocated ≡ false → b.size ≤ n)
 
 -- ------------------------------------------------------------------
 -- Window / initialisation
 -- ------------------------------------------------------------------
 
 -- Arithmetic part of ValidWindow. The ownership part —
--- [base, base+size) writable, exclusively owned, outliving
--- every allocation, no previous allocation still live — is
--- separation logic, to be stated with the proof phase's
--- ownership vocabulary; it is not dropped, it is not yet
--- statable over ℕ. See the prose at the end of this file.
--- base ≥ 1 (round 10): 0 is the empty-list/null sentinel, so
--- a window starting at 0 breaks the allocator's own encoding;
--- the ownership part of the safety comment already excludes
--- it in practice, this states it.
+-- [base, base+size) writable, exclusively owned,
+-- outliving every allocation — is the safety comment's;
+-- the allocator never dereferences the window, it only
+-- derives user pointers from base. base ≥ 1: 0 is the
+-- null sentinel alloc returns on failure.
 abbrev pub ValidWindow : ℕ → ℕ → Type 0
 ValidWindow base size =
   1 ≤ base × base + size ≤ 18446744073709551615 - 2147483648
 
 abbrev pub Initialised : Heap → ℕ → ℕ → Type 0
 Initialised h base size =
-  (capped start end : ℕ)
+  (capped win end : ℕ)
   × capped ≡ minNat size (2147483648 - 16)
-  × start ≡ alignUp16 base
+  × win ≡ alignUp16 base
   × end ≡ alignDown16 (base + capped)
   × h.origin.address ≡ base × h.origin_addr ≡ base
   × h.used ≡ 0 × h.alloc_count ≡ 0 × h.alloc_bytes ≡ 0
   × h.free_count ≡ 0
-  × ((end < start + 32 × h.start ≡ start × h.end ≡ start
-      × h.total ≡ 0)
-     ⊎ (start + 32 ≤ end × h.start ≡ start × h.end ≡ end
-        × h.total ≡ end - start
-        × LargestFreeBlock h h.total))
+  × ((h.total ≡ 0 × h.blocks ≡ [] × h.cap ≡ 0)
+     ⊎ (h.end ≡ end × h.total ≡ end - h.start
+        × LargestFreeBlock h h.total
+        × (b : Block) × h.blocks ≡ b ∷ []
+          × b.base ≡ h.start × b.size ≡ h.total
+          × b.allocated ≡ false))
 
 -- ------------------------------------------------------------------
--- Free-list primitives
+-- Allocation / deallocation results
 -- ------------------------------------------------------------------
 
-abbrev pub ClassHead : Heap → ℕ → ℕ → Type 0
-ClassHead h size head =
-  (fl sl : ℕ) × mappingInsert size ≡ (fl, sl) × HeadAt h fl sl head
+-- State unchanged apart from nothing at all: failure
+-- and no-op paths touch no field.
+abbrev pub SameState : Heap → Heap → Type 0
+SameState h h' =
+  h'.blocks ≡ h.blocks × h'.used ≡ h.used
+  × h'.total ≡ h.total × h'.start ≡ h.start
+  × h'.end ≡ h.end × h'.cap ≡ h.cap
+  × h'.alloc_count ≡ h.alloc_count
+  × h'.alloc_bytes ≡ h.alloc_bytes
+  × h'.free_count ≡ h.free_count
 
--- Round 10: footprint disjointness, not just non-membership.
--- insert_free overwrites header/next/prev/footer over
--- [base, base+size); if that span merely overlapped a listed
--- block without equalling its base, the old clause allowed it
--- and the splice would corrupt that block. Callers establish
--- disjointness from tiling (split remainder, coalesced span)
--- or vacuity (init, empty lists).
--- Round 17: the disjointness/membership content is stated
--- over one named mem (InsertableIn/ListedIn), and the
--- contract predicates carry that mem existentially. The
--- previous ∀ mem form was false as stated (OWNERSHIP-
--- REDESIGN.md: a fabricated coherent mem' chains a member
--- overlapping the insert span, or resizes the listed
--- block inside its class), so alloc's insert/remove
--- requires goals were unprovable, not merely hard. The
--- existential form is the prose meaning ("not currently
--- in any list" / "member of list mappingInsert(size)")
--- for the heap's actual memory; the caller supplies the
--- ghost mem from ValidHeap, and InsertFreePre/
--- RemoveFreePre below keep it the *same* mem as the list
--- invariant, which two separate existentials would not.
-abbrev pub InsertableIn : Heap → (ℕ → ℕ) → ℕ → ℕ → Type 0
-InsertableIn h mem base size =
-  (fl sl head b : ℕ) → HeadAt h fl sl head →
-  ChainContains mem head b (h.total / 32 + 1) →
-  b + blockSize mem b ≤ base ⊎ base + size ≤ b
+abbrev pub NoFreeFits : Heap → ℕ → Type 0
+NoFreeFits h need =
+  (b : Block) → InBlocks b h.blocks
+  → b.allocated ≡ false → b.size < need
 
-abbrev pub InsertableFreeBlock : Heap → ℕ → ℕ → Type 0
-InsertableFreeBlock h base size =
-  InsertableSize size × base % 16 ≡ 0
-  × h.start ≤ base × base + size ≤ h.end
-  × (mem : ℕ → ℕ) × ListCoherence h mem
-    × InsertableIn h mem base size
-
-abbrev pub InsertFreePre : Heap → ℕ → ℕ → Type 0
-InsertFreePre h base size =
-  WindowCoherent h × InsertableFreeBlock h base size
-
--- Round 14: explicit bounds, derivable at every call site
--- from ValidHeap's tiling (chosen block in alloc, coalescing
--- neighbours in dealloc) but not from ListCoherence alone,
--- which is all remove_free's contract sees. Without them
--- remove_free's overflow goals (base + 8, base + 16) and
--- mapping_insert's 32 ≤ size precondition had nothing to
--- consume. InsertableSize's size < 2^31 follows from
--- base + size ≤ end, start ≤ base and total ≤ 2^31 - 16.
-abbrev pub ListedIn : Heap → (ℕ → ℕ) → ℕ → ℕ → Type 0
-ListedIn h mem base size =
-  (head : ℕ) × ClassHead h size head
-  × ChainContains mem head base (h.total / 32 + 1)
-  × blockSize mem base ≡ size × mem base % 2 ≡ 0
-
-abbrev pub ListedFreeBlock : Heap → ℕ → ℕ → Type 0
-ListedFreeBlock h base size =
-  InsertableSize size × base % 16 ≡ 0
-  × h.start ≤ base × base + size ≤ h.end
-  × (mem : ℕ → ℕ) × ListCoherence h mem
-    × ListedIn h mem base size
-
-abbrev pub RemoveFreePre : Heap → ℕ → ℕ → Type 0
-RemoveFreePre h base size =
-  WindowCoherent h × ListedFreeBlock h base size
-
-abbrev pub FieldsUnchangedExceptLists : Heap → Heap → Type 0
-FieldsUnchangedExceptLists h h' =
-  h'.origin ≡ h.origin × h'.origin_addr ≡ h.origin_addr
-  × h'.start ≡ h.start × h'.end ≡ h.end × h'.total ≡ h.total
-  × h'.used ≡ h.used × h'.alloc_count ≡ h.alloc_count
-  × h'.alloc_bytes ≡ h.alloc_bytes × h'.free_count ≡ h.free_count
-
-abbrev pub FreeBlockInserted :
-  Heap → Heap → ℕ → ℕ → Type 0
-FreeBlockInserted h h' base size =
-  FieldsUnchangedExceptLists h h'
-  × ((mem : ℕ → ℕ) → ListCoherence h mem →
-    InsertableIn h mem base size →
-    (mem' : ℕ → ℕ) × (oldHead : ℕ)
-    × ClassHead h size oldHead × ClassHead h' size base
-    × ListCoherence h' mem'
-    × mem' base ≡ size × mem' (base + size - 8) ≡ size
-    × mem' (base + 8) ≡ oldHead × mem' (base + 16) ≡ 0
-    × ((oldHead ≡ 0 → ⊥) → mem' (oldHead + 16) ≡ base)
-    × ((a : ℕ) → (a ≡ base → ⊥) → (a ≡ base + 8 → ⊥) → (a ≡ base + 16 → ⊥)
-        → (a ≡ base + size - 8 → ⊥)
-        → ((oldHead ≡ 0 → ⊥) → a ≡ oldHead + 16 → ⊥)
-        → mem' a ≡ mem a))
-
-abbrev pub FreeBlockRemoved :
-  Heap → Heap → ℕ → ℕ → Type 0
-FreeBlockRemoved h h' base size =
-  FieldsUnchangedExceptLists h h'
-  × ((mem : ℕ → ℕ) → ListCoherence h mem →
-    ListedIn h mem base size →
-    (mem' : ℕ → ℕ) × (head : ℕ)
-    × ClassHead h size head
-    × ChainContains mem head base (h.total / 32 + 1)
-    × ListCoherence h' mem'
-    × ((fl sl head' : ℕ) → HeadAt h' fl sl head' →
-        ChainContains mem' head' base (h.total / 32 + 1) → ⊥)
-    × ((mem (base + 16) ≡ 0 → ⊥)
-        → mem' (mem (base + 16) + 8) ≡ mem (base + 8))
-    × ((mem (base + 8) ≡ 0 → ⊥)
-        → mem' (mem (base + 8) + 16) ≡ mem (base + 16))
-    × (mem (base + 16) ≡ 0 → ClassHead h' size (mem (base + 8)))
-    × ((a : ℕ)
-        → ((mem (base + 8) ≡ 0 → ⊥) → a ≡ mem (base + 8) + 16 → ⊥)
-        → ((mem (base + 16) ≡ 0 → ⊥) → a ≡ mem (base + 16) + 8 → ⊥)
-        → mem' a ≡ mem a))
-
--- ------------------------------------------------------------------
--- Search
--- ------------------------------------------------------------------
-
-abbrev pub NonEmptyClass : Heap → ℕ → ℕ → Type 0
-NonEmptyClass h fl sl =
-  (head : ℕ) × HeadAt h fl sl head × (head ≡ 0 → ⊥)
-
-abbrev pub ClassAtOrAbove : ℕ → ℕ → ℕ → ℕ → Type 0
-ClassAtOrAbove fl sl fl0 sl0 =
-  fl0 < fl ⊎ (fl ≡ fl0 × sl0 ≤ sl)
-
--- Round 17: ∃ ghost (see header); the ∀ form was false
--- under a boundary-shifted ghost. The Some branch also
--- carries ListedIn (head is base itself) so alloc's
--- remove_free precondition consumes it directly.
-abbrev pub FindBlockResult :
-  Heap → ℕ → Option (ℕ × ℕ) → Type 0
-FindBlockResult h need r =
-  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
-  × ((base size : ℕ) → r ≡ Some (base, size) →
-    IsFreeBlockAt h mem base × blockSize mem base ≡ size
-    × need ≤ size × ClassHead h size base
-    × ListedIn h mem base size
-    × ((fl sl : ℕ) → ClassAtOrAbove fl sl
-          (mappingSearch need).0 (mappingSearch need).1
-        → NonEmptyClass h fl sl
-        → ClassAtOrAbove fl sl
-            (mappingInsert size).0 (mappingInsert size).1))
-  × (r ≡ None →
-      (fl sl : ℕ) → ClassAtOrAbove fl sl
-          (mappingSearch need).0 (mappingSearch need).1
-        → NonEmptyClass h fl sl → ⊥)
-
--- Round 17: ∃ ghost, and ListedIn in the Some branch --
--- the fallback scan walks the lists, so its choice is a
--- list member by construction; alloc's remove_free
--- precondition needs exactly that, and BestFitResult
--- previously did not state it.
-abbrev pub BestFitResult :
-  Heap → ℕ → Option (ℕ × ℕ) → Type 0
-BestFitResult h need r =
-  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
-  × ((base size : ℕ) → r ≡ Some (base, size) →
-    IsFreeBlockAt h mem base × blockSize mem base ≡ size
-    × need ≤ size × ListedIn h mem base size
-    × ((a : ℕ) → IsFreeBlockAt h mem a → need ≤ blockSize mem a
-        → size ≤ blockSize mem a))
-  × (r ≡ None →
-      (a : ℕ) → IsFreeBlockAt h mem a → blockSize mem a < need)
-
--- ------------------------------------------------------------------
--- Allocation
--- ------------------------------------------------------------------
-
-abbrev pub NoFittingBlock : Heap → (ℕ → ℕ) → ℕ → Type 0
-NoFittingBlock h mem need =
-  (a : ℕ) → IsFreeBlockAt h mem a → blockSize mem a < need
-
+-- alloc: either honest failure (null, state unchanged,
+-- and a stated reason: bad alignment, need over total,
+-- or no free block fits) or success (aligned fresh live
+-- user pointer in a block of at least need bytes, used
+-- and churn accounting exact, every previously live
+-- user still live — non-overlap follows from tiling in
+-- ValidHeap on both sides).
 abbrev pub AllocResult :
   Heap → Heap → ℕ → ℕ → ℕ → Type 0
 AllocResult h h' size align result =
-  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
-  × (mem' : ℕ → ℕ) × (live' : List LiveEntry)
-  × GhostValid h' mem' live'
-  × (((needFor size align ≡ None
-       ⊎ (need : ℕ) × needFor size align ≡ Some need
-          × (h.total < need ⊎ NoFittingBlock h mem need))
-      × result ≡ 0 × h' ≡ h × mem' ≡ mem × live' ≡ live)
-     ⊎ ((need base chosen alloc_size : ℕ)
-        × needFor size align ≡ Some need
-        × IsFreeBlockAt h mem base × blockSize mem base ≡ chosen
-        × need ≤ chosen
-        × ((ClassHead h chosen base
-            × FindBlockResult h need (Some (base, chosen)))
-           ⊎ (FindBlockResult h need None
-              × BestFitResult h need (Some (base, chosen))))
-        × ((chosen - need ≥ 32 × alloc_size ≡ need
-            × IsFreeBlockAt h' mem' (base + need)
-            × blockSize mem' (base + need) ≡ chosen - need
-            × ClassHead h' (chosen - need) (base + need))
-           ⊎ (chosen - need < 32 × alloc_size ≡ chosen))
-        × IsAllocatedBlockAt h' mem' base
-        × (result ≡ 0 → ⊥) × result % maxNat align 16 ≡ 0
-        × base + 16 ≤ result × result ≤ base + maxNat align 16
-        × mem' (result - 8) ≡ base
-        × mem' base ≡ alloc_size + 1
-        × mem' (base + alloc_size - 8) ≡ alloc_size + 1
-        × h'.origin ≡ h.origin × h'.origin_addr ≡ h.origin_addr
-        × h'.start ≡ h.start × h'.end ≡ h.end × h'.total ≡ h.total
-        × h'.used ≡ h.used + alloc_size
-        × h'.alloc_count ≡ h.alloc_count + 1
-        × h'.alloc_bytes ≡ h.alloc_bytes + alloc_size
-        × h'.free_count ≡ h.free_count
-        × (e : LiveEntry) × e.base ≡ base
-          × e.block_size ≡ alloc_size × e.user ≡ result
-          × e.req_size ≡ size × e.req_align ≡ align
-          × live' ≡ e ∷ live
-        × MemFrameOutside h mem mem' base (base + chosen)
-        × LiveBytesPreserved mem mem' live))
+  (result ≡ 0 × SameState h h'
+   × (needFor size align ≡ None
+      ⊎ (need : ℕ) × needFor size align ≡ Some need
+        × (h.total < need ⊎ NoFreeFits h need)))
+  ⊎ ((need : ℕ) × needFor size align ≡ Some need
+     × result % maxNat align 16 ≡ 0
+     × ((b : Block) × LiveBlockOf h' result b
+       × need ≤ b.size
+       × b.base ≤ result × result + size ≤ b.base + b.size
+       × h'.used ≡ h.used + b.size
+       × h'.alloc_bytes
+         ≡ minNat (h.alloc_bytes + b.size) 18446744073709551615)
+     × (LiveUser h result → ⊥)
+     × h'.alloc_count
+       ≡ minNat (h.alloc_count + 1) 18446744073709551615
+     × h'.free_count ≡ h.free_count
+     × h'.total ≡ h.total × h'.start ≡ h.start
+     × h'.end ≡ h.end × h'.cap ≡ h.cap
+     × ((u : ℕ) → LiveUser h u → LiveUser h' u))
 
--- ------------------------------------------------------------------
--- Freeing
--- ------------------------------------------------------------------
-
-abbrev pub DoubleFreeCase :
-  Heap → (ℕ → ℕ) → ℕ → Type 0
-DoubleFreeCase h mem ptr =
-  (base size : ℕ) × IsFreeBlockAt h mem base
-  × blockSize mem base ≡ size
-  × mem (ptr - 8) ≡ base
-  × base + 16 ≤ ptr × ptr < base + size
-
+-- Any pointer is freeable: live pointers are freed,
+-- everything else (null, double free, foreign) is a
+-- no-op. No precondition beyond ValidHeap.
 abbrev pub FreeablePointer : Heap → ℕ → Type 0
-FreeablePointer h ptr =
-  ptr ≡ 0 ⊎ h.total ≡ 0
-  ⊎ ((mem : ℕ → ℕ) × (live : List LiveEntry)
-      × GhostValid h mem live
-      × (((e : LiveEntry) × InLive e live × e.user ≡ ptr)
-         ⊎ DoubleFreeCase h mem ptr))
+FreeablePointer h ptr = Unit {0}
 
-abbrev pub DeallocResult :
-  Heap → Heap → ℕ → Type 0
+abbrev pub DeallocResult : Heap → Heap → ℕ → Type 0
 DeallocResult h h' ptr =
-  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
-  × (mem' : ℕ → ℕ) × (live' : List LiveEntry)
-  × GhostValid h' mem' live'
-  × (((ptr ≡ 0 ⊎ h.total ≡ 0 ⊎ DoubleFreeCase h mem ptr)
-      × h' ≡ h × mem' ≡ mem × live' ≡ live)
-     ⊎ ((e : LiveEntry) × InLive e live × e.user ≡ ptr
-        × h'.origin ≡ h.origin × h'.origin_addr ≡ h.origin_addr
-        × h'.start ≡ h.start × h'.end ≡ h.end × h'.total ≡ h.total
-        × h'.used ≡ h.used - e.block_size
-        × h'.free_count ≡ h.free_count + 1
-        × h'.alloc_count ≡ h.alloc_count
-        × h'.alloc_bytes ≡ h.alloc_bytes
-        × ((x : LiveEntry) → InLive x live' → InLive x live × (x ≡ e → ⊥))
-        × ((x : LiveEntry) → InLive x live → (x ≡ e → ⊥) → InLive x live')
-        × (merged_base merged_size : ℕ)
-        × IsFreeBlockAt h' mem' merged_base
-        × blockSize mem' merged_base ≡ merged_size
-        × merged_base ≤ e.base
-        × e.base + e.block_size ≤ merged_base + merged_size
-        × ClassHead h' merged_size merged_base
-        × MemFrameOutside h mem mem'
-            merged_base (merged_base + merged_size)
-        × LiveBytesPreserved mem mem' live'))
+  ((LiveUser h ptr → ⊥) × SameState h h')
+  ⊎ (((b : Block) × LiveBlockOf h ptr b
+       × h'.used + b.size ≡ h.used)
+     × (LiveUser h' ptr → ⊥)
+     × h'.free_count
+       ≡ minNat (h.free_count + 1) 18446744073709551615
+     × h'.alloc_count ≡ h.alloc_count
+     × h'.alloc_bytes ≡ h.alloc_bytes
+     × h'.total ≡ h.total × h'.start ≡ h.start
+     × h'.end ≡ h.end × h'.cap ≡ h.cap
+     × ((u : ℕ) → LiveUser h u → (u ≡ ptr → ⊥)
+       → LiveUser h' u))
 
 -- ------------------------------------------------------------------
--- Live histogram (relational form of the prose's
--- liveHistogram: bucket i holds allocated sizes in
--- (2^(i+4), 2^(i+5)] for i < 25; bucket 25 absorbs above)
+-- Histogram
 -- ------------------------------------------------------------------
 
+-- Bucket of a block size: power-of-two upper bound,
+-- 32 B..1 GiB as buckets 0..25 (TLSF bucketing).
+-- Threshold form, identical values to
+-- minNat 25 (cond (isPowerOfTwoBool size)
+--   (log2 size - 5) (log2 size - 4))
+-- for every size (bucket b, 1 ≤ b ≤ 24, iff
+-- 2^(b+4) < size ≤ 2^(b+5); size ≤ 32 is bucket 0,
+-- size > 2^29 clamps to 25), and the code's if-chain
+-- states these same thresholds term for term.
 abbrev pub bucketOf : ℕ → ℕ
-bucketOf size = minNat 25 (ceilLog2 size - 5)
+bucketOf size =
+  cond (ltb size 33) 0
+  (cond (ltb size 65) 1
+  (cond (ltb size 129) 2
+  (cond (ltb size 257) 3
+  (cond (ltb size 513) 4
+  (cond (ltb size 1025) 5
+  (cond (ltb size 2049) 6
+  (cond (ltb size 4097) 7
+  (cond (ltb size 8193) 8
+  (cond (ltb size 16385) 9
+  (cond (ltb size 32769) 10
+  (cond (ltb size 65537) 11
+  (cond (ltb size 131073) 12
+  (cond (ltb size 262145) 13
+  (cond (ltb size 524289) 14
+  (cond (ltb size 1048577) 15
+  (cond (ltb size 2097153) 16
+  (cond (ltb size 4194305) 17
+  (cond (ltb size 8388609) 18
+  (cond (ltb size 16777217) 19
+  (cond (ltb size 33554433) 20
+  (cond (ltb size 67108865) 21
+  (cond (ltb size 134217729) 22
+  (cond (ltb size 268435457) 23
+  (cond (ltb size 536870913) 24 25))))))))))))))))))))))))
 
-abbrev pub setNth : List (ℕ × ℕ) → ℕ → (ℕ × ℕ) → List (ℕ × ℕ)
-setNth [] i v = []
-setNth (x ∷ xs) zero v = v ∷ xs
-setNth (x ∷ xs) (suc i) v = x ∷ setNth xs i v
+abbrev pub histCount : List Block → ℕ → ℕ
+histCount [] idx = 0
+histCount (b ∷ bs) idx =
+  cond b.allocated
+    (cond (eqNatBool (bucketOf b.size) idx)
+      (1 + histCount bs idx)
+      (histCount bs idx))
+    (histCount bs idx)
 
-abbrev pub nthPair : List (ℕ × ℕ) → ℕ → ℕ × ℕ
-nthPair [] i = (0, 0)
-nthPair (x ∷ xs) zero = x
-nthPair (x ∷ xs) (suc i) = nthPair xs i
+abbrev pub histBytes : List Block → ℕ → ℕ
+histBytes [] idx = 0
+histBytes (b ∷ bs) idx =
+  cond b.allocated
+    (cond (eqNatBool (bucketOf b.size) idx)
+      (b.size + histBytes bs idx)
+      (histBytes bs idx))
+    (histBytes bs idx)
 
-abbrev pub HistogramWalk :
-  Heap → (ℕ → ℕ) → ℕ → ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
-HistogramWalk h mem addr zero acc = acc
-HistogramWalk h mem addr (suc fuel) acc =
-  cond (eqNatBool addr h.end) acc
-    (cond (blockFreeBool mem addr)
-      (HistogramWalk h mem (addr + blockSize mem addr) fuel acc)
-      (HistogramWalk h mem (addr + blockSize mem addr) fuel
-        (setNth acc (bucketOf (blockSize mem addr))
-          ((nthPair acc (bucketOf (blockSize mem addr))).0 + 1,
-           (nthPair acc (bucketOf (blockSize mem addr))).1
-             + blockSize mem addr))))
+abbrev pub NthPair : List (ℕ × ℕ) → ℕ → (ℕ × ℕ) → Type 0
+NthPair [] i p = ⊥
+NthPair (x ∷ xs) zero p = p ≡ x
+NthPair (x ∷ xs) (suc i) p = NthPair xs i p
 
-abbrev pub zeroBuckets : ℕ → List (ℕ × ℕ)
-zeroBuckets zero = []
-zeroBuckets (suc n) = (0, 0) ∷ zeroBuckets n
-
+-- get_elem? form of the NthPair statement above (same
+-- content: NthPair result idx p iff
+-- get_elem? result idx ≡ Some p at idx < length);
+-- the loop invariant and the set-update goals speak
+-- get_elem?/set, so the ensures does too.
 abbrev pub LiveHistogram : Heap → List (ℕ × ℕ) → Type 0
 LiveHistogram h result =
-  (mem : ℕ → ℕ) × (live : List LiveEntry) × GhostValid h mem live
-  × result ≡ HistogramWalk h mem h.start (h.total / 32 + 1)
-    (zeroBuckets 26)
+  length result ≡ 26
+  × ((idx : ℕ) → idx < 26
+    → get_elem? result idx
+      ≡ Some (histCount h.blocks idx, histBytes h.blocks idx))
 
 -- ------------------------------------------------------------------
 -- Validation
 -- ------------------------------------------------------------------
 
-abbrev pub ReadableWindow : Heap → Type 0
-ReadableWindow h =
-  WindowCoherent h
-  × ((fl sl head : ℕ) → HeadAt h fl sl head →
-      head ≡ 0
-      ⊎ (h.start ≤ head × head + 32 ≤ h.end × head % 16 ≡ 0))
-
-abbrev pub StructuralExists : Heap → Type 0
-StructuralExists h = (mem : ℕ → ℕ) × Structural h mem
-
--- Ok exactly when StructuralValid (validate cannot check
--- the ghost live set or churn history).
+-- Ok exactly when Structural (validate cannot check
+-- window provenance or churn history).
 abbrev pub ValidateResult : {E : Type 0} → Heap → Result Unit E → Type 0
 ValidateResult {E = E} h r =
-  (r ≡ Ok (record {}) → StructuralExists h)
-  × (StructuralExists h → (e : E) → r ≡ Err e → ⊥)
+  (r ≡ Ok (record {}) → Structural h)
+  × (Structural h → (e : E) → r ≡ Err e → ⊥)
 
 -- ------------------------------------------------------------------
--- Original pseudo-AnTT prose (heap_spec.antt), preserved.
--- Where the definitions above and this prose differ, the
--- prose is the intended contract and the definition is the
--- transcription bug to fix.
+-- Loop-prefix predicates (round 37 tactic-goal fix)
+--
+-- Each counted scan's invariant is the corresponding
+-- ensures statement restricted to the scanned prefix
+-- takeN i blocks, so loop exit (i ≡ length) is the
+-- ensures itself. These are proof scaffolding only:
+-- no public clause references them.
 -- ------------------------------------------------------------------
 
--- LenaOS/Rattle slice 2 — TLSF allocator specification model.
---
--- STATUS: UNVERIFIED, compile pending. This file is the mathematical
--- model that the `requires`/`ensures` clauses in ../src/heap.rt
--- refer to (as `specs.<name>`). It is written in a pseudo-AnTT
--- notation — definitions, predicates and arithmetic stated
--- precisely enough to formalise — because no Rattle/AnTT toolchain
--- has been run against it yet (see ../README.md). When slice 0
--- lands, each definition below is to be transcribed into real AnTT
--- and every name checked against heap.rt; until then nothing here
--- is a proof of anything.
---
--- THE GHOST-STATE PROBLEM (read first). The Rust `Heap` struct holds
--- only addresses and counters: start, end, total, used, churn
--- counters, bitmaps, free-list heads. The allocator's real state
--- also lives in the heap window's memory (block headers/footers,
--- intrusive list pointers, the base word before each user pointer)
--- and in history that no field records (which user pointers are
--- live, with what requested size/alignment; the bytes users have
--- written). A contract over the struct alone therefore cannot even
--- *state* "allocations do not overlap". Every predicate below is
--- over a ghost state
---
---     H = (fields, mem, live)
---
--- where `mem` is the word-addressed contents of the window
--- [start, end) and `live` is the set of live allocations, each a
--- tuple (base, block_size, user, req_size, req_align). Formalising
--- this in Rattle — ghost field on Heap, or a model parameter threaded
--- through the contracts — is the main design task of the
--- compile-later phase. The predicates are written so that either
--- encoding can carry them unchanged.
--- 
--- ------------------------------------------------------------------
--- Constants (mirroring heap.rt)
--- ------------------------------------------------------------------
--- MIN_BLOCK = 32        SL_LOG2 = 3        SL_COUNT = 8
--- FL_COUNT  = 26        ALLOCATED = 1
--- Block sizes are multiples of 16, at least MIN_BLOCK.
--- Size cap: init truncates the window to at most 2^31 - 16 bytes,
--- so every block size s satisfies 32 <= s < 2^31 and
--- floor_log2(s) is in 5..30, i.e. first-level class in 0..25.
--- 
--- ------------------------------------------------------------------
--- Structural validity
--- ------------------------------------------------------------------
---
--- A block is (base, size, allocated) with base % 16 = 0,
--- size % 16 = 0, size >= 32, mem[base] = mem[base+size-8] =
--- size | (allocated ? 1 : 0).
---
--- StructuralValid H  ==
---   either the empty heap:
---     total = 0, used = 0, start = end, both bitmaps 0, all heads 0
---   or:
---     start % 16 = 0, end % 16 = 0, total = end - start,
---     32 <= total <= 2^31 - 16,
---     the blocks tile [start, end) exactly, in address order,
---     no two adjacent blocks are both free (coalescing is complete),
---     used = sum of allocated block sizes,
---     the free blocks are exactly the members of the free lists:
---       each free block appears exactly once, in the list
---       mappingInsert(size), doubly linked via mem[base+8] (next)
---       and mem[base+16] (prev), head's prev = 0, tail's next = 0,
---     sl_bitmap[fl] bit sl is set iff heads[fl][sl] != 0,
---     fl_bitmap bit fl is set iff some sl_bitmap[fl] bit is set.
---
--- ValidHeap H  ==  StructuralValid H, plus the ghost live set:
---     live entries correspond bijectively to the allocated blocks
---     (same base and block_size),
---     each entry satisfies: req_align' = max(req_align, 16),
---       user % req_align' = 0, base + 16 <= user <= base + req_align',
---       mem[user - 8] = base,
---       user + req_size <= base + block_size - 8
---         (user bytes never reach the footer),
---     user regions [user, user + req_size) of distinct live entries
---       are pairwise disjoint (this is the non-overlap property;
---       it follows from tiling + the bounds above, which is the
---       shape the eventual proof should take),
---     churn counters are the true history: alloc_count = number of
---       successful allocs since init, alloc_bytes = sum of their
---       block sizes, free_count = number of effective frees
---       (null and double frees do not count).
---
--- ListInvariant H  ==  the free-list/bitmap clauses of
--- StructuralValid alone, without tiling or used accounting. This is
--- the invariant insert_free/remove_free preserve; mid-alloc and
--- mid-dealloc the full ValidHeap does NOT hold (e.g. after
--- remove_free in alloc, the chosen block's header still says free
--- with its old size), so internal functions contract over
--- ListInvariant, and only public boundaries promise ValidHeap.
--- 
--- ------------------------------------------------------------------
--- Simple projections
--- ------------------------------------------------------------------
--- EmptyHeap H        == start = end = total = used = 0, bitmaps and
---                       heads all zero, churn counters zero, live empty.
--- usedBytes H        == H.used        (honest iff ValidHeap H)
--- totalBytes H       == H.total
--- churnCounters H    == (alloc_count, alloc_bytes, free_count)
--- largestFreeBlock H == max size of a free block, or 0 if none.
---                       (Under ValidHeap this is what largest_free
---                       computes by walking the lists; it is NOT
---                       total - used, which counts fragmented holes.)
--- liveHistogram H    == array of 26 (count, bytes); an allocated
---                       block of size s goes to bucket
---                       min(25, ceil_log2(s) - 5), so bucket i holds
---                       sizes in (2^(i+4), 2^(i+5)] for i < 25, and
---                       bucket 25 also absorbs sizes above 2^30
---                       (possible since total can reach ~2^31; the
---                       Rust comment's "32 B..1 GiB" understates the
---                       top bucket — preserved as-is, noted in
---                       ../CONTRACTS.md).
--- 
--- ------------------------------------------------------------------
--- Size-class mapping
--- ------------------------------------------------------------------
--- InsertableSize s   == s % 16 = 0 and 32 <= s < 2^31.
--- mappingInsert s    == (fl, sl) where, with e = floor_log2(s),
---                       fl = e - 5, sl = (s >> (e - 3)) & 7.
---                       Under InsertableSize, fl is in 0..25 and
---                       sl in 0..7. Every block in class (fl, sl)
---                       has size in [2^(fl+5) + sl*2^(fl+2),
---                                      2^(fl+5) + (sl+1)*2^(fl+2)).
--- mappingSearch need == (0, 0) if need <= 32; otherwise, with
---                       e = floor_log2(need) and step = 2^(e-3),
---                       mappingInsert(need rounded up to a multiple
---                       of step). The result's fl may be 26 (need
---                       close to 2^31 rounds up past the table);
---                       find_block must and does treat that as
---                       "no bitmap candidate". Key lemma for the
---                       proof: every block in a class at or above
---                       mappingSearch(need) in (fl, sl) order has
---                       size >= need — the bitmap search never
---                       returns a too-small block.
--- 
--- ------------------------------------------------------------------
--- Window / initialisation
--- ------------------------------------------------------------------
--- ValidWindow base size ==
---     [base, base+size) is writable memory exclusively owned by the
---     heap for as long as any allocation from it is live,
---     base + size does not overflow and end <= usize::MAX - 2^31
---     (headroom so align-up arithmetic in alloc cannot wrap; the
---     kernel heap window satisfies this by a wide margin),
---     no allocation from a previous init is still live
---     (re-init discards everything).
---     base need not be aligned; size need not be a multiple of 16.
--- Initialised H base size ==
---     let capped = min(size, 2^31 - 16),
---         start = align_up(base, 16), end = align_down(base+capped, 16);
---     if end < start + 32 then H is the empty heap with
---       start = end = align_up(base, 16), total = 0
---     else total = end - start, used = 0, churn = (0,0,0),
---       live empty, and the window is one free block
---       (largestFreeBlock H = total).
--- 
--- ------------------------------------------------------------------
--- Free-list primitives
--- ------------------------------------------------------------------
--- InsertableFreeBlock H base size ==
---     InsertableSize size, [base, base+size) inside the window,
---     base % 16 = 0, and the block is not currently in any list.
--- FreeBlockInserted H H' base size ==
---     H' differs from H only in: header/footer of the block now
---     size (free), the block is the new head of list
---     mappingInsert(size) (LIFO), its prev = 0, the old head's
---     prev (if any) now points to it, bitmaps updated.
--- ListedFreeBlock H base size ==
---     the block (base, size) is a member of list mappingInsert(size).
--- FreeBlockRemoved H H' base size ==
---     H' differs from H only in: the block unlinked (neighbours
---     spliced), head/bitmap updates if it was the head and the
---     list became empty. The block's own header/next/prev words
---     are left stale — callers overwrite them before anyone reads.
--- 
--- ------------------------------------------------------------------
--- Search
--- ------------------------------------------------------------------
--- FindBlockResult H need result ==
---     result = Some(base, size)  =>
---       (base, size) is a free block, size >= need, it is the head
---       of the lowest non-empty class at or above
---       mappingSearch(need) in (fl, sl) order;
---     result = None  =>
---       no non-empty class exists at or above mappingSearch(need).
---       NOTE: None does not imply no free block fits — a fitting
---       block can sit in a lower class than the rounded-up search
---       class. That gap is exactly why the fallback exists.
--- BestFitResult H need result ==
---     result = Some(base, size)  =>
---       (base, size) is a free block, size >= need, and size is
---       minimal among fitting free blocks (ties: first in
---       fl, sl, list order — the scan returns early on size = need);
---     result = None  <=>  no free block has size >= need.
--- 
--- ------------------------------------------------------------------
--- Allocation
--- ------------------------------------------------------------------
--- needFor size align ==
---     let a = max(align, 16);
---     if a is not a power of two then "invalid"
---     else max(32, round_up_16(size + a + 8))
---   (overhead in the code is 24 + (a - 16) = a + 8: header, footer,
---   base word and worst-case alignment slack. Note align < 16 —
---   including align = 0 and non-powers of two below 16 — is silently
---   promoted to 16 by the max, an as-is quirk preserved here;
---   Layout never produces it, direct callers might.)
---
--- AllocArgsInRange size align ==
---     size + max(align, 16) + 23 <= usize::MAX.
---   This is a real precondition, not decoration: the code checks
---   size + overhead with checked_add, but the subsequent
---   (need_raw + 15) & !15 is unchecked, so e.g. size = usize::MAX-24
---   with align 16 wraps need to a small value in release (panics in
---   debug). Via GlobalAlloc this is unreachable — Layout bounds
---   size + align by isize::MAX — but Heap::alloc is pub and its
---   safety comment does not state the bound. The contract states it.
---   See ../CONTRACTS.md, finding F1.
---
--- AllocResult H H' size align result ==
---     if needFor size align is "invalid", or need > total, or no
---     free block has size >= need:
---       result = null and H' = H exactly (fields, mem, live,
---       churn — failure is a value, never a panic, and leaves the
---       heap byte-for-byte unchanged);
---     else, for the chosen free block (base, chosen) — the bitmap
---     candidate if one exists, else the best-fit fallback —
---       alloc_size = need            if chosen - need >= 32
---                    chosen          otherwise (remainder too small
---                                     to split; the slack is charged
---                                     to used, at most 31 bytes),
---       result != null, result % max(align,16) = 0,
---       base + 16 <= result <= base + max(align,16),
---       mem'[result - 8] = base,
---       header/footer of (base, alloc_size) now marked allocated,
---       if split, (base + need, chosen - need) is a new free block
---         inserted at its class head,
---       used' = used + alloc_size,
---       churn' = (alloc_count + 1, alloc_bytes + alloc_size,
---                 free_count),
---       live' = live + (base, alloc_size, result, size, align),
---       frame: mem' agrees with mem outside the chosen block's
---         header/footer/base-word and the split remainder's
---         header/footer/list words; in particular every other live
---         allocation's user bytes are preserved.
---   Corollary (honest failure): under ValidHeap and
---   AllocArgsInRange, alloc returns null iff align promotes to a
---   non-power-of-two, or no contiguous free block can hold
---   needFor size align. It never fails merely because a fitting
---   block sat in the wrong size class — the fallback scan is what
---   buys this, at O(free blocks) on the would-fail path only.
---   Caveat: "can hold needFor" is the allocator's own accounting
---   (worst-case alignment slack charged up front); a block might
---   physically fit size+align at a luckier base alignment while
---   still being < needFor. The contract promises honesty about
---   needFor, not about the theoretical minimum.
--- 
--- ------------------------------------------------------------------
--- Freeing
--- ------------------------------------------------------------------
--- FreeablePointer H ptr ==
---     ptr = null,
---     or total = 0 (dealloc returns immediately, any ptr),
---     or ptr is the user pointer of a live entry,
---     or the narrow double-free case: ptr was the user pointer of
---       an entry that has been freed, its block still exists as a
---       free block with the same base and size (not coalesced into
---       a neighbour, not reused), and mem[ptr - 8] still holds
---       that base — so the allocated-bit check sees "free" and
---       dealloc is a no-op.
---   Anything else — interior pointers, pointers into a coalesced or
---   reused block, forged base words — is outside the contract: the
---   code's range/alignment/bit checks catch some of it, but a
---   contract cannot promise safety there, and the Rust safety
---   comment ("null or a live pointer") already excludes it. The
---   double-free guard is defence in depth, not a licence.
---
--- DeallocResult H H' ptr ==
---     if ptr = null, or total = 0, or the double-free case above:
---       H' = H exactly (including churn: free_count unchanged);
---     else, for the live entry (base, size, ptr, _, _):
---       the block is freed and coalesced with its physically
---       adjacent free neighbours on both sides (via the next
---       block's header and the previous block's footer), yielding
---       one free block inserted at its class head; the neighbours
---       are unlinked from their lists;
---       used' = used - size,
---       churn' = (alloc_count, alloc_bytes, free_count + 1),
---       live' = live minus the entry,
---       frame: other live allocations' user bytes preserved.
---   Corollary (coalescing completeness): freeing every live
---   allocation, in any order, returns the heap to one free block
---   of size total, used = 0 — free space fully reconstitutes.
---   This is the property whose absence killed the previous
---   allocator (see heap.rt header), so it is stated explicitly
---   rather than left implicit in ValidHeap's no-adjacent-free clause.
--- 
--- ------------------------------------------------------------------
--- Validation (the executable checker)
--- ------------------------------------------------------------------
--- ReadableWindow H ==
---     start/end/total are coherent (empty case, or 16-aligned
---     start < end, total = end - start) and every free-list head
---     chain stays within [start, end) at 16-aligned addresses with
---     at least 32 bytes remaining — i.e. validate's own reads stay
---     in the window. Without this, validate on a corrupt heap can
---     itself read out of bounds (list node at end-16) or loop;
---     it is a checker for heaps believed valid, not a safe parser
---     for arbitrary bytes. Contrast slice 3 (FAT), where the input
---     really is untrusted.
--- ValidateResult H result ==
---     result = Ok(())  <=>  StructuralValid H
---     (validate checks tiling, header = footer, used accounting,
---     no adjacent free blocks, list membership/class/prev links,
---     bitmaps, and list-vs-tiling free counts; it does not and
---     cannot check the ghost live set or churn history, so Ok
---     proves StructuralValid, not full ValidHeap).
+abbrev pub takeN : ℕ → List Block → List Block
+takeN zero xs = []
+takeN (suc n) [] = []
+takeN (suc n) (b ∷ bs) = b ∷ takeN n bs
+
+abbrev pub dropN : ℕ → List Block → List Block
+dropN zero xs = xs
+dropN (suc n) [] = []
+dropN (suc n) (b ∷ bs) = dropN n bs
+
+abbrev pub sizeSum : List Block → ℕ
+sizeSum [] = 0
+sizeSum (b ∷ bs) = b.size + sizeSum bs
+
+-- Tiling of a prefix: blocks tile [addr, end) and the
+-- last block's freeness is prevFree (Tiling above is
+-- the whole-window case with the end pinned).
+abbrev pub TilingTo :
+  List Block → ℕ → ℕ → Bool → Bool → Type 0
+TilingTo [] addr end prevFree lastFree =
+  addr ≡ end × prevFree ≡ lastFree
+TilingTo (b ∷ bs) addr end prevFree lastFree =
+  b.base ≡ addr × BlockOk b × addr + b.size ≤ end
+  × (prevFree ≡ true → b.allocated ≡ true)
+  × TilingTo bs (addr + b.size) end
+      (cond b.allocated false true) lastFree
+
+-- largest_free prefix: best is the largest free block
+-- of the scanned prefix.
+abbrev pub LargestFreePrefix :
+  List Block → ℕ → ℕ → Type 0
+LargestFreePrefix blocks i best =
+  best ≡ largestFreeOf (takeN i blocks)
+
+-- alloc best-fit prefix: best/bestSize describe the
+-- best fitting free block of the scanned prefix
+-- (None: no prefix free block fits; Some j: block j
+-- is free, fits, has size bestSize, and no fitting
+-- prefix free block is smaller). The early exact-fit
+-- break is the bestSize ≡ need case at loop exit.
+abbrev pub BestPrefix :
+  List Block → ℕ → ℕ → Option ℕ → ℕ → Type 0
+BestPrefix blocks i need best bestSize =
+  ((best ≡ None × bestSize ≡ 18446744073709551615
+    × ((b : Block) → InBlocks b (takeN i blocks)
+       → b.allocated ≡ false → b.size < need))
+   ⊎ ((j : ℕ) × (b : Block) × best ≡ Some j × j < i
+      × get_elem? blocks j ≡ Some b
+      × b.allocated ≡ false × need ≤ b.size
+      × b.size ≡ bestSize
+      × ((c : Block) → InBlocks c (takeN i blocks)
+         → c.allocated ≡ false → need ≤ c.size
+         → bestSize ≤ c.size)))
+
+-- dealloc lookup prefix: found is the first allocated
+-- block carrying user in the prefix, or None with no
+-- such block in the prefix.
+abbrev pub FoundPrefix :
+  List Block → ℕ → ℕ → Option ℕ → Type 0
+FoundPrefix blocks i user found =
+  ((found ≡ None
+    × ((b : Block) → InBlocks b (takeN i blocks)
+       → b.allocated ≡ true → (b.user ≡ user → ⊥)))
+   ⊎ ((j : ℕ) × (b : Block) × found ≡ Some j × j < i
+      × get_elem? blocks j ≡ Some b
+      × b.allocated ≡ true × b.user ≡ user))
+
+-- live_histogram prefix: out is the histogram of the
+-- scanned prefix, bucket by bucket.
+abbrev pub HistPrefix :
+  List (ℕ × ℕ) → List Block → ℕ → Type 0
+HistPrefix out blocks i =
+  length out ≡ 26
+  × ((idx : ℕ) → idx < 26
+     → get_elem? out idx
+       ≡ Some (histCount (takeN i blocks) idx,
+               histBytes (takeN i blocks) idx))
+
+-- validate prefix: the scanned prefix tiles
+-- [h.start, addr), usedSum is its allocated sum, and
+-- prevFree is its last block's freeness. Stated
+-- without any validity assumption on h, as validate
+-- itself has none; addr ≤ h.end is what the
+-- end - addr subtraction consumes.
+abbrev pub ValidatePrefix :
+  Heap → ℕ → ℕ → Bool → ℕ → Type 0
+ValidatePrefix h addr used_sum prevFree i =
+  addr ≤ h.end × addr % 16 ≡ 0
+  × used_sum ≡ usedSum (takeN i h.blocks)
+  × used_sum ≤ addr - h.start
+  × TilingTo (takeN i h.blocks) h.start addr false prevFree

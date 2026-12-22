@@ -1,5 +1,12 @@
 # TLSF ownership redesign — round 17 groundwork (local, UNVERIFIED)
 
+> **RESOLVED BY REPLACEMENT, 21 Dec 2026.** Jeff's bounded
+> prove-as-is attempt was round 37 (48 errors, 28
+> raw-pointer). Rather than wait for separation-logic
+> vocabulary, both sides now use the slab-table allocator
+> (see README.md note and src/lib.rt header); TLSF is
+> retired. This file remains as the audit record of why.
+
 Status: spec/proof groundwork only. No allocator body or behaviour
 change, no VM run, proved count unchanged (27/124, TLSF still
 unproved; round-16 baseline 44 errors = 28 raw-pointer + 9
