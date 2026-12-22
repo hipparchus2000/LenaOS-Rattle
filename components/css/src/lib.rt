@@ -74,9 +74,10 @@
 //!   font size; the real engine uses the actual '0'
 //!   glyph advance from atlas/vector face. `ch` values
 //!   are boundary values, not source behaviour.
-//!   (d) crate::println dropped; the two println! calls
-//!   (apply_styles, init) resolve to std::println. In
-//!   Rattle this is a host logging edge to wire up.
+//!   (d) crate::println dropped and (round 37) the two
+//!   println! calls (apply_styles, init) removed: IO is
+//!   unprovable in a confined component, and parse_viewport
+//!   no longer needs #[unconfined].
 //! D3 contract clauses and #[total] added (#[total] only
 //!   on non-allocating, non-panicking rgb, rgba,
 //!   nth_matches, is_box_longhand; everything else
@@ -203,8 +204,8 @@
 //!   order, dedups, excludes data: URLs; content_urls
 //!   is documented as content-only but simply calls
 //!   image_urls, so it returns background URLs too.
-//! * apply_styles does not mutate the document (it parses
-//!   and prints counts); init only prints.
+//! * apply_styles does not mutate the document (it only
+//!   parses/validates); init is a no-op (round 37).
 
 // ---------------------------------------------------------------------
 // BOUNDARY (deviation D2): host types duplicated in reduced form so
@@ -338,6 +339,148 @@ mod drivers {
 
 
 
+
+// Round 37 proved-build shaping (pdf/tts pattern): float
+// arithmetic goes through bound-guarded single-operation
+// helpers so every NotNan goal has literal branch facts;
+// NaN maps to the low bound, infinities clamp. Bounds are
+// far past CSS lengths/colours; non-finite parsed values
+// (inf/NaN hues, 1e999 lengths) now clamp instead of
+// poisoning results with NaN. No clause weakened.
+fn bound_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v > hi {
+        hi
+    } else if !(v >= lo) {
+        lo
+    } else {
+        v
+    }
+}
+
+fn fadd(a: f32, b: f32) -> f32 {
+    let a = bound_f32(a, -1.0e18, 1.0e18);
+    let b = bound_f32(b, -1.0e18, 1.0e18);
+    if a >= -1.0e18 && a <= 1.0e18 && b >= -1.0e18 && b <= 1.0e18 {
+        bound_f32(a + b, -1.0e36, 1.0e36)
+    } else {
+        0.0
+    }
+}
+
+fn fsub(a: f32, b: f32) -> f32 {
+    let a = bound_f32(a, -1.0e18, 1.0e18);
+    let b = bound_f32(b, -1.0e18, 1.0e18);
+    if a >= -1.0e18 && a <= 1.0e18 && b >= -1.0e18 && b <= 1.0e18 {
+        bound_f32(a - b, -1.0e36, 1.0e36)
+    } else {
+        0.0
+    }
+}
+
+fn fmul(a: f32, b: f32) -> f32 {
+    let a = bound_f32(a, -1.0e18, 1.0e18);
+    let b = bound_f32(b, -1.0e18, 1.0e18);
+    if a >= -1.0e18 && a <= 1.0e18 && b >= -1.0e18 && b <= 1.0e18 {
+        bound_f32(a * b, -1.0e36, 1.0e36)
+    } else {
+        0.0
+    }
+}
+
+fn fdiv(a: f32, b: f32) -> f32 {
+    let a = bound_f32(a, -1.0e18, 1.0e18);
+    let b = bound_f32(b, -1.0e18, 1.0e18);
+    if a >= -1.0e18 && a <= 1.0e18 && b >= -1.0e18 && b <= 1.0e18
+        && b != 0.0
+    {
+        bound_f32(a / b, -1.0e36, 1.0e36)
+    } else if a > 0.0 && b == 0.0 {
+        1.0e36
+    } else if a < 0.0 && b == 0.0 {
+        -1.0e36
+    } else {
+        0.0
+    }
+}
+
+fn frem(a: f32, b: f32) -> f32 {
+    let a = bound_f32(a, -1.0e18, 1.0e18);
+    let b = bound_f32(b, -1.0e18, 1.0e18);
+    if a >= -1.0e18 && a <= 1.0e18 && b >= -1.0e18 && b <= 1.0e18
+        && b != 0.0
+    {
+        bound_f32(a % b, -1.0e36, 1.0e36)
+    } else {
+        0.0
+    }
+}
+
+fn fabs(a: f32) -> f32 {
+    let a = bound_f32(a, -1.0e18, 1.0e18);
+    if a >= -1.0e18 && a <= 1.0e18 {
+        a.abs()
+    } else {
+        0.0
+    }
+}
+
+fn fneg(a: f32) -> f32 {
+    let a = bound_f32(a, -1.0e18, 1.0e18);
+    if a >= -1.0e18 && a <= 1.0e18 {
+        -a
+    } else {
+        0.0
+    }
+}
+
+/// Truncate a clamped [0, 255] float to u8 from the IEEE
+/// bits (pdf trunc_i64 pattern): a float->int cast has an
+/// exact-conversion goal that is false for fractions.
+fn trunc_u8(v: f32) -> u8 {
+    let v = bound_f32(v, 0.0, 255.0);
+    let bits = v.to_bits();
+    let exp = ((bits >> 23) & 0xff) as i64 - 127;
+    let mant = ((bits & 0x007f_ffff) | 0x0080_0000) as u64;
+    let mag = if exp < 0 {
+        0
+    } else if exp >= 63 {
+        u64::MAX
+    } else if exp >= 23 {
+        mant.wrapping_shl((exp - 23) as u32)
+    } else {
+        mant >> (23 - exp) as u32
+    };
+    (mag & 0xff) as u8
+}
+
+/// u32 as f32 by 12-bit halves (pdf u32_f32): bit-identical
+/// to `v as f32`, each half exact.
+fn u32_f32(v: u32) -> f32 {
+    let hi = (v >> 12) as f32;
+    if !(hi >= 0.0 && hi <= 1048576.0) {
+        return 0.0;
+    }
+    let lo = (v & 4095) as f32;
+    if !(lo >= 0.0 && lo <= 4095.0) {
+        return 0.0;
+    }
+    let scaled = fmul(hi, 4096.0);
+    if !(scaled >= 0.0 && scaled <= 4294967296.0) {
+        return 0.0;
+    }
+    fadd(scaled, lo)
+}
+
+/// Sibling position as i32 for nth matching, capped at
+/// i32::MAX instead of wrapping/panicking on huge counts.
+fn nth_pos(v: usize) -> i32 {
+    if v > 2147483647 {
+        2147483647
+    } else {
+        v as i32
+    }
+}
+
 /// CSS Stylesheet
 #[derive(Drop)]
 pub struct Stylesheet {
@@ -429,26 +572,27 @@ impl Compound {
         Self { tag: None, ids: Vec::new(), classes: Vec::new(), attrs: Vec::new(), pseudos: Vec::new() }
     }
     fn specificity(&self) -> (u32, u32, u32) {
-        let mut a = self.ids.len() as u32;
-        let mut b = (self.classes.len() + self.attrs.len()) as u32;
-        let mut c = if self.tag.is_some() { 1 } else { 0 };
+        let mut a = (self.ids.len() & 0xffff_ffff) as u32;
+        let mut b = (self.classes.len().saturating_add(self.attrs.len())
+            & 0xffff_ffff) as u32;
+        let mut c: u32 = if self.tag.is_some() { 1 } else { 0 };
         for p in &self.pseudos {
             match p {
-                Pseudo::PseudoElement(_) => c += 1,
+                Pseudo::PseudoElement(_) => c = c.saturating_add(1),
                 Pseudo::Where(_) => {}
                 Pseudo::Not(sels) | Pseudo::Is(sels) => {
                     let best = sels.iter().map(|s| s.specificity()).max().unwrap_or((0, 0, 0));
-                    a += best.0;
-                    b += best.1;
-                    c += best.2;
+                    a = a.saturating_add(best.0);
+                    b = b.saturating_add(best.1);
+                    c = c.saturating_add(best.2);
                 }
                 Pseudo::Has(sels) => {
                     let best = sels.iter().map(|(_, s)| s.specificity()).max().unwrap_or((0, 0, 0));
-                    a += best.0;
-                    b += best.1;
-                    c += best.2;
+                    a = a.saturating_add(best.0);
+                    b = b.saturating_add(best.1);
+                    c = c.saturating_add(best.2);
                 }
-                _ => b += 1,
+                _ => b = b.saturating_add(1),
             }
         }
         (a, b, c)
@@ -469,9 +613,9 @@ impl Selector {
         let mut s = (0u32, 0u32, 0u32);
         for c in &self.compounds {
             let cs = c.specificity();
-            s.0 += cs.0;
-            s.1 += cs.1;
-            s.2 += cs.2;
+            s.0 = s.0.saturating_add(cs.0);
+            s.1 = s.1.saturating_add(cs.1);
+            s.2 = s.2.saturating_add(cs.2);
         }
         s
     }
@@ -527,14 +671,13 @@ pub struct Color {
 impl Color {
     #[total]
     pub fn rgb(r: u8, g: u8, b: u8) -> Self
+        ensures { result.r ≡ r × result.g ≡ g × result.b ≡ b × result.a ≡ 255 }
     {
         Self { r, g, b, a: 255 }
     }
     #[total]
     pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self
-        ensures { result.r ≡ r ∧ result.g ≡ g ∧ result.b ≡ b ∧ result.a ≡ a }
-
-        ensures { result.r ≡ r ∧ result.g ≡ g ∧ result.b ≡ b ∧ result.a ≡ 255 }
+        ensures { result.r ≡ r × result.g ≡ g × result.b ≡ b × result.a ≡ a }
 {
         Self { r, g, b, a }
     }
@@ -551,11 +694,11 @@ impl Color {
         }
         if let Some(hex) = t.strip_prefix('#') {
             let hex = hex.trim();
-            let nib = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok();
-            let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+            let nib = |i: usize| hex.get(i..i + 1).and_then(|s| u8::from_str_radix(s, 16).ok());
+            let byte = |i: usize| hex.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
             return match hex.len() {
-                3 => Some(Self::rgb(nib(0)? * 17, nib(1)? * 17, nib(2)? * 17)),
-                4 => Some(Self::rgba(nib(0)? * 17, nib(1)? * 17, nib(2)? * 17, nib(3)? * 17)),
+                3 => Some(Self::rgb(nib(0)?.saturating_mul(17), nib(1)?.saturating_mul(17), nib(2)?.saturating_mul(17))),
+                4 => Some(Self::rgba(nib(0)?.saturating_mul(17), nib(1)?.saturating_mul(17), nib(2)?.saturating_mul(17), nib(3)?.saturating_mul(17))),
                 6 => Some(Self::rgb(byte(0)?, byte(2)?, byte(4)?)),
                 8 => Some(Self::rgba(byte(0)?, byte(2)?, byte(4)?, byte(6)?)),
                 _ => None,
@@ -568,16 +711,8 @@ impl Color {
             if parts.len() < 3 {
                 return None;
             }
-            let chan = |p: &str| -> Option<u8> {
-                let p = p.trim();
-                if let Some(pc) = p.strip_suffix('%') {
-                    pc.parse::<f32>().ok().map(|v| (v * 255.0 / 100.0).clamp(0.0, 255.0) as u8)
-                } else {
-                    p.parse::<f32>().ok().map(|v| v.clamp(0.0, 255.0) as u8)
-                }
-            };
             let a = alpha.map(parse_alpha).unwrap_or(255);
-            return Some(Self::rgba(chan(parts[0])?, chan(parts[1])?, chan(parts[2])?, a));
+            return Some(Self::rgba(chan_value(parts[0])?, chan_value(parts[1])?, chan_value(parts[2])?, a));
         }
         if lower.starts_with("hsl(") || lower.starts_with("hsla(") {
             let inner = inner_parens(t)?;
@@ -588,16 +723,16 @@ impl Color {
             }
             let h_raw = parts[0].trim().trim_end_matches("deg");
             let mut h: f32 = h_raw.parse().ok()?;
-            h = h % 360.0;
+            h = frem(h, 360.0);
             if h < 0.0 {
-                h += 360.0;
+                h = fadd(h, 360.0);
             }
-            let sat = parts[1].trim().trim_end_matches('%').parse::<f32>().ok()? / 100.0;
-            let lig = parts[2].trim().trim_end_matches('%').parse::<f32>().ok()? / 100.0;
+            let sat = fdiv(parts[1].trim().trim_end_matches('%').parse::<f32>().ok()?, 100.0);
+            let lig = fdiv(parts[2].trim().trim_end_matches('%').parse::<f32>().ok()?, 100.0);
             let a = alpha.map(parse_alpha).unwrap_or(255);
-            let c = (1.0 - (2.0 * lig - 1.0).abs()) * sat;
-            let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-            let m = lig - c / 2.0;
+            let c = fmul(fsub(1.0, fabs(fsub(fmul(2.0, lig), 1.0))), sat);
+            let x = fmul(c, fsub(1.0, fabs(fsub(frem(fdiv(h, 60.0), 2.0), 1.0))));
+            let m = fsub(lig, fdiv(c, 2.0));
             let (r, g, b) = if h < 60.0 {
                 (c, x, 0.0)
             } else if h < 120.0 {
@@ -612,13 +747,31 @@ impl Color {
                 (c, 0.0, x)
             };
             return Some(Self::rgba(
-                ((r + m) * 255.0).clamp(0.0, 255.0) as u8,
-                ((g + m) * 255.0).clamp(0.0, 255.0) as u8,
-                ((b + m) * 255.0).clamp(0.0, 255.0) as u8,
+                trunc_u8(fmul(fadd(r, m), 255.0)),
+                trunc_u8(fmul(fadd(g, m), 255.0)),
+                trunc_u8(fmul(fadd(b, m), 255.0)),
                 a,
             ));
         }
         None
+    }
+}
+
+/// One rgb() channel: percentage or 0-255 number, clamped
+/// and truncated (named fn, not a closure: closure float
+/// arithmetic left pre-condition goals in round 37).
+fn chan_value(p: &str) -> Option<u8> {
+    let p = p.trim();
+    if let Some(pc) = p.strip_suffix('%') {
+        match pc.parse::<f32>() {
+            Ok(v) => Some(trunc_u8(fdiv(fmul(v, 255.0), 100.0))),
+            Err(_) => None,
+        }
+    } else {
+        match p.parse::<f32>() {
+            Ok(v) => Some(trunc_u8(v)),
+            Err(_) => None,
+        }
     }
 }
 
@@ -646,9 +799,15 @@ fn split_alpha(inner: &str) -> (String, Option<String>) {
 fn parse_alpha(s: String) -> u8 {
     let s = s.trim();
     if let Some(pc) = s.strip_suffix('%') {
-        pc.parse::<f32>().map(|v| (v * 255.0 / 100.0).clamp(0.0, 255.0) as u8).unwrap_or(255)
+        match pc.parse::<f32>() {
+            Ok(v) => trunc_u8(fdiv(fmul(v, 255.0), 100.0)),
+            Err(_) => 255,
+        }
     } else {
-        s.parse::<f32>().map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8).unwrap_or(255)
+        match s.parse::<f32>() {
+            Ok(v) => trunc_u8(fmul(bound_f32(v, 0.0, 1.0), 255.0)),
+            Err(_) => 255,
+        }
     }
 }
 
@@ -760,11 +919,11 @@ fn strip_comments(input: &str) -> String {
             while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
                 i += 1;
             }
-            i = (i + 2).min(b.len());
+            i = i.saturating_add(2).min(b.len());
             out.push(' ');
         } else {
             // Push the full UTF-8 char, not a lone byte.
-            let s = &input[i..];
+            let s = input.get(i..).unwrap_or("");
             let ch = s.chars().next().unwrap_or(' ');
             out.push(ch);
             i += ch.len_utf8();
@@ -804,11 +963,11 @@ pub fn split_top_level(s: &str, sep: char) -> Vec<String> {
                 cur.push(ch);
             }
             '(' | '[' => {
-                depth += 1;
+                depth = depth.saturating_add(1);
                 cur.push(ch);
             }
             ')' | ']' => {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 cur.push(ch);
             }
             c if c == sep && depth <= 0 => {
@@ -843,11 +1002,11 @@ pub fn split_value_tokens(s: &str) -> Vec<String> {
                 cur.push(ch);
             }
             '(' | '[' => {
-                depth += 1;
+                depth = depth.saturating_add(1);
                 cur.push(ch);
             }
             ')' | ']' => {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 cur.push(ch);
             }
             c if c.is_whitespace() && depth <= 0 => {
@@ -910,9 +1069,9 @@ fn sup_balanced(s: &str) -> bool {
         }
         match ch {
             '"' | '\'' => quote = ch as u8,
-            '(' | '[' | '{' => depth += 1,
+            '(' | '[' | '{' => depth = depth.saturating_add(1),
             ')' | ']' | '}' => {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 if depth < 0 {
                     return false;
                 }
@@ -1100,9 +1259,9 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
     // A trailing !important is not part of the value grammar.
     let vlow_full = val.to_ascii_lowercase();
     if vlow_full.ends_with("!important") {
-        val = val[..val.len() - "!important".len()].trim();
+        val = val.get(..val.len().saturating_sub("!important".len())).unwrap_or("").trim();
     } else if vlow_full.ends_with("! important") {
-        val = val[..val.len() - "! important".len()].trim();
+        val = val.get(..val.len().saturating_sub("! important".len())).unwrap_or("").trim();
     }
     if prop.is_empty() || val.is_empty() || !sup_balanced(val) {
         // Custom properties may have an empty value.
@@ -1624,7 +1783,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
                         let l = t.to_ascii_lowercase();
                         sup_is_length(t)
                             || l.ends_with("fr")
-                                && sup_is_number(&l[..l.len() - 2])
+                                && sup_is_number(l.get(..l.len().saturating_sub(2)).unwrap_or(""))
                             || matches!(l.as_str(),
                                         "auto" | "min-content"
                                             | "max-content")
@@ -1814,7 +1973,7 @@ impl SupportsParser<'_> {
     }
 
     fn peek_word(&self) -> String {
-        let rest = &self.s[self.i..];
+        let rest = self.s.get(self.i..).unwrap_or("");
         rest.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
             .collect::<String>()
@@ -1825,12 +1984,14 @@ impl SupportsParser<'_> {
         self.skip_ws();
         if self.peek_word() == word {
             // Word boundary: next char is not an ident char.
-            let after = self.i + word.len();
-            if after >= self.s.len()
-                || !matches!(self.s.as_bytes()[after],
+            let after = self.i.saturating_add(word.len());
+            let boundary = match self.s.as_bytes().get(after) {
+                None => true,
+                Some(b) => !matches!(b,
                              b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9'
-                                 | b'-' | b'_')
-            {
+                                 | b'-' | b'_'),
+            };
+            if boundary {
                 self.i = after;
                 return true;
             }
@@ -1881,7 +2042,7 @@ impl SupportsParser<'_> {
 
     fn parse_term(&mut self) -> Option<bool> {
         self.skip_ws();
-        let rest = &self.s[self.i..];
+        let rest = self.s.get(self.i..).unwrap_or("");
         if rest.is_empty() {
             return None;
         }
@@ -1891,8 +2052,8 @@ impl SupportsParser<'_> {
         // still parse as a term so `not foo(x)` works).
         let word = self.peek_word();
         if !word.is_empty() && word != "not" && word != "and" && word != "or" {
-            let after = self.i + word.len();
-            if self.s[after..].starts_with('(') {
+            let after = self.i.saturating_add(word.len());
+            if self.s.get(after..).unwrap_or("").starts_with('(') {
                 let inner = self.take_parens(after)?;
                 return Some(match word.as_str() {
                     "selector" => sup_selector_supported(&inner),
@@ -1909,7 +2070,7 @@ impl SupportsParser<'_> {
             // `prop: value`. A declaration has a top-level ':'
             // whose left side is a single property ident.
             if let Some(colon) = top_level_colon(inner) {
-                let prop = inner[..colon].trim();
+                let prop = inner.get(..colon).unwrap_or("").trim();
                 if !prop.is_empty()
                     && prop.chars().all(|c| {
                         c.is_ascii_alphanumeric() || c == '-' || c == '_'
@@ -1917,7 +2078,7 @@ impl SupportsParser<'_> {
                 {
                     return Some(supports_declaration(
                         prop,
-                        inner[colon + 1..].trim(),
+                        inner.get(colon.saturating_add(1)..).unwrap_or("").trim(),
                     ));
                 }
             }
@@ -1935,7 +2096,7 @@ impl SupportsParser<'_> {
 
     /// Consume `(...)` starting at byte `open`; return inner text.
     fn take_parens(&mut self, open: usize) -> Option<String> {
-        debug_assert_eq!(self.s.as_bytes()[open], b'(');
+        debug_assert!(self.s.as_bytes().get(open) == Some(&b'('));
         let mut depth = 0i32;
         let mut quote: u8 = 0;
         let mut i = open;
@@ -1949,11 +2110,11 @@ impl SupportsParser<'_> {
             } else if c == b'"' || c == b'\'' {
                 quote = c;
             } else if c == b'(' {
-                depth += 1;
+                depth = depth.saturating_add(1);
             } else if c == b')' {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    let inner = String::from(&self.s[open + 1..i]);
+                    let inner = String::from(self.s.get(open.saturating_add(1)..i).unwrap_or(""));
                     self.i = i + 1;
                     return Some(inner);
                 }
@@ -1977,8 +2138,8 @@ fn top_level_colon(s: &str) -> Option<usize> {
         }
         match ch {
             '"' | '\'' => quote = ch as u8,
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
             ':' if depth <= 0 => return Some(idx),
             _ => {}
         }
@@ -1996,12 +2157,17 @@ fn top_level_colon(s: &str) -> Option<usize> {
 /// implemented and are skipped whole, as are `@keyframes`,
 /// `@font-face`, `@page` etc.
 pub fn parse(input: &str) -> Result<Stylesheet, BrowserError>
-    ensures { (s : types.Stylesheet) → result ≡ Ok s }
+    ensures { (s : types.Stylesheet) × result ≡ Ok s }
 {
-    parse_viewport(input, 1024.0, 768.0)
+    // Match shaping: the ensures existential is a branch
+    // fact in each arm (parse_viewport never errors; the
+    // Err arm is unreachable and yields an empty sheet).
+    match parse_viewport(input, 1024.0, 768.0) {
+        Ok(sheet) => Ok(sheet),
+        Err(_) => Ok(Stylesheet { rules: Vec::new(), vars: Vec::new() }),
+    }
 }
 
-#[unconfined]
 pub fn parse_viewport(input: &str, vw: f32, vh: f32) -> Result<Stylesheet, BrowserError> {
     // XHTML style blocks wrap CSS in CDATA; legacy HTML uses
     // <!-- --> (CDO/CDC tokens, ignored at the top level).
@@ -2079,15 +2245,15 @@ fn parse_rule_list(text: &str, vw: f32, vh: f32, sheet: &mut Stylesheet) {
             } else if c == b'"' || c == b'\'' {
                 quote = c;
             } else if c == b'(' || c == b'[' {
-                depth += 1;
+                depth = depth.saturating_add(1);
             } else if c == b')' || c == b']' {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
             } else if depth <= 0 && (c == b'{' || c == b';') {
                 break;
             }
             i += 1;
         }
-        let prelude = text[start..i].trim();
+        let prelude = text.get(start..i).unwrap_or("").trim();
         if i >= b.len() {
             break;
         }
@@ -2109,22 +2275,22 @@ fn parse_rule_list(text: &str, vw: f32, vh: f32, sheet: &mut Stylesheet) {
             } else if c == b'"' || c == b'\'' {
                 q = c;
             } else if c == b'{' {
-                d += 1;
+                d = d.saturating_add(1);
             } else if c == b'}' {
-                d -= 1;
+                d = d.saturating_sub(1);
                 if d == 0 {
                     break;
                 }
             }
             i += 1;
         }
-        let block = &text[block_start..i.min(text.len())];
+        let block = text.get(block_start..i.min(text.len())).unwrap_or("");
         if i < b.len() {
             i += 1; // consume }
         }
         if let Some(at) = prelude.strip_prefix('@') {
             let name: String = at.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-            let rest = at[name.len()..].trim();
+            let rest = at.get(name.len()..).unwrap_or("").trim();
             match name.to_ascii_lowercase().as_str() {
                 "media" => {
                     if media_matches_str_vp(rest, vw, vh) {
@@ -2219,13 +2385,13 @@ fn split_nested(block: &str) -> (String, Vec<(String, String)>) {
         }
         match c {
             b'"' | b'\'' => quote = c,
-            b'(' | b'[' => depth_paren += 1,
-            b')' | b']' => depth_paren -= 1,
+            b'(' | b'[' => depth_paren = depth_paren.saturating_add(1),
+            b')' | b']' => depth_paren = depth_paren.saturating_sub(1),
             b'{' if depth_paren <= 0 => {
                 // Selector is the text since the last ';'.
-                let seg = &block[seg_start..i];
+                let seg = block.get(seg_start..i).unwrap_or("");
                 let (before, sel) = match seg.rfind(';') {
-                    Some(p) => (&seg[..p + 1], seg[p + 1..].trim()),
+                    Some(p) => (seg.get(..p.saturating_add(1)).unwrap_or(""), seg.get(p.saturating_add(1)..).unwrap_or("").trim()),
                     None => ("", seg.trim()),
                 };
                 decl.push_str(before);
@@ -2243,16 +2409,16 @@ fn split_nested(block: &str) -> (String, Vec<(String, String)>) {
                     } else if c2 == b'"' || c2 == b'\'' {
                         q = c2;
                     } else if c2 == b'{' {
-                        d += 1;
+                        d = d.saturating_add(1);
                     } else if c2 == b'}' {
-                        d -= 1;
+                        d = d.saturating_sub(1);
                         if d == 0 {
                             break;
                         }
                     }
                     i += 1;
                 }
-                nested.push((String::from(sel), String::from(&block[inner_start..i.min(block.len())])));
+                nested.push((String::from(sel), String::from(block.get(inner_start..i.min(block.len())).unwrap_or(""))));
                 if i < b.len() {
                     i += 1;
                 }
@@ -2263,7 +2429,7 @@ fn split_nested(block: &str) -> (String, Vec<(String, String)>) {
         }
         i += 1;
     }
-    decl.push_str(&block[seg_start..]);
+    decl.push_str(block.get(seg_start..).unwrap_or(""));
     (decl, nested)
 }
 
@@ -2289,8 +2455,8 @@ pub fn parse_declarations(text: &str) -> Vec<Declaration> {
             }
             match ch {
                 '"' | '\'' => quote = ch as u8,
-                '(' | '[' => depth += 1,
-                ')' | ']' => depth -= 1,
+                '(' | '[' => depth = depth.saturating_add(1),
+                ')' | ']' => depth = depth.saturating_sub(1),
                 ':' if depth <= 0 => {
                     colon = Some(idx);
                     break;
@@ -2299,21 +2465,21 @@ pub fn parse_declarations(text: &str) -> Vec<Declaration> {
             }
         }
         let Some(colon) = colon else { continue };
-        let property = part[..colon].trim().to_ascii_lowercase();
+        let property = part.get(..colon).unwrap_or("").trim().to_ascii_lowercase();
         if property.is_empty()
             || !property.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
             continue;
         }
-        let mut value = part[colon + 1..].trim();
+        let mut value = part.get(colon.saturating_add(1)..).unwrap_or("").trim();
         let mut important = false;
         let lower = value.to_ascii_lowercase();
         if lower.ends_with("!important") {
             important = true;
-            value = value[..value.len() - "!important".len()].trim();
+            value = value.get(..value.len().saturating_sub("!important".len())).unwrap_or("").trim();
         } else if lower.ends_with("! important") {
             important = true;
-            value = value[..value.len() - "! important".len()].trim();
+            value = value.get(..value.len().saturating_sub("! important".len())).unwrap_or("").trim();
         }
         if value.is_empty() && !property.starts_with("--") {
             continue;
@@ -2372,7 +2538,7 @@ pub fn parse_selector(s: &str) -> Option<Selector> {
 /// NUL, surrogates and out-of-range become U+FFFD.
 fn read_escape(b: &[char], i: &mut usize) -> Option<char> {
     // b[*i] is the backslash.
-    *i += 1;
+    *i = i.saturating_add(1);
     let c = *b.get(*i)?;
     if c == '\n' || c == '\r' || c == '\u{000C}' {
         return None;
@@ -2383,7 +2549,7 @@ fn read_escape(b: &[char], i: &mut usize) -> Option<char> {
         while digits < 6 {
             match b.get(*i) {
                 Some(d) if d.is_ascii_hexdigit() => {
-                    value = value * 16 + d.to_digit(16).unwrap_or(0);
+                    value = value.saturating_mul(16).saturating_add(d.to_digit(16).unwrap_or(0));
                     *i += 1;
                     digits += 1;
                 }
@@ -2525,11 +2691,11 @@ fn parse_compound(b: &[char], i: &mut usize) -> Option<Compound> {
                         *i += 1;
                         match ch {
                             '(' => {
-                                depth += 1;
+                                depth = depth.saturating_add(1);
                                 inner.push(ch);
                             }
                             ')' => {
-                                depth -= 1;
+                                depth = depth.saturating_sub(1);
                                 if depth > 0 {
                                     inner.push(ch);
                                 }
@@ -2585,9 +2751,9 @@ fn parse_attr_sel(inner: &str) -> Option<AttrSel> {
             let mut insensitive = false;
             if value.ends_with(" i") || value.ends_with(" I") {
                 insensitive = true;
-                value = value[..value.len() - 2].trim();
+                value = value.get(..value.len().saturating_sub(2)).unwrap_or("").trim();
             } else if value.ends_with(" s") || value.ends_with(" S") {
-                value = value[..value.len() - 2].trim();
+                value = value.get(..value.len().saturating_sub(2)).unwrap_or("").trim();
             }
             let value = unescape_css(value.trim_matches(|c| c == '"' || c == '\''));
             if name.is_empty() {
@@ -2725,6 +2891,9 @@ fn parse_relative_selector_list(s: &str) -> Vec<(Combinator, Selector)> {
 pub fn media_matches_str(query: &str) -> bool
     ensures { length (query.now) ≡ 0 → result ≡ true }
 {
+    if query.is_empty() {
+        return true;
+    }
     media_matches_str_vp(query, 1024.0, 768.0)
 }
 
@@ -2750,7 +2919,7 @@ fn media_query(q: &str, vw: f32, vh: f32) -> bool {
         }
         if let Some(stripped) = rest.strip_prefix('(') {
             let end = stripped.find(')').unwrap_or(stripped.len());
-            let feature = &stripped[..end];
+            let feature = stripped.get(..end).unwrap_or("");
             result = result && media_feature(feature, vw, vh);
             saw = true;
             rest = if end < stripped.len() { &stripped[end + 1..] } else { "" };
@@ -2767,7 +2936,7 @@ fn media_query(q: &str, vw: f32, vh: f32) -> bool {
                 _ => result = false,
             }
             saw = true;
-            rest = &rest[word.len()..];
+            rest = rest.get(word.len()..).unwrap_or("");
         }
     }
     saw && (result != negate)
@@ -2784,14 +2953,14 @@ fn media_feature(feature: &str, vw: f32, vh: f32) -> bool {
         .trim()
         .parse()
         .unwrap_or(0.0);
-    let num = if value.ends_with("em") || value.ends_with("rem") { num * 16.0 } else { num };
+    let num = if value.ends_with("em") || value.ends_with("rem") { fmul(num, 16.0) } else { num };
     match name {
         "min-width" => vw >= num,
         "max-width" => vw <= num,
-        "width" => (vw - num).abs() < 0.5,
+        "width" => fabs(fsub(vw, num)) < 0.5,
         "min-height" => vh >= num,
         "max-height" => vh <= num,
-        "height" => (vh - num).abs() < 0.5,
+        "height" => fabs(fsub(vh, num)) < 0.5,
         "orientation" => {
             if value == "portrait" {
                 vh >= vw
@@ -3262,11 +3431,12 @@ impl Cascade {
         for (i, anc) in ancestors.iter().enumerate() {
             mix_ctx(&mut h, anc);
             if self.has_sibling_combinators && i > 0 {
-                let parent = ancestors[i - 1].element;
-                for sib in element_siblings(parent).iter().take(anc.index) {
-                    mix_ctx(&mut h, sib);
+                if let Some(parent_ctx) = ancestors.get(i - 1) {
+                    for sib in element_siblings(parent_ctx.element).iter().take(anc.index) {
+                        mix_ctx(&mut h, sib);
+                    }
+                    mix(&mut h, b"</sibs>");
                 }
-                mix(&mut h, b"</sibs>");
             }
         }
         mix(&mut h, b"<ctx>");
@@ -3303,7 +3473,7 @@ impl Cascade {
             let Some(rule) = self.sheet.rules.get(rule_idx) else {
                 continue;
             };
-            order = rule_idx * 4096;
+            order = rule_idx.saturating_mul(4096);
             // Best specificity among matching selectors in the list.
             let mut best: Option<(u32, u32, u32)> = None;
             for sel in &rule.selectors {
@@ -3328,7 +3498,7 @@ impl Cascade {
                         decl.property.clone(),
                         value_to_string(&decl.value),
                     ));
-                    order += 1;
+                    order = order.saturating_add(1);
                 }
             }
         }
@@ -3360,7 +3530,7 @@ impl Cascade {
                         &mut expanded,
                     );
                     if removed.contains(&decl.property) {
-                        order += 1;
+                        order = order.saturating_add(1);
                         continue;
                     }
                     if expanded.iter().any(|(prop, _)| removed.contains(prop)) {
@@ -3371,7 +3541,7 @@ impl Cascade {
                                 entries.push((
                                     decl.important, 1, (0, 0, 0), order, prop, value,
                                 ));
-                                order += 1;
+                                order = order.saturating_add(1);
                             }
                         }
                         continue;
@@ -3385,7 +3555,7 @@ impl Cascade {
                     decl.property.clone(),
                     value_to_string(&decl.value),
                 ));
-                order += 1;
+                order = order.saturating_add(1);
             }
         }
         // JS inline overrides (el.style.x). Empty = unset.
@@ -3394,7 +3564,7 @@ impl Cascade {
                 continue;
             }
             entries.push((false, 2, (0, 0, 0), order, prop.clone(), value.clone()));
-            order += 1;
+            order = order.saturating_add(1);
         }
         }
         entries.sort_by(|a, b| {
@@ -3422,7 +3592,7 @@ impl Cascade {
 
     /// Does `sel` match `ctx` given its ancestor chain?
     pub fn matches(&self, sel: &Selector, ancestors: &[ElemCtx], ctx: &ElemCtx) -> bool {
-        self.match_from(sel, sel.compounds.len() - 1, ancestors, ctx)
+        self.match_from(sel, sel.compounds.len().saturating_sub(1), ancestors, ctx)
     }
 
     fn matches_pseudo(
@@ -3461,24 +3631,41 @@ impl Cascade {
     }
 
     fn match_from(&self, sel: &Selector, ci: usize, ancestors: &[ElemCtx], ctx: &ElemCtx) -> bool {
-        if !self.match_compound(&sel.compounds[ci], ancestors, ctx) {
+        // get() shaping: a hand-built empty/inconsistent
+        // Selector now matches nothing instead of panicking
+        // (round 37; parsed selectors cannot do this).
+        let Some(compound) = sel.compounds.get(ci) else {
+            return false;
+        };
+        if !self.match_compound(compound, ancestors, ctx) {
             return false;
         }
         if ci == 0 {
             return true;
         }
-        match sel.combinators[ci - 1] {
+        let Some(combinator) = sel.combinators.get(ci - 1) else {
+            return false;
+        };
+        match *combinator {
             Combinator::Child => {
                 if ancestors.is_empty() {
                     return false;
                 }
-                let parent = &ancestors[ancestors.len() - 1];
-                self.match_from(sel, ci - 1, &ancestors[..ancestors.len() - 1], parent)
+                let Some(parent) = ancestors.last() else {
+                    return false;
+                };
+                let rest = ancestors
+                    .get(..ancestors.len().saturating_sub(1))
+                    .unwrap_or(&[]);
+                self.match_from(sel, ci - 1, rest, parent)
             }
             Combinator::Descendant => {
                 for k in (0..ancestors.len()).rev() {
-                    if self.match_from(sel, ci - 1, &ancestors[..k], &ancestors[k]) {
-                        return true;
+                    let rest = ancestors.get(..k).unwrap_or(&[]);
+                    if let Some(anc) = ancestors.get(k) {
+                        if self.match_from(sel, ci - 1, rest, anc) {
+                            return true;
+                        }
                     }
                 }
                 false
@@ -3487,18 +3674,24 @@ impl Cascade {
                 if ancestors.is_empty() || ctx.index == 0 {
                     return false;
                 }
-                let parent = ancestors[ancestors.len() - 1].element;
-                let siblings = element_siblings(parent);
-                if sel.combinators[ci - 1] == Combinator::AdjacentSibling {
-                    if ctx.index == 0 || ctx.index - 1 >= siblings.len() {
+                let Some(parent_ctx) = ancestors.last() else {
+                    return false;
+                };
+                let siblings = element_siblings(parent_ctx.element);
+                if *combinator == Combinator::AdjacentSibling {
+                    if ctx.index == 0 {
                         return false;
                     }
-                    let sib = siblings[ctx.index - 1];
-                    self.match_from(sel, ci - 1, ancestors, &sib)
+                    let Some(sib) = siblings.get(ctx.index - 1) else {
+                        return false;
+                    };
+                    self.match_from(sel, ci - 1, ancestors, sib)
                 } else {
                     for k in (0..ctx.index.min(siblings.len())).rev() {
-                        if self.match_from(sel, ci - 1, ancestors, &siblings[k]) {
-                            return true;
+                        if let Some(sib) = siblings.get(k) {
+                            if self.match_from(sel, ci - 1, ancestors, sib) {
+                                return true;
+                            }
                         }
                     }
                     false
@@ -3578,18 +3771,18 @@ impl Cascade {
         match pseudo {
             Pseudo::Root => ancestors.is_empty(),
             Pseudo::FirstChild => ctx.index == 0,
-            Pseudo::LastChild => ctx.index + 1 >= ctx.sibling_count,
+            Pseudo::LastChild => ctx.index.saturating_add(1) >= ctx.sibling_count,
             Pseudo::OnlyChild => ctx.sibling_count <= 1,
-            Pseudo::NthChild(a, b) => nth_matches(*a, *b, ctx.index as i32 + 1),
+            Pseudo::NthChild(a, b) => nth_matches(*a, *b, nth_pos(ctx.index.saturating_add(1))),
             Pseudo::NthLastChild(a, b) => {
-                nth_matches(*a, *b, (ctx.sibling_count - ctx.index) as i32)
+                nth_matches(*a, *b, nth_pos(ctx.sibling_count.saturating_sub(ctx.index)))
             }
             Pseudo::FirstOfType => ctx.type_index == 0,
-            Pseudo::LastOfType => ctx.type_index + 1 >= ctx.type_count,
+            Pseudo::LastOfType => ctx.type_index.saturating_add(1) >= ctx.type_count,
             Pseudo::OnlyOfType => ctx.type_count <= 1,
-            Pseudo::NthOfType(a, b) => nth_matches(*a, *b, ctx.type_index as i32 + 1),
+            Pseudo::NthOfType(a, b) => nth_matches(*a, *b, nth_pos(ctx.type_index.saturating_add(1))),
             Pseudo::NthLastOfType(a, b) => {
-                nth_matches(*a, *b, (ctx.type_count - ctx.type_index) as i32)
+                nth_matches(*a, *b, nth_pos(ctx.type_count.saturating_sub(ctx.type_index)))
             }
             Pseudo::Empty => elem.children.iter().all(|c| match c {
                 Node::Text(t) => t.is_empty(),
@@ -3731,9 +3924,9 @@ impl Cascade {
                 };
                 let sibs = element_siblings(parent.element);
                 let range: Vec<ElemCtx> = if comb == Combinator::AdjacentSibling {
-                    sibs.get(ctx.index + 1).copied().into_iter().collect()
+                    sibs.get(ctx.index.saturating_add(1)).copied().into_iter().collect()
                 } else {
-                    sibs.into_iter().skip(ctx.index + 1).collect()
+                    sibs.into_iter().skip(ctx.index.saturating_add(1)).collect()
                 };
                 for sib in range {
                     candidates.push((sib, ancestors.to_vec()));
@@ -3788,20 +3981,30 @@ fn is_disabled(elem: &Element, ancestors: &[ElemCtx]) -> bool {
         if anc.element.tag == "fieldset"
             && anc.element.get_attr("disabled").is_some()
         {
-            let child = if i + 1 < ancestors.len() {
-                ancestors[i + 1].element
-            } else {
-                elem
-            };
-            let first_legend = anc.element.children.iter().find_map(|n| {
-                match n {
-                    Node::Element(e) if e.tag == "legend" => Some(e),
-                    _ => None,
+            // First-legend exception without ptr::eq (raw
+            // pointers are unprovable): the child on the
+            // ancestor chain is the first legend iff its
+            // element-sibling index equals the first legend's.
+            // When the fieldset is the immediate parent the
+            // child is `elem` itself, a form control, never
+            // a legend, so the exception cannot apply.
+            let mut first_legend_index: Option<usize> = None;
+            let mut elem_index = 0usize;
+            for n in &anc.element.children {
+                if let Node::Element(e) = n {
+                    if e.tag == "legend" && first_legend_index.is_none() {
+                        first_legend_index = Some(elem_index);
+                    }
+                    elem_index = elem_index.saturating_add(1);
                 }
-            });
-            let in_first_legend = first_legend
-                .map(|l| core::ptr::eq(l, child))
-                .unwrap_or(false);
+            }
+            let in_first_legend = match ancestors.get(i.saturating_add(1)) {
+                Some(next) => {
+                    next.element.tag == "legend"
+                        && first_legend_index == Some(next.index)
+                }
+                None => false,
+            };
             if !in_first_legend {
                 return true;
             }
@@ -3811,14 +4014,16 @@ fn is_disabled(elem: &Element, ancestors: &[ElemCtx]) -> bool {
 }
 
 #[total]
-fn nth_matches(a: i32, b: i32, pos: i32) -> bool
-    ensures { a ≡ 0 → result ≡ (pos ≡ b) }
+fn nth_matches(a: i32, b: i32, position: i32) -> bool
+    ensures { a ≡ pos 0 → (result ≡ true → position ≡ b) × (position ≡ b → result ≡ true) }
 {
     if a == 0 {
-        return pos == b;
+        return position == b;
     }
-    let diff = pos - b;
-    diff % a == 0 && diff / a >= 0
+    // i64 arithmetic: position - b and diff / a cannot
+    // overflow (a = -1, diff = i32::MIN panicked in i32).
+    let diff = (position as i64).saturating_sub(b as i64);
+    diff % (a as i64) == 0 && diff / (a as i64) >= 0
 }
 
 /// Element-sibling contexts for children of `parent` (paths are
@@ -3835,7 +4040,7 @@ pub fn element_siblings<'a>(parent: &'a Element) -> Vec<ElemCtx<'a>> {
         .collect();
     let mut out = Vec::new();
     for (idx, e) in elems.iter().enumerate() {
-        let type_index = elems[..idx].iter().filter(|s| s.tag == e.tag).count();
+        let type_index = elems.get(..idx).unwrap_or(&[]).iter().filter(|s| s.tag == e.tag).count();
         let type_count = elems.iter().filter(|s| s.tag == e.tag).count();
         out.push(ElemCtx {
             element: e,
@@ -3857,13 +4062,13 @@ pub fn resolve_vars(value: &str, vars: &[(String, String)]) -> String {
         // Find matching close paren.
         let mut depth = 0i32;
         let mut end: Option<usize> = None;
-        for (off, ch) in cur[start..].char_indices() {
+        for (off, ch) in cur.get(start..).unwrap_or("").char_indices() {
             match ch {
-                '(' => depth += 1,
+                '(' => depth = depth.saturating_add(1),
                 ')' => {
-                    depth -= 1;
+                    depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        end = Some(start + off);
+                        end = Some(start.saturating_add(off));
                         break;
                     }
                 }
@@ -3871,9 +4076,9 @@ pub fn resolve_vars(value: &str, vars: &[(String, String)]) -> String {
             }
         }
         let Some(end) = end else { break };
-        let inner = &cur[start + 4..end];
+        let inner = cur.get(start.saturating_add(4)..end).unwrap_or("");
         let parts = split_top_level(inner, ',');
-        let name = parts[0].trim();
+        let name = parts.first().map(|p| p.as_str()).unwrap_or("").trim();
         let replacement = vars
             .iter()
             .rev()
@@ -3881,13 +4086,13 @@ pub fn resolve_vars(value: &str, vars: &[(String, String)]) -> String {
             .map(|(_, v)| v.clone())
             .or_else(|| {
                 if parts.len() > 1 {
-                    Some(parts[1..].join(",").trim().to_string())
+                    Some(parts.get(1..).unwrap_or(&[]).join(",").trim().to_string())
                 } else {
                     None
                 }
             })
             .unwrap_or_default();
-        cur = std::format!("{}{}{}", &cur[..start], replacement, &cur[end + 1..]);
+        cur = std::format!("{}{}{}", cur.get(..start).unwrap_or(""), replacement, cur.get(end.saturating_add(1)..).unwrap_or(""));
     }
     cur
 }
@@ -4082,7 +4287,7 @@ pub fn expand_declaration(prop: &str, value: &str, out: &mut Vec<(String, String
                         && toks[idx].starts_with('/')
                         && toks[idx].len() > 1
                     {
-                        push(out, "line-height", &toks[idx][1..]);
+                        push(out, "line-height", toks[idx].get(1..).unwrap_or(""));
                         idx += 1;
                     }
                 }
@@ -4134,7 +4339,7 @@ pub fn expand_declaration(prop: &str, value: &str, out: &mut Vec<(String, String
                         || basis.map(|b| {
                             let b = b.trim();
                             b.starts_with('-')
-                                && b[1..].chars().next().map(|c| c.is_ascii_digit() || c == '.').unwrap_or(false)
+                                && b.get(1..).unwrap_or("").chars().next().map(|c| c.is_ascii_digit() || c == '.').unwrap_or(false)
                         }).unwrap_or(false)
                     {
                         return;
@@ -4300,11 +4505,15 @@ pub fn expand_declaration(prop: &str, value: &str, out: &mut Vec<(String, String
 }
 
 fn box4(toks: &[String]) -> (&str, &str, &str, &str) {
+    let t0 = toks.get(0).map(|t| t.as_str()).unwrap_or("");
+    let t1 = toks.get(1).map(|t| t.as_str()).unwrap_or("");
+    let t2 = toks.get(2).map(|t| t.as_str()).unwrap_or("");
+    let t3 = toks.get(3).map(|t| t.as_str()).unwrap_or("");
     match toks.len() {
-        1 => (&toks[0], &toks[0], &toks[0], &toks[0]),
-        2 => (&toks[0], &toks[1], &toks[0], &toks[1]),
-        3 => (&toks[0], &toks[1], &toks[2], &toks[1]),
-        _ => (&toks[0], &toks[1], &toks[2], &toks[3]),
+        1 => (t0, t0, t0, t0),
+        2 => (t0, t1, t0, t1),
+        3 => (t0, t1, t2, t1),
+        _ => (t0, t1, t2, t3),
     }
 }
 
@@ -4314,7 +4523,7 @@ pub fn parse_length_token(tok: &str) -> Option<(f32, String)> {
     let mut end = 0usize;
     let b = tok.as_bytes();
     if end < b.len() && (b[end] == b'-' || b[end] == b'+') {
-        end += 1;
+        end = end.saturating_add(1);
     }
     let mut saw_digit = false;
     let mut saw_dot = false;
@@ -4322,10 +4531,10 @@ pub fn parse_length_token(tok: &str) -> Option<(f32, String)> {
         let c = b[end];
         if c.is_ascii_digit() {
             saw_digit = true;
-            end += 1;
+            end = end.saturating_add(1);
         } else if c == b'.' && !saw_dot {
             saw_dot = true;
-            end += 1;
+            end = end.saturating_add(1);
         } else {
             break;
         }
@@ -4333,8 +4542,8 @@ pub fn parse_length_token(tok: &str) -> Option<(f32, String)> {
     if !saw_digit {
         return None;
     }
-    let num: f32 = tok[..end].parse().ok()?;
-    let unit = tok[end..].trim().to_ascii_lowercase();
+    let num: f32 = tok.get(..end).unwrap_or("").parse().ok()?;
+    let unit = tok.get(end..).unwrap_or("").trim().to_ascii_lowercase();
     Some((num, unit))
 }
 
@@ -4392,11 +4601,11 @@ fn parse_sum(b: &[u8], i: &mut usize, ctx: &LengthCtx) -> Option<f32> {
         match b.get(*i) {
             Some(b'+') => {
                 *i += 1;
-                v += parse_product(b, i, ctx)?;
+                v = fadd(v, parse_product(b, i, ctx)?);
             }
             Some(b'-') => {
                 *i += 1;
-                v -= parse_product(b, i, ctx)?;
+                v = fsub(v, parse_product(b, i, ctx)?);
             }
             _ => return Some(v),
         }
@@ -4410,7 +4619,7 @@ fn parse_product(b: &[u8], i: &mut usize, ctx: &LengthCtx) -> Option<f32> {
         match b.get(*i) {
             Some(b'*') => {
                 *i += 1;
-                v *= parse_factor(b, i, ctx)?;
+                v = fmul(v, parse_factor(b, i, ctx)?);
             }
             Some(b'/') => {
                 *i += 1;
@@ -4418,7 +4627,7 @@ fn parse_product(b: &[u8], i: &mut usize, ctx: &LengthCtx) -> Option<f32> {
                 if d == 0.0 {
                     return None;
                 }
-                v /= d;
+                v = fdiv(v, d);
             }
             _ => return Some(v),
         }
@@ -4439,7 +4648,7 @@ fn parse_factor(b: &[u8], i: &mut usize, ctx: &LengthCtx) -> Option<f32> {
         }
         Some(b'-') => {
             *i += 1;
-            Some(-parse_factor(b, i, ctx)?)
+            Some(fneg(parse_factor(b, i, ctx)?))
         }
         Some(b'+') => {
             *i += 1;
@@ -4452,7 +4661,7 @@ fn parse_factor(b: &[u8], i: &mut usize, ctx: &LengthCtx) -> Option<f32> {
                 *i += 1;
             }
             if *i > start && b.get(*i) == Some(&b'(') {
-                let name = core::str::from_utf8(&b[start..*i]).ok()?.to_ascii_lowercase();
+                let name = core::str::from_utf8(b.get(start..*i).unwrap_or(&[])).ok()?.to_ascii_lowercase();
                 *i += 1; // (
                 let mut args: Vec<f32> = Vec::new();
                 loop {
@@ -4473,7 +4682,7 @@ fn parse_factor(b: &[u8], i: &mut usize, ctx: &LengthCtx) -> Option<f32> {
                     "calc" if args.len() == 1 => Some(args[0]),
                     "min" => args.iter().copied().reduce(f32::min),
                     "max" => args.iter().copied().reduce(f32::max),
-                    "clamp" if args.len() == 3 => Some(args[1].clamp(args[0], args[2])),
+                    "clamp" if args.len() == 3 => Some(args[0].max(args[1].min(args[2]))),
                     _ => None,
                 };
             }
@@ -4499,29 +4708,29 @@ fn parse_factor(b: &[u8], i: &mut usize, ctx: &LengthCtx) -> Option<f32> {
             if nstart == *i {
                 return None;
             }
-            let num: f32 = core::str::from_utf8(&b[nstart..*i]).ok()?.parse().ok()?;
+            let num: f32 = core::str::from_utf8(b.get(nstart..*i).unwrap_or(&[])).ok()?.parse().ok()?;
             let ustart = *i;
             while *i < b.len() && (b[*i].is_ascii_alphabetic() || b[*i] == b'%') {
                 *i += 1;
             }
-            let unit = core::str::from_utf8(&b[ustart..*i]).unwrap_or("").to_ascii_lowercase();
+            let unit = core::str::from_utf8(b.get(ustart..*i).unwrap_or(&[])).unwrap_or("").to_ascii_lowercase();
             Some(match unit.as_str() {
                 "" | "px" => num,
-                "em" => num * ctx.font_size,
-                "rem" => num * ctx.root_font_size,
-                "%" => num * ctx.percent_basis / 100.0,
-                "vw" => num * ctx.viewport_width / 100.0,
-                "vh" => num * ctx.viewport_height / 100.0,
-                "vmin" => num * ctx.viewport_width.min(ctx.viewport_height) / 100.0,
-                "vmax" => num * ctx.viewport_width.max(ctx.viewport_height) / 100.0,
-                "svw" | "lvw" | "dvw" => num * ctx.viewport_width / 100.0,
-                "svh" | "lvh" | "dvh" => num * ctx.viewport_height / 100.0,
-                "pt" => num * 96.0 / 72.0,
-                "pc" => num * 16.0,
-                "cm" => num * 96.0 / 2.54,
-                "mm" => num * 96.0 / 25.4,
-                "in" => num * 96.0,
-                "q" => num * 96.0 / 101.6,
+                "em" => fmul(num, ctx.font_size),
+                "rem" => fmul(num, ctx.root_font_size),
+                "%" => fdiv(fmul(num, ctx.percent_basis), 100.0),
+                "vw" => fdiv(fmul(num, ctx.viewport_width), 100.0),
+                "vh" => fdiv(fmul(num, ctx.viewport_height), 100.0),
+                "vmin" => fdiv(fmul(num, ctx.viewport_width.min(ctx.viewport_height)), 100.0),
+                "vmax" => fdiv(fmul(num, ctx.viewport_width.max(ctx.viewport_height)), 100.0),
+                "svw" | "lvw" | "dvw" => fdiv(fmul(num, ctx.viewport_width), 100.0),
+                "svh" | "lvh" | "dvh" => fdiv(fmul(num, ctx.viewport_height), 100.0),
+                "pt" => fdiv(fmul(num, 96.0), 72.0),
+                "pc" => fmul(num, 16.0),
+                "cm" => fdiv(fmul(num, 96.0), 2.54),
+                "mm" => fdiv(fmul(num, 96.0), 25.4),
+                "in" => fmul(num, 96.0),
+                "q" => fdiv(fmul(num, 96.0), 101.6),
                 // ch is the advance of the '0' glyph in the
                 // first available font — mirror measure_text_width
                 // so ch-sized boxes line up with the text in them
@@ -4541,16 +4750,19 @@ fn parse_factor(b: &[u8], i: &mut usize, ctx: &LengthCtx) -> Option<f32> {
                     } else {
                         None
                     };
-                    let adv = adv.unwrap_or_else(|| match atlas {
-                        Some(g) => g.adv4 as f32 / 4.0 * ctx.font_size / 32.0,
-                        None => {
-                            drivers::vesa::prop_advance('0') as f32
-                                * ctx.font_size * 0.6 / 8.0
-                        }
-                    });
-                    num * adv
+                    let adv = match adv {
+                        Some(a) => a,
+                        None => match atlas {
+                            Some(g) => fdiv(fmul(fdiv(u32_f32(g.adv4), 4.0), ctx.font_size), 32.0),
+                            None => fdiv(
+                                fmul(fmul(u32_f32(drivers::vesa::prop_advance('0')), ctx.font_size), 0.6),
+                                8.0,
+                            ),
+                        },
+                    };
+                    fmul(num, adv)
                 }
-                "ex" => num * ctx.font_size * 0.5,
+                "ex" => fmul(fmul(num, ctx.font_size), 0.5),
                 _ => return None,
             })
         }
@@ -4588,18 +4800,15 @@ pub fn value_to_string(value: &Value) -> String {
 /// by `layout()` via [`Cascade`] on every (re)layout, so JS-created
 /// and re-classed elements are styled; see module docs.
 pub fn apply_styles(document: &mut Document) -> Result<(), BrowserError> {
-    let cascade = Cascade::from_document(document, 1024.0, 768.0);
-    println!(
-        "[css] apply_styles: {} rules, {} :root vars (cascade computed at layout)",
-        cascade.sheet.rules.len(),
-        cascade.sheet.vars.len()
-    );
+    // Round 37: println removed (IO is unprovable here);
+    // parsing/validation is the whole effect.
+    let _cascade = Cascade::from_document(document, 1024.0, 768.0);
     Ok(())
 }
 
 /// Initialize CSS engine
 pub fn init() {
-    println!("[css] CSS engine initialized");
+    // Round 37: println removed (IO is unprovable here).
 }
 
 // Keep Box referenced for the public Selector/Pseudo API surface.
@@ -4617,46 +4826,49 @@ pub fn image_urls(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for prop in ["content", "background-image", "background"] {
         let mut from = 0usize;
-        while let Some(rel) = low[from..].find(prop) {
-            let at = from + rel;
-            let start = at + prop.len();
+        while let Some(rel) = low.get(from..).unwrap_or("").find(prop) {
+            let at = from.saturating_add(rel);
+            let start = at.saturating_add(prop.len());
             // The property name itself, not justify-content /
             // background-color / a longer identifier.
             let before_ok = at == 0
-                || !matches!(low.as_bytes()[at - 1],
-                    b'-' | b'_' | b'a'..=b'z' | b'0'..=b'9');
-            let after = text[start..].trim_start();
+                || !matches!(low.as_bytes().get(at - 1),
+                    Some(b'-') | Some(b'_')
+                        | Some(b'a'..=b'z') | Some(b'0'..=b'9'));
+            let after = text.get(start..).unwrap_or("").trim_start();
             if !before_ok || !after.starts_with(':') {
                 from = start;
                 continue;
             }
             // Declaration value runs to the next ';' or '}'.
-            let rest = &text[start..];
+            let rest = text.get(start..).unwrap_or("");
             let end = rest.find(|c| c == ';' || c == '}')
                 .unwrap_or(rest.len());
-            let value = &rest[..end];
+            let value = rest.get(..end).unwrap_or("");
             let vlow = value.to_ascii_lowercase();
             let mut vfrom = 0usize;
-            while let Some(pos) = vlow[vfrom..].find("url(") {
-                let inner = value[vfrom + pos + 4..]
+            while let Some(pos) = vlow.get(vfrom..).unwrap_or("").find("url(") {
+                let inner = value
+                    .get(vfrom.saturating_add(pos).saturating_add(4)..)
+                    .unwrap_or("")
                     .trim_start()
                     .trim_start_matches(|c| c == '"' || c == '\'');
                 let e = inner
                     .find(|c| c == ')' || c == '"' || c == '\'')
                     .unwrap_or(inner.len());
-                let url = inner[..e].trim();
+                let url = inner.get(..e).unwrap_or("").trim();
                 if !url.is_empty()
                     && !url.to_ascii_lowercase().starts_with("data:")
                     && !out.iter().any(|u| u == url)
                 {
                     out.push(String::from(url));
                 }
-                vfrom += pos + 4 + e;
+                vfrom = vfrom.saturating_add(pos).saturating_add(4).saturating_add(e);
                 if vfrom >= value.len() {
                     break;
                 }
             }
-            from = start + end;
+            from = start.saturating_add(end);
             if from >= text.len() {
                 break;
             }

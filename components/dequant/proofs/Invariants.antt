@@ -14,166 +14,148 @@ from Rattle.dequant.crate.given use
   dot_scalar-given,
   dot_sse2-given,
   sum_sse2-given
-from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌*◌
 from std.Path use ◌≡◌
 from native.List use length
+from Rattle.dequant.specs use
+  fin_le, fin0, fin_neg_2pow60, fin_2pow60,
+  fin_neg_2pow100, fin_2pow100,
+  fin_neg_max, fin_max
 
--- Round 30 prove-prep: every loop is a counted range
--- loop with a name unique in its function; invariants
--- are the counter bounds (plus the xsums push length
--- and the f16 subnormal bounds, ai-math form). Plain
--- slice args are now.<arg>.now, &mut out is now.out.old.
--- Float accumulators carry no bound yet: round 31
--- rejects non-finite weights/scales with Err and a
--- non-finite dot total with Err, but x elements and
--- intermediate accumulators are still unbounded, so
--- the generated NotNan goals for dot arithmetic remain
--- open (see README round 31).
+-- Round 37: counted loops, counter bound against
+-- the captured loop end (whisper/piper proved form),
+-- plus the accumulator bounds the bodies
+-- re-establish each step with literal guards.
 
-abbrev pub dequant_q4k_block {𝓁} :
-  dequant_q4k_block-given {𝓁, _}
+abbrev pub dequant_q4k_block {𝓁} : dequant_q4k_block-given {𝓁, _}
 dequant_q4k_block = record {
-  loop-q4k_chunk = λ now. now.q4k_chunk ≤ 4;
-  loop-q4k_l0 = λ now. now.q4k_l0 ≤ 32;
-  loop-q4k_l1 = λ now. now.q4k_l1 ≤ 32;
+  loop-q4k_g = λ now. now.q4k_g ≤ now.q4k_g-end;
+  loop-q4k_l = λ now. now.q4k_l ≤ now.q4k_l-end;
+  loop-q4k_l2 = λ now. now.q4k_l2 ≤ now.q4k_l2-end;
 }
 
-abbrev pub dequant_q6k_block {𝓁} :
-  dequant_q6k_block-given {𝓁, _}
+abbrev pub dequant_q6k_block {𝓁} : dequant_q6k_block-given {𝓁, _}
 dequant_q6k_block = record {
-  loop-q6k_half = λ now. now.q6k_half ≤ 2;
-  loop-q6k_l = λ now. now.q6k_l ≤ 32;
+  loop-q6k_h = λ now. now.q6k_h ≤ now.q6k_h-end;
+  loop-q6k_l = λ now. now.q6k_l ≤ now.q6k_l-end;
 }
 
-abbrev pub dequant_q4_0_block {𝓁} :
-  dequant_q4_0_block-given {𝓁, _}
+abbrev pub dequant_q4_0_block {𝓁} : dequant_q4_0_block-given {𝓁, _}
 dequant_q4_0_block = record {
-  loop-q40_l = λ now. now.q40_l ≤ 16;
+  loop-q40_l = λ now. now.q40_l ≤ now.q40_l-end;
 }
 
-abbrev pub dequant_q8_0_block {𝓁} :
-  dequant_q8_0_block-given {𝓁, _}
+abbrev pub dequant_q8_0_block {𝓁} : dequant_q8_0_block-given {𝓁, _}
 dequant_q8_0_block = record {
-  loop-q80_l = λ now. now.q80_l ≤ 32;
+  loop-q80_l = λ now. now.q80_l ≤ now.q80_l-end;
 }
 
 abbrev pub dequant_row {𝓁} : dequant_row-given {𝓁, _}
 dequant_row = record {
-  loop-row_val_b = λ now.
-    (now.row_val_b ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_f32_v = λ now.
-    (now.row_f32_v ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_f16_v = λ now.
-    (now.row_f16_v ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_f32_i = λ now.
-    (now.row_f32_i ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_f16_i = λ now.
-    (now.row_f16_i ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_b2 = λ now.
-    (now.row_b2 ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_b367 = λ now.
-    (now.row_b367 ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_l367 = λ now. now.row_l367 ≤ 16;
-  loop-row_b8 = λ now.
-    (now.row_b8 ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_b12 = λ now.
-    (now.row_b12 ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
-  loop-row_b14 = λ now.
-    (now.row_b14 ≤ length now.out.old)
-    × (length now.out.old ≤ 1048576);
+  loop-dr_b = λ now. now.dr_b ≤ now.dr_b-end;
+  loop-dr_i = λ now. now.dr_i ≤ now.dr_i-end;
+  loop-dr_i2 = λ now. now.dr_i2 ≤ now.dr_i2-end;
+  loop-dr_i1 = λ now. now.dr_i1 ≤ now.dr_i1-end;
+  loop-dr_i21 = λ now. now.dr_i21 ≤ now.dr_i21-end;
+  loop-dr_b2 = λ now. now.dr_b2 ≤ now.dr_b2-end;
+  loop-dr_b1 = λ now. now.dr_b1 ≤ now.dr_b1-end;
+  loop-dr_l2 = λ now. now.dr_l2 ≤ now.dr_l2-end;
+  loop-dr_b3 = λ now. now.dr_b3 ≤ now.dr_b3-end;
+  loop-dr_b4 = λ now. now.dr_b4 ≤ now.dr_b4-end;
+  loop-dr_b5 = λ now. now.dr_b5 ≤ now.dr_b5-end;
 }
 
-abbrev pub dequant_dot_scalar {𝓁} :
-  dequant_dot_scalar-given {𝓁, _}
+abbrev pub dequant_dot_scalar {𝓁} : dequant_dot_scalar-given {𝓁, _}
 dequant_dot_scalar = record {
-  loop-sc_f32_i = λ now.
-    (now.sc_f32_i ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-sc_f16_i = λ now.
-    (now.sc_f16_i ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-sc_b2 = λ now.
-    (now.sc_b2 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-sc_l2 = λ now. now.sc_l2 ≤ 16;
-  loop-sc_xsum_i = λ now. now.sc_xsum_i ≤ 32;
-  loop-sc_b367 = λ now.
-    (now.sc_b367 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-sc_l367 = λ now. now.sc_l367 ≤ 16;
-  loop-sc_b8 = λ now.
-    (now.sc_b8 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-sc_l8 = λ now. now.sc_l8 ≤ 32;
-  loop-sc_b12 = λ now.
-    (now.sc_b12 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-sc_chunk12 = λ now. now.sc_chunk12 ≤ 4;
-  loop-sc_l12 = λ now. now.sc_l12 ≤ 32;
-  loop-sc_b14 = λ now.
-    (now.sc_b14 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-sc_half14 = λ now. now.sc_half14 ≤ 2;
-  loop-sc_l14 = λ now. now.sc_l14 ≤ 32;
-  loop-sc_g14 = λ now. now.sc_g14 ≤ 8;
+  loop-dd_i = λ now.
+    (now.dd_i ≤ now.dd_i-end) × (fin_le fin_neg_max now.total) × (fin_le now.total fin_max)
+    × (now.dd_i ≡ 0 → now.total ≡ fin0)
+    × (now.dd_i-end ≡ 0 → now.total ≡ fin0);
+  loop-dd_i1 = λ now.
+    (now.dd_i1 ≤ now.dd_i1-end) × (fin_le fin_neg_max now.total) × (fin_le now.total fin_max);
+  loop-dd_b = λ now.
+    (now.dd_b ≤ now.dd_b-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100)
+    × (now.dd_b ≡ 0 → now.total ≡ fin0)
+    × (now.dd_b-end ≡ 0 → now.total ≡ fin0);
+  loop-dd_l = λ now.
+    (now.dd_l ≤ now.dd_l-end) × (fin_le fin_neg_2pow60 now.s) × (fin_le now.s fin_2pow60) × (fin_le fin_neg_2pow60 now.xsum) × (fin_le now.xsum fin_2pow60);
+  loop-dd_b1 = λ now.
+    (now.dd_b1 ≤ now.dd_b1-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-dd_l1 = λ now.
+    (now.dd_l1 ≤ now.dd_l1-end) × (fin_le fin_neg_2pow60 now.s) × (fin_le now.s fin_2pow60) × (fin_le fin_neg_2pow60 now.xsum) × (fin_le now.xsum fin_2pow60);
+  loop-dd_b2 = λ now.
+    (now.dd_b2 ≤ now.dd_b2-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-dd_l2 = λ now.
+    (now.dd_l2 ≤ now.dd_l2-end) × (fin_le fin_neg_2pow60 now.s) × (fin_le now.s fin_2pow60);
+  loop-dd_b3 = λ now.
+    (now.dd_b3 ≤ now.dd_b3-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100)
+    × (now.dd_b3 ≡ 0 → now.total ≡ fin0)
+    × (now.dd_b3-end ≡ 0 → now.total ≡ fin0);
+  -- total moves inside dd_chunk/dd_h/dd_g, so the
+  -- inner loops carry its bound too (round-37
+  -- loop-dd_b3/dd_b4-preserved goals).
+  loop-dd_chunk = λ now.
+    (now.dd_chunk ≤ now.dd_chunk-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-dd_l3 = λ now.
+    (now.dd_l3 ≤ now.dd_l3-end) × (fin_le fin_neg_2pow60 now.s0) × (fin_le now.s0 fin_2pow60) × (fin_le fin_neg_2pow60 now.s1) × (fin_le now.s1 fin_2pow60) × (fin_le fin_neg_2pow60 now.x0) × (fin_le now.x0 fin_2pow60) × (fin_le fin_neg_2pow60 now.x1) × (fin_le now.x1 fin_2pow60);
+  loop-dd_b4 = λ now.
+    (now.dd_b4 ≤ now.dd_b4-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-dd_h = λ now.
+    (now.dd_h ≤ now.dd_h-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-dd_l4 = λ now.
+    (now.dd_l4 ≤ now.dd_l4-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-dd_g = λ now.
+    (now.dd_g ≤ now.dd_g-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
 }
 
 abbrev pub dequant_dot {𝓁} : dequant_dot-given {𝓁, _}
 dequant_dot = record {
-  loop-dot_xs_b = λ now.
-    (length now.xsums ≡ now.dot_xs_b)
-    × (now.dot_xs_b ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
+  loop-dot_xs_b = λ now. now.dot_xs_b ≤ now.dot_xs_b-end;
 }
 
-abbrev pub dequant_dot_xsums {𝓁} :
-  dequant_dot_xsums-given {𝓁, _}
+abbrev pub dequant_dot_xsums {𝓁} : dequant_dot_xsums-given {𝓁, _}
 dequant_dot_xsums = record {
-  loop-xs_chunk = λ now.
-    (now.xs_chunk ≤ now.nchunks)
-    × (length now.x.now ≤ 1048576);
-  loop-xs_j = λ now. now.xs_j ≤ 128;
+  loop-xs_i = λ now.
+    (now.xs_i ≤ now.xs_i-end) × (fin_le fin_neg_max now.total) × (fin_le now.total fin_max);
   loop-xs_b2 = λ now.
-    (now.xs_b2 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-xs_l2 = λ now. now.xs_l2 ≤ 16;
+    (now.xs_b2 ≤ now.xs_b2-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-xs_l2 = λ now.
+    (now.xs_l2 ≤ now.xs_l2-end) × (fin_le fin_neg_2pow60 now.acc) × (fin_le now.acc fin_2pow60);
 }
 
-abbrev pub dequant_dot_multiacc {𝓁} :
-  dequant_dot_multiacc-given {𝓁, _}
+abbrev pub dequant_dot_multiacc {𝓁} : dequant_dot_multiacc-given {𝓁, _}
 dequant_dot_multiacc = record {
   loop-ma_b2 = λ now.
-    (now.ma_b2 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-ma_s2 = λ now. now.ma_s2 ≤ 4;
+    (now.ma_b2 ≤ now.ma_b2-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-ma_s2 = λ now.
+    (now.ma_s2 ≤ now.ma_s2-end) × (fin_le fin_neg_2pow60 now.s0) × (fin_le now.s0 fin_2pow60) × (fin_le fin_neg_2pow60 now.s1) × (fin_le now.s1 fin_2pow60) × (fin_le fin_neg_2pow60 now.s2) × (fin_le now.s2 fin_2pow60) × (fin_le fin_neg_2pow60 now.s3) × (fin_le now.s3 fin_2pow60);
   loop-ma_b367 = λ now.
-    (now.ma_b367 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-ma_s367 = λ now. now.ma_s367 ≤ 4;
+    (now.ma_b367 ≤ now.ma_b367-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-ma_s367 = λ now.
+    (now.ma_s367 ≤ now.ma_s367-end) × (fin_le fin_neg_2pow60 now.s0) × (fin_le now.s0 fin_2pow60) × (fin_le fin_neg_2pow60 now.s1) × (fin_le now.s1 fin_2pow60) × (fin_le fin_neg_2pow60 now.s2) × (fin_le now.s2 fin_2pow60) × (fin_le fin_neg_2pow60 now.s3) × (fin_le now.s3 fin_2pow60);
+  loop-ma_lane = λ now. now.ma_lane ≤ now.ma_lane-end;
   loop-ma_b8 = λ now.
-    (now.ma_b8 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-ma_s8 = λ now. now.ma_s8 ≤ 8;
+    (now.ma_b8 ≤ now.ma_b8-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-ma_s8 = λ now.
+    (now.ma_s8 ≤ now.ma_s8-end) × (fin_le fin_neg_2pow60 now.s0) × (fin_le now.s0 fin_2pow60) × (fin_le fin_neg_2pow60 now.s1) × (fin_le now.s1 fin_2pow60) × (fin_le fin_neg_2pow60 now.s2) × (fin_le now.s2 fin_2pow60) × (fin_le fin_neg_2pow60 now.s3) × (fin_le now.s3 fin_2pow60);
   loop-ma_b12 = λ now.
-    (now.ma_b12 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-ma_chunk12 = λ now. now.ma_chunk12 ≤ 4;
-  loop-ma_s12 = λ now. now.ma_s12 ≤ 8;
+    (now.ma_b12 ≤ now.ma_b12-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  -- total moves inside ma_chunk12/ma_half14/
+  -- ma_g14, so they carry its bound too
+  -- (round-37 loop-ma_b12/ma_b14-preserved).
+  loop-ma_chunk12 = λ now.
+    (now.ma_chunk12 ≤ now.ma_chunk12-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-ma_s12 = λ now.
+    (now.ma_s12 ≤ now.ma_s12-end) × (fin_le fin_neg_2pow60 now.a0) × (fin_le now.a0 fin_2pow60) × (fin_le fin_neg_2pow60 now.a1) × (fin_le now.a1 fin_2pow60) × (fin_le fin_neg_2pow60 now.a2) × (fin_le now.a2 fin_2pow60) × (fin_le fin_neg_2pow60 now.a3) × (fin_le now.a3 fin_2pow60) × (fin_le fin_neg_2pow60 now.c0) × (fin_le now.c0 fin_2pow60) × (fin_le fin_neg_2pow60 now.c1) × (fin_le now.c1 fin_2pow60) × (fin_le fin_neg_2pow60 now.c2) × (fin_le now.c2 fin_2pow60) × (fin_le fin_neg_2pow60 now.c3) × (fin_le now.c3 fin_2pow60);
+  loop-ma_lane12 = λ now. now.ma_lane12 ≤ now.ma_lane12-end;
   loop-ma_b14 = λ now.
-    (now.ma_b14 ≤ length now.x.now)
-    × (length now.x.now ≤ 1048576);
-  loop-ma_half14 = λ now. now.ma_half14 ≤ 2;
-  loop-ma_l14 = λ now. now.ma_l14 ≤ 32;
-  loop-ma_g14 = λ now. now.ma_g14 ≤ 8;
+    (now.ma_b14 ≤ now.ma_b14-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-ma_half14 = λ now.
+    (now.ma_half14 ≤ now.ma_half14-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-ma_l14 = λ now.
+    (now.ma_l14 ≤ now.ma_l14-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
+  loop-ma_g14 = λ now.
+    (now.ma_g14 ≤ now.ma_g14-end) × (fin_le fin_neg_2pow100 now.total) × (fin_le now.total fin_2pow100);
 }
 
 abbrev pub f16_to_f32 {𝓁} : f16_to_f32-given {𝓁, _}
@@ -181,25 +163,31 @@ f16_to_f32 = record {
   loop-f16_step = λ now.
     (1 ≤ now.m) × (now.m ≤ 2046) × (now.f16_step ≤ 10)
     × (now.e ≤ now.f16_step) × (now.e ≤ 10);
+  loop-f16_step-measure = λ now. 10 - now.f16_step;
 }
 
 abbrev pub dot_scalar {𝓁} : dot_scalar-given {𝓁, _}
 dot_scalar = record {
-  loop-ds_i = λ now. now.ds_i ≤ now.n;
+  loop-ds_i = λ now.
+    (now.ds_i ≤ now.ds_i-end) × (fin_le fin_neg_2pow60 now.s) × (fin_le now.s fin_2pow60)
+    × (now.ds_i ≡ 0 → now.s ≡ fin0)
+    × (now.ds_i-end ≡ 0 → now.s ≡ fin0);
 }
 
 abbrev pub dot_sse2 {𝓁} : dot_sse2-given {𝓁, _}
 dot_sse2 = record {
-  loop-d8_ci = λ now. now.d8_ci ≤ now.n;
-  loop-d8_lane = λ now. now.d8_lane ≤ 4;
-  loop-d8_lane4 = λ now. now.d8_lane4 ≤ 4;
-  loop-d8_ri = λ now. now.d8_ri ≤ now.n;
+  loop-d8_ci = λ now. now.d8_ci ≤ now.d8_ci-end;
+  loop-d8_lane = λ now. now.d8_lane ≤ now.d8_lane-end;
+  loop-d8_lane4 = λ now. now.d8_lane4 ≤ now.d8_lane4-end;
+  loop-d8_ri = λ now.
+    (now.d8_ri ≤ now.d8_ri-end) × (fin_le fin_neg_2pow60 now.total) × (fin_le now.total fin_2pow60);
 }
 
 abbrev pub sum_sse2 {𝓁} : sum_sse2-given {𝓁, _}
 sum_sse2 = record {
-  loop-s8_ci = λ now. now.s8_ci ≤ now.n;
-  loop-s8_lane = λ now. now.s8_lane ≤ 4;
-  loop-s8_lane4 = λ now. now.s8_lane4 ≤ 4;
-  loop-s8_ri = λ now. now.s8_ri ≤ now.n;
+  loop-s8_ci = λ now. now.s8_ci ≤ now.s8_ci-end;
+  loop-s8_lane = λ now. now.s8_lane ≤ now.s8_lane-end;
+  loop-s8_lane4 = λ now. now.s8_lane4 ≤ now.s8_lane4-end;
+  loop-s8_ri = λ now.
+    (now.s8_ri ≤ now.s8_ri-end) × (fin_le fin_neg_2pow60 now.total) × (fin_le now.total fin_2pow60);
 }

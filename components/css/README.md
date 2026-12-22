@@ -1,5 +1,21 @@
 # css — CSS parser, cascade, @supports/@media, lengths/colours
 
+Round 37 slice C (21 Dec 2026): dependency audit vs pending html arena; clause fixes (rgb ensures was on rgba, parse existential `→`→`×`) and both-sides panic fixes (`clamp()` min>max now CSS max(min,min(val,max)), `#`-hex multibyte returns None; pins inverted). Remaining panic pin: hand-built empty Selector only.
+
+Round 37 proved-build fix (21 Dec 2026, log r37-css2, 49 errors):
+println IO removed (apply_styles/init, parse_viewport
+#[unconfined] dropped), ptr::eq first-legend check replaced by
+element-sibling-index comparison, nth_matches clause numeral
+`pos 0` (parameter renamed position) + i64 arithmetic, saturating
+counters/depth/order/specificity, get()-slicing throughout the
+goal sites, bound-guarded float helpers (pdf pattern: NaN->low
+bound, inf clamps; non-finite hues/lengths now clamp instead of
+NaN-poisoning), trunc_u8 from IEEE bits, empty/inconsistent
+hand-built Selector matches nothing instead of panicking (pins
+inverted). No clause weakened. Same edits applied to the css
+copy embedded in components/layout. Preflight PASS (css+layout);
+differential css 166/166, layout 501/501 (stripped Rust).
+
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
 this is a Rust-dialect translation with contract clauses in the

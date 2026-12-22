@@ -382,8 +382,7 @@ fn main() {
     check!("color-hsl", rgba(Color::parse("hsl(120, 100%, 50%)")) == Some((0, 255, 0, 255)));
     check!("color-hsl-turn-none", Color::parse("hsl(0.5turn, 100%, 50%)").is_none());
     check!("color-currentcolor-none", Color::parse("currentcolor").is_none());
-    check!("color-hex-multibyte-panics",
-        std::panic::catch_unwind(|| Color::parse("#éx")).is_err());
+    check!("color-hex-multibyte-none", Color::parse("#éx").is_none());
 
     // ---- lengths ----
     let lctx = LengthCtx { percent_basis: 200.0, font_size: 16.0, root_font_size: 10.0,
@@ -400,8 +399,7 @@ fn main() {
     check!("len-min-max", eval_length("min(3px, 1px)", &lctx) == Some(1.0)
         && eval_length("max(3px, 1px)", &lctx) == Some(3.0));
     check!("len-clamp", eval_length("clamp(0px, 5px, 3px)", &lctx) == Some(3.0));
-    check!("len-clamp-min-gt-max-panics",
-        std::panic::catch_unwind(|| eval_length("clamp(10px, 5px, 0px)", &lctx)).is_err());
+    check!("len-clamp-min-gt-max", eval_length("clamp(10px, 5px, 0px)", &lctx) == Some(10.0));
     check!("len-unknown-unit", eval_length("5zz", &lctx).is_none());
     check!("len-auto-none", eval_length("auto", &lctx).is_none());
     check!("len-thin-medium-thick", eval_length("thin", &lctx) == Some(1.0)
@@ -432,22 +430,24 @@ fn main() {
     check!("value-to-string-color-drops-alpha",
         value_to_string(&Value::Color(Color::rgba(1, 2, 3, 4))) == "#010203");
 
-    // ---- panics from hand-built selectors (pub fields) ----
+    // ---- hand-built selectors (pub fields): round 37
+    // get() shaping -- empty/inconsistent selectors match
+    // nothing instead of panicking (pins inverted) ----
     let root = el("html", &[]);
     let d = doc("div{color:red}", root.clone());
     let c = Cascade::from_document(&d, 1024.0, 768.0);
     let div = el("div", &[]);
     let anc = [ElemCtx::root(&root)];
     let empty = Selector { compounds: vec![], combinators: vec![] };
-    check!("matches-empty-selector-panics", std::panic::catch_unwind(
-        std::panic::AssertUnwindSafe(|| c.matches(&empty, &anc, &ctx(&div)))).is_err());
+    check!("matches-empty-selector-false",
+        !c.matches(&empty, &anc, &ctx(&div)));
     let bad = Selector {
         compounds: vec![parse_selector("div").unwrap().compounds[0].clone(),
                         parse_selector("span").unwrap().compounds[0].clone()],
         combinators: vec![],
     };
-    check!("matches-missing-combinator-panics", std::panic::catch_unwind(
-        std::panic::AssertUnwindSafe(|| c.matches(&bad, &anc, &ctx(&el("span", &[]))))).is_err());
+    check!("matches-missing-combinator-false",
+        !c.matches(&bad, &anc, &ctx(&el("span", &[]))));
 
     // ---- cache staleness: :focus-within descendant autofocus ----
     let mut child = el("p", &[]);

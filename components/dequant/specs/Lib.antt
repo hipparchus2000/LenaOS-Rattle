@@ -90,3 +90,25 @@ abbrev pub is_finite : Float → Bool
 is_finite (fin _ _ _) = true
 is_finite (inf _) = false
 is_finite (nan _ _ _) = false
+
+-- Round 37 activation/total bounds (2^60 / 2^100).
+abbrev pub fin_2pow60 : Float
+fin_2pow60 = fin false 1 (pos 60)
+
+abbrev pub fin_neg_2pow60 : Float
+fin_neg_2pow60 = fin true 1 (pos 60)
+
+abbrev pub fin_2pow100 : Float
+fin_2pow100 = fin false 1 (pos 100)
+
+abbrev pub fin_neg_2pow100 : Float
+fin_neg_2pow100 = fin true 1 (pos 100)
+
+abbrev pub fin127 : Float
+fin127 = fin false 127 (pos 0)
+
+abbrev pub fin_neg128 : Float
+fin_neg128 = fin true 1 (pos 7)
+
+abbrev pub fin4096 : Float
+fin4096 = fin false 1 (pos 12)

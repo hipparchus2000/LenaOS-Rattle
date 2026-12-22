@@ -257,3 +257,94 @@ dequant copies in components/matmul and
 components/whisper still carry the old () block
 signature and non-finite semantics; re-translate
 when those components are next touched.
+
+## Round 37 slice B (float tail)
+
+Whisper round-36 proved shaping synced (counted
+loops, get/saturating, bounded casts, literal float
+guards, sat_act). Jeff round-31 policy: non-finite
+weights/scales/activations are loud Err, never
+clamped. Quant dot paths ACT_B=2^60-bound raw
+activations/xsums/intermediates (Err past bound),
+TOT_B=2^100 total bound; F32/F16 arms keep exact
+f32::MAX semantics. No-Err helpers (dot/sum)
+saturate at +-2^60, identity on real activations.
+Differential 43/43, preflight clean. Not yet
+VM-proved; F32/F16 MAX arms are the expected
+remaining NotNan risk. Whisper's copy saturates
+NaN x to -2^60 in quant arms (flagged, out of
+scope, not copied).
+
+## Round 37 proved attempt 1 — 8 errors, shaped (local only)
+
+VM attempt (`/tmp/r37-dequant.log`): 8 errors —
+f16 measure field, dequant_row (3 block-length
+requires + 1 NotNan), dequant_dot_scalar (empty
+returns x2 + dd_b3/dd_b4 preserved), dequant_dot
+(empty returns), dequant_dot_multiacc (46 goals:
+NotNan at guard_act/guard_tot sites, ma_s2/ma_b12/
+ma_b14 preserved), dot_scalar/dot/sum_f32 (empty
+returns). Fixes, no clause weakened, Jeff round-31
+non-finite Err policy unchanged (every added check
+is an unreachable Err on values already bounded
+by the preceding guard, or an identity early
+return):
+
+- `f16_to_f32` gains `#[total]` (whisper form), so
+  the `loop-f16_step-measure` invariant field exists.
+- dequant_row: exact blk/dst length guard before
+  each block call (Err "block too short", as the
+  block fn itself returns; never fires on a whole
+  row) and a literal |base_v| <= 1048064 guard so
+  plo/phi + base_v needs no ty==6 branch join.
+- Empty rows: `len() == 0` early Ok(0.0) in
+  dequant_dot_scalar/dequant_dot for ty 0/2/12 and
+  0.0 in dot_scalar/dot/sum_f32 (identity on the
+  old paths); ggml_block gains ty 0/2 ensures
+  (strengthening, true by the match); dd_i/dd_b/
+  dd_b3/ds_i invariants gain counter-0/end-0 =>
+  total/s = fin0 clauses (gguf/sbc pattern).
+- Inner loops that move `total` (dd_chunk, dd_h,
+  dd_l4, dd_g, ma_chunk12, ma_half14, ma_l14,
+  ma_g14) carry the 2^100 total bound in their
+  invariants, plus a literal TOT_B recheck at the
+  end of each dd_b3/dd_b4/ma_b12/ma_b14 iteration.
+- Multiacc: literal ACT_B/TOT_B rechecks of
+  guard_act/guard_tot results before every
+  mul/add/sub the log flagged (the scalar arm's
+  proved pattern; the tactic does not unfold
+  guard_act's fin_le ensures in that context),
+  including s0..s3 after the ma_s2 updates for
+  its preserved goal.
+
+Preflight clean (30 clauses), differential 43/43
+stripped, overflow-checks on. Not yet re-proved
+on the VM; no VM/push in this slice.
+
+## Round 37 proved attempt 3 — 2 errors, shaped (local only)
+
+VM attempt (`/tmp/r37-dequant-3.log`): 2 errors, both
+loop-preserved goals — `dequant_dot_multiacc`
+loop-ma_chunk12-preserved and `f16_to_f32`
+loop-f16_step-preserved. Fixes, no clause or invariant
+weakened, semantics unchanged:
+
+- f16: subnormal shift test `m & 0x400 == 0` -> `m <
+  1024` (ai-math round-23 proved shaping; identical
+  while invariant m <= 2046 holds, exhaustive over all
+  65536 h values) plus ai-math's explicit grind answer
+  (`bit_and_1023_le` lemma, with_powers, unfolding
+  usize_bits) in proofs/Lib.antt.
+- multiacc chunk12: literal TOT_B recheck after the
+  last of the four guard_tot updates (as between the
+  earlier ones; never fires) plus an explicit
+  `grind only` answer over the counter/guard
+  hypotheses (full multiacc context defeats the
+  default tactic; sibling ma_g14/dd_chunk preserved
+  goals close from the same guard ensures in smaller
+  contexts), unfolding fin_le/fin_neg_2pow100/
+  fin_2pow100/usize_bits.
+
+Preflight clean (30 clauses), differential 43/43
+stripped, overflow-checks on. Not yet re-proved on
+the VM; no VM/push in this slice.
