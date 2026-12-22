@@ -13,6 +13,91 @@ proof. That proves the translated bodies behave as the
 vectors expect, findings included; it proves nothing about
 the Rattle contracts.
 
+**Round 37 proved-log fix (21 Dec 2026, awaiting VM
+re-check; no VM run, no push).** The round-37 log had 97
+errors: 11 IO (confined callers of `#[unconfined]`
+println functions) and 86 tactic-goal functions
+(~605 flagged lines: overflow/cast/div-zero/NaN/index
+goals, largest `draw_app_window`). Shaping, following
+the proved desktop (round 33) and desktop-apps
+(round 32) patterns, in-domain behaviour unchanged:
+
+- IO: 20 IO-transitive callers marked `#[unconfined]`
+  (`draw` via `frame_timing_record`, the free
+  click/key/wheel/release/press/drag/open wrappers,
+  `handle_char`, `switch_select`, `handle_fm_double_click`,
+  `poll_accessibility`, `redraw_if_browser_open`,
+  `sync_browser_geometry`, `update_drag`, …); callees
+  stay confined. 49 `#[unconfined]` in total.
+- Geometry arithmetic saturates (`saturating_add/sub/
+  mul/div/neg`); division/remainder denominators are
+  `max(1)`-guarded; casts clamp/mask to target range
+  (`min(2147483647) as i32`, `max(0) as u32/usize`,
+  `min(4294967295) as u32`, `clamp(±2^24) as f32`, …);
+  shifts masked; indexing via `get`/`get_mut`.
+- Dock-glyph float maths runs through guarded
+  `fclamp`/`unit`/`fadd`/`fsub`/`fmul`/`fdiv` helpers
+  with `specs.fin_le` ensures (new `specs/Lib.antt`,
+  idiom from bundle2-wallpaper/ai-math; bounds
+  ±1,000,000, `sdf_sqrt` [0,1000], `unit` [0,1]);
+  NaN/inf clamp to the bound. Host-stub
+  `rounded_rect_inset` is now integer-only (same
+  `ceil(r - sqrt(...))` value in domain),
+  `prop_text_width` saturates, pixel-buffer and
+  magnifier/snip allocations are capped (clears the
+  three preflight `alloc-mul-unchecked` warnings).
+- The one original clause (`WinId::idx` ensures
+  `result ≤ 2`) is untouched; 15 float ensures added,
+  nothing weakened. Out-of-domain semantics only:
+  saturate/clamp instead of overflow panic or wrapping
+  casts, zero denominator → 1 (or `fdiv` → 0).
+- Checks: preflight PASS (16 clauses, 0 errors,
+  0 warnings); differential 86/86 with
+  `-C overflow-checks=on` (80 original checks, dock
+  click coordinates updated to the current 10-icon
+  layout — they still pointed at the old 12-icon dock
+  and failed 25 checks against the unmodified source
+  too — plus 6 round-37 boundary checks at
+  `i32::MAX/MIN` geometry/input and flag drawing).
+  Generated `tests/lib.rs` deleted. Residual risk is
+  the VM tactic itself: float-ensures proving,
+  saturating downstream relations and loop goals can
+  only be settled by the proved-build re-run.
+
+**Round 37 re-check fix (21 Dec 2026, awaiting VM
+re-check; no VM run, no push).** The re-run
+(`r37-desktop-ui-5.log`) was down to 4 tactic-goal
+errors, one per function; all fixed by shaping,
+in-domain behaviour unchanged, no clause weakened
+(16 clauses before and after):
+
+- `sdf_poly` returns-ensures: loop-carried `d` loses
+  its bound across the top invariant, so the
+  outside branch now returns `fclamp(d)` (identity
+  on every value `d` can take: a min of `sdf_seg`
+  results, each within ±1,000,000).
+- `lerp_rgb` closure cast: the float→u32 cast's
+  exact-conversion goal is unprovable for fractional
+  channel values even inside the [0, 255] branch, so
+  truncation now goes through a copied `trunc_bits`
+  bit-pattern helper (bundle2-wallpaper/login-screen
+  idiom, proved in bundle2-wallpaper round 25);
+  equivalence with `v as u32` checked over 114,823
+  sampled values in [0, 255].
+- `draw_app_window` overflow: the paint size-button
+  row still had a bare `y+68` (its neighbours already
+  saturated); now `(y).saturating_add(68)`.
+- `handle_app_click` cast: `(stage).min(255) as u8`
+  had no lower bound for the tactic (loop invariant
+  top); now `(stage).max(0).min(255) as u8`
+  (stage is 1..=3 in-domain).
+
+Checks: preflight PASS (16 clauses, 0 errors,
+0 warnings); differential 86/86 with
+`-C overflow-checks=on`; generated `tests/lib.rs`
+deleted. Residual risk is the VM tactic on the new
+`trunc_bits` helper in this component's context.
+
 **Headline findings: one app window only, and `is_active()`
 is always true.** Opening a second native app replaces
 `app_window` outright — Notepad text typed, Terminal opened
