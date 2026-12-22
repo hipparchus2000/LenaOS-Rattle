@@ -2,7 +2,7 @@
 
 **[LenaOS Team showcase — everything playable in the browser](https://hipparchus2000.github.io/)**
 
-**Support:** [LenaOS Team on Patreon](https://www.patreon.com/c/LenaOSTeam) — tiers £1, £5, £15 and £100 a month.
+**Support:** [LenaOS Team on Patreon](https://www.patreon.com/c/LenaOSTeam) — tiers £5, £15 and £100 a month.
 
 LenaOS as **userspace within Unix/Linux** — a Hurd-style set of
 cooperating LenaOS servers running on a Unix/Linux host, with its
