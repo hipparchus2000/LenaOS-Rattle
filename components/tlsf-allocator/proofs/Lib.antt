@@ -1,5 +1,1295 @@
 -- proofs/Lib.antt — slab-table allocator proof answers.
 --
+-- Round 37 tlsf66 build (/tmp/r37-tlsf66.log): 1 error
+-- (13.2s), the same AF prev-coalesce branch grind
+-- (line 7323, hwitAF): new.blocks = take i (set mid
+-- hprev.0 merged) ++ drop (i + 1) (set mid hprev.0
+-- merged), i = 1, hprev.0 = 0; grind did not look into
+-- the take/set term. The tlsf66 antecedent-exact
+-- restatement did not close it, so proof-side
+-- decomposition of this branch is exhausted. Fix
+-- (tlsf67, structural, src-side extraction): the
+-- coalesce write + remove is now the helper
+-- coalesce_pair in src/lib.rt (both branches are the
+-- same operation: next j = i, prev j = i - 1), with
+-- its own contract specs.CoalescePair (exact
+-- take/set/drop shape + length drop, merged record
+-- supplied by the caller, no existential), proved
+-- standalone below (coalesce_pair-returns). Dealloc
+-- keeps its guards, mutations and branch structure
+-- verbatim and calls the helper, so the existing
+-- step-lemma goals/antecedents/hint lists are
+-- unchanged in form and the branch grinds consume
+-- the helper contract through the after-if records
+-- (CoalescePair added to dealloc-returns' unfolding)
+-- instead of grinding guard + write + remove
+-- together. No clause weakened; helper ensures
+-- states the full shape/length facts the step
+-- lemmas consume. UNVERIFIED until next VM build;
+-- no VM push made from here.
+--
+-- Round 37 tlsf65 build (/tmp/r37-tlsf65.log): 1 error,
+-- the AF prev-coalesce step grind (line 7223, hwitAF of
+-- dealloc_shape_of_cases): new.blocks = take i (set mid
+-- j merged) ++ drop (i + 1) (set mid j merged), mid =
+-- after-if-i-len-5.self-blocks, j = hprev.0; countermodel
+-- i = 1, hprev.0 = 0, len-2 = 2, grind did not look into
+-- the take/set term and took no instance of
+-- ranges-after-if-i-gt0 facts.1 or hnext. The tlsf64
+-- projection fixes passed; this was the flagged
+-- genuinely-new grind (coalesce branch in operational
+-- form). Fix (tlsf66, structural, per the tlsf58 audit
+-- stop rule): every coalesce step -- FA/FF next branch,
+-- AF/FF prev branch, the identical exposure in all
+-- four -- is restated conditional on the exact
+-- antecedents the branch consumes in the table it
+-- actually reads: the mid/pre equation, get_elem? pre i
+-- (the freed record) and get_elem? pre (i + 1) (c) for
+-- the next branch, get_elem? mid j (p) and get_elem?
+-- mid i (freed, resp. next-merged) for the prev
+-- branch, the allocated flags and i = j + 1. Those
+-- element equations are derived in the step-lemma
+-- bodies term-mode (typed lets, grind only over named
+-- hypotheses, fully applied get_elem_set_same_blocks /
+-- get_elem_set_other_blocks / get_elem_takeN_append_
+-- lt_blocks / get_elem_append_length_blocks
+-- instances), so no call-site branch grind rewrites
+-- through the set/shape equation to find the elements
+-- its guard and size write read, and the set/shape
+-- derivation instances leave the call-site hint lists.
+-- Conclusions, barred branches, mutations and every
+-- other witness unchanged; no clause weakened, no
+-- src/spec change, differential unchanged (proofs
+-- only). UNVERIFIED until next VM build; no VM push
+-- made from here.
+--
+-- Round 37 tlsf63 build (/tmp/r37-tlsf63.log): 2 errors,
+-- both in hwitFA (free next, allocated-prev) of
+-- dealloc_shape_of_cases, exactly the residual risk
+-- flagged for tlsf63: the explicit-value sigma
+-- witnesses and the i = 0 decomposition passed, and
+-- hwitAF/hwitFF passed, but FA's blocks field grind
+-- (6228, new.blocks = takeN i old.blocks ++ merged
+-- :: dropN (i + 2) old.blocks) stopped at grind's
+-- lemma-fitting limit -- "prove a part of the goal as
+-- a lemma of its own, with fewer hypotheses in reach;
+-- grind only (...)" -- and its length field grind
+-- (6239) found no term for the bare take_eq_takeN /
+-- drop_eq_dropN hints. Fix (tlsf64, structural): all
+-- three coalesce witnesses' blocks equations now go
+-- through single-mechanism step lemmas mirroring
+-- dealloc_aa_set_of_steps -- dealloc_fa_blocks_of_steps,
+-- dealloc_af_blocks_of_steps, dealloc_ff_blocks_of_steps
+-- -- conditional steps recombined by typed lets:
+-- hstep0a/hstep0b the two field mutations verbatim
+-- from the passing alloc/alloc calls, the coalesce
+-- branch alone in operational form (size write as a
+-- set, Vec::remove as native take/drop), the barred
+-- branch alone (prev by i = 0 or a concrete allocated
+-- prev, next by the length bound or a concrete
+-- allocated next; the prev_alloc_case3 /
+-- neighbour_alloc_case3 cases, contradictions against
+-- the forall as in the alloc/alloc call), and the
+-- take/drop shape conversion by pure induction
+-- lemmas applied fully (remove_set_shape_blocks,
+-- takeN_set_le_blocks, dropN_set_gt_blocks,
+-- takeN_append_le_length_blocks, takeN_takeN_le_blocks,
+-- dropN_append_suc_length_blocks,
+-- get_elem_takeN_append_lt_blocks,
+-- get_elem_append_length_blocks,
+-- minNat_saturating_add_next). No branch grind spans
+-- mutations, a branch and shape translation together;
+-- no bare take_eq_takeN/drop_eq_dropN/set_eq_take_drop
+-- hints remain in these witnesses. Each length field
+-- is a corollary of its blocks equation in a typed
+-- let (grind only over hblocks, a fully applied
+-- length_append_blocks and length_take_drop_get
+-- instances), not an independent known grind. Every
+-- other witness and lemma signature/conclusion
+-- unchanged; no clause weakened, no src/spec change,
+-- differential unchanged (proofs only). UNVERIFIED
+-- until next VM build; no VM push made from here.
+--
+-- Round 37 tlsf62 build (/tmp/r37-tlsf62.log): 1 error,
+-- and the tlsf62 decomposition passed: the allocated-
+-- next / allocated-prev set equation is gone from the
+-- log. The error moved to line 5986, hwitFA of
+-- dealloc_shape_of_cases (free next block, allocated-
+-- prev forall) in impl-Heap-dealloc-returns: one grind
+-- for the whole sigma tuple ((f c : Block) x get c x
+-- c.allocated = false x f fields x blocks equation x
+-- length equation x prev-alloc forall), which must
+-- guess the value fields f and c. Log: "write each
+-- value, and call grind for each other field: (v,
+-- grind L, grind L) ... it met a field that is a
+-- value, and found no value for it at which it proves
+-- the later fields". Fix (tlsf63, structural): all
+-- three sigma witnesses of that shape (hwitFA at
+-- 5986, hwitAF and hwitFF immediately after it, the
+-- identical direct grind) now supply every value
+-- field explicitly term-mode -- f the goal-shaped
+-- merged record (base/size as the goal states,
+-- user = 0, allocated = false), c = hnext.0,
+-- p = hprev.1, j = hprev.0 -- with the get/allocated/
+-- index fields as the hnext/hprev projections
+-- themselves, the f-field equations by grind only
+-- (elements), and only the blocks and length
+-- equations by the original grind hint list verbatim,
+-- one field per grind. No grind guesses a value.
+-- Scan of dealloc-returns for the condemned direct
+-- combined pattern found exactly the two i = 0
+-- alloc/alloc subcases flagged in tlsf62 (no-next
+-- hi0, allocated-next hi0: one grind of the set
+-- equation over both mutations and both branches,
+-- the second with get_elem_set_other_blocks only
+-- partially applied); both now route through
+-- dealloc_aa_set_of_steps_i0, the same decomposition
+-- as dealloc_aa_set_of_steps / _next_alloc with the
+-- prev branch barred by i = 0 instead of an allocated
+-- prev block: hstep0a/hstep0b verbatim from the
+-- passing calls, hstep1 the passing no-next /
+-- allocated-next next-branch steps verbatim, hstep2
+-- the prev branch alone (new = mid, conditional on
+-- mid = set ... and i = 0). Every other witness and
+-- lemma signature/conclusion unchanged; no clause
+-- weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build; no VM push made from here.
+--
+-- Round 37 tlsf61 build (/tmp/r37-tlsf61.log): 1 error,
+-- and the conditional hstep0b fix passed: the error
+-- moved to line 5753, the allocated-next /
+-- allocated-prev subcase of the alloc/alloc set
+-- equation (neighbour_alloc_case3 inr/inl hc,
+-- prev_alloc_case3 inr/inl hp), still proved by one
+-- direct grind of new.blocks = set old.blocks i freed
+-- over both field mutations and both coalesce
+-- branches together: countermodel i = 2, hp.0 = 1,
+-- hc.0.allocated = hp.1.allocated = true,
+-- len-2.result = 4, borrow-deref_mut-2.new length 4,
+-- after-if-i-gt0 length 2, grind did not look into
+-- the set term or its length, no instance of
+-- ranges-after-if-i-gt0 facts.1. tlsf61's signature
+-- change did not touch this branch (tlsf58-61 changed
+-- only the no-next / allocated-prev lemma and call;
+-- this grind is tlsf48's, recorded passing at
+-- tlsf49/54 while that subcase failed): it is the
+-- same direct combined grind the tlsf58 loop audit
+-- condemned, left in this subcase, with both
+-- get_elem_set_other_blocks instances only partially
+-- applied (the tlsf49 lesson: a function awaiting its
+-- disequality, not a get_elem? equation), and it has
+-- flipped at grind's fitting limit now the no-next
+-- steps pass. Fix (tlsf62, structural): this subcase
+-- routes through the analogous decomposition
+-- dealloc_aa_set_of_steps_next_alloc -- hstep0a /
+-- hstep0b / hstep2 verbatim from the passing no-next
+-- call, hstep1 the next branch alone (mid = pre,
+-- conditional on pre = set old.blocks i freed, its
+-- length, and the allocated next block, read through
+-- the fully applied get_elem_set_other_blocks
+-- instance at i + 1) -- recombined term-mode in the
+-- lemma body. The direct whole-equation grind no
+-- longer exists in this subcase; the i = 0 direct
+-- subcases, every other witness and every existing
+-- lemma signature/conclusion unchanged; no clause
+-- weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build; no VM push made from here.
+--
+-- Round 37 tlsf60 build (/tmp/r37-tlsf60.log): 1 error,
+-- hstep0b of dealloc_aa_set_of_steps (line 5599):
+-- borrow-deref_mut-2.new = set borrow-deref_mut.new i
+-- freed. hstep0a (allocated = false) passed; the second
+-- single write still failed because its goal record is
+-- rebuilt from the original block b (base/size kept,
+-- user = 0, allocated = false), so that one grind had
+-- to connect the element read in pre1 back through
+-- hstep0a's table equation, which is not in its goal:
+-- genuine countermodel (i = 1, hp.1.allocated = true,
+-- element-value-2.value.user = 1, lengths 2/2), grind
+-- did not look into the set term or length old.blocks,
+-- no instance of ranges-after-if-i-gt0 facts.1. Fix
+-- (tlsf61, structural, smaller lemma premise): hstep0b
+-- is now conditional on the element actually in pre1:
+-- for every c with get_elem? pre1 i = Some c,
+-- pre = set pre1 i (c with user = 0, other fields
+-- c's own). That call-site grind goal is the single
+-- user write itself, with no b-field reconstruction
+-- and no old.blocks term. The lemma body instantiates
+-- c term-mode: c is the record hstep0a wrote, its
+-- presence in pre1 by get_elem_set_same_blocks at the
+-- new i < length h.blocks premise (call site: the
+-- passing dealloc_aa_of_set bound grind verbatim),
+-- then the same set_set_same_blocks recombination.
+-- hstep0a, steps 1/2, conclusion and every other
+-- subcase/witness unchanged; no clause weakened, no
+-- src/spec change, differential unchanged (proofs
+-- only). UNVERIFIED until next VM build; no VM push
+-- made from here.
+--
+-- Round 37 tlsf59 build (/tmp/r37-tlsf59.log): 1 error,
+-- step 0 of dealloc_aa_set_of_steps (line 5523):
+-- borrow-deref_mut-2.new = set old.blocks i freed,
+-- the two field mutations (allocated = false, then
+-- user = 0) in one grind; genuine countermodel
+-- (i = 1, hp.1.allocated = true, len-2.result = 2,
+-- after-if-i-gt0 length 1, after-if-i-len-5 length 2,
+-- borrow-deref_mut-2.new length 2), grind did not
+-- look into the set term or length old.blocks, no
+-- instance of ranges-after-if-i-gt0 facts.1. The
+-- tlsf58 audit's stop rule therefore fires: step 0
+-- is the single mechanism grind cannot see whole,
+-- so it is extracted term-mode, not reshaped. Fix
+-- (tlsf60, structural): dealloc_aa_set_of_steps now
+-- takes the intermediate table pre1 (the call site
+-- supplies known.borrow-deref_mut.new, the list
+-- after the first mutation -- a record no dealloc
+-- grind had ever listed) and two single-mutation
+-- steps: hstep0a pre1 = set old.blocks i (b with
+-- allocated = false, user kept), hstep0b pre =
+-- set pre1 i freed. The lemma recombines them by
+-- the new pure induction lemma set_set_same_blocks
+-- (set (set bs i x) i y = set bs i y) in a typed
+-- let; no grind proves both mutations, and no
+-- grind sees more than its own mutation record
+-- plus the connecting element records. Steps 1/2,
+-- conclusion and every other subcase/witness
+-- unchanged; no clause weakened, no src/spec
+-- change, differential unchanged (proofs only).
+-- UNVERIFIED until next VM build; no VM push made
+-- from here. If hstep0a or hstep0b fails, the log
+-- names which single field mutation grind cannot
+-- see, and the next move is a src-side single
+-- whole-record assignment, not another proof form.
+--
+-- Round 37 tlsf58 build (/tmp/r37-tlsf58.log): 1 error,
+-- and not a grind-limit error: line 3816, inside
+-- dealloc_aa_set_of_steps' body. The tlsf58
+-- recombination nested grind terms inside the outer
+-- grind's hint list, where no expected type reaches
+-- them, so the inner grind could not be checked at
+-- all ("grind can only be checked against a known
+-- type"; its guidance: bind it with a typed let).
+-- The three single-mechanism steps at the call site
+-- (hstep0 mutations, hstep1 next branch, hstep2 prev
+-- branch) were not named in the log; they check
+-- against the lemma's declared signature, so this
+-- body error is the only reported failure. Fix
+-- (tlsf59, term-mode, no hint shuffle): the body is
+-- four typed lets, one equation each -- length pre
+-- (from hstep0 + length_set_blocks), mid = pre
+-- (hstep1 applied), mid = set (transitivity),
+-- h'.blocks = mid (hstep2 applied) -- then the
+-- conclusion by transitivity of the last two. No
+-- grind term sits in a hint list; no grind sees
+-- more than two equations. Lemma signature,
+-- conclusion and call site unchanged; no clause
+-- weakened, no src/spec change, differential
+-- unchanged (proofs only). Preflight PASS (15
+-- clauses, 0/0). UNVERIFIED until next VM build; no
+-- VM push made from here.
+--
+-- Round 37 tlsf57 build (/tmp/r37-tlsf57.log): 1 error,
+-- step 1 of dealloc_aa_set_of_steps (line 5421):
+-- after-if-i-len-5.self-blocks = set old.blocks i
+-- freed, no-next-block / allocated-prev subcase,
+-- genuine countermodel (i = 1, len-2.result = 2,
+-- after-if-i-gt0 length 1, after-if-i-len-5 length 2,
+-- hp.1.allocated = true), grind did not look into
+-- the set term or length old.blocks, no instance of
+-- ranges-after-if-i-gt0 facts.1. LOOP AUDIT (Jeff's
+-- A-B-C-A-B-C check; full table in CONTRACTS.md):
+-- counts fell 8 (tlsf9/13) to 1 (tlsf29 on, bar
+-- 39/44/45/47/48), so the whole proof is not
+-- cycling; but tlsf49-57 are nine builds on this
+-- one subcase, each failing the same equation in a
+-- new form (disequality, mid split, grind only,
+-- enlarged hints, concrete get_elem? = None, direct
+-- form, conditional premise, two conditional steps)
+-- with the same countermodel family and the same
+-- unlooked set/length terms. That is a local loop
+-- around grind's fitting limit: every form left one
+-- grind proving the field mutations plus a coalesce
+-- branch together. Structural change, not another
+-- hint/premise shuffle: dealloc_aa_set_of_steps now
+-- takes three single-equation steps, one per code
+-- mechanism -- hstep0 mutations alone
+-- (borrow-deref_mut-2.new = set old i freed; no
+-- branch records in the goal), hstep1 next branch
+-- alone (after-if-i-len-5.self-blocks =
+-- borrow-deref_mut-2.new, conditional on the length
+-- bound and length pre = length old, the latter
+-- derived in the lemma from hstep0 by
+-- length_set_blocks; no set term in that goal),
+-- hstep2 prev branch alone (tlsf57's passing step,
+-- verbatim). The failing goal mid = set ... no
+-- longer exists anywhere; recombination is
+-- transitivity in the lemma body. Every other
+-- subcase/witness and every lemma
+-- signature/conclusion unchanged; no clause
+-- weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build; if hstep0 or hstep1 fails, the log will at
+-- least name which single mechanism grind cannot
+-- see, and the next move is a term-mode extraction
+-- of that mechanism, not a tenth form of the
+-- combined equation.
+--
+-- Round 37 tlsf56 build (/tmp/r37-tlsf56.log): 1 error,
+-- the conditional-premise grind itself (line 5379) in
+-- the no-next-block / allocated-prev subcase:
+-- countermodel is the genuine case (i = 1,
+-- hp.1.allocated = true, len-2.result = 2,
+-- after-if-i-gt0 length 1, after-if-i-len-5 length 2),
+-- grind did not look into the set term or
+-- length old.blocks and took no instance of
+-- ranges-after-if-i-gt0 facts.1. So the tlsf56
+-- antecedents alone do not fix a grind that must bar
+-- both coalesce branches at once, and the tlsf50-54
+-- mid split alone (elim hypotheses as hints) did not
+-- fix the first step either. The two are now combined,
+-- which is untried: dealloc_aa_set_of_steps (pure
+-- transitivity) takes two case-conditional premises,
+-- one per branch. Step 1, conditional on the length
+-- bound alone, is after-if-i-len-5.self-blocks =
+-- set old.blocks i freed (next branch barred by the
+-- bound / concrete get_elem? = None; prev-branch
+-- records after-if-i-gt0/end-self and the gt0 ranges
+-- fact dropped from that grind). Step 2, conditional
+-- on that equation plus i = hp.0 + 1, the prev get
+-- and its allocated flag, is new.blocks =
+-- after-if-i-len-5.self-blocks (prev branch barred by
+-- the allocated prev read through the step-1 equation
+-- and the fully applied get_elem_set_other_blocks
+-- prev instance; next-branch instances dropped).
+-- Each grind bars one branch, with its case facts as
+-- goal antecedents. Every other subcase/witness and
+-- every lemma signature/conclusion unchanged; no
+-- clause weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf55 build (/tmp/r37-tlsf55.log): 1 error,
+-- the direct set equation (line 5315) in the
+-- no-next-block / allocated-prev subcase: countermodel
+-- is the genuine case (i = 2, hp.0 = 1 allocated,
+-- len-2.result = 3, after-if-i-gt0 length 2,
+-- after-if-i-len-5 length 3), grind did not look into
+-- the set term or length old.blocks and took no
+-- instance of ranges-after-if-i-gt0 facts.1. Direct
+-- form with hnlen + concrete get_elem? = None (tlsf54)
+-- therefore failed the same way as the mid split
+-- (tlsf50-53) and the disequality-only form (tlsf49):
+-- in every form the case facts were elim hypotheses
+-- listed as hints, never antecedents of the grind
+-- goal. The passing alloc shape premises (tlsf27) and
+-- dealloc length-case premises (tlsf41) are
+-- case-conditional: a lambda-introduced antecedent
+-- pins the case inside the goal. So this subcase now
+-- goes through dealloc_aa_set_of_no_next_prev_alloc
+-- (pure application; conclusion is the set equation
+-- itself), whose conditional premise is proved by
+-- that lambda shape over hlen/hi/hget/halloc, with
+-- the tlsf55 hint list otherwise verbatim except
+-- hnlen/hp.2/hp.3/hp.4 replaced by the antecedents
+-- and both get_elem_set_other_blocks instances fully
+-- applied with their disequality arguments (i = i + 1
+-- and i = hp.0, the latter from hi), so the hints are
+-- get_elem? equations, not functions awaiting an
+-- argument. Every other subcase/witness and every
+-- lemma signature/conclusion unchanged; no clause
+-- weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf54 build (/tmp/r37-tlsf54.log): 1 error,
+-- the same first step of the tlsf50 mid split (line
+-- 5308), now with the concrete get_elem? = None fact
+-- and the length equation: countermodel is the genuine
+-- case (i = 1, len.result = len-2.result = 2,
+-- hp.1.allocated = true), grind still did not look
+-- into the set term or length old.blocks and took no
+-- instance of ranges-after-if-i-gt0 facts.1. The mid
+-- split has failed in every form (tlsf50-54: plain,
+-- grind only, enlarged hints, pair goal); the direct
+-- set equation new.blocks = set old.blocks i freed
+-- is what every passing subcase proves, including
+-- i = 0 / no-next (hnlen listed, length branch barred
+-- by the same inequality) and allocated-next /
+-- allocated-prev (both branches barred in one grind).
+-- So this subcase drops the mid split and proves the
+-- direct equation by that passing grind verbatim in
+-- shape and hint order, with hc.1/hc.2 replaced by
+-- hnlen and the fully applied
+-- get_elem_none_of_length_le_blocks instance
+-- (get_elem? old.blocks (i + 1) = None, the concrete
+-- neighbour fact tlsf53 added, untried in direct
+-- form), hp.2/hp.3/hp.4 and both partially applied
+-- get_elem_set_other_blocks instances (at i + 1 and
+-- hp.0) as in the passing grind. The loop/user/len
+-- records and fully applied instances the mid grind
+-- accumulated are dropped. dealloc_aa_set_of_steps
+-- is deleted with its only use; every lemma
+-- signature/conclusion and every other witness
+-- unchanged; no clause weakened, no src/spec change,
+-- differential unchanged (proofs only). UNVERIFIED
+-- until next VM build.
+--
+-- Round 37 tlsf53 build (/tmp/r37-tlsf53.log): 1 error,
+-- the same first step (line 5255), plain grind with
+-- tlsf52's enlarged hints: countermodel i = 1,
+-- len.result = len-2.result = 2, hp.1.allocated =
+-- true, so the length ties now hold and the goal
+-- after-if-i-len-5.self-blocks = set old.blocks i
+-- freed still fails; grind did not look into the set
+-- term or length old.blocks and took no instance of
+-- ranges-after-if-i-gt0.self-blocks-facts.1. The
+-- passing subcases differ in shape, not hint count:
+-- their neighbour fact is a concrete get_elem?
+-- equation (hc.1 / hp.3), while this subcase's is
+-- the length inequality hnlen, and their goals are
+-- proved with the prev-branch records listed. So
+-- hnlen is now also listed in concrete form --
+-- get_elem_none_of_length_le_blocks (pure induction)
+-- fully applied at i + 1, giving get_elem?
+-- old.blocks (i + 1) = None -- the first step's
+-- goal carries its length equation (mid = set ...
+-- and length mid = length old, the tlsf34 shape:
+-- passing premises carry the length equation in the
+-- true disjunct), and that grind lists the
+-- prev-branch records the log named
+-- (after-if-i-gt0/end-self, ranges-after-if-i-gt0
+-- facts.1) plus hp.3/hp.4 and the fully applied
+-- get_elem_set_other_blocks prev instance, mirroring
+-- the passing allocated-next/allocated-prev grind.
+-- dealloc_aa_set_of_steps' conclusion and second
+-- step unchanged (hmid is now the pair); every other
+-- witness unchanged; no clause weakened, no src/spec
+-- change, differential unchanged (proofs only).
+-- UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf52 build (/tmp/r37-tlsf52.log): 1 error,
+-- the same first step (line 5228), now grind only:
+-- countermodel i = 0, len.result = 1, len-2.result = 2,
+-- borrow-deref_mut-2.new length 2, deref-size
+-- length_in 1; grind only did not look into the set
+-- term or length old.blocks. The fence cut both ways:
+-- the next-branch-not-taken path fact is in no named
+-- known field (the tlsf16/22 lesson), so grind only
+-- fences off exactly what the step consumes, and the
+-- listed records alone do not tie len-2 back to
+-- length old.blocks. That step is plain grind again
+-- (the log's own alternative: take only out), keeping
+-- tlsf52's enlarged hint list -- loop-i/after-loop-i/
+-- user and get_elem_some_length_blocks fully applied
+-- at i, which tlsf51's plain grind lacked, so hnlen
+-- plus i < length old.blocks pin length = i + 1 --
+-- plus hp.2 (i = hp.0 + 1, excluding the i = 0
+-- countermodel shape; the allocated prev is this
+-- subcase's defining fact) and known.len /
+-- known.ranges-after-loop-i (the loop length tie the
+-- countermodel's len.result = 1 / len-2.result = 2
+-- split). The second step (new = mid, conditional on
+-- hmid) and every lemma signature/conclusion and
+-- every other witness unchanged; no clause weakened,
+-- no src/spec change, differential unchanged (proofs
+-- only). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf51 build (/tmp/r37-tlsf51.log): 1 error,
+-- the first step of the tlsf50 split (line 5195):
+-- after-if-i-len-5.self-blocks = set old.blocks i
+-- freed, in the no-next-block / allocated-prev
+-- subcase. Countermodel i = 1, intermediate length 2,
+-- after-if-i-gt0 length 1: dropping the prev records
+-- from the hint list did not shrink the search,
+-- because plain grind still sees the whole ambient
+-- known (the log names ranges-after-if-i-gt0 facts.1,
+-- unlisted, and the countermodel sets the prev
+-- branch's length), and it still did not look into
+-- the set term or length old.blocks. That step is
+-- now grind only over exactly the pre-prev records
+-- it consumes (args/in-Some/element-value/
+-- element-value-2/after-if-i-len-5/len-2/
+-- borrow-deref_mut-2/deref-size, the
+-- ranges-after-if-i-len-5 fact, hnlen, the
+-- length_set_blocks instance), plus loop-i/
+-- after-loop-i/user and get_elem_some_length_blocks
+-- fully applied at i (its get premise the passing
+-- plain grind shape from the prev_alloc_case3 call
+-- above; a partially applied hint is a function, not
+-- the i < length old.blocks equation, tlsf49), so
+-- hnlen and i < length pin length old.blocks = i + 1
+-- and the next-coalesce condition i + 1 < len is
+-- false inside a fenced search with no prev-branch
+-- terms in reach. The second step (new = mid,
+-- conditional on hmid) and every lemma signature/
+-- conclusion and every other witness unchanged; no
+-- clause weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf50 build (/tmp/r37-tlsf50.log): 1 error,
+-- the same alloc/alloc set equation's no-next-block /
+-- allocated-prev subcase as tlsf49 (line 5148; the
+-- tlsf49 get_elem_set_other disequality changed the
+-- countermodel, i = 1, old length 2, after-if-i-gt0
+-- length 1, but grind still lets the prev coalesce
+-- remove a block and still does not look into the set
+-- term or length old.blocks, taking no instance of
+-- ranges-after-if-i-gt0 facts.1). One grind doing both
+-- branch arguments at once is at its edge in this
+-- subcase (the i = 0 and allocated-next subcases,
+-- each with one trivial branch, pass). That subcase
+-- now splits forward at the intermediate table:
+-- dealloc_aa_set_of_steps (pure transitivity) takes
+-- after-if-i-len-5.self-blocks = set old.blocks i
+-- freed (next branch barred by hnlen alone; prev
+-- records dropped from that grind) and, conditional
+-- on that equation listed as hmid, new.blocks =
+-- after-if-i-len-5.self-blocks (prev branch barred by
+-- the allocated prev block read through hmid and the
+-- get_elem_set_other equation). Every lemma
+-- signature/conclusion and every other witness
+-- unchanged; no clause weakened, no src/spec change,
+-- differential unchanged (proofs only). UNVERIFIED
+-- until next VM build.
+--
+-- Round 37 tlsf49 build (/tmp/r37-tlsf49.log): 1 error,
+-- the alloc/alloc set equation's no-next-block /
+-- allocated-prev subcase (line 5119; the i = 0 and
+-- allocated-next subcases passed). Countermodel
+-- i = 2, prev j = 1 allocated, old length 3, but
+-- after-if-i-gt0 length 2: grind let the prev
+-- coalesce remove a block, i.e. it never tied the
+-- prev block in the mutated table back to the
+-- allocated prev block in the old table. It did not
+-- look into the set term or length old.blocks, and
+-- took no instance of ranges-after-if-i-gt0 facts.1.
+-- The bridge was already listed but only partially
+-- applied: get_elem_set_other_blocks still awaited
+-- its (i = j -> bottom) argument, so the hint was a
+-- function, not the get_elem? equation. That subcase
+-- now supplies the disequality (i = hp.0 + 1, hp.2;
+-- lambda/grind-only, the inblocks_set_frame shape),
+-- so the hint is the equation
+-- get_elem? (set old.blocks i freed) hp.0
+--   = get_elem? old.blocks hp.0 = Some hp.1
+-- with hp.1.allocated = true (hp.3/hp.4, already
+-- listed): the prev check reads an allocated block,
+-- so no prev removal, and hnlen already bars the
+-- next removal. Only that subcase's hint changes;
+-- every lemma signature/conclusion and every other
+-- witness unchanged; no clause weakened, no src/spec
+-- change, differential unchanged (proofs only).
+-- UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf48 build (/tmp/r37-tlsf48.log): 2 errors,
+-- both in the alloc/alloc (no-coalesce) witness tuple:
+-- blocks (line 4968, grind found no proof; it did not
+-- look into the takeN/dropN form, took no instance of
+-- ranges-after-if-i-gt0 facts.1, hnext or hprev;
+-- both-coalesce countermodel i = 1, old length 3) and
+-- length (line 5006, grind fitting limit, same
+-- countermodel). The other three witnesses, with the
+-- identical hint list, passed: their free-neighbour
+-- existentials are concrete, while alloc/alloc's
+-- hnext/hprev are foralls grind never instantiates.
+-- So the witness now splits on the neighbours
+-- themselves, forward: neighbour_alloc_case3 (no next
+-- block by length bound, an allocated next block, or
+-- a free one contradicting hnext at that concrete
+-- block) and prev_alloc_case3 (i = 0, an allocated
+-- prev block, or a free one contradicting hprev;
+-- given the freed block exists at i), both pure
+-- induction as neighbour_alloc_case / prev_alloc_case.
+-- Each surviving case proves the single set equation
+-- new.blocks = set old.blocks i freed by plain grind
+-- over the same records, the concrete neighbour facts
+-- listed (alloc's passing hcond shape), the forall
+-- hnext/hprev and the take/drop/set/length instances
+-- dropped; dealloc_aa_of_set then derives the tuple's
+-- blocks/length fields from that equation by
+-- set_eq_take_drop / length_set_blocks fully applied,
+-- so the length goal and the takeN/dropN goal grind
+-- would not look into are both gone. Lemma
+-- signature/conclusion and every other witness
+-- unchanged; no clause weakened, no src/spec change,
+-- differential unchanged (proofs only). UNVERIFIED
+-- until next VM build.
+--
+-- Round 37 tlsf47 build (/tmp/r37-tlsf47.log): 2 errors,
+-- both in prev_alloc_case's suc/inr case (line 3365):
+-- hb.1.0 / hb.1.1 nested projections, but tuple/sigma
+-- components project by flattened index (tlsf9), so
+-- hb.1 is the get_elem? equation itself and hb.2 the
+-- allocated ≡ false fact. Projections corrected to
+-- hb.1, hb.2; lemma statement/conclusion and every
+-- other case unchanged; no clause weakened, no
+-- src/spec change, differential unchanged (proofs
+-- only). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf46 build (/tmp/r37-tlsf46.log): 1 error,
+-- neighbour_alloc_case's cons/zero case (line 3319):
+-- grind found no proof of the allocated-for-all /
+-- free-exists disjunction at the head block -- it does
+-- not case-split on x.allocated itself. That case is
+-- now explicit: a pure bool_cases lemma (pattern match
+-- on Bool, inl/inr refl) split by elim; allocated
+-- branch lambda-introduced with ha/hget listed for
+-- grind, free branch the explicit tuple (x, get_elem?
+-- head by grind, hb). Lemma statement/conclusion and
+-- every other case unchanged; no clause weakened, no
+-- src/spec change, differential unchanged (proofs
+-- only). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf45 build (/tmp/r37-tlsf45.log): 3 errors,
+-- the same hwit0a fields as tlsf44 (blocks, next-allocated,
+-- prev-allocated; projections/length, hwit0b, hwit1 passed).
+-- Instantiated list lemmas changed nothing: those three goals
+-- ask grind to derive both branch-not-taken facts
+-- contrapositively from the length equalities hcond/hnext,
+-- and it still does not look into the length terms. That
+-- direction has failed in every form since tlsf28. The split
+-- is therefore on the branch conditions themselves, forward,
+-- mirroring alloc's passing case-conditional witnesses
+-- (tlsf27): pure neighbour_alloc_case / prev_alloc_case
+-- lemmas (induction; no known, no code facts) give
+-- next-allocated-for-all or a free next block, likewise
+-- prev; dealloc_shape_of_cases takes those two cases plus
+-- four conditional witnesses (alloc/alloc, free/alloc,
+-- alloc/free, free/free), each antecedent pinning both
+-- coalesce branches. The alloc/alloc witness keeps tlsf43's
+-- explicit tuple, but its next/prev-allocated fields are now
+-- the antecedents themselves (no grind), and its blocks /
+-- length grinds list hnext/hprev in place of the length
+-- equalities; the other three witnesses are whole-tuple
+-- grinds with hwit0b/hw1's passing hint lists plus both
+-- antecedents. hlen/hnextlen length premises and their
+-- call-site grinds are deleted (the neighbour cases now
+-- determine the witness); conclusion unchanged, no clause
+-- weakened, no src/spec change, differential unchanged
+-- (proofs only). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf44 build (/tmp/r37-tlsf44.log): 3 errors,
+-- all in hwit0a's explicit tuple (blocks line 4839,
+-- next-allocated line 4871, prev-allocated line 4882;
+-- projections and length passed, as did hwit0b/hwit1).
+-- Each log: bare take_eq_takeN/drop_eq_dropN listed but
+-- no instance taken at the terms in sight, genuine
+-- no-coalesce countermodels (i = 1). The three failing
+-- grinds now list the list lemmas instantiated at the
+-- exact terms, alloc's passing conditional pattern
+-- (tlsf27): take/drop conversions at i / i + 1 (next
+-- also i + 2, prev also j), get_elem_some_length_blocks
+-- and length_take_drop_get at i and at the neighbour
+-- index (the i < length precondition set_eq_take_drop
+-- needs, and i + 1 < length for the next branch),
+-- length_set_blocks / set_eq_take_drop at the freed
+-- record, and for the two neighbour fields
+-- get_elem_set_other_blocks tying c / p in the old
+-- table to the pre-branch list (set old i freed) the
+-- coalesce conditions actually read. Bare generics
+-- dropped from those three grinds; records, ranges
+-- facts and antecedents verbatim; length/projection
+-- grinds, hwit0b, hwit1, lemma signature/conclusion
+-- unchanged; no clause weakened, no src/spec change,
+-- differential unchanged (proofs only). UNVERIFIED
+-- until next VM build.
+--
+-- Round 37 tlsf43 build (/tmp/r37-tlsf43.log): 1 error,
+-- the hwit0a conditional (line 4806): not a
+-- countermodel -- grind builds no proof for the
+-- single-witness goal, meeting the Block value field
+-- f and finding no value at which it proves the later
+-- fields (the tlsf38 existential shape; hwit0b and
+-- hwit1 passed). hwit0a is now the explicit tuple the
+-- log prescribes: witness record { base = b.base;
+-- size = b.size; user = 0; allocated = false } (the
+-- freed block as the code leaves it when neither
+-- neighbour coalesces), then one grind per remaining
+-- field -- the four projections by grind (elements),
+-- blocks/length/next-allocated/prev-allocated by the
+-- failing grind's hints verbatim (blocks and length
+-- also listing set_eq_take_drop / length_set_blocks
+-- instantiated at the witness, alloc's passing
+-- pattern; the two for-all fields lambda-introduced
+-- with their hypotheses listed). Lemma signature,
+-- conclusion and every other premise unchanged; no
+-- clause weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf42 build (/tmp/r37-tlsf42.log): 1 error,
+-- the first case-conditional witness grind (line 4761,
+-- final length = n1 -> W1 or W2): genuine
+-- next-coalesce countermodel (i = 0, n1 = 1, old
+-- length 2, freed size 32), usedSum/Tiling unlooked,
+-- no instance of ranges-after-if-i-gt0 or
+-- ranges-after-if-i-len-5 facts.1. The length
+-- disjunction and the second conditional (W3/W4)
+-- passed. hwit0 is therefore split one level deeper,
+-- by the next-branch length relation, mirroring
+-- alloc's passing single-witness conditionals
+-- (tlsf27): a pure length disjunction (n1 = old
+-- length, or n1 + 1 = old length -- the hnextlen
+-- shape that passed tlsf29-39) plus two
+-- case-conditional single-witness premises
+-- (final = n1 and n1 = old -> W1; final = n1 and
+-- n1 + 1 = old -> W2), each proved by the failing
+-- grind's hints verbatim plus both antecedents and
+-- the two ranges facts the log named. The lemma
+-- recombines in term mode; hlen and hwit1 grinds
+-- verbatim, conclusion unchanged, no clause
+-- weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf41 build (/tmp/r37-tlsf41.log): 1 error,
+-- the witness grind (line 4716) itself: grind stopped
+-- at its own limit of ways to fit one lemma to the
+-- terms in sight, genuine both-coalesce countermodel
+-- (i = 1, intermediate length 2, final length 1,
+-- len-2 = 3), no instance of ranges-after-if-i-gt0
+-- facts.1. The tlsf40 prev-allocated-for-all added
+-- to W1/W2 enlarged the 4-way witness goal past that
+-- limit (the same grind passed the smaller tlsf40
+-- witness). Following the log's own guidance and the
+-- passing alloc case-conditional split (tlsf27), the
+-- witness is now split by the prev-branch length
+-- relation: a pure length disjunction (final length
+-- = n1, or final + 1 = n1, the hnextlen shape) plus
+-- two case-conditional witness premises (final = n1
+-- -> W1 or W2, the no-prev-coalesce cases carrying
+-- prev-allocated-for-all; final + 1 = n1 -> W3 or
+-- W4, the free-prev cases), each a 2-way goal with
+-- the antecedent listed, proved by the witness
+-- grind's hints verbatim (plus hcond). The lemma
+-- recombines in term mode; conclusion unchanged, no
+-- clause weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf40 build (/tmp/r37-tlsf40.log): 1 error,
+-- the hprev premise grind (line 4759): (prev allocated
+-- for all, final length = n1) or (a free prev exists,
+-- final length + 1 = n1). Countermodel is the genuine
+-- both-coalesce case (i = 1, intermediate length 2,
+-- final length 1, len-2 = 3), length new / length
+-- after-if-i-len-5 / length_in deref-size unlooked, no
+-- instance of ranges-after-if-i-gt0 facts.1. That grind
+-- was unchanged from tlsf39 (where the hfree fields
+-- were the errors), so it is at grind's edge like the
+-- next-branch forms that failed tlsf28-37. The fix is
+-- the tlsf36 move, mirrored: the witness disjuncts now
+-- carry the prev-branch fact themselves
+-- (prev-allocated-for-all added to W1/W2, the
+-- no-prev-coalesce cases; W3/W4 already carry the free
+-- prev), exactly as W1/W3 carry next-allocated-for-all
+-- and that witness grind has passed since tlsf36. With
+-- that, every conclusion component is in the witness:
+-- hnextlen and hprev are both redundant and are
+-- deleted with their call-site grinds, so
+-- dealloc_shape_of_cases takes the witness alone and
+-- its body is the 4 witness cases (was 16
+-- length/prev/witness cases). Conclusion unchanged,
+-- no clause weakened, no src/spec change, differential
+-- unchanged (proofs only); the witness grind's hints
+-- are verbatim. UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf39 build (/tmp/r37-tlsf39.log): 2 errors,
+-- both fields of the explicit hfree tuple (lines 4770,
+-- 4823): get_elem? old (i + 1) = Some element-value-2
+-- and element-value-2.allocated = false, grind hitting
+-- its lemma-fitting limit, countermodel element-value-2
+-- allocated = true, user = 1, i = 1, intermediate
+-- length 2, final length 1. That witness is wrong:
+-- element-value-2 is the blocks[i].size access, the
+-- freed block itself (allocated, user = ptr), not the
+-- next block. No correct witness name is needed: the
+-- witness premise already carries the free next block
+-- in its next-coalesce cases (W2/W4, with n1 + 1 = old
+-- length) and next-allocated-for-all in W1/W3, so
+-- premise (B)'s existential is redundant given the
+-- pure length disjunction, the prev premise and the
+-- witness. dealloc_shape_of_cases therefore takes
+-- hnextlen alone (n1 = old length, or n1 + 1 = old
+-- length -- a strictly weaker premise, conclusion
+-- unchanged, no clause weakened); its 16-case body is
+-- unchanged, mismatches now contradicting on length
+-- arithmetic or the prev flag inside hn/hp/hb instead
+-- of (B)'s free-next witness. dealloc_next_of_cases
+-- and the hfree tuple are deleted; the call site
+-- passes the passing hnextlen grind verbatim, prev
+-- and witness grinds unchanged. No src/spec change,
+-- differential unchanged (proofs only).
+-- UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf38 build (/tmp/r37-tlsf38.log): 1 error,
+-- the hfree premise of dealloc_next_of_cases (line
+-- 4749): not a countermodel -- grind builds no proof
+-- for the existential free-next goal, meeting the
+-- Block value field and finding no value at which it
+-- proves the later fields; its own guidance is to
+-- write each value and call grind for each other
+-- field. The hnextlen length-disjunction grind
+-- before it passed (the tlsf37 split worked). hfree
+-- is now that explicit tuple: witness
+-- known.element-value-2.value (the next block, as
+-- the length-lemma instances at i + 1 already
+-- assume), then one grind per remaining field
+-- (get_elem? at i + 1, allocated = false), each
+-- with the identical hint list incl. hl. Lemma
+-- signature, conclusion, prev and witness premises
+-- unchanged; no clause weakened, no src/spec
+-- change, differential unchanged (proofs only).
+-- UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf37 build (/tmp/r37-tlsf37.log): 1 error,
+-- premise (B) of dealloc_shape_of_cases (line 4635),
+-- n1 = old length or a free next block at shrunk
+-- length: genuine both-coalesce countermodel (i = 1,
+-- intermediate length 2, final length 1, len-2 = 3),
+-- length old / length after-if-i-len-5 / length_in
+-- deref-size unlooked, no instance of
+-- ranges-after-if-i-gt0 facts.1. That grind was
+-- byte-identical to tlsf36's, where (A) was the sole
+-- error, so (B) was either unchecked behind (A) or
+-- grind search is not deterministic at this size;
+-- either way one records-only grind over the whole
+-- disjunction is too fragile. (B) is therefore split
+-- back into the tlsf27-29 hnextlen/hnextfree shapes
+-- -- pure length disjunction, and shrunk length
+-- therefore a free next block exists -- each proved
+-- by its tlsf29 grind verbatim (records incl.
+-- after-if-i-gt0/end-self, the ranges-after-if-i-gt0
+-- fact the log named, and the 13 length-lemma
+-- instances at element-value/element-value-2), and
+-- recombined into (B) in term mode by the restored
+-- dealloc_next_of_cases. dealloc_shape_of_cases,
+-- its conclusion, the prev premise and the witness
+-- premise (with the tlsf36 next-branch components)
+-- are unchanged; no clause weakened, no src/spec
+-- change, differential unchanged (proofs only).
+-- UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf36 build (/tmp/r37-tlsf36.log): 1 error,
+-- premise (A) of dealloc_next_of_cases (line 4635),
+-- the length-conditional form: same prev-only
+-- countermodel (i = 1, intermediate length 3), length
+-- old / length after-if-i-len-5 / length_in deref-size
+-- unlooked, no instance of ranges-after-if-i-gt0
+-- facts.1. (A) is the inverse direction -- length
+-- unchanged, therefore next allocated -- and every
+-- form of it has failed (tlsf28-36), while the forward
+-- premises around it pass: (B) n1 = old or free-next
+-- at shrunk length, the prev-branch disjunction, and
+-- the witness disjunction, whose grind already
+-- case-splits both coalesce branches to get the blocks
+-- equation. So (A) is deleted, not restated: the
+-- witness disjuncts now carry the next-branch fact
+-- themselves (next allocated for all in the no-next-
+-- coalesce cases W1/W3, n1 + 1 = old length in the
+-- next-coalesce cases W2/W4), (B) is kept verbatim as
+-- the shape lemma's first premise, and
+-- dealloc_shape_of_cases recombines (B) x prev x
+-- witness in term mode (16 cases; mismatches
+-- contradict on length arithmetic, except W3 with
+-- (B)'s free next against W3's allocated-for-all,
+-- the flag contradiction the old lemma body already
+-- discharged by grind only). dealloc_next_of_cases
+-- retired. Conclusion, prev premise, (B) grind and
+-- witness grind hints unchanged; no clause weakened,
+-- no src/spec change, differential unchanged (proofs
+-- only). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf35 build (/tmp/r37-tlsf35.log): 1 error,
+-- premise (A) of dealloc_next_of_cases again (line
+-- 4612), now with the length equation in every
+-- disjunct and prev-branch-mirroring hints: same
+-- genuine prev-only countermodel (i = 1, intermediate
+-- length 3, final length 2), length old / length
+-- after-if-i-len-5 / length_in deref-size unlooked,
+-- no instance of ranges-after-if-i-gt0 facts.1. The
+-- three-way disjunction form of (A) is exhausted
+-- (tlsf33 for-all, tlsf34 existential, tlsf35
+-- length-in-every-disjunct). The split is now by
+-- length case, mirroring the passing alloc
+-- case-conditional premises (tlsf27): (A) conditional
+-- on intermediate length = old length, antecedent
+-- listed in its grind (both length terms in reach,
+-- plus length_take_drop_get / get_elem_some_length
+-- instances at i and i + 1), concluding no-next or
+-- an allocated next block exists; (B) keeps its
+-- passing hint list and shape with the shrunk-length
+-- equation added to the free-next disjunct, so the
+-- shrunk case comes from (B), not (A).
+-- dealloc_next_of_cases recombines in term mode,
+-- for-all recovered by get_elem? uniqueness as
+-- before. Conclusion, prev-branch and witness
+-- premises and every other answer unchanged; no
+-- clause weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf34 build (/tmp/r37-tlsf34.log): 1 error,
+-- premise (A) of dealloc_next_of_cases again (line
+-- 4571), now in the tlsf33 existential form: same
+-- genuine prev-only countermodel (i = 1, intermediate
+-- length 3, final length 2), length old / length
+-- after-if-i-len-5 / length_in deref-size unlooked,
+-- no instance of ranges-after-if-i-gt0 facts.1 even
+-- though listed. So neither the for-all nor the
+-- existential allocated-next disjunct is reached:
+-- in the prev-only case (A)'s true disjunct is the
+-- allocated-next one, the only disjunct carrying no
+-- length equation, while every passing premise
+-- around it (B), prev-branch, witness) carries the
+-- length equation in its true disjunct. Premise (A)
+-- is therefore restated with the length equation in
+-- every disjunct: (no next block, intermediate
+-- length = old length), or (an allocated next block
+-- exists, intermediate length = old length), or the
+-- intermediate length shrank — strictly weaker than
+-- the merged next-branch disjunction, and (B) is
+-- kept as the passing second premise. Its grind
+-- hint list now mirrors the passing prev-branch
+-- premise (after-if-i-gt0 and end-self added, both
+-- ranges facts kept), records only, no
+-- length-lemma instances (tlsf31 distance limit).
+-- dealloc_next_of_cases recombines in term mode as
+-- before, projections adjusted for the length
+-- components. Conclusion, premise (B), prev-branch
+-- and witness premises and every other answer
+-- unchanged; no clause weakened, no src/spec
+-- change, differential unchanged (proofs only).
+-- UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf33 build (/tmp/r37-tlsf33.log): 1 error,
+-- premise (A) of dealloc_next_of_cases (line 4536):
+-- no-next, or every next block allocated, or the
+-- intermediate length shrank. Countermodel is the
+-- genuine prev-only case (i = 1, intermediate and old
+-- length 3, final length 2, next block present), the
+-- length terms unlooked, no instance of ranges-after-
+-- if-i-gt0.self-blocks-facts.1. Premise (B) with the
+-- identical hint list passed, as did the prev-branch
+-- and witness premises: the existential free-next
+-- form is grind-feasible, the for-all allocated-next
+-- form is not (abstract-c forms failed tlsf28-30 the
+-- same way). Premise (A) is therefore restated in
+-- existential form mirroring (B): no next block, or
+-- an allocated next block exists, or the length
+-- shrank; its grind also lists the ranges-after-if-
+-- i-gt0 fact the log named. dealloc_next_of_cases
+-- recombines in term mode as before, the allocated-
+-- for-all conclusion from the existential witness by
+-- get_elem? uniqueness (grind only over the witness
+-- and the abstract get), mismatches contradicting on
+-- the condition, the neighbour flag or length
+-- arithmetic. Conclusion, premise (B), prev-branch
+-- and witness premises and every other answer
+-- unchanged; no clause weakened, no src/spec change,
+-- differential unchanged (proofs only). UNVERIFIED
+-- until next VM build.
+--
+-- Round 37 tlsf32 build (/tmp/r37-tlsf32.log): 1 error,
+-- the merged next-branch premise grind (line 4456),
+-- records-only mirroring the passing prev premise:
+-- countermodel is the genuine both-coalesce case
+-- (i = 1, intermediate length 2, old length 3, final
+-- length 1), length terms unlooked, no instance of
+-- ranges-after-if-i-gt0.self-blocks-facts.1. With the
+-- 13 length instances it hit grind's distance limit
+-- instead (tlsf31); records-only it cannot connect
+-- the branch to the length. The merged premise is
+-- therefore split into two strictly weaker premises,
+-- each mirroring one half of the code condition
+-- i + 1 < len and not blocks[i + 1].allocated, proved
+-- by separate plain grinds and recombined in term
+-- mode by dealloc_next_of_cases: (A) no next block,
+-- or every next block allocated, or the intermediate
+-- length shrank; (B) the intermediate length is the
+-- old length, or a next block exists and is free.
+-- Mismatches contradict on the condition, the
+-- neighbour flag or length arithmetic inside the
+-- lemma, as in dealloc_shape_of_cases. Each grind
+-- lists only the records the next branch consumes
+-- (after-if-i-gt0 / end-self, the prev branch's final
+-- state, dropped). dealloc_shape_of_cases, its
+-- conclusion and every other answer unchanged; no
+-- clause weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf31 build (/tmp/r37-tlsf31.log): 1 error,
+-- the merged next-branch premise grind itself (line
+-- 4434): not a countermodel this time but grind's own
+-- limit of ways to fit one lemma to the terms in
+-- sight, first search taking no instance of
+-- ranges-after-if-i-gt0.self-blocks-facts.1. That grind
+-- carried the 13 length-lemma instances that the
+-- tlsf30 pure-length premise needed, on top of the
+-- forall/existential goal; the passing prev-branch
+-- premise beside it is records-only (no length
+-- instances) with with_lists. The next-branch grind
+-- now mirrors it exactly: records only, the 13
+-- instances dropped, and the ranges fact swapped to
+-- ranges-after-if-i-len-5.self-blocks-facts.1, the
+-- intermediate state whose length is n1 (the gt0
+-- ranges fact belongs to the prev branch's final
+-- state, as in the passing premise). Premise,
+-- conclusion and every other answer unchanged; no
+-- clause weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf30 build (/tmp/r37-tlsf30.log): 1 error,
+-- the tlsf29 inner grind itself (line 4479): goal
+-- c.allocated = true or n1 + 1 = old length, for an
+-- abstract c with hget listed and hfree fenced off,
+-- still failed plain, same countermodel (i = 1,
+-- n1 = old length = 3, c free, after-prev length 2;
+-- length terms unlooked, no instance of
+-- ranges-after-if-i-gt0 facts.1). So every
+-- abstract-c form of the next-branch fact fails
+-- (tlsf28 both directions, tlsf29/30 disjunction),
+-- while the disjunction premises around it pass:
+-- hnextlen (length disjunction), hnextfree (shrunk
+-- length -> free next exists), hprev (prev allocated
+-- for all p at equal length, or a free prev exists
+-- at shrunk length) and the witness disjunction.
+-- The three next-branch premises are therefore merged
+-- into one premise mirroring the passing hprev shape
+-- exactly: (every next block allocated, n1 = old
+-- length) or (a free next block exists, n1 + 1 = old
+-- length), proved at the call site by one plain
+-- grind with the passing hnextlen hint set (records
+-- plus length lemmas instantiated at element-value /
+-- element-value-2); no abstract c is introduced, the
+-- free case is existential as in hprev/hnextfree.
+-- dealloc_next_len_of_free is retired; the lemma body
+-- elims the merged premise in place of hnextlen and
+-- passes it whole to the same grind only cases
+-- (hnextalloc/hl and hnextfree hl/hl replaced by hn).
+-- Conclusion unchanged; no clause weakened, no
+-- src/spec change, differential unchanged (proofs
+-- only). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf29 build (/tmp/r37-tlsf29.log): 1 error.
+-- Alloc transport (tlsf28) passed. Dealloc returns:
+-- the contrapositive hnextalloc premise (free next
+-- block -> n1 + 1 = old length, lambda c hget hfree)
+-- still failed plain, same countermodel as tlsf28's
+-- original form (i = 1, n1 = old length = 3, next
+-- block free; length terms unlooked, no instance of
+-- ranges-after-if-i-gt0 facts.1). Single-equation
+-- goals under an abstract-c hypothesis do not reach
+-- the branch fact in either direction, while the
+-- disjunction-shaped premises around it pass
+-- (hnextlen length disjunction, hnextfree existential
+-- under hl, hprev branch disjunction). The premise
+-- is now proved in term mode via
+-- dealloc_next_len_of_free: the inner plain grind's
+-- goal is the branch disjunction for this c
+-- (c.allocated = true, or n1 + 1 = old length),
+-- hget listed and hfree fenced off (unlisted), hints
+-- mirroring the passing hprev branch grind plus
+-- length lemmas instantiated at c / i + 1 (the
+-- remove form) instead of the 13 instances at
+-- element-value / element-value-2; the transport
+-- lemma eliminates the disjunction against hfree.
+-- dealloc_shape_of_cases signature, body and every
+-- passing premise unchanged; no clause weakened, no
+-- src/spec change, differential unchanged (proofs
+-- only). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf28 build (/tmp/r37-tlsf28.log): 2 errors.
+-- (1) Alloc returns: every premise of the term-mode
+-- alloc_success_result application passed, but its
+-- conclusion is AllocResult at known.user.result while
+-- the goal is at known.byte_add.result.address (the
+-- returned pointer is origin.byte_add(user -
+-- origin_addr)); the two differ in 6 places. Now
+-- alloc_result_user_eq transports the result along
+-- user.result = byte_add.result.address, that equality
+-- its own plain grind goal (args/requires/user/
+-- byte_add/end-self/element-value plus valid_heap_
+-- facts / tiling_inblocks_facts / get_elem_inblocks /
+-- userAlign_spec instances for origin_addr <= user);
+-- the alloc_success_result application and all its
+-- passing premises are unchanged. (2) Dealloc returns:
+-- the hnextalloc premise of dealloc_shape_of_cases
+-- (n1 = old length -> next block allocated) failed:
+-- grind did not look into the length terms (they were
+-- only in the hl hypothesis, the goal being
+-- c.allocated = true; countermodel i = 1, n1 = old
+-- length = 3, next block free). The premise is now
+-- the contrapositive (free next block -> n1 + 1 = old
+-- length), so the length equation is the grind goal,
+-- mirroring the passing hnextfree premise with the
+-- same hint list; the lemma body recombines it with
+-- hl in its grind only cases. Conclusions unchanged,
+-- no clause weakened, no src/spec change, differential
+-- unchanged (proofs only). UNVERIFIED until next VM
+-- build.
+--
+-- Round 37 tlsf27 build (/tmp/r37-tlsf27.log): 2 errors,
+-- the same two shape-case premises as tlsf26; the tlsf26
+-- hint additions changed nothing (alloc witness: grind
+-- did not look into take/drop (i + 1) old.blocks or
+-- Tiling old.blocks, no instance of ranges-returned
+-- facts.1; dealloc next-branch: length terms unlooked,
+-- no instance of ranges-after-if-i-gt0 facts.1; both
+-- countermodels the genuine case). Adding bare hints
+-- does not force instantiation, so both premises are
+-- restructured instead. (1) Alloc: alloc_shape_of_cases
+-- now takes the witness as two case-conditional
+-- premises (split conditions -> split witness,
+-- no-split conditions -> no-split witness), each proved
+-- at the call site by a lambda-introduced plain grind
+-- whose antecedent pins the case, listing lemmas
+-- instantiated at the exact take/drop/set terms the
+-- log named (take_eq_takeN / drop_eq_dropN at i + 1,
+-- alloc_split_blocks_eq / length_append_blocks /
+-- length_set_blocks / set_eq_take_drop at the concrete
+-- newB/rem records, length_take_drop_get /
+-- get_elem_some_length_blocks at i). (2) Dealloc:
+-- dealloc_shape_of_cases now takes the next-branch as
+-- a pure length disjunction (n1 = old length, or
+-- n1 + 1 = old length) plus two case-conditional
+-- premises (equal length -> next allocated; shrunk
+-- length -> free next block exists), each a small
+-- plain grind listing length lemmas instantiated at
+-- the exact length/get_elem? terms the log named
+-- (length_take_drop_get / get_elem_some_length_blocks
+-- at i and i + 1, length_append_blocks over the
+-- takeN/dropN remove forms, length_set_blocks on the
+-- intermediate list). The lemma bodies recombine the
+-- cases in term mode; conclusions unchanged. No clause
+-- weakened, no src/spec change, differential unchanged
+-- (proofs only). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf26 build (/tmp/r37-tlsf26.log): 2 errors
+-- (alloc loop-init chain passed). Both remaining are
+-- shape-case premises whose countermodels are the
+-- genuine case (alloc split: alloc_size = need,
+-- b.size = need + 32, lengths 1 -> 2; dealloc next-
+-- coalesce: i = 1, n1 = 2, old length 3) but grind
+-- did not look into the length_in terms and took no
+-- instance of the ranges facts connecting Vec length
+-- to List length. (1) Alloc witness premise: now also
+-- lists ranges-returned-self-blocks.self-blocks-
+-- facts.1 (the fact the log named) plus length_set/
+-- append_blocks, mirroring its passing branch premise.
+-- (2) Dealloc next-branch premise: now also lists
+-- after-if-i-gt0, borrow-deref_mut-2 and ranges-after-
+-- if-i-gt0.self-blocks-facts.1, mirroring its passing
+-- prev-branch premise. No clause weakened, no src/spec
+-- change, differential unchanged, preflight PASS
+-- (15 clauses, 0/0). UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf25 build (/tmp/r37-tlsf25.log): 3 errors,
+-- same 3 sites. (1) Alloc loop-init chain component:
+-- inner plain grind (elements) still align = 17, a type
+-- nesting over 64 unread -- the 28-way || branch
+-- hypothesis itself. Src now splits the alignment chain
+-- into four let-bound groups of seven plus a shallow
+-- final branch (same alignments, same behaviour;
+-- differential unchanged), the inner grind lists
+-- args/max-align/with_powers so the result is tied to
+-- the group equations, and loop-init no longer unfolds
+-- maxNat (its cond expansion fed the nesting; the
+-- max-align equation is already in maxNat form).
+-- (2) Alloc returns shape witness premise (branch
+-- passed): grind only fenced off the unnamed split
+-- branch facts (alloc_size = 0 / need = 0 countermodel;
+-- log: set_eq_take_drop unused, take only out). Witness
+-- is plain grind again but with all generic
+-- take/drop/set/length lemmas dropped from its hints,
+-- and its goal no longer carries the length component:
+-- alloc_shape_of_cases takes get_elem? as a premise
+-- (the passing returns get grind shape) and derives
+-- the length cases inside from concrete
+-- length_set/append/take_drop instances, so mismatch
+-- contradiction is unchanged. (3) Dealloc returns
+-- shape branch premise (witness passed): the single
+-- 4-way branch disjunction over both coalesce ifs
+-- still failed plain (i = 1 / len = 3 countermodel, no
+-- instance of ranges-after-if-i-gt0 facts). The branch
+-- premise is now two smaller premises, one per if,
+-- sharing the intermediate length n1 (length of the
+-- after-first-if record's blocks): next-allocated at
+-- n1 = old length, or a free next block at n1 + 1 =
+-- old length; likewise prev against the final length.
+-- The lemma combines them with the witness premise
+-- (16 cases, mismatches contradictory by neighbour
+-- flag or length arithmetic as before). No clause
+-- weakened, no spec change, differential unchanged.
+-- UNVERIFIED until next VM build.
+--
+-- Round 37 tlsf24 build (/tmp/r37-tlsf24.log): 3 errors.
+-- (1) Alloc loop-init chain component: plain grind
+-- listing isPow2AlignBool_of_chain still explored the
+-- unfolded maxNat cond chain (align = 18, nesting over
+-- 64 unread, 709 terms) and never reached the branch
+-- fact. Now the lemma is applied in term mode at
+-- known.max-align.result, so the inner plain grind's
+-- goal is the chain disjunction over that result --
+-- the branch hypothesis's own shape, no connecting
+-- records listed -- and an outer grind only over
+-- args/max-align transports result = maxNat align 16
+-- to the invariant component. (2) Alloc returns shape
+-- witness premise (branch premise passed): plain grind
+-- hit the instance limit exploring Tiling/usedSum and
+-- ranges facts the witness never consumes. Now grind
+-- only over exactly its listed records and length/
+-- take/drop/set lemmas, fencing the rest of the known
+-- off; the witness facts are in those records. (3)
+-- Dealloc returns shape branch premise (witness
+-- passed): the 4-way neighbour disjunction carried
+-- existential neighbour witnesses in every case. Now
+-- each case carries only what the final shape needs
+-- from the branch side -- both-allocated at equal
+-- length, prev-allocated at length+1, next-allocated
+-- at length+1, bare length+2 -- the witness premise
+-- supplying the free-neighbour existentials, mismatches
+-- still contradictory by flag or length inside the
+-- lemma; hints mirror the passing witness premise
+-- (take/drop/set lemmas added). No clause weakened, no
+-- src/spec change, differential unchanged. UNVERIFIED
+-- until next VM build.
+--
+-- Round 37 tlsf23 build (/tmp/r37-tlsf23.log): 3 errors,
+-- the same 3 sites as tlsf22. (1) Alloc loop-init chain
+-- component: term-mode lemma, inner plain grind goal the
+-- chain disjunction, still align = 17 -- the answer's
+-- mega unfolding list (eqNatBool, ValidHeap, every
+-- predicate) expands the branch hypothesis and the
+-- known types past nesting 64, so plain grind never
+-- reads the chain fact. Now loop-init unfolds only
+-- BestPrefix/InBlocks/takeN/maxNat/usize_bits (as
+-- preserved unfolds almost nothing): bound and
+-- BestPrefix-at-0 are grind only, chain component is
+-- plain grind listing isPow2AlignBool_of_chain, the
+-- shape that passes at need-total. (2)(3) Alloc and
+-- dealloc returns shape premises: plain grind over the
+-- whole known hit instance limits again (alloc known
+-- enlarged by the invariant component; dealloc plain
+-- passed tlsf19, trimmed plain failed tlsf23). Each
+-- shape is now split by a standalone lemma
+-- (alloc_shape_of_cases / dealloc_shape_of_cases) into
+-- a branch disjunction (cond/neighbour facts +
+-- alloc_size/length, plain grind, small goal -- the
+-- branch fact is in no named field) and a witness
+-- disjunction (blocks equation, field equations,
+-- length; plain grind over the records it consumes,
+-- no cond/forall facts in the goal), mismatched cases
+-- contradictory by length/neighbour facts inside the
+-- lemma. No clause weakened, no src/spec change,
+-- differential unchanged. UNVERIFIED until next VM
+-- build.
+--
 -- Round 37 tlsf22 build (/tmp/r37-tlsf22.log): 3 errors.
 -- (1) Alloc loop-init chain component (new in tlsf22):
 -- plain grind listing isPow2AlignBool_of_chain explored
@@ -626,7 +1916,8 @@ from RattleGenerated.Prelude use List, ◌∷◌, [], ◌++◌, ◌⊎◌
 from Rattle.tlsf_allocator.types use Heap, Block
 from Rattle.tlsf_allocator.specs use
   ValidHeap, Structural, WindowCoherent, Initialised,
-  ValidWindow, AllocResult, DeallocResult, SameState,
+  ValidWindow, AllocResult, DeallocResult, CoalescePair,
+  SameState,
   NoFreeFits, LiveUser, LiveBlockOf, LargestFreeBlock,
   LiveHistogram, ValidateResult, Tiling, TilingTo,
   BlockOk, InBlocks, usedSum, sizeSum, largestFreeOf,
@@ -661,6 +1952,7 @@ from Rattle.tlsf_allocator.crate.needs use
   impl-Heap-dealloc-returns-else-found-goal,
   impl-Heap-dealloc-overflow_sub-used-goal,
   impl-Heap-dealloc-returns-goal,
+  coalesce_pair-returns-goal,
   impl-Heap-live_histogram-loop-i-init-goal,
   impl-Heap-live_histogram-loop-i-preserved-goal,
   impl-Heap-live_histogram-overflow_add-out-goal,
@@ -765,6 +2057,20 @@ length_set_blocks [] i v = grind (with_lists, elements)
 length_set_blocks (x ∷ bs) zero v = grind (with_lists, elements)
 length_set_blocks (x ∷ bs) (suc i) v =
   grind (with_lists, elements, length_set_blocks bs i v)
+
+-- tlsf60: two writes at the same index collapse to
+-- the second (dealloc's allocated/user mutations);
+-- pure induction, the length_set_blocks pattern.
+pub set_set_same_blocks : (bs : List Block)
+  → (i : ℕ) → (x y : Block)
+  → set (set bs i x) i y ≡ set bs i y
+set_set_same_blocks [] i x y =
+  grind (with_lists, elements)
+set_set_same_blocks (b ∷ bs) zero x y =
+  grind (with_lists, elements)
+set_set_same_blocks (b ∷ bs) (suc i) x y =
+  grind (with_lists, elements,
+    set_set_same_blocks bs i x y)
 
 pub get_elem_set_same_blocks : (bs : List Block)
   → (i : ℕ) → (v : Block) → i < length bs
@@ -1936,6 +3242,67 @@ inblocks_split_frame d (x ∷ bs) (suc i) b newB rem =
   grind (with_lists, elements,
     inblocks_split_frame d bs i b newB rem)
 
+-- Alloc shape split in two (tlsf23): the branch
+-- disjunction (split cond, alloc_size, length change)
+-- and the witness disjunction (newB/rem, blocks
+-- equation, length change), each a smaller plain
+-- grind than the whole shape premise over the whole
+-- known; mismatched cases contradict on length.
+pub alloc_shape_of_cases : (h h' : Heap)
+  → (i need alloc_size user : ℕ) → (b : Block)
+  → get_elem? h.blocks i ≡ Some b
+  → ((32 ≤ b.size - need × length h.blocks < h.cap
+      × alloc_size ≡ need
+      × length h'.blocks ≡ length h.blocks + 1)
+    ⊎ (((32 ≤ b.size - need → ⊥)
+        ⊎ (length h.blocks < h.cap → ⊥))
+      × alloc_size ≡ b.size
+      × length h'.blocks ≡ length h.blocks))
+  → ((32 ≤ b.size - need × length h.blocks < h.cap
+      × alloc_size ≡ need)
+    → ((newB rem : Block) × newB.base ≡ b.base
+      × newB.size ≡ alloc_size × newB.user ≡ user
+      × newB.allocated ≡ true
+      × rem.base ≡ b.base + need
+      × rem.size ≡ b.size - need × rem.user ≡ 0
+      × rem.allocated ≡ false
+      × h'.blocks ≡ set
+          (take (i + 1) h.blocks
+            ++ rem ∷ drop (i + 1) h.blocks) i newB))
+  → ((((32 ≤ b.size - need → ⊥)
+        ⊎ (length h.blocks < h.cap → ⊥))
+      × alloc_size ≡ b.size)
+    → ((newB : Block) × newB.base ≡ b.base
+      × newB.size ≡ alloc_size × newB.user ≡ user
+      × newB.allocated ≡ true
+      × h'.blocks ≡ set h.blocks i newB))
+  → ((newB rem : Block) × alloc_size ≡ need
+      × 32 ≤ b.size - need
+      × length h.blocks < h.cap
+      × newB.base ≡ b.base × newB.size ≡ alloc_size
+      × newB.user ≡ user × newB.allocated ≡ true
+      × rem.base ≡ b.base + need
+      × rem.size ≡ b.size - need
+      × rem.user ≡ 0 × rem.allocated ≡ false
+      × h'.blocks ≡ set
+          (take (i + 1) h.blocks
+            ++ rem ∷ drop (i + 1) h.blocks) i newB)
+    ⊎ ((newB : Block) × alloc_size ≡ b.size
+      × newB.base ≡ b.base × newB.size ≡ alloc_size
+      × newB.user ≡ user × newB.allocated ≡ true
+      × h'.blocks ≡ set h.blocks i newB)
+alloc_shape_of_cases h h' i need alloc_size user b
+    hget hbranch hsplit hnosplit =
+  elim hbranch
+    [ inl ha ↦ inl
+        (grind only (ha, hget,
+            hsplit (ha.0, ha.1, ha.2), elements)
+          steps 12800000)
+    | inr ha ↦ inr
+        (grind only (ha, hget,
+            hnosplit (ha.0, ha.1), elements)
+          steps 12800000) ]
+
 pub alloc_success_result : (h h' : Heap)
   → (size align need i user alloc_size : ℕ)
   → (b : Block)
@@ -2531,6 +3898,1353 @@ inblocks_coalesce_both_frame d (x ∷ bs) (suc j)
   grind (with_lists, elements,
     inblocks_coalesce_both_frame d bs j p b c f)
 
+-- Dealloc shape split in two (tlsf23), as alloc:
+-- branch disjunction and witness disjunction (merged
+-- block, size formula, blocks equation, length change;
+-- plain grind over the records it consumes). Branch
+-- cases (tlsf24) carry only the allocated-neighbour
+-- facts the final shape needs, tied to the length
+-- change; the witness supplies the free neighbours.
+-- Mismatched cases contradict on length or a
+-- neighbour's allocated flag inside the lemma.
+-- Next-branch premise (tlsf30): one disjunction
+-- mirroring the prev-branch premise below (allocated
+-- neighbour for all, at equal length; or a free
+-- neighbour exists, at shrunk length), replacing the
+-- length disjunction plus the two abstract-c
+-- conditionals that failed tlsf28-30.
+-- Next-branch premise split in two (tlsf32): the
+-- merged forall/existential/length disjunction is
+-- beyond one grind in both hint shapes tried
+-- (distance limit with length instances, tlsf31;
+-- genuine-case countermodel records-only, tlsf32).
+-- Premise (A) as a three-way disjunction failed in
+-- every form: for-all allocated (tlsf33),
+-- existential allocated (tlsf34), and existential
+-- with the length equation in every disjunct
+-- (tlsf35), always the genuine prev-only
+-- countermodel with the length terms unlooked.
+-- The split is therefore by length case instead,
+-- mirroring the alloc case-conditional premises
+-- (tlsf27, passing): (A) is now conditional on the
+-- intermediate length equalling the old length --
+-- the antecedent is listed in its grind, so both
+-- length terms are in reach -- and concludes only
+-- no-next or an allocated next block exists; (B)
+-- keeps its passing shape with the shrunk-length
+-- equation added to its free-next disjunct (the
+-- length equation in the true disjunct, as in the
+-- passing prev-branch and witness premises), so
+-- the shrunk case no longer comes from (A). The
+-- for-all form is recovered inside the lemma by
+-- get_elem? uniqueness. Conclusion unchanged.
+-- tlsf40: hprev (prev-allocated-for-all at final
+-- length = n1, or a free prev at final + 1 = n1)
+-- failed its grind in the genuine both-coalesce
+-- case, unchanged from tlsf39. Mirroring tlsf36,
+-- prev-allocated-for-all now sits in witness W1/W2
+-- (W3/W4 already carry the free prev; W1/W3 carry
+-- next-allocated-for-all), so the witness alone
+-- determines the conclusion: the hnextlen and hprev
+-- premises and their call-site grinds are deleted,
+-- body is the 4 witness cases. Conclusion unchanged.
+-- tlsf41: that enlarged witness grind hit grind's
+-- lemma-fitting limit, so the witness premise is
+-- split by prev-branch length relation into a pure
+-- length disjunction plus two case-conditional
+-- 2-way witness premises (W1/W2 at final = n1,
+-- W3/W4 at final + 1 = n1), mirroring alloc's
+-- case-conditional premises. Conclusion unchanged.
+-- tlsf42: the W1/W2 conditional still failed (the
+-- W3/W4 conditional and the length disjunction
+-- passed), so W1/W2 is split by the next-branch
+-- length relation into hnextlen plus two
+-- single-witness conditionals. Conclusion unchanged.
+-- tlsf43: grind cannot invent hwit0a's witness f, so
+-- that conditional is an explicit tuple (witness
+-- record plus one grind per field).
+-- tlsf45: neighbour cases as pure list facts, so the
+-- shape split is on the coalesce branch conditions
+-- themselves (forward), not on length contrapositives.
+pub bool_cases : (b : Bool)
+  → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+pub neighbour_alloc_case : (bs : List Block) → (k : ℕ)
+  → (((c : Block) → get_elem? bs k ≡ Some c
+      → c.allocated ≡ true)
+    ⊎ ((c : Block) × get_elem? bs k ≡ Some c
+      × c.allocated ≡ false))
+neighbour_alloc_case [] k =
+  inl (λ c hget. grind only (hget, with_lists, elements)
+    steps 12800000)
+neighbour_alloc_case (x ∷ bs) zero =
+  elim (bool_cases x.allocated)
+    [ inl ha ↦ inl (λ c hget.
+        grind only (ha, hget, elements)
+          steps 12800000)
+    | inr hb ↦ inr (x,
+        grind only (elements) steps 12800000,
+        hb) ]
+neighbour_alloc_case (x ∷ bs) (suc k) =
+  elim (neighbour_alloc_case bs k)
+    [ inl ha ↦ inl ha
+    | inr hb ↦ inr hb ]
+
+pub prev_alloc_case : (bs : List Block) → (i : ℕ)
+  → (((j : ℕ) → (p : Block) → i ≡ j + 1
+      → get_elem? bs j ≡ Some p → p.allocated ≡ true)
+    ⊎ ((j : ℕ) × (p : Block) × i ≡ j + 1
+      × get_elem? bs j ≡ Some p × p.allocated ≡ false))
+prev_alloc_case bs zero =
+  inl (λ j p hij hget.
+    grind only (hij, elements) steps 12800000)
+prev_alloc_case bs (suc i) =
+  elim (neighbour_alloc_case bs i)
+    [ inl ha ↦ inl (λ j p hij hget. ha p
+        (grind only (hij, hget, elements)
+          steps 12800000))
+    | inr hb ↦ inr (i, hb.0,
+        grind only (elements) steps 12800000,
+        hb.1, hb.2) ]
+
+-- tlsf48: concrete neighbour cases for the
+-- no-coalesce (alloc/alloc) witness; see header.
+pub neighbour_alloc_case3 : (bs : List Block) → (k : ℕ)
+  → length bs ≤ k
+    ⊎ ((c : Block) × get_elem? bs k ≡ Some c
+      × c.allocated ≡ true)
+    ⊎ ((c : Block) × get_elem? bs k ≡ Some c
+      × c.allocated ≡ false)
+neighbour_alloc_case3 [] k =
+  inl (grind only (with_lists, elements)
+    steps 12800000)
+neighbour_alloc_case3 (x ∷ bs) zero =
+  elim (bool_cases x.allocated)
+    [ inl ha ↦ inr (inl (x,
+        grind only (elements) steps 12800000, ha))
+    | inr hb ↦ inr (inr (x,
+        grind only (elements) steps 12800000, hb)) ]
+neighbour_alloc_case3 (x ∷ bs) (suc k) =
+  elim (neighbour_alloc_case3 bs k)
+    [ inl hl ↦ inl (grind only (hl, with_lists, elements)
+        steps 12800000)
+    | inr hr ↦ inr hr ]
+
+pub prev_alloc_case3 : (bs : List Block) → (i : ℕ)
+  → (b : Block) → get_elem? bs i ≡ Some b
+  → i ≡ 0
+    ⊎ ((j : ℕ) × (p : Block) × i ≡ j + 1
+      × get_elem? bs j ≡ Some p × p.allocated ≡ true)
+    ⊎ ((j : ℕ) × (p : Block) × i ≡ j + 1
+      × get_elem? bs j ≡ Some p × p.allocated ≡ false)
+prev_alloc_case3 bs zero b hget = inl refl
+prev_alloc_case3 bs (suc i) b hget =
+  elim (neighbour_alloc_case3 bs i)
+    [ inl hl ↦ grind only (hl, hget,
+        get_elem_some_length_blocks bs (suc i) b hget,
+        with_lists, elements) steps 12800000
+    | inr hr ↦ elim hr
+        [ inl ha ↦ inr (inl (i, ha.0,
+            grind only (elements) steps 12800000,
+            ha.1, ha.2))
+        | inr hb ↦ inr (inr (i, hb.0,
+            grind only (elements) steps 12800000,
+            hb.1, hb.2)) ] ]
+
+-- tlsf53: the no-next-block fact in concrete
+-- get_elem? form, as the passing subcases have it;
+-- see header.
+pub get_elem_none_of_length_le_blocks
+  : (bs : List Block) → (k : ℕ)
+  → length bs ≤ k → get_elem? bs k ≡ None
+get_elem_none_of_length_le_blocks [] k =
+  grind (with_lists, elements) steps 12800000
+get_elem_none_of_length_le_blocks (x ∷ bs) zero =
+  grind (with_lists, elements) steps 12800000
+get_elem_none_of_length_le_blocks (x ∷ bs) (suc k) =
+  grind (with_lists, elements,
+    get_elem_none_of_length_le_blocks bs k)
+    steps 12800000
+
+-- tlsf58: loop audit (see header and CONTRACTS.md):
+-- tlsf49-57 all failed on this one subcase's set
+-- equation in nine forms; every form left one grind
+-- proving mutation + a coalesce branch together.
+-- The equation is now three single-equation steps,
+-- one per mechanism in the code, recombined by
+-- transitivity here: hstep0 the field mutations
+-- alone (pre = set old i freed, no branch records
+-- in its goal), hstep1 the next branch alone
+-- (mid = pre, conditional on the length bound and
+-- length pre = length old; no set term in its
+-- goal at all), hstep2 the prev branch alone
+-- (new = mid, the tlsf57 step that passed,
+-- unchanged). Conclusion is the set equation
+-- itself, nothing weakened. tlsf59: the body
+-- recombines by four typed lets, one equation each
+-- (tlsf58 nested grind terms in a hint list, where
+-- no expected type reaches them -- its only error).
+-- tlsf60: step 0 itself failed (tlsf59), so per the
+-- audit stop rule the mutations are extracted
+-- term-mode: pre1 is the table between the two
+-- field writes, hstep0a/hstep0b one mutation each,
+-- recombined by set_set_same_blocks. tlsf61:
+-- hstep0b failed as stated from b (tlsf60), so it is
+-- conditional on the element c actually in pre1 and
+-- stated in c's own fields; the body instantiates c
+-- from hstep0a by get_elem_set_same_blocks.
+pub dealloc_aa_set_of_steps
+  : (h h' : Heap) → (i j : ℕ) → (b p : Block)
+  → (pre1 pre mid : List Block)
+  → length h.blocks ≤ i + 1
+  → i ≡ j + 1
+  → get_elem? h.blocks j ≡ Some p
+  → p.allocated ≡ true
+  → i < length h.blocks
+  → pre1 ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = b.user; allocated = false })
+  → ((c : Block) → get_elem? pre1 i ≡ Some c
+      → pre ≡ set pre1 i (record {
+          base = c.base; size = c.size;
+          user = 0; allocated = c.allocated }))
+  → (length h.blocks ≤ i + 1
+      → length pre ≡ length h.blocks
+      → mid ≡ pre)
+  → (mid ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → i ≡ j + 1
+      → get_elem? h.blocks j ≡ Some p
+      → p.allocated ≡ true
+      → h'.blocks ≡ mid)
+  → h'.blocks ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = 0; allocated = false })
+dealloc_aa_set_of_steps h h' i j b p pre1 pre mid
+    hlen hi hget halloc hlt hstep0a hstep0b
+    hstep1 hstep2 =
+  let hgetpre1 : get_elem? pre1 i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) =
+    grind only (hstep0a,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hpre : pre ≡ set pre1 i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hstep0b (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hgetpre1,
+      elements) steps 12800000 in
+  let hstep0 : pre ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hpre, hstep0a,
+      set_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      elements) steps 12800000 in
+  let hprelen : length pre ≡ length h.blocks =
+    grind only (hstep0,
+      length_set_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      with_lists, elements) steps 12800000 in
+  let hmidpre : mid ≡ pre =
+    hstep1 hlen hprelen in
+  let hmidset : mid ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hmidpre, hstep0, elements)
+      steps 12800000 in
+  let hnewmid : h'.blocks ≡ mid =
+    hstep2 hmidset hi hget halloc in
+  grind only (hnewmid, hmidset, elements)
+    steps 12800000
+
+
+-- tlsf62: the allocated-next / allocated-prev
+-- subcase through the same decomposition as
+-- dealloc_aa_set_of_steps above (see header): the
+-- mutations and the prev branch are that lemma's
+-- steps verbatim; only hstep1 differs, barring the
+-- next branch by the allocated next block read
+-- through pre = set h.blocks i freed instead of by
+-- the length bound. Conclusion is the set equation
+-- itself, nothing weakened.
+pub dealloc_aa_set_of_steps_next_alloc
+  : (h h' : Heap) → (i j : ℕ) → (b p c : Block)
+  → (pre1 pre mid : List Block)
+  → get_elem? h.blocks (i + 1) ≡ Some c
+  → c.allocated ≡ true
+  → i ≡ j + 1
+  → get_elem? h.blocks j ≡ Some p
+  → p.allocated ≡ true
+  → i < length h.blocks
+  → pre1 ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = b.user; allocated = false })
+  → ((d : Block) → get_elem? pre1 i ≡ Some d
+      → pre ≡ set pre1 i (record {
+          base = d.base; size = d.size;
+          user = 0; allocated = d.allocated }))
+  → (pre ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → length pre ≡ length h.blocks
+      → get_elem? h.blocks (i + 1) ≡ Some c
+      → c.allocated ≡ true
+      → mid ≡ pre)
+  → (mid ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → i ≡ j + 1
+      → get_elem? h.blocks j ≡ Some p
+      → p.allocated ≡ true
+      → h'.blocks ≡ mid)
+  → h'.blocks ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = 0; allocated = false })
+dealloc_aa_set_of_steps_next_alloc h h' i j b p c
+    pre1 pre mid hnextget hnextalloc hi hget halloc
+    hlt hstep0a hstep0b hstep1 hstep2 =
+  let hgetpre1 : get_elem? pre1 i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) =
+    grind only (hstep0a,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hpre : pre ≡ set pre1 i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hstep0b (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hgetpre1,
+      elements) steps 12800000 in
+  let hstep0 : pre ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hpre, hstep0a,
+      set_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      elements) steps 12800000 in
+  let hprelen : length pre ≡ length h.blocks =
+    grind only (hstep0,
+      length_set_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      with_lists, elements) steps 12800000 in
+  let hmidpre : mid ≡ pre =
+    hstep1 hstep0 hprelen hnextget hnextalloc in
+  let hmidset : mid ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hmidpre, hstep0, elements)
+      steps 12800000 in
+  let hnewmid : h'.blocks ≡ mid =
+    hstep2 hmidset hi hget halloc in
+  grind only (hnewmid, hmidset, elements)
+    steps 12800000
+
+-- tlsf63: the two i = 0 alloc/alloc subcases through
+-- the same decomposition as dealloc_aa_set_of_steps /
+-- _next_alloc above (see header): the mutations are
+-- those lemmas' steps verbatim; hstep1 is the next
+-- branch alone (mid = pre, conditional on
+-- pre = set h.blocks i freed and its length; the
+-- call site bars it by the length bound or by the
+-- allocated next block), hstep2 the prev branch alone
+-- (new = mid, barred by i = 0 instead of an allocated
+-- prev block). Conclusion is the set equation itself,
+-- nothing weakened.
+pub dealloc_aa_set_of_steps_i0
+  : (h h' : Heap) → (i : ℕ) → (b : Block)
+  → (pre1 pre mid : List Block)
+  → i ≡ 0
+  → i < length h.blocks
+  → pre1 ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = b.user; allocated = false })
+  → ((c : Block) → get_elem? pre1 i ≡ Some c
+      → pre ≡ set pre1 i (record {
+          base = c.base; size = c.size;
+          user = 0; allocated = c.allocated }))
+  → (pre ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → length pre ≡ length h.blocks
+      → mid ≡ pre)
+  → (mid ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → i ≡ 0
+      → h'.blocks ≡ mid)
+  → h'.blocks ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = 0; allocated = false })
+dealloc_aa_set_of_steps_i0 h h' i b pre1 pre mid
+    hi0 hlt hstep0a hstep0b hstep1 hstep2 =
+  let hgetpre1 : get_elem? pre1 i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) =
+    grind only (hstep0a,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hpre : pre ≡ set pre1 i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hstep0b (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hgetpre1,
+      elements) steps 12800000 in
+  let hstep0 : pre ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hpre, hstep0a,
+      set_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      elements) steps 12800000 in
+  let hprelen : length pre ≡ length h.blocks =
+    grind only (hstep0,
+      length_set_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      with_lists, elements) steps 12800000 in
+  let hmidpre : mid ≡ pre =
+    hstep1 hstep0 hprelen in
+  let hmidset : mid ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hmidpre, hstep0, elements)
+      steps 12800000 in
+  let hnewmid : h'.blocks ≡ mid =
+    hstep2 hmidset hi0 in
+  grind only (hnewmid, hmidset, elements)
+    steps 12800000
+
+-- tlsf64: pure take/drop shape lemmas for the
+-- coalesce witnesses (see header). The branch steps
+-- below conclude in the code's operational form --
+-- a size write (set) followed by Vec::remove, whose
+-- ensures is the native take/drop form -- and these
+-- induction lemmas, applied fully at concrete
+-- arguments, convert that form to the witness's
+-- takeN/dropN shape. No branch grind does shape
+-- translation, and no shape grind reads known.
+pub remove_set_shape_blocks : (bs : List Block)
+  → (i : ℕ) → (w : Block) → i < length bs
+  → take (i + 1) (set bs i w)
+      ++ drop (i + 2) (set bs i w)
+    ≡ takeN i bs ++ w ∷ dropN (i + 2) bs
+unfolding takeN dropN
+remove_set_shape_blocks [] i w =
+  grind (with_lists, elements)
+remove_set_shape_blocks (x ∷ bs) zero w =
+  grind (with_lists, elements)
+remove_set_shape_blocks (x ∷ bs) (suc i) w =
+  grind (with_lists, elements,
+    remove_set_shape_blocks bs i w)
+
+pub takeN_set_le_blocks : (bs : List Block)
+  → (i k : ℕ) → (v : Block) → k ≤ i
+  → takeN k (set bs i v) ≡ takeN k bs
+unfolding takeN
+takeN_set_le_blocks [] i k v =
+  grind (with_lists, elements)
+takeN_set_le_blocks (x ∷ bs) zero zero v =
+  grind (with_lists, elements)
+takeN_set_le_blocks (x ∷ bs) zero (suc k) v =
+  grind (with_lists, elements)
+takeN_set_le_blocks (x ∷ bs) (suc i) zero v =
+  grind (with_lists, elements)
+takeN_set_le_blocks (x ∷ bs) (suc i) (suc k) v =
+  grind (with_lists, elements,
+    takeN_set_le_blocks bs i k v)
+
+pub dropN_set_gt_blocks : (bs : List Block)
+  → (i k : ℕ) → (v : Block) → i < k
+  → dropN k (set bs i v) ≡ dropN k bs
+unfolding dropN
+dropN_set_gt_blocks [] i k v =
+  grind (with_lists, elements)
+dropN_set_gt_blocks (x ∷ bs) zero zero v =
+  grind (with_lists, elements)
+dropN_set_gt_blocks (x ∷ bs) zero (suc k) v =
+  grind (with_lists, elements)
+dropN_set_gt_blocks (x ∷ bs) (suc i) zero v =
+  grind (with_lists, elements)
+dropN_set_gt_blocks (x ∷ bs) (suc i) (suc k) v =
+  grind (with_lists, elements,
+    dropN_set_gt_blocks bs i k v)
+
+pub get_elem_takeN_append_lt_blocks
+  : (bs : List Block) → (i : ℕ) → (ys : List Block)
+  → (k : ℕ) → (p : Block)
+  → get_elem? bs k ≡ Some p → k < i
+  → get_elem? (takeN i bs ++ ys) k ≡ Some p
+unfolding takeN
+get_elem_takeN_append_lt_blocks [] i ys k p =
+  grind (with_lists, elements)
+get_elem_takeN_append_lt_blocks (x ∷ bs) zero ys k p =
+  grind (with_lists, elements)
+get_elem_takeN_append_lt_blocks (x ∷ bs) (suc i) ys
+    zero p =
+  grind (with_lists, elements)
+get_elem_takeN_append_lt_blocks (x ∷ bs) (suc i) ys
+    (suc k) p =
+  grind (with_lists, elements,
+    get_elem_takeN_append_lt_blocks bs i ys k p)
+
+pub get_elem_append_length_blocks
+  : (xs : List Block) → (f : Block)
+  → (ys : List Block)
+  → get_elem? (xs ++ f ∷ ys) (length xs) ≡ Some f
+get_elem_append_length_blocks [] f ys =
+  grind (with_lists, elements)
+get_elem_append_length_blocks (x ∷ xs) f ys =
+  grind (with_lists, elements,
+    get_elem_append_length_blocks xs f ys)
+
+pub takeN_append_le_length_blocks
+  : (xs ys : List Block) → (k : ℕ)
+  → k ≤ length xs
+  → takeN k (xs ++ ys) ≡ takeN k xs
+unfolding takeN
+takeN_append_le_length_blocks [] ys zero =
+  grind (with_lists, elements)
+takeN_append_le_length_blocks [] ys (suc k) =
+  grind (with_lists, elements)
+takeN_append_le_length_blocks (x ∷ xs) ys zero =
+  grind (with_lists, elements)
+takeN_append_le_length_blocks (x ∷ xs) ys (suc k) =
+  grind (with_lists, elements,
+    takeN_append_le_length_blocks xs ys k)
+
+pub takeN_takeN_le_blocks : (bs : List Block)
+  → (i k : ℕ) → k ≤ i
+  → takeN k (takeN i bs) ≡ takeN k bs
+unfolding takeN
+takeN_takeN_le_blocks [] i k =
+  grind (with_lists, elements)
+takeN_takeN_le_blocks (x ∷ bs) zero zero =
+  grind (with_lists, elements)
+takeN_takeN_le_blocks (x ∷ bs) zero (suc k) =
+  grind (with_lists, elements)
+takeN_takeN_le_blocks (x ∷ bs) (suc i) zero =
+  grind (with_lists, elements)
+takeN_takeN_le_blocks (x ∷ bs) (suc i) (suc k) =
+  grind (with_lists, elements,
+    takeN_takeN_le_blocks bs i k)
+
+pub dropN_append_suc_length_blocks
+  : (xs : List Block) → (f : Block)
+  → (ys : List Block)
+  → dropN (length xs + 1) (xs ++ f ∷ ys) ≡ ys
+unfolding dropN
+dropN_append_suc_length_blocks [] f ys =
+  grind (with_lists, elements)
+dropN_append_suc_length_blocks (x ∷ xs) f ys =
+  grind (with_lists, elements,
+    dropN_append_suc_length_blocks xs f ys)
+
+-- Saturating-add associativity for the both-coalesce
+-- size: min (p + min (b + c) M) M = min (p + b + c) M.
+pub minNat_saturating_add_next : (p b c : ℕ)
+  → minNat (p + minNat (b + c) 18446744073709551615)
+      18446744073709551615
+    ≡ minNat (p + b + c) 18446744073709551615
+unfolding minNat
+minNat_saturating_add_next p b c =
+  grind (with_powers) steps 12800000
+
+-- tlsf64: the free-next / allocated-prev witness
+-- blocks equation by single-mechanism steps, as
+-- dealloc_aa_set_of_steps above (see header):
+-- hstep0a/hstep0b the two field mutations verbatim,
+-- hstep1 the next-coalesce branch alone in
+-- operational form (size write at i, remove i + 1),
+-- hstep2 the prev branch alone (new = mid, barred
+-- by i = 0 or a concrete allocated prev block, the
+-- prev_alloc_case3 cases). The take/drop shape
+-- conversion is remove_set_shape_blocks over
+-- set pre i merged = set h.blocks i merged
+-- (set_set_same_blocks), in a typed let. Conclusion
+-- is the witness blocks equation itself; the length
+-- equation is its corollary at the call site.
+pub dealloc_fa_blocks_of_steps
+  : (h h' : Heap) → (i : ℕ) → (b c : Block)
+  → (pre1 pre mid : List Block)
+  → get_elem? h.blocks (i + 1) ≡ Some c
+  → c.allocated ≡ false
+  → i ≡ 0
+    ⊎ ((j : ℕ) × (p : Block) × i ≡ j + 1
+      × get_elem? h.blocks j ≡ Some p
+      × p.allocated ≡ true)
+  → i < length h.blocks
+  → pre1 ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = b.user; allocated = false })
+  → ((d : Block) → get_elem? pre1 i ≡ Some d
+      → pre ≡ set pre1 i (record {
+          base = d.base; size = d.size;
+          user = 0; allocated = d.allocated }))
+  → (pre ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → length pre ≡ length h.blocks
+      → get_elem? pre i ≡ Some (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → get_elem? pre (i + 1) ≡ Some c
+      → c.allocated ≡ false
+      → mid ≡ take (i + 1) (set pre i (record {
+            base = b.base;
+            size = minNat (b.size + c.size)
+              18446744073709551615;
+            user = 0; allocated = false }))
+          ++ drop (i + 2) (set pre i (record {
+            base = b.base;
+            size = minNat (b.size + c.size)
+              18446744073709551615;
+            user = 0; allocated = false })))
+  → (mid ≡ takeN i h.blocks ++ (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+        ∷ dropN (i + 2) h.blocks
+      → i ≡ 0
+        ⊎ ((j : ℕ) × (p : Block) × i ≡ j + 1
+          × get_elem? h.blocks j ≡ Some p
+          × p.allocated ≡ true)
+      → h'.blocks ≡ mid)
+  → h'.blocks ≡ takeN i h.blocks ++ (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false })
+      ∷ dropN (i + 2) h.blocks
+dealloc_fa_blocks_of_steps h h' i b c pre1 pre mid
+    hnextget hnextalloc hprevcase hlt
+    hstep0a hstep0b hstep1 hstep2 =
+  let hgetpre1 : get_elem? pre1 i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) =
+    grind only (hstep0a,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hpre : pre ≡ set pre1 i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hstep0b (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hgetpre1,
+      elements) steps 12800000 in
+  let hstep0 : pre ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hpre, hstep0a,
+      set_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      elements) steps 12800000 in
+  let hprelen : length pre ≡ length h.blocks =
+    grind only (hstep0,
+      length_set_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      with_lists, elements) steps 12800000 in
+  let hgetprei : get_elem? pre i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hstep0,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hne : i ≡ i + 1 → ⊥ =
+    λ heq. grind only (heq, elements)
+      steps 12800000 in
+  let hgetprenext : get_elem? pre (i + 1) ≡ Some c =
+    grind only (hstep0, hnextget,
+      get_elem_set_other_blocks h.blocks i (i + 1)
+        (record { base = b.base; size = b.size;
+          user = 0; allocated = false }) hne,
+      elements) steps 12800000 in
+  let hmidpre : mid
+      ≡ take (i + 1) (set pre i (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false }))
+        ++ drop (i + 2) (set pre i (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })) =
+    hstep1 hstep0 hprelen hgetprei hgetprenext
+      hnextalloc in
+  let hsetcollapse : set pre i (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false })
+      ≡ set h.blocks i (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false }) =
+    grind only (hstep0,
+      set_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false }),
+      elements) steps 12800000 in
+  let hmidshape : mid
+      ≡ takeN i h.blocks ++ (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+        ∷ dropN (i + 2) h.blocks =
+    grind only (hmidpre, hsetcollapse,
+      remove_set_shape_blocks h.blocks i (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hnewmid : h'.blocks ≡ mid =
+    hstep2 hmidshape hprevcase in
+  grind only (hnewmid, hmidshape, elements)
+    steps 12800000
+
+-- tlsf64: the allocated-next / free-prev witness
+-- blocks equation by the same decomposition: the
+-- mutations verbatim, hstep1 the next branch alone
+-- (mid = pre, barred by the length bound or a
+-- concrete allocated next block, the
+-- neighbour_alloc_case3 cases, as in
+-- dealloc_aa_set_of_steps / _next_alloc), hstep2
+-- the prev-coalesce branch alone in operational
+-- form (size write at j, remove i). Shape:
+-- remove_set_shape_blocks at mid, then the
+-- takeN/dropN of mid = set h.blocks i freed by
+-- takeN_set_le_blocks / dropN_set_gt_blocks, in
+-- typed lets. Conclusion is the witness blocks
+-- equation itself; length is its call-site corollary.
+pub dealloc_af_blocks_of_steps
+  : (h h' : Heap) → (i j : ℕ) → (b p : Block)
+  → (pre1 pre mid : List Block)
+  → i ≡ j + 1
+  → get_elem? h.blocks j ≡ Some p
+  → p.allocated ≡ false
+  → length h.blocks ≤ i + 1
+    ⊎ ((c : Block) × get_elem? h.blocks (i + 1)
+      ≡ Some c × c.allocated ≡ true)
+  → i < length h.blocks
+  → pre1 ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = b.user; allocated = false })
+  → ((d : Block) → get_elem? pre1 i ≡ Some d
+      → pre ≡ set pre1 i (record {
+          base = d.base; size = d.size;
+          user = 0; allocated = d.allocated }))
+  → (pre ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → length pre ≡ length h.blocks
+      → length h.blocks ≤ i + 1
+        ⊎ ((c : Block) × get_elem? h.blocks (i + 1)
+          ≡ Some c × c.allocated ≡ true)
+      → mid ≡ pre)
+  → (mid ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → i ≡ j + 1
+      → get_elem? mid j ≡ Some p
+      → get_elem? mid i ≡ Some (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → p.allocated ≡ false
+      → h'.blocks ≡ take i (set mid j (record {
+            base = p.base;
+            size = minNat (p.size + b.size)
+              18446744073709551615;
+            user = 0; allocated = false }))
+          ++ drop (i + 1) (set mid j (record {
+            base = p.base;
+            size = minNat (p.size + b.size)
+              18446744073709551615;
+            user = 0; allocated = false })))
+  → h'.blocks ≡ takeN j h.blocks ++ (record {
+        base = p.base;
+        size = minNat (p.size + b.size)
+          18446744073709551615;
+        user = 0; allocated = false })
+      ∷ dropN (i + 1) h.blocks
+dealloc_af_blocks_of_steps h h' i j b p pre1 pre mid
+    hi hgetp hpalloc hnextcase hlt
+    hstep0a hstep0b hstep1 hstep2 =
+  let hgetpre1 : get_elem? pre1 i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) =
+    grind only (hstep0a,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hpre : pre ≡ set pre1 i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hstep0b (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hgetpre1,
+      elements) steps 12800000 in
+  let hstep0 : pre ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hpre, hstep0a,
+      set_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      elements) steps 12800000 in
+  let hprelen : length pre ≡ length h.blocks =
+    grind only (hstep0,
+      length_set_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      with_lists, elements) steps 12800000 in
+  let hmidpre : mid ≡ pre =
+    hstep1 hstep0 hprelen hnextcase in
+  let hmidset : mid ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hmidpre, hstep0, elements)
+      steps 12800000 in
+  let hne : i ≡ j → ⊥ =
+    λ heq. grind only (heq, hi, elements)
+      steps 12800000 in
+  let hgetmidj : get_elem? mid j ≡ Some p =
+    grind only (hmidset, hgetp,
+      get_elem_set_other_blocks h.blocks i j (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) hne,
+      elements) steps 12800000 in
+  let hgetmidi : get_elem? mid i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hmidset,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hnewmid : h'.blocks
+      ≡ take i (set mid j (record {
+          base = p.base;
+          size = minNat (p.size + b.size)
+            18446744073709551615;
+          user = 0; allocated = false }))
+        ++ drop (i + 1) (set mid j (record {
+          base = p.base;
+          size = minNat (p.size + b.size)
+            18446744073709551615;
+          user = 0; allocated = false })) =
+    hstep2 hmidset hi hgetmidj hgetmidi hpalloc in
+  let hmidlen : length mid ≡ length h.blocks =
+    grind only (hmidset,
+      length_set_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      with_lists, elements) steps 12800000 in
+  let hjltmid : j < length mid =
+    grind only (hmidlen, hlt, hi, elements)
+      steps 12800000 in
+  let hjlei : j ≤ i =
+    grind only (hi, elements) steps 12800000 in
+  let hilt : i < i + 1 =
+    grind only (elements) steps 12800000 in
+  grind only (hnewmid, hmidset, hi,
+    remove_set_shape_blocks mid j (record {
+      base = p.base;
+      size = minNat (p.size + b.size)
+        18446744073709551615;
+      user = 0; allocated = false }) hjltmid,
+    takeN_set_le_blocks h.blocks i j (record {
+      base = b.base; size = b.size;
+      user = 0; allocated = false }) hjlei,
+    dropN_set_gt_blocks h.blocks i (i + 1) (record {
+      base = b.base; size = b.size;
+      user = 0; allocated = false }) hilt,
+    with_lists, elements) steps 12800000
+
+-- tlsf64: the free-next / free-prev witness blocks
+-- equation by the same decomposition: the mutations
+-- verbatim, hstep1 the next-coalesce branch alone
+-- in operational form (as dealloc_fa_blocks_of_steps,
+-- shape by remove_set_shape_blocks over the set
+-- collapse), hstep2 the prev-coalesce branch alone
+-- in operational form (size write at j, remove i,
+-- conditional on mid's takeN/dropN shape). Shape:
+-- remove_set_shape_blocks at mid, then takeN j mid
+-- and dropN (i + 1) mid against mid's shape by
+-- takeN_append_le_length_blocks /
+-- takeN_takeN_le_blocks /
+-- dropN_append_suc_length_blocks, in typed lets.
+-- Conclusion is the witness blocks equation itself;
+-- length is its call-site corollary.
+pub dealloc_ff_blocks_of_steps
+  : (h h' : Heap) → (i j : ℕ) → (b p c : Block)
+  → (pre1 pre mid : List Block)
+  → get_elem? h.blocks i ≡ Some b
+  → i ≡ j + 1
+  → get_elem? h.blocks j ≡ Some p
+  → p.allocated ≡ false
+  → get_elem? h.blocks (i + 1) ≡ Some c
+  → c.allocated ≡ false
+  → i < length h.blocks
+  → pre1 ≡ set h.blocks i (record {
+      base = b.base; size = b.size;
+      user = b.user; allocated = false })
+  → ((d : Block) → get_elem? pre1 i ≡ Some d
+      → pre ≡ set pre1 i (record {
+          base = d.base; size = d.size;
+          user = 0; allocated = d.allocated }))
+  → (pre ≡ set h.blocks i (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → length pre ≡ length h.blocks
+      → get_elem? pre i ≡ Some (record {
+          base = b.base; size = b.size;
+          user = 0; allocated = false })
+      → get_elem? pre (i + 1) ≡ Some c
+      → c.allocated ≡ false
+      → mid ≡ take (i + 1) (set pre i (record {
+            base = b.base;
+            size = minNat (b.size + c.size)
+              18446744073709551615;
+            user = 0; allocated = false }))
+          ++ drop (i + 2) (set pre i (record {
+            base = b.base;
+            size = minNat (b.size + c.size)
+              18446744073709551615;
+            user = 0; allocated = false })))
+  → (mid ≡ takeN i h.blocks ++ (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+        ∷ dropN (i + 2) h.blocks
+      → i ≡ j + 1
+      → get_elem? mid j ≡ Some p
+      → get_elem? mid i ≡ Some (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+      → p.allocated ≡ false
+      → h'.blocks ≡ take i (set mid j (record {
+            base = p.base;
+            size = minNat (p.size + b.size + c.size)
+              18446744073709551615;
+            user = 0; allocated = false }))
+          ++ drop (i + 1) (set mid j (record {
+            base = p.base;
+            size = minNat (p.size + b.size + c.size)
+              18446744073709551615;
+            user = 0; allocated = false })))
+  → h'.blocks ≡ takeN j h.blocks ++ (record {
+        base = p.base;
+        size = minNat (p.size + b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false })
+      ∷ dropN (i + 2) h.blocks
+dealloc_ff_blocks_of_steps h h' i j b p c pre1 pre mid
+    hgetb hi hgetp hpalloc hnextget hnextalloc hlt
+    hstep0a hstep0b hstep1 hstep2 =
+  let hgetpre1 : get_elem? pre1 i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) =
+    grind only (hstep0a,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hpre : pre ≡ set pre1 i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hstep0b (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) hgetpre1,
+      elements) steps 12800000 in
+  let hstep0 : pre ≡ set h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hpre, hstep0a,
+      set_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = b.user; allocated = false }) (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      elements) steps 12800000 in
+  let hprelen : length pre ≡ length h.blocks =
+    grind only (hstep0,
+      length_set_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }),
+      with_lists, elements) steps 12800000 in
+  let hgetprei : get_elem? pre i ≡ Some (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) =
+    grind only (hstep0,
+      get_elem_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let hne : i ≡ i + 1 → ⊥ =
+    λ heq. grind only (heq, elements)
+      steps 12800000 in
+  let hgetprenext : get_elem? pre (i + 1) ≡ Some c =
+    grind only (hstep0, hnextget,
+      get_elem_set_other_blocks h.blocks i (i + 1)
+        (record { base = b.base; size = b.size;
+          user = 0; allocated = false }) hne,
+      elements) steps 12800000 in
+  let hmidpre : mid
+      ≡ take (i + 1) (set pre i (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false }))
+        ++ drop (i + 2) (set pre i (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })) =
+    hstep1 hstep0 hprelen hgetprei hgetprenext
+      hnextalloc in
+  let hsetcollapse : set pre i (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false })
+      ≡ set h.blocks i (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false }) =
+    grind only (hstep0,
+      set_set_same_blocks h.blocks i (record {
+        base = b.base; size = b.size;
+        user = 0; allocated = false }) (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false }),
+      elements) steps 12800000 in
+  let hmidshape : mid
+      ≡ takeN i h.blocks ++ (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+        ∷ dropN (i + 2) h.blocks =
+    grind only (hmidpre, hsetcollapse,
+      remove_set_shape_blocks h.blocks i (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false }) hlt,
+      elements) steps 12800000 in
+  let htakelen : length (takeN i h.blocks) ≡ i =
+    (length_take_drop_get h.blocks i b hgetb).0 in
+  let hjlt : j < i =
+    grind only (hi, elements) steps 12800000 in
+  let hgetmidj : get_elem? mid j ≡ Some p =
+    grind only (hmidshape,
+      get_elem_takeN_append_lt_blocks h.blocks i
+        ((record { base = b.base;
+            size = minNat (b.size + c.size)
+              18446744073709551615;
+            user = 0; allocated = false })
+          ∷ dropN (i + 2) h.blocks)
+        j p hgetp hjlt,
+      elements) steps 12800000 in
+  let hgetmidi : get_elem? mid i ≡ Some (record {
+        base = b.base;
+        size = minNat (b.size + c.size)
+          18446744073709551615;
+        user = 0; allocated = false }) =
+    grind only (hmidshape, htakelen,
+      get_elem_append_length_blocks (takeN i h.blocks)
+        (record { base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+        (dropN (i + 2) h.blocks),
+      elements) steps 12800000 in
+  let hnewmid : h'.blocks
+      ≡ take i (set mid j (record {
+          base = p.base;
+          size = minNat (p.size + b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false }))
+        ++ drop (i + 1) (set mid j (record {
+          base = p.base;
+          size = minNat (p.size + b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })) =
+    hstep2 hmidshape hi hgetmidj hgetmidi hpalloc in
+  let hmidlen : length mid + 1 ≡ length h.blocks =
+    grind only (hmidshape,
+      length_append_blocks (takeN i h.blocks)
+        ((record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+          ∷ dropN (i + 2) h.blocks),
+      htakelen,
+      (length_take_drop_get h.blocks (i + 1) c
+        hnextget).1,
+      with_lists, elements) steps 12800000 in
+  let hjltmid : j < length mid =
+    grind only (hmidlen, hlt, hi, elements)
+      steps 12800000 in
+  let hjlei : j ≤ i =
+    grind only (hi, elements) steps 12800000 in
+  let hjletake : j ≤ length (takeN i h.blocks) =
+    grind only (htakelen, hi, elements)
+      steps 12800000 in
+  let htakemid : takeN j mid ≡ takeN j h.blocks =
+    grind only (hmidshape,
+      takeN_append_le_length_blocks (takeN i h.blocks)
+        ((record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+          ∷ dropN (i + 2) h.blocks) j hjletake,
+      takeN_takeN_le_blocks h.blocks i j hjlei,
+      elements) steps 12800000 in
+  let hdropmid : dropN (i + 1) mid
+      ≡ dropN (i + 2) h.blocks =
+    grind only (hmidshape, htakelen,
+      dropN_append_suc_length_blocks (takeN i h.blocks)
+        (record {
+          base = b.base;
+          size = minNat (b.size + c.size)
+            18446744073709551615;
+          user = 0; allocated = false })
+        (dropN (i + 2) h.blocks),
+      elements) steps 12800000 in
+  grind only (hnewmid, hi, htakemid, hdropmid,
+    remove_set_shape_blocks mid j (record {
+      base = p.base;
+      size = minNat (p.size + b.size + c.size)
+        18446744073709551615;
+      user = 0; allocated = false }) hjltmid,
+    with_lists, elements) steps 12800000
+
+-- tlsf48: the alloc/alloc tuple from the single set
+-- equation; see header.
+pub dealloc_aa_of_set : (h h' : Heap)
+  → (i : ℕ) → (b : Block)
+  → ((c : Block) → get_elem? h.blocks (i + 1) ≡ Some c
+      → c.allocated ≡ true)
+  → ((j : ℕ) → (p : Block) → i ≡ j + 1
+      → get_elem? h.blocks j ≡ Some p
+      → p.allocated ≡ true)
+  → i < length h.blocks
+  → h'.blocks ≡ set h.blocks i (record { base = b.base;
+      size = b.size; user = 0; allocated = false })
+  → ((f : Block) × f.base ≡ b.base × f.size ≡ b.size
+      × f.user ≡ 0 × f.allocated ≡ false
+      × h'.blocks ≡ takeN i h.blocks
+          ++ f ∷ dropN (i + 1) h.blocks
+      × length h'.blocks ≡ length h.blocks
+      × ((c : Block) → get_elem? h.blocks (i + 1)
+         ≡ Some c → c.allocated ≡ true)
+      × ((j : ℕ) → (p : Block) → i ≡ j + 1
+         → get_elem? h.blocks j ≡ Some p
+         → p.allocated ≡ true))
+dealloc_aa_of_set h h' i b hnext hprev hlt hset =
+  ((record { base = b.base; size = b.size;
+      user = 0; allocated = false }),
+    grind only (elements) steps 12800000,
+    grind only (elements) steps 12800000,
+    grind only (elements) steps 12800000,
+    grind only (elements) steps 12800000,
+    grind only (hset,
+      set_eq_take_drop h.blocks i (record { base =
+          b.base; size = b.size; user = 0;
+        allocated = false }) hlt,
+      with_lists, elements) steps 12800000,
+    grind only (hset,
+      length_set_blocks h.blocks i (record { base =
+          b.base; size = b.size; user = 0;
+        allocated = false }),
+      with_lists, elements) steps 12800000,
+    hnext, hprev)
+
+pub dealloc_shape_of_cases : (h h' : Heap)
+  → (i : ℕ) → (b : Block)
+  → (((c : Block) → get_elem? h.blocks (i + 1) ≡ Some c
+      → c.allocated ≡ true)
+    ⊎ ((c : Block) × get_elem? h.blocks (i + 1) ≡ Some c
+      × c.allocated ≡ false))
+  → (((j : ℕ) → (p : Block) → i ≡ j + 1
+      → get_elem? h.blocks j ≡ Some p
+      → p.allocated ≡ true)
+    ⊎ ((j : ℕ) × (p : Block) × i ≡ j + 1
+      × get_elem? h.blocks j ≡ Some p
+      × p.allocated ≡ false))
+  → (((c : Block) → get_elem? h.blocks (i + 1) ≡ Some c
+      → c.allocated ≡ true)
+    → ((j : ℕ) → (p : Block) → i ≡ j + 1
+      → get_elem? h.blocks j ≡ Some p
+      → p.allocated ≡ true)
+    → ((f : Block) × f.base ≡ b.base × f.size ≡ b.size
+      × f.user ≡ 0 × f.allocated ≡ false
+      × h'.blocks ≡ takeN i h.blocks
+          ++ f ∷ dropN (i + 1) h.blocks
+      × length h'.blocks ≡ length h.blocks
+      × ((c : Block) → get_elem? h.blocks (i + 1)
+         ≡ Some c → c.allocated ≡ true)
+      × ((j : ℕ) → (p : Block) → i ≡ j + 1
+         → get_elem? h.blocks j ≡ Some p
+         → p.allocated ≡ true)))
+  → (((c : Block) × get_elem? h.blocks (i + 1) ≡ Some c
+      × c.allocated ≡ false)
+    → ((j : ℕ) → (p : Block) → i ≡ j + 1
+      → get_elem? h.blocks j ≡ Some p
+      → p.allocated ≡ true)
+    → ((f c : Block)
+      × get_elem? h.blocks (i + 1) ≡ Some c
+      × c.allocated ≡ false
+      × f.base ≡ b.base
+      × f.size ≡ minNat (b.size + c.size)
+          18446744073709551615
+      × f.user ≡ 0 × f.allocated ≡ false
+      × h'.blocks ≡ takeN i h.blocks
+          ++ f ∷ dropN (i + 2) h.blocks
+      × length h'.blocks + 1 ≡ length h.blocks
+      × ((j : ℕ) → (p : Block) → i ≡ j + 1
+         → get_elem? h.blocks j ≡ Some p
+         → p.allocated ≡ true)))
+  → (((c : Block) → get_elem? h.blocks (i + 1) ≡ Some c
+      → c.allocated ≡ true)
+    → ((j : ℕ) × (p : Block) × i ≡ j + 1
+      × get_elem? h.blocks j ≡ Some p
+      × p.allocated ≡ false)
+    → ((f p : Block) × (j : ℕ) × i ≡ j + 1
+      × get_elem? h.blocks j ≡ Some p
+      × p.allocated ≡ false
+      × f.base ≡ p.base
+      × f.size ≡ minNat (p.size + b.size)
+          18446744073709551615
+      × f.user ≡ 0 × f.allocated ≡ false
+      × h'.blocks ≡ takeN j h.blocks
+          ++ f ∷ dropN (i + 1) h.blocks
+      × length h'.blocks + 1 ≡ length h.blocks
+      × ((c : Block) → get_elem? h.blocks (i + 1)
+         ≡ Some c → c.allocated ≡ true)))
+  → (((c : Block) × get_elem? h.blocks (i + 1) ≡ Some c
+      × c.allocated ≡ false)
+    → ((j : ℕ) × (p : Block) × i ≡ j + 1
+      × get_elem? h.blocks j ≡ Some p
+      × p.allocated ≡ false)
+    → ((f p c : Block) × (j : ℕ) × i ≡ j + 1
+      × get_elem? h.blocks j ≡ Some p
+      × p.allocated ≡ false
+      × get_elem? h.blocks (i + 1) ≡ Some c
+      × c.allocated ≡ false
+      × f.base ≡ p.base
+      × f.size ≡ minNat (p.size + b.size + c.size)
+          18446744073709551615
+      × f.user ≡ 0 × f.allocated ≡ false
+      × h'.blocks ≡ takeN j h.blocks
+          ++ f ∷ dropN (i + 2) h.blocks
+      × length h'.blocks + 2 ≡ length h.blocks))
+  → ((f : Block) × f.base ≡ b.base × f.size ≡ b.size
+      × f.user ≡ 0 × f.allocated ≡ false
+      × ((c : Block) → get_elem? h.blocks (i + 1)
+         ≡ Some c → c.allocated ≡ true)
+      × ((j : ℕ) → (p : Block) → i ≡ j + 1
+         → get_elem? h.blocks j ≡ Some p
+         → p.allocated ≡ true)
+      × h'.blocks ≡ takeN i h.blocks
+          ++ f ∷ dropN (i + 1) h.blocks)
+    ⊎ ((f c : Block)
+      × get_elem? h.blocks (i + 1) ≡ Some c
+      × c.allocated ≡ false
+      × f.base ≡ b.base
+      × f.size ≡ minNat (b.size + c.size)
+          18446744073709551615
+      × f.user ≡ 0 × f.allocated ≡ false
+      × ((j : ℕ) → (p : Block) → i ≡ j + 1
+         → get_elem? h.blocks j ≡ Some p
+         → p.allocated ≡ true)
+      × h'.blocks ≡ takeN i h.blocks
+          ++ f ∷ dropN (i + 2) h.blocks)
+    ⊎ ((f p : Block) × (j : ℕ) × i ≡ j + 1
+      × get_elem? h.blocks j ≡ Some p
+      × p.allocated ≡ false
+      × f.base ≡ p.base
+      × f.size ≡ minNat (p.size + b.size)
+          18446744073709551615
+      × f.user ≡ 0 × f.allocated ≡ false
+      × ((c : Block) → get_elem? h.blocks (i + 1)
+         ≡ Some c → c.allocated ≡ true)
+      × h'.blocks ≡ takeN j h.blocks
+          ++ f ∷ dropN (i + 1) h.blocks)
+    ⊎ ((f p c : Block) × (j : ℕ) × i ≡ j + 1
+      × get_elem? h.blocks j ≡ Some p
+      × p.allocated ≡ false
+      × get_elem? h.blocks (i + 1) ≡ Some c
+      × c.allocated ≡ false
+      × f.base ≡ p.base
+      × f.size ≡ minNat (p.size + b.size + c.size)
+          18446744073709551615
+      × f.user ≡ 0 × f.allocated ≡ false
+      × h'.blocks ≡ takeN j h.blocks
+          ++ f ∷ dropN (i + 2) h.blocks)
+dealloc_shape_of_cases h h' i b hnextcase hprevcase
+    hwitAA hwitFA hwitAF hwitFF =
+  elim hnextcase
+    [ inl hn ↦ elim hprevcase
+        [ inl hp ↦ inl (grind only (hwitAA hn hp, with_lists, elements) steps 12800000)
+        | inr hp ↦ inr (inr (inl (grind only (hwitAF hn hp, with_lists, elements) steps 12800000))) ]
+    | inr hn ↦ elim hprevcase
+        [ inl hp ↦ inr (inl (grind only (hwitFA hn hp, with_lists, elements) steps 12800000))
+        | inr hp ↦ inr (inr (inr (grind only (hwitFF hn hp, with_lists, elements) steps 12800000))) ] ]
+
 pub dealloc_success_result : (h h' : Heap)
   → (ptr i : ℕ) → (b : Block)
   → ValidHeap h
@@ -3013,54 +5727,17 @@ impl-Heap-largest_free-returns known =
     largestFreeOf_cases, with_lists, with_powers) steps 12800000
 
 pub impl-Heap-alloc-loop-i-init {𝓁} : impl-Heap-alloc-loop-i-init-goal {𝓁}
-unfolding ValidHeap Structural WindowCoherent Initialised
-  ValidWindow AllocResult DeallocResult SameState
-  NoFreeFits LiveUser LiveBlockOf LargestFreeBlock
-  LiveHistogram ValidateResult Tiling TilingTo BlockOk
-  InBlocks usedSum sizeSum largestFreeOf histCount
-  histBytes bucketOf needFor maxNat minNat eqNatBool
-  roundUp16 alignUp16 alignDown16 takeN dropN
-  LargestFreePrefix BestPrefix FoundPrefix HistPrefix
-  ValidatePrefix usize_bits
+unfolding BestPrefix InBlocks takeN usize_bits
 impl-Heap-alloc-loop-i-init known =
-  ((grind (take_eq_takeN, drop_eq_dropN, takeN_all,
-    takeN_suc_get, get_elem_inblocks,
-    inblocks_append_left, inblocks_append_right,
-    inblocks_append_cases, inblocks_takeN,
-    length_set_blocks, get_elem_set_same_blocks,
-    get_elem_some_length_blocks, set_eq_take_drop,
-    inblocks_set_frame, inblocks_remove_frame,
-    inblocks_insert_frame, take_drop_append,
-    largestFreeOf_append_single,
-    usedSum_append_single, sizeSum_append_single,
-    histCount_append_single, histBytes_append_single,
-    histCount_le_length, histBytes_le_usedSum,
-    usedSum_le_sizeSum, inblocks_size_le_sizeSum,
-    inblocks_alloc_size_le_usedSum, tiling_sizeSum,
-    tilingTo_sizeSum, tiling_of_tilingTo,
-    tilingTo_append_single, tiling_append,
-    tiling_decomp, with_lists, with_powers) steps 12800000),
-   (grind (take_eq_takeN, drop_eq_dropN, takeN_all,
-    takeN_suc_get, get_elem_inblocks,
-    inblocks_append_left, inblocks_append_right,
-    inblocks_append_cases, inblocks_takeN,
-    length_set_blocks, get_elem_set_same_blocks,
-    get_elem_some_length_blocks, set_eq_take_drop,
-    inblocks_set_frame, inblocks_remove_frame,
-    inblocks_insert_frame, take_drop_append,
-    largestFreeOf_append_single,
-    usedSum_append_single, sizeSum_append_single,
-    histCount_append_single, histBytes_append_single,
-    histCount_le_length, histBytes_le_usedSum,
-    usedSum_le_sizeSum, inblocks_size_le_sizeSum,
-    inblocks_alloc_size_le_usedSum, tiling_sizeSum,
-    tilingTo_sizeSum, tiling_of_tilingTo,
-    tilingTo_append_single, tiling_append,
-    tiling_decomp, with_lists, with_powers) steps 12800000),
-   (isPow2AlignBool_of_chain
-      (maxNat known.args.align 16)
-      (grind (known.args, known.max-align,
-        with_powers, elements) steps 12800000)))
+  ((grind only (known.args, known.len, with_lists,
+      elements) steps 12800000),
+   (grind only (known.args, known.len, with_lists,
+      elements) steps 12800000),
+   (grind only (known.args, known.max-align,
+      isPow2AlignBool_of_chain known.max-align.result
+        (grind (known.args, known.max-align,
+          with_powers, elements) steps 12800000),
+      elements) steps 12800000))
 
 -- One alloc scan step, branch outcome as a
 -- disjunction premise: keep (best/bestSize unchanged,
@@ -3465,11 +6142,37 @@ impl-Heap-alloc-overflow_sub-result known =
     tilingTo_append_single, tiling_append,
     tiling_decomp, with_lists, with_powers) steps 12800000
 
+-- AllocResult transport along a result-address
+-- equality: alloc_success_result concludes at the
+-- computed user address, the goal at the returned
+-- byte_add pointer's address (tlsf28). Term-mode elim
+-- so each disjunct is a small grind only over the
+-- component and the equality.
+pub alloc_result_user_eq : (h h' : Heap)
+  → (size align u u' : ℕ)
+  → ValidHeap h' × AllocResult h h' size align u
+  → u ≡ u'
+  → ValidHeap h' × AllocResult h h' size align u'
+unfolding AllocResult SameState NoFreeFits LiveUser
+  LiveBlockOf
+alloc_result_user_eq h h' size align u u' hr hu =
+  (hr.0, elim hr.1
+    [ inl ha ↦ inl
+        (grind only (ha, hu, elements)
+          steps 12800000)
+    | inr ha ↦ inr
+        (grind only (ha, hu, elements)
+          steps 12800000) ])
+
 pub impl-Heap-alloc-returns {𝓁} : impl-Heap-alloc-returns-goal {𝓁}
 unfolding maxNat roundUp16 alignUp16 replicate
   zip_with usize_bits
 impl-Heap-alloc-returns known =
-  alloc_success_result known.args.self.old
+  alloc_result_user_eq known.args.self.old
+    known.args.self.new known.args.size
+    known.args.align known.user.result
+    known.byte_add.result.address
+    (alloc_success_result known.args.self.old
     known.args.self.new known.args.size
     known.args.align known.in-Some-map.field-0
     known.in-Some-best.field-0 known.user.result
@@ -3552,14 +6255,165 @@ impl-Heap-alloc-returns known =
       known.deref_mut, known.borrow-deref_mut,
       known.after-if-size-ge32, elements)
       steps 12800000)
-    (grind (known.args, known.in-Some-best,
-      known.in-Some-map, known.element-value,
-      known.deref-block, known.after-if-size-ge32,
-      known.deref_mut, known.borrow-deref_mut,
-      known.end-self, known.len, known.user,
-      take_eq_takeN, drop_eq_dropN, set_eq_take_drop,
-      length_set_blocks, length_append_blocks,
-      with_lists, elements) steps 12800000)
+    (alloc_shape_of_cases known.args.self.old
+      known.args.self.new known.in-Some-best.field-0
+      known.in-Some-map.field-0
+      known.after-if-size-ge32.alloc_size
+      known.user.result known.element-value.value
+      (grind (known.args, known.loop-i,
+        known.after-loop-i, known.in-Some-best,
+        known.in-Some-map, known.len, known.end-self,
+        known.deref-block, known.element-value,
+        known.ranges.self-blocks-facts.1, elements)
+        steps 12800000)
+      (grind (known.args, known.in-Some-best,
+        known.in-Some-map, known.element-value,
+        known.deref-block, known.after-if-size-ge32,
+        known.deref_mut, known.borrow-deref_mut,
+        known.end-self, known.len,
+        length_set_blocks, length_append_blocks,
+        with_lists, elements) steps 12800000)
+      (λ hcond. grind (known.args, known.in-Some-best,
+        known.in-Some-map, known.element-value,
+        known.deref-block, known.after-if-size-ge32,
+        known.deref_mut, known.borrow-deref_mut,
+        known.end-self, known.len, known.user, hcond,
+        known.ranges.self-blocks-facts.1,
+        known.ranges-returned-self-blocks.self-blocks-facts.1,
+        take_eq_takeN
+          (known.in-Some-best.field-0 + 1)
+          known.args.self.old.blocks,
+        drop_eq_dropN
+          (known.in-Some-best.field-0 + 1)
+          known.args.self.old.blocks,
+        length_take_drop_get known.args.self.old.blocks
+          known.in-Some-best.field-0
+          known.element-value.value,
+        get_elem_some_length_blocks
+          known.args.self.old.blocks
+          known.in-Some-best.field-0
+          known.element-value.value,
+        alloc_split_blocks_eq known.args.self.old.blocks
+          known.in-Some-best.field-0
+          known.element-value.value
+          (record { base =
+              known.element-value.value.base;
+            size = known.after-if-size-ge32.alloc_size;
+            user = known.user.result;
+            allocated = true })
+          (record { base =
+              known.element-value.value.base
+                + known.in-Some-map.field-0;
+            size = known.element-value.value.size
+              - known.in-Some-map.field-0;
+            user = 0; allocated = false }),
+        length_append_blocks
+          (take (known.in-Some-best.field-0 + 1)
+            known.args.self.old.blocks)
+          ((record { base =
+              known.element-value.value.base
+                + known.in-Some-map.field-0;
+            size = known.element-value.value.size
+              - known.in-Some-map.field-0;
+            user = 0; allocated = false })
+            ∷ drop (known.in-Some-best.field-0 + 1)
+              known.args.self.old.blocks),
+        length_set_blocks
+          (take (known.in-Some-best.field-0 + 1)
+              known.args.self.old.blocks
+            ++ (record { base =
+                known.element-value.value.base
+                  + known.in-Some-map.field-0;
+              size = known.element-value.value.size
+                - known.in-Some-map.field-0;
+              user = 0; allocated = false })
+              ∷ drop (known.in-Some-best.field-0 + 1)
+                known.args.self.old.blocks)
+          known.in-Some-best.field-0
+          (record { base =
+              known.element-value.value.base;
+            size = known.after-if-size-ge32.alloc_size;
+            user = known.user.result;
+            allocated = true }),
+        set_eq_take_drop
+          (take (known.in-Some-best.field-0 + 1)
+              known.args.self.old.blocks
+            ++ (record { base =
+                known.element-value.value.base
+                  + known.in-Some-map.field-0;
+              size = known.element-value.value.size
+                - known.in-Some-map.field-0;
+              user = 0; allocated = false })
+              ∷ drop (known.in-Some-best.field-0 + 1)
+                known.args.self.old.blocks)
+          known.in-Some-best.field-0
+          (record { base =
+              known.element-value.value.base;
+            size = known.after-if-size-ge32.alloc_size;
+            user = known.user.result;
+            allocated = true }),
+        with_lists, elements) steps 12800000)
+      (λ hcond. grind (known.args, known.in-Some-best,
+        known.in-Some-map, known.element-value,
+        known.deref-block, known.after-if-size-ge32,
+        known.deref_mut, known.borrow-deref_mut,
+        known.end-self, known.len, known.user, hcond,
+        known.ranges.self-blocks-facts.1,
+        known.ranges-returned-self-blocks.self-blocks-facts.1,
+        length_take_drop_get known.args.self.old.blocks
+          known.in-Some-best.field-0
+          known.element-value.value,
+        get_elem_some_length_blocks
+          known.args.self.old.blocks
+          known.in-Some-best.field-0
+          known.element-value.value,
+        length_set_blocks known.args.self.old.blocks
+          known.in-Some-best.field-0
+          (record { base =
+              known.element-value.value.base;
+            size = known.after-if-size-ge32.alloc_size;
+            user = known.user.result;
+            allocated = true }),
+        set_eq_take_drop known.args.self.old.blocks
+          known.in-Some-best.field-0
+          (record { base =
+              known.element-value.value.base;
+            size = known.after-if-size-ge32.alloc_size;
+            user = known.user.result;
+            allocated = true }),
+        with_lists, elements) steps 12800000)))
+    (grind (known.args, known.requires, known.user,
+      known.byte_add, known.end-self,
+      known.element-value, known.in-Some-best,
+      known.max-align, known.deref-block,
+      known.ranges.self-blocks-facts.1,
+      valid_heap_facts known.args.self.old
+        known.in-Some-best.field-0
+        known.element-value.value,
+      tiling_inblocks_facts
+        known.args.self.old.blocks
+        known.args.self.old.start
+        known.args.self.old.end false
+        known.element-value.value,
+      get_elem_inblocks known.in-Some-best.field-0
+        known.args.self.old.blocks
+        known.element-value.value,
+      userAlign_spec
+        known.element-value.value.base
+        (maxNat known.args.align 16),
+      with_powers, elements) steps 12800000)
+
+-- tlsf67: the extracted coalesce helper, proved
+-- standalone in its own small context (one whole-record
+-- write, one Vec::remove, the contract is exactly
+-- their operational shape + length). Dealloc's branch
+-- step grinds now consume this contract through the
+-- after-if records instead of grinding guard + size
+-- write + remove together (AF prev branch, tlsf65/66).
+pub coalesce_pair-returns {𝓁} : coalesce_pair-returns-goal {𝓁}
+unfolding CoalescePair
+coalesce_pair-returns known =
+  grind (with_lists, elements) steps 12800000
 
 pub impl-Heap-dealloc-loop-i-init {𝓁} : impl-Heap-dealloc-loop-i-init-goal {𝓁}
 unfolding ValidHeap Structural WindowCoherent Initialised
@@ -3781,8 +6635,8 @@ dealloc_used_eq h h' i b hvalid hget halloc
     with_lists, elements) steps 12800000
 
 pub impl-Heap-dealloc-returns {𝓁} : impl-Heap-dealloc-returns-goal {𝓁}
-unfolding ValidHeap DeallocResult minNat replicate
-  zip_with usize_bits
+unfolding ValidHeap DeallocResult CoalescePair minNat
+  replicate zip_with usize_bits
 impl-Heap-dealloc-returns known =
   dealloc_success_result known.args.self.old
     known.args.self.new known.args.ptr.address
@@ -3847,15 +6701,875 @@ impl-Heap-dealloc-returns known =
       minNat_spec (known.args.self.old.free_count + 1)
         18446744073709551615, elements)
       steps 12800000)
-    (grind (known.args, known.in-Some,
-      known.element-value,
-      known.after-if-i-gt0, known.after-if-i-len-5,
-      known.len-2, known.borrow-deref_mut-2,
-      known.deref-size, known.end-self,
-      take_eq_takeN, drop_eq_dropN, set_eq_take_drop,
-      length_set_blocks, length_append_blocks,
-      with_lists, elements)
-      steps 12800000)
+    (dealloc_shape_of_cases known.args.self.old
+      known.args.self.new known.in-Some.field-0
+      known.element-value.value
+      (neighbour_alloc_case known.args.self.old.blocks
+        (known.in-Some.field-0 + 1))
+      (prev_alloc_case known.args.self.old.blocks
+        known.in-Some.field-0)
+      (λ hnext hprev.
+        dealloc_aa_of_set known.args.self.old
+          known.args.self.new known.in-Some.field-0
+          known.element-value.value hnext hprev
+          (grind (known.args, known.loop-i,
+            known.after-loop-i, known.in-Some,
+            known.element-value, known.user,
+            get_elem_some_length_blocks
+              known.args.self.old.blocks known.in-Some.field-0
+              known.element-value.value, elements)
+            steps 12800000)
+          (elim (neighbour_alloc_case3
+              known.args.self.old.blocks (known.in-Some.field-0 + 1))
+            [ inl hnlen ↦
+              elim (prev_alloc_case3
+                  known.args.self.old.blocks known.in-Some.field-0
+                  known.element-value.value
+                  (grind (known.args, known.loop-i,
+                    known.after-loop-i, known.in-Some,
+                    known.element-value, known.user,
+                    elements) steps 12800000))
+                [ inl hi0 ↦
+                  dealloc_aa_set_of_steps_i0
+                    known.args.self.old known.args.self.new
+                    known.in-Some.field-0
+                    known.element-value.value
+                    known.borrow-deref_mut.new
+                    known.borrow-deref_mut-2.new
+                    known.after-if-i-len-5.self-blocks
+                    hi0
+                    (grind (known.args, known.loop-i,
+                        known.after-loop-i, known.in-Some,
+                        known.element-value, known.user,
+                        get_elem_some_length_blocks
+                          known.args.self.old.blocks known.in-Some.field-0
+                          known.element-value.value, elements)
+                        steps 12800000)
+                    (grind (known.args, known.in-Some,
+                        known.element-value,
+                        known.element-value-2,
+                        known.borrow-deref_mut,
+                        known.deref-size,
+                        elements)
+                        steps 12800000)
+                    (λ c hgetpre1.
+                      grind (known.args, known.in-Some,
+                        known.element-value,
+                        known.element-value-2,
+                        known.borrow-deref_mut,
+                        known.borrow-deref_mut-2,
+                        known.deref-size, hgetpre1,
+                        elements)
+                        steps 12800000)
+                    (λ hpre hprelen.
+                      grind (known.args, known.in-Some,
+                        known.element-value,
+                        known.after-if-i-len-5,
+                        known.len-2,
+                        known.borrow-deref_mut-2,
+                        known.deref-size,
+                        known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                        hnlen, hprelen,
+                        get_elem_none_of_length_le_blocks
+                          known.args.self.old.blocks
+                          (known.in-Some.field-0 + 1) hnlen,
+                        with_lists, elements)
+                        steps 12800000)
+                    (λ hmid hi0step.
+                      grind (known.args, known.in-Some,
+                        known.element-value, known.element-value-2,
+                        known.after-if-i-gt0, known.after-if-i-len-5,
+                        known.len-2, known.borrow-deref_mut-2,
+                        known.deref-size, known.end-self,
+                        known.ranges-after-if-i-gt0.self-blocks-facts.1,
+                        known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                        hmid, hi0step,
+                        length_set_blocks known.args.self.old.blocks
+                          known.in-Some.field-0 (record { base =
+                            known.element-value.value.base;
+                          size = known.element-value.value.size;
+                          user = 0; allocated = false }),
+                        with_lists, elements) steps 12800000)
+                | inr hpr ↦ elim hpr
+                    [ inl hp ↦
+                      dealloc_aa_set_of_steps
+                        known.args.self.old known.args.self.new
+                        known.in-Some.field-0 hp.0
+                        known.element-value.value hp.1
+                        known.borrow-deref_mut.new
+                        known.borrow-deref_mut-2.new
+                        known.after-if-i-len-5.self-blocks
+                        hnlen hp.2 hp.3 hp.4
+                        (grind (known.args, known.loop-i,
+                            known.after-loop-i, known.in-Some,
+                            known.element-value, known.user,
+                            get_elem_some_length_blocks
+                              known.args.self.old.blocks
+                              known.in-Some.field-0
+                              known.element-value.value,
+                            elements)
+                            steps 12800000)
+                        (grind (known.args, known.in-Some,
+                            known.element-value,
+                            known.element-value-2,
+                            known.borrow-deref_mut,
+                            known.deref-size,
+                            elements)
+                            steps 12800000)
+                        (λ c hgetpre1.
+                          grind (known.args, known.in-Some,
+                            known.element-value,
+                            known.element-value-2,
+                            known.borrow-deref_mut,
+                            known.borrow-deref_mut-2,
+                            known.deref-size, hgetpre1,
+                            elements)
+                            steps 12800000)
+                        (λ hlen hprelen.
+                          grind (known.args, known.in-Some,
+                            known.element-value,
+                            known.after-if-i-len-5,
+                            known.len-2,
+                            known.borrow-deref_mut-2,
+                            known.deref-size,
+                            known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                            hlen, hprelen,
+                            get_elem_none_of_length_le_blocks
+                              known.args.self.old.blocks
+                              (known.in-Some.field-0 + 1) hlen,
+                            with_lists, elements)
+                            steps 12800000)
+                        (λ hmid hi hget halloc.
+                          grind (known.args, known.in-Some,
+                            known.element-value,
+                            known.element-value-2,
+                            known.after-if-i-gt0,
+                            known.after-if-i-len-5,
+                            known.len-2,
+                            known.borrow-deref_mut-2,
+                            known.deref-size, known.end-self,
+                            known.ranges-after-if-i-gt0.self-blocks-facts.1,
+                            known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                            hmid, hi, hget, halloc,
+                            get_elem_set_other_blocks
+                              known.args.self.old.blocks
+                              known.in-Some.field-0 hp.0
+                              (record { base =
+                                known.element-value.value.base;
+                              size =
+                                known.element-value.value.size;
+                              user = 0; allocated = false })
+                              (λ heq. grind only
+                                (heq, hi, elements)
+                                steps 12800000),
+                            length_set_blocks
+                              known.args.self.old.blocks
+                              known.in-Some.field-0
+                              (record { base =
+                                known.element-value.value.base;
+                              size =
+                                known.element-value.value.size;
+                              user = 0; allocated = false }),
+                            with_lists, elements)
+                            steps 12800000)
+                    | inr hp ↦ grind only
+                        (hprev hp.0 hp.1 hp.2 hp.3, hp.4,
+                        elements) steps 12800000 ] ]
+            | inr hnr ↦ elim hnr
+                [ inl hc ↦
+                  elim (prev_alloc_case3
+                      known.args.self.old.blocks known.in-Some.field-0
+                      known.element-value.value
+                      (grind (known.args, known.loop-i,
+                        known.after-loop-i, known.in-Some,
+                        known.element-value, known.user,
+                        elements) steps 12800000))
+                    [ inl hi0 ↦
+                      dealloc_aa_set_of_steps_i0
+                        known.args.self.old known.args.self.new
+                        known.in-Some.field-0
+                        known.element-value.value
+                        known.borrow-deref_mut.new
+                        known.borrow-deref_mut-2.new
+                        known.after-if-i-len-5.self-blocks
+                        hi0
+                        (grind (known.args, known.loop-i,
+                            known.after-loop-i, known.in-Some,
+                            known.element-value, known.user,
+                            get_elem_some_length_blocks
+                              known.args.self.old.blocks known.in-Some.field-0
+                              known.element-value.value, elements)
+                            steps 12800000)
+                        (grind (known.args, known.in-Some,
+                            known.element-value,
+                            known.element-value-2,
+                            known.borrow-deref_mut,
+                            known.deref-size,
+                            elements)
+                            steps 12800000)
+                        (λ c hgetpre1.
+                          grind (known.args, known.in-Some,
+                            known.element-value,
+                            known.element-value-2,
+                            known.borrow-deref_mut,
+                            known.borrow-deref_mut-2,
+                            known.deref-size, hgetpre1,
+                            elements)
+                            steps 12800000)
+                        (λ hpre hprelen.
+                          grind (known.args, known.in-Some,
+                            known.element-value,
+                            known.after-if-i-len-5,
+                            known.len-2,
+                            known.borrow-deref_mut-2,
+                            known.deref-size,
+                            known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                            hpre, hprelen, hc.1, hc.2,
+                            get_elem_set_other_blocks
+                              known.args.self.old.blocks
+                              known.in-Some.field-0
+                              (known.in-Some.field-0 + 1)
+                              (record { base =
+                                known.element-value.value.base;
+                              size =
+                                known.element-value.value.size;
+                              user = 0; allocated = false })
+                              (λ heq. grind only
+                                (heq, elements)
+                                steps 12800000),
+                            length_set_blocks
+                              known.args.self.old.blocks
+                              known.in-Some.field-0
+                              (record { base =
+                                known.element-value.value.base;
+                              size =
+                                known.element-value.value.size;
+                              user = 0; allocated = false }),
+                            with_lists, elements)
+                            steps 12800000)
+                        (λ hmid hi0step.
+                          grind (known.args, known.in-Some,
+                            known.element-value, known.element-value-2,
+                            known.after-if-i-gt0, known.after-if-i-len-5,
+                            known.len-2, known.borrow-deref_mut-2,
+                            known.deref-size, known.end-self,
+                            known.ranges-after-if-i-gt0.self-blocks-facts.1,
+                            known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                            hmid, hi0step,
+                            length_set_blocks known.args.self.old.blocks
+                              known.in-Some.field-0 (record { base =
+                                known.element-value.value.base;
+                              size = known.element-value.value.size;
+                              user = 0; allocated = false }),
+                            with_lists, elements) steps 12800000)
+                    | inr hpr ↦ elim hpr
+                        [ inl hp ↦
+                          dealloc_aa_set_of_steps_next_alloc
+                            known.args.self.old known.args.self.new
+                            known.in-Some.field-0 hp.0
+                            known.element-value.value hp.1 hc.0
+                            known.borrow-deref_mut.new
+                            known.borrow-deref_mut-2.new
+                            known.after-if-i-len-5.self-blocks
+                            hc.1 hc.2 hp.2 hp.3 hp.4
+                            (grind (known.args, known.loop-i,
+                                known.after-loop-i, known.in-Some,
+                                known.element-value, known.user,
+                                get_elem_some_length_blocks
+                                  known.args.self.old.blocks
+                                  known.in-Some.field-0
+                                  known.element-value.value,
+                                elements)
+                                steps 12800000)
+                            (grind (known.args, known.in-Some,
+                                known.element-value,
+                                known.element-value-2,
+                                known.borrow-deref_mut,
+                                known.deref-size,
+                                elements)
+                                steps 12800000)
+                            (λ c hgetpre1.
+                              grind (known.args, known.in-Some,
+                                known.element-value,
+                                known.element-value-2,
+                                known.borrow-deref_mut,
+                                known.borrow-deref_mut-2,
+                                known.deref-size, hgetpre1,
+                                elements)
+                                steps 12800000)
+                            (λ hpre hprelen hnextget hnextalloc.
+                              grind (known.args, known.in-Some,
+                                known.element-value,
+                                known.after-if-i-len-5,
+                                known.len-2,
+                                known.borrow-deref_mut-2,
+                                known.deref-size,
+                                known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                                hpre, hprelen, hnextget, hnextalloc,
+                                get_elem_set_other_blocks
+                                  known.args.self.old.blocks
+                                  known.in-Some.field-0
+                                  (known.in-Some.field-0 + 1)
+                                  (record { base =
+                                    known.element-value.value.base;
+                                  size =
+                                    known.element-value.value.size;
+                                  user = 0; allocated = false })
+                                  (λ heq. grind only
+                                    (heq, elements)
+                                    steps 12800000),
+                                length_set_blocks
+                                  known.args.self.old.blocks
+                                  known.in-Some.field-0
+                                  (record { base =
+                                    known.element-value.value.base;
+                                  size =
+                                    known.element-value.value.size;
+                                  user = 0; allocated = false }),
+                                with_lists, elements)
+                                steps 12800000)
+                            (λ hmid hi hget halloc.
+                              grind (known.args, known.in-Some,
+                                known.element-value,
+                                known.element-value-2,
+                                known.after-if-i-gt0,
+                                known.after-if-i-len-5,
+                                known.len-2,
+                                known.borrow-deref_mut-2,
+                                known.deref-size, known.end-self,
+                                known.ranges-after-if-i-gt0.self-blocks-facts.1,
+                                known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                                hmid, hi, hget, halloc,
+                                get_elem_set_other_blocks
+                                  known.args.self.old.blocks
+                                  known.in-Some.field-0 hp.0
+                                  (record { base =
+                                    known.element-value.value.base;
+                                  size =
+                                    known.element-value.value.size;
+                                  user = 0; allocated = false })
+                                  (λ heq. grind only
+                                    (heq, hi, elements)
+                                    steps 12800000),
+                                length_set_blocks
+                                  known.args.self.old.blocks
+                                  known.in-Some.field-0
+                                  (record { base =
+                                    known.element-value.value.base;
+                                  size =
+                                    known.element-value.value.size;
+                                  user = 0; allocated = false }),
+                                with_lists, elements)
+                                steps 12800000)
+                        | inr hp ↦ grind only
+                            (hprev hp.0 hp.1 hp.2 hp.3, hp.4,
+                            elements) steps 12800000 ] ]
+                | inr hc ↦ grind only
+                    (hnext hc.0 hc.1, hc.2, elements)
+                    steps 12800000 ] ]))
+      (λ hnext hprev.
+        let hgetb : get_elem?
+            known.args.self.old.blocks
+            known.in-Some.field-0
+            ≡ Some known.element-value.value =
+          grind (known.args, known.loop-i,
+            known.after-loop-i, known.in-Some,
+            known.element-value, known.user,
+            elements) steps 12800000 in
+        let hlt : known.in-Some.field-0
+            < length known.args.self.old.blocks =
+          get_elem_some_length_blocks
+            known.args.self.old.blocks
+            known.in-Some.field-0
+            known.element-value.value hgetb in
+        let hblocks : known.args.self.new.blocks
+            ≡ takeN known.in-Some.field-0
+                known.args.self.old.blocks
+              ++ (record { base =
+                  known.element-value.value.base;
+                size = minNat
+                  (known.element-value.value.size
+                    + hnext.0.size)
+                  18446744073709551615;
+                user = 0; allocated = false })
+              ∷ dropN (known.in-Some.field-0 + 2)
+                known.args.self.old.blocks =
+          dealloc_fa_blocks_of_steps
+            known.args.self.old known.args.self.new
+            known.in-Some.field-0
+            known.element-value.value hnext.0
+            known.borrow-deref_mut.new
+            known.borrow-deref_mut-2.new
+            known.after-if-i-len-5.self-blocks
+            hnext.1 hnext.2
+            (elim (prev_alloc_case3
+                known.args.self.old.blocks
+                known.in-Some.field-0
+                known.element-value.value hgetb)
+              [ inl hi0 ↦ inl hi0
+              | inr hpr ↦ elim hpr
+                  [ inl hp ↦ inr hp
+                  | inr hp ↦ grind only
+                      (hprev hp.0 hp.1 hp.2 hp.3,
+                      hp.4, elements)
+                      steps 12800000 ] ])
+            hlt
+            (grind (known.args, known.in-Some,
+                known.element-value,
+                known.element-value-2,
+                known.borrow-deref_mut,
+                known.deref-size,
+                elements)
+                steps 12800000)
+            (λ d hgetpre1.
+              grind (known.args, known.in-Some,
+                known.element-value,
+                known.element-value-2,
+                known.borrow-deref_mut,
+                known.borrow-deref_mut-2,
+                known.deref-size, hgetpre1,
+                elements)
+                steps 12800000)
+            (λ hpre hprelen hgetprei hgetprenext
+                hnextalloc.
+              grind (known.args, known.in-Some,
+                known.element-value,
+                known.after-if-i-len-5,
+                known.len-2,
+                known.borrow-deref_mut-2,
+                known.deref-size,
+                known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                hnext, hpre, hprelen,
+                hgetprei, hgetprenext, hnextalloc,
+                with_lists, elements)
+                steps 12800000)
+            (λ hmidshape hprevcase.
+              elim hprevcase
+                [ inl hi0 ↦
+                  grind (known.args, known.in-Some,
+                    known.element-value,
+                    known.element-value-2,
+                    known.after-if-i-gt0,
+                    known.after-if-i-len-5,
+                    known.len-2,
+                    known.borrow-deref_mut-2,
+                    known.deref-size, known.end-self,
+                    known.ranges-after-if-i-gt0.self-blocks-facts.1,
+                    known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                    hmidshape, hi0,
+                    with_lists, elements)
+                    steps 12800000
+                | inr hp ↦
+                  let hjlt : hp.0
+                      < known.in-Some.field-0 =
+                    grind only (hp.2, elements)
+                      steps 12800000 in
+                  grind (known.args, known.in-Some,
+                    known.element-value,
+                    known.element-value-2,
+                    known.after-if-i-gt0,
+                    known.after-if-i-len-5,
+                    known.len-2,
+                    known.borrow-deref_mut-2,
+                    known.deref-size, known.end-self,
+                    known.ranges-after-if-i-gt0.self-blocks-facts.1,
+                    known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                    hmidshape, hp.2, hp.3, hp.4,
+                    get_elem_takeN_append_lt_blocks
+                      known.args.self.old.blocks
+                      known.in-Some.field-0
+                      ((record { base =
+                          known.element-value.value.base;
+                        size = minNat
+                          (known.element-value.value.size
+                            + hnext.0.size)
+                          18446744073709551615;
+                        user = 0; allocated = false })
+                        ∷ dropN
+                          (known.in-Some.field-0 + 2)
+                          known.args.self.old.blocks)
+                      hp.0 hp.1 hp.3 hjlt,
+                    length_append_blocks
+                      (takeN known.in-Some.field-0
+                        known.args.self.old.blocks)
+                      ((record { base =
+                          known.element-value.value.base;
+                        size = minNat
+                          (known.element-value.value.size
+                            + hnext.0.size)
+                          18446744073709551615;
+                        user = 0; allocated = false })
+                        ∷ dropN
+                          (known.in-Some.field-0 + 2)
+                          known.args.self.old.blocks),
+                    (length_take_drop_get
+                      known.args.self.old.blocks
+                      known.in-Some.field-0
+                      known.element-value.value
+                      hgetb).0,
+                    with_lists, elements)
+                    steps 12800000 ]) in
+        let hlen : length known.args.self.new.blocks
+            + 1
+            ≡ length known.args.self.old.blocks =
+          grind only (hblocks,
+            length_append_blocks
+              (takeN known.in-Some.field-0
+                known.args.self.old.blocks)
+              ((record { base =
+                  known.element-value.value.base;
+                size = minNat
+                  (known.element-value.value.size
+                    + hnext.0.size)
+                  18446744073709551615;
+                user = 0; allocated = false })
+                ∷ dropN (known.in-Some.field-0 + 2)
+                  known.args.self.old.blocks),
+            (length_take_drop_get
+              known.args.self.old.blocks
+              known.in-Some.field-0
+              known.element-value.value hgetb).0,
+            (length_take_drop_get
+              known.args.self.old.blocks
+              (known.in-Some.field-0 + 1)
+              hnext.0 hnext.1).1,
+            with_lists, elements)
+            steps 12800000 in
+        ((record { base =
+            known.element-value.value.base;
+          size = minNat
+            (known.element-value.value.size
+              + hnext.0.size)
+            18446744073709551615;
+          user = 0; allocated = false }),
+          hnext.0,
+          hnext.1,
+          hnext.2,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          hblocks,
+          hlen,
+          hprev))
+      (λ hnext hprev.
+        let hgetb : get_elem?
+            known.args.self.old.blocks
+            known.in-Some.field-0
+            ≡ Some known.element-value.value =
+          grind (known.args, known.loop-i,
+            known.after-loop-i, known.in-Some,
+            known.element-value, known.user,
+            elements) steps 12800000 in
+        let hlt : known.in-Some.field-0
+            < length known.args.self.old.blocks =
+          get_elem_some_length_blocks
+            known.args.self.old.blocks
+            known.in-Some.field-0
+            known.element-value.value hgetb in
+        let hblocks : known.args.self.new.blocks
+            ≡ takeN hprev.0
+                known.args.self.old.blocks
+              ++ (record { base = hprev.1.base;
+                size = minNat
+                  (hprev.1.size
+                    + known.element-value.value.size)
+                  18446744073709551615;
+                user = 0; allocated = false })
+              ∷ dropN (known.in-Some.field-0 + 1)
+                known.args.self.old.blocks =
+          dealloc_af_blocks_of_steps
+            known.args.self.old known.args.self.new
+            known.in-Some.field-0 hprev.0
+            known.element-value.value hprev.1
+            known.borrow-deref_mut.new
+            known.borrow-deref_mut-2.new
+            known.after-if-i-len-5.self-blocks
+            hprev.2 hprev.3 hprev.4
+            (elim (neighbour_alloc_case3
+                known.args.self.old.blocks
+                (known.in-Some.field-0 + 1))
+              [ inl hnlen ↦ inl hnlen
+              | inr hnr ↦ elim hnr
+                  [ inl hc ↦ inr hc
+                  | inr hc ↦ grind only
+                      (hnext hc.0 hc.1, hc.2,
+                      elements)
+                      steps 12800000 ] ])
+            hlt
+            (grind (known.args, known.in-Some,
+                known.element-value,
+                known.element-value-2,
+                known.borrow-deref_mut,
+                known.deref-size,
+                elements)
+                steps 12800000)
+            (λ d hgetpre1.
+              grind (known.args, known.in-Some,
+                known.element-value,
+                known.element-value-2,
+                known.borrow-deref_mut,
+                known.borrow-deref_mut-2,
+                known.deref-size, hgetpre1,
+                elements)
+                steps 12800000)
+            (λ hpre hprelen hnextcase.
+              elim hnextcase
+                [ inl hnlen ↦
+                  grind (known.args, known.in-Some,
+                    known.element-value,
+                    known.after-if-i-len-5,
+                    known.len-2,
+                    known.borrow-deref_mut-2,
+                    known.deref-size,
+                    known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                    hnlen, hprelen,
+                    get_elem_none_of_length_le_blocks
+                      known.args.self.old.blocks
+                      (known.in-Some.field-0 + 1)
+                      hnlen,
+                    with_lists, elements)
+                    steps 12800000
+                | inr hc ↦
+                  grind (known.args, known.in-Some,
+                    known.element-value,
+                    known.after-if-i-len-5,
+                    known.len-2,
+                    known.borrow-deref_mut-2,
+                    known.deref-size,
+                    known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                    hpre, hprelen, hc.1, hc.2,
+                    get_elem_set_other_blocks
+                      known.args.self.old.blocks
+                      known.in-Some.field-0
+                      (known.in-Some.field-0 + 1)
+                      (record { base =
+                        known.element-value.value.base;
+                      size =
+                        known.element-value.value.size;
+                      user = 0; allocated = false })
+                      (λ heq. grind only
+                        (heq, elements)
+                        steps 12800000),
+                    length_set_blocks
+                      known.args.self.old.blocks
+                      known.in-Some.field-0
+                      (record { base =
+                        known.element-value.value.base;
+                      size =
+                        known.element-value.value.size;
+                      user = 0; allocated = false }),
+                    with_lists, elements)
+                    steps 12800000 ])
+            (λ hmidset hi hgetmidj hgetmidi hpalloc.
+              grind (known.args, known.in-Some,
+                known.element-value,
+                known.element-value-2,
+                known.after-if-i-gt0,
+                known.after-if-i-len-5,
+                known.len-2,
+                known.borrow-deref_mut-2,
+                known.deref-size, known.end-self,
+                hnext, hprev,
+                known.ranges-after-if-i-gt0.self-blocks-facts.1,
+                known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                hmidset, hi, hgetmidj, hgetmidi, hpalloc,
+                get_elem_some_length_blocks
+                  known.after-if-i-len-5.self-blocks
+                  known.in-Some.field-0
+                  (record { base =
+                    known.element-value.value.base;
+                  size =
+                    known.element-value.value.size;
+                  user = 0; allocated = false })
+                  hgetmidi,
+                with_lists, elements)
+                steps 12800000) in
+        let hlen : length known.args.self.new.blocks
+            + 1
+            ≡ length known.args.self.old.blocks =
+          grind only (hblocks,
+            length_append_blocks
+              (takeN hprev.0
+                known.args.self.old.blocks)
+              ((record { base = hprev.1.base;
+                size = minNat
+                  (hprev.1.size
+                    + known.element-value.value.size)
+                  18446744073709551615;
+                user = 0; allocated = false })
+                ∷ dropN (known.in-Some.field-0 + 1)
+                  known.args.self.old.blocks),
+            (length_take_drop_get
+              known.args.self.old.blocks hprev.0
+              hprev.1 hprev.3).0,
+            (length_take_drop_get
+              known.args.self.old.blocks
+              known.in-Some.field-0
+              known.element-value.value hgetb).1,
+            hprev.2,
+            with_lists, elements)
+            steps 12800000 in
+        ((record { base = hprev.1.base;
+          size = minNat
+            (hprev.1.size
+              + known.element-value.value.size)
+            18446744073709551615;
+          user = 0; allocated = false }),
+          hprev.1,
+          hprev.0,
+          hprev.2,
+          hprev.3,
+          hprev.4,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          hblocks,
+          hlen,
+          hnext))
+      (λ hnext hprev.
+        let hgetb : get_elem?
+            known.args.self.old.blocks
+            known.in-Some.field-0
+            ≡ Some known.element-value.value =
+          grind (known.args, known.loop-i,
+            known.after-loop-i, known.in-Some,
+            known.element-value, known.user,
+            elements) steps 12800000 in
+        let hlt : known.in-Some.field-0
+            < length known.args.self.old.blocks =
+          get_elem_some_length_blocks
+            known.args.self.old.blocks
+            known.in-Some.field-0
+            known.element-value.value hgetb in
+        let hblocks : known.args.self.new.blocks
+            ≡ takeN hprev.0
+                known.args.self.old.blocks
+              ++ (record { base = hprev.1.base;
+                size = minNat
+                  (hprev.1.size
+                    + known.element-value.value.size
+                    + hnext.0.size)
+                  18446744073709551615;
+                user = 0; allocated = false })
+              ∷ dropN (known.in-Some.field-0 + 2)
+                known.args.self.old.blocks =
+          dealloc_ff_blocks_of_steps
+            known.args.self.old known.args.self.new
+            known.in-Some.field-0 hprev.0
+            known.element-value.value hprev.1 hnext.0
+            known.borrow-deref_mut.new
+            known.borrow-deref_mut-2.new
+            known.after-if-i-len-5.self-blocks
+            hgetb hprev.2 hprev.3 hprev.4
+            hnext.1 hnext.2 hlt
+            (grind (known.args, known.in-Some,
+                known.element-value,
+                known.element-value-2,
+                known.borrow-deref_mut,
+                known.deref-size,
+                elements)
+                steps 12800000)
+            (λ d hgetpre1.
+              grind (known.args, known.in-Some,
+                known.element-value,
+                known.element-value-2,
+                known.borrow-deref_mut,
+                known.borrow-deref_mut-2,
+                known.deref-size, hgetpre1,
+                elements)
+                steps 12800000)
+            (λ hpre hprelen hgetprei hgetprenext
+                hnextalloc.
+              grind (known.args, known.in-Some,
+                known.element-value,
+                known.after-if-i-len-5,
+                known.len-2,
+                known.borrow-deref_mut-2,
+                known.deref-size,
+                known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                hnext, hpre, hprelen,
+                hgetprei, hgetprenext, hnextalloc,
+                with_lists, elements)
+                steps 12800000)
+            (λ hmidshape hi hgetmidj hgetmidi hpalloc.
+              grind (known.args, known.in-Some,
+                known.element-value,
+                known.element-value-2,
+                known.after-if-i-gt0,
+                known.after-if-i-len-5,
+                known.len-2,
+                known.borrow-deref_mut-2,
+                known.deref-size, known.end-self,
+                hnext, hprev,
+                known.ranges-after-if-i-gt0.self-blocks-facts.1,
+                known.ranges-after-if-i-len-5.self-blocks-facts.1,
+                hmidshape, hi, hgetmidj, hgetmidi, hpalloc,
+                get_elem_some_length_blocks
+                  known.after-if-i-len-5.self-blocks
+                  known.in-Some.field-0
+                  (record { base =
+                      known.element-value.value.base;
+                    size = minNat
+                      (known.element-value.value.size
+                        + hnext.0.size)
+                      18446744073709551615;
+                    user = 0; allocated = false })
+                  hgetmidi,
+                minNat_saturating_add_next
+                  hprev.1.size
+                  known.element-value.value.size
+                  hnext.0.size,
+                with_lists, elements)
+                steps 12800000) in
+        let hlen : length known.args.self.new.blocks
+            + 2
+            ≡ length known.args.self.old.blocks =
+          grind only (hblocks,
+            length_append_blocks
+              (takeN hprev.0
+                known.args.self.old.blocks)
+              ((record { base = hprev.1.base;
+                size = minNat
+                  (hprev.1.size
+                    + known.element-value.value.size
+                    + hnext.0.size)
+                  18446744073709551615;
+                user = 0; allocated = false })
+                ∷ dropN (known.in-Some.field-0 + 2)
+                  known.args.self.old.blocks),
+            (length_take_drop_get
+              known.args.self.old.blocks hprev.0
+              hprev.1 hprev.3).0,
+            (length_take_drop_get
+              known.args.self.old.blocks
+              (known.in-Some.field-0 + 1)
+              hnext.0 hnext.1).1,
+            hprev.2,
+            with_lists, elements)
+            steps 12800000 in
+        ((record { base = hprev.1.base;
+          size = minNat
+            (hprev.1.size
+              + known.element-value.value.size
+              + hnext.0.size)
+            18446744073709551615;
+          user = 0; allocated = false }),
+          hprev.1,
+          hnext.0,
+          hprev.0,
+          hprev.2,
+          hprev.3,
+          hprev.4,
+          hnext.1,
+          hnext.2,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          grind only (elements) steps 12800000,
+          hblocks,
+          hlen)))
 
 pub impl-Heap-live_histogram-loop-i-init {𝓁} : impl-Heap-live_histogram-loop-i-init-goal {𝓁}
 unfolding ValidHeap Structural WindowCoherent Initialised

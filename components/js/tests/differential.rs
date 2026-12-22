@@ -102,15 +102,21 @@
 // insertion/style/selection/range/canvas real);
 // boundary checks
 // BOUNDARY (en-GB locale, principal keeps only the URL,
-// std-clock ticks, inert websocket stream, no HTML
+// settable boundary clock (stands still standalone),
+// inert websocket stream, no HTML
 // parser/layout/cookie jar). NOT run against Rattle.
-//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//     src/lib.rt > tests/lib.rs
-//   cp src/prelude.js tests/prelude.js
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
+//     src/lib.rt | sed -E 's/, Drop\)/)/g; s/\(Drop, /(/g; \
+//     s/ \+ Drop//g; s/ \+ Unconditional//g; \
+//     s/ where NativeFn: Unconditional//g; \
+//     s/self\.0\.lock\(\)/self.0.lock().unwrap()/g' \
+//     > tests/lib.rs
+//   cp src/prelude-a.js src/prelude-b.js src/prelude-c.js tests/
 //   ~/.cargo/bin/rustc --edition 2021 -O \
+//     -C overflow-checks=on \
 //     tests/differential.rs -o /tmp/diff-js \
-//     && timeout 90 /tmp/diff-js
-// (Delete tests/lib.rs and tests/prelude.js afterwards;
+//     && timeout 120 /tmp/diff-js
+// (Delete tests/lib.rs and tests/prelude-?.js afterwards;
 // both are generated. 433/433 passed 20 Dec 2026:
 // 131 slice-1 + 45 slice-2 + 37 slice-3 + 31 slice-4
 // + 23 slice-5 + 27 slice-6 + 27 slice-7 + 20 slice-8
@@ -1216,9 +1222,11 @@ fn main() {
         && !has_use_strict(&parse("'other';").unwrap()));
     // The whole prelude parses as one IIFE statement; its
     // evaluation is stub-shaped until the evaluator slice.
-    check!("prelude.js parses whole (1 statement, 26091 tokens)",
-        toks(include_str!("prelude.js")).len() == 26091
-        && parse(include_str!("prelude.js")).map(|s| s.len()) == Ok(1));
+    check!("prelude parses whole (1 statement, 26091 tokens)",
+        toks(&std::format!("{}{}{}", include_str!("prelude-a.js"),
+            include_str!("prelude-b.js"), include_str!("prelude-c.js"))).len() == 26091
+        && parse(&std::format!("{}{}{}", include_str!("prelude-a.js"),
+            include_str!("prelude-b.js"), include_str!("prelude-c.js"))).map(|s| s.len()) == Ok(1));
 
     // ---- slice 3: promises / microtasks ----
     let mut pctx = JsContext::new();
