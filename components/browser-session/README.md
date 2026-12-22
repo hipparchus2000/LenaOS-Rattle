@@ -1,10 +1,38 @@
 # browser-session — browser session, navigation, input/events, global API
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Offline conversion, no server. Differential tests against
-contract-stripped Rust: **120/120 passed 20 Dec 2026**.
-Preflight (`tools/preflight/preflight.py browser-session`): 1 clause,
+**UNVERIFIED — not proved with Rattle.** Round 37 shaping
+(21 Dec 2026) against `/tmp/r37-browser-session-2.log`
+(88 errors: 22 IO-confinement, 66 tactic goals); **no VM
+proved-build run this slice, so still unproved** until the
+next one. Differential tests against contract-stripped Rust
+(overflow checks on): **132/132 passed 21 Dec 2026** (120
+original + 12 round-37 boundary). Preflight
+(`tools/preflight/preflight.py browser-session`): 26 clauses,
 0 errors/warnings — contract lint only, not proof.
+
+Round 37 shaping (proved patterns from image-merged/video/
+wasm/permissions; no clause or test weakened, no grind
+answers added): `#[unconfined]` propagated transitively to
+honest IO callers (navigate/fetch/render/dispatch/pointer/
+keyboard/global wrappers); bounded-float helpers
+(`bound_f32/f64`, `add/sub/mul/div_1e9[_f64]`, trunc-from-
+IEEE-bits, bit-constructed f32<->f64 and u64->f64, exact
+int->float clamped at 2^24, JS timestamps capped 1e12 ms)
+with finiteness vocabulary in new `specs/Lib.antt`;
+saturating counters/arithmetic; `get`/`first`/`last` over
+indexing/slicing; closure-to-match/nested-fn where the
+closure call carried an overflow/cast precondition;
+`+ Unconditional` on `with_framebuffer`'s callback;
+host-stub shaping (lock counters saturating, parser
+slicing get-based, framebuffer index in usize).
+Behaviour changes, all at extremes: empty animation
+skipped (was `frames[0]` panic — real latent bug); NaN/inf
+geometry, scroll and JS numbers clamp/map to bounds
+instead of poisoning; range step with min>max yields a
+bound (was `f64::clamp` panic); mouse button >= 8 maps
+modulo 8 (was debug panic); float->int clamps at ±1e9,
+int->float caps at 2^24 (1e12 for timestamps). Identity
+within caps for reachable page values.
 
 Rattle slice D (20 Dec 2026). Source:
 `kernel/src/common/browser/mod.rs`, 5583 lines, md5
@@ -30,4 +58,5 @@ translation is verbatim.
 
 ## Files
 - `src/lib.rt` — translation.
-- `tests/differential.rs` — 120 checks, strip recipe in header.
+- `tests/differential.rs` — 132 checks, strip recipe in header.
+- `specs/Lib.antt` — finiteness vocabulary for the bounded-float helpers (round 37).

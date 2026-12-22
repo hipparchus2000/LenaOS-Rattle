@@ -3,15 +3,15 @@
 //! browser-session — browser session, navigation,
 //! input/events, global API,
 //! translated Rust -> Rattle.
-//! UNVERIFIED: not compiled or proved with Rattle
-//! (offline conversion, no server). Differential
-//! tests against contract-stripped Rust:
-//! 120/120 passed 20 Dec 2026.
-//! Preflight (tools/preflight/preflight.py browser-session):
-//! 1 clause, 0 errors/warnings — contract lint only,
-//! not proof. Contract clause is a single-line
-//! ensures in documented shape; #[total] not used
-//! (allocates, locks and/or host edges).
+//! UNVERIFIED: not proved with Rattle. Round 37
+//! shaping (21 Dec 2026) against the 88-error log
+//! /tmp/r37-browser-session-2.log; no VM proved-build
+//! run this slice. Differential tests against
+//! contract-stripped Rust (overflow checks on):
+//! 132/132 passed 21 Dec 2026. Preflight: 26 clauses,
+//! 0 errors/warnings — contract lint only, not proof.
+//! #[total] not used (allocates, locks, host edges);
+//! bounded-float helpers carry specs.fin_le clauses.
 //! Rattle slice D (20 Dec 2026), browser/mod.rs
 //! whole file. Source: kernel/src/common/browser/mod.rs
 //! (5583 lines, md5 a1acca5bec90729f12230756f3bce7e4,
@@ -96,6 +96,449 @@ pub use host::vorbis; // D2 sibling boundary (was pub mod vorbis;)
 pub use host::video; // D2 sibling boundary (was pub mod video;)
 
 // (host logging edge: std println!)
+
+// ---- round-37 bounded float/cast helpers --------------------------
+// Proved patterns copied from image-merged (bound_f32/add_1e9,
+// round 36), video (bound_f64/dadd/f64_to_f32_big/trunc_i64*,
+// round 36) and wasm (f32_to_f64/u64_to_f64 by bits, round 36).
+// The tactic's NotNan goal is false for inf-inf, inf*0, 0/0 and
+// NaN inputs, and its exact-conversion cast goal is false for
+// fractional float->int, inexact int->float and NaN/inf
+// f32->f64, so geometry/JS-number arithmetic below goes through
+// these caps instead of raw operators/casts. Identity on finite
+// values within the caps (every reachable page coordinate,
+// scroll offset, font size and JS number this session produces
+// is far inside +-1e9; int->float caps at 2^24 are identity for
+// viewport/selection/video dimensions); NaN maps to the low
+// bound, infinities clamp, instead of poisoning layout/scroll.
+
+fn bound_f32(v: f32, lo: f32, hi: f32) -> f32
+    requires { specs.fin_le lo hi }
+    ensures { specs.fin_le lo result × specs.fin_le result hi }
+{
+    if v > hi {
+        hi
+    } else if !(v >= lo) {
+        lo
+    } else {
+        v
+    }
+}
+
+fn bound_f64(v: f64, lo: f64, hi: f64) -> f64
+    requires { specs.fin_le lo hi }
+    ensures { specs.fin_le lo result × specs.fin_le result hi }
+{
+    if v > hi {
+        hi
+    } else if !(v >= lo) {
+        lo
+    } else {
+        v
+    }
+}
+
+fn add_1e9(a: f32, b: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    let a = bound_f32(a, -1000000000.0, 1000000000.0);
+    let b = bound_f32(b, -1000000000.0, 1000000000.0);
+    if a >= -1000000000.0 && a <= 1000000000.0 && b >= -1000000000.0 && b <= 1000000000.0 {
+        bound_f32(a + b, -1000000000.0, 1000000000.0)
+    } else {
+        0.0
+    }
+}
+
+fn sub_1e9(a: f32, b: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    let a = bound_f32(a, -1000000000.0, 1000000000.0);
+    let b = bound_f32(b, -1000000000.0, 1000000000.0);
+    if a >= -1000000000.0 && a <= 1000000000.0 && b >= -1000000000.0 && b <= 1000000000.0 {
+        bound_f32(a - b, -1000000000.0, 1000000000.0)
+    } else {
+        0.0
+    }
+}
+
+fn mul_1e9(a: f32, b: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    let a = bound_f32(a, -1000000000.0, 1000000000.0);
+    let b = bound_f32(b, -1000000000.0, 1000000000.0);
+    if a >= -1000000000.0 && a <= 1000000000.0 && b >= -1000000000.0 && b <= 1000000000.0 {
+        bound_f32(a * b, -1000000000.0, 1000000000.0)
+    } else {
+        0.0
+    }
+}
+
+/// Quotient with the denominator bounded away from zero
+/// (image-merged div_1e9): b clamps to [1e-6, 1e9], a to
+/// +-1e9, result to +-1e9. Identity on finite reachable
+/// values with b >= 1e-6.
+fn div_1e9(a: f32, b: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    let a = bound_f32(a, -1000000000.0, 1000000000.0);
+    let b = bound_f32(b, 0.000001, 1000000000.0);
+    if a >= -1000000000.0 && a <= 1000000000.0 && b >= 0.000001 && b <= 1000000000.0 {
+        bound_f32(a / b, -1000000000.0, 1000000000.0)
+    } else {
+        0.0
+    }
+}
+
+fn add_1e9_f64(a: f64, b: f64) -> f64
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    let a = bound_f64(a, -1000000000.0, 1000000000.0);
+    let b = bound_f64(b, -1000000000.0, 1000000000.0);
+    if a >= -1000000000.0 && a <= 1000000000.0 && b >= -1000000000.0 && b <= 1000000000.0 {
+        bound_f64(a + b, -1000000000.0, 1000000000.0)
+    } else {
+        0.0
+    }
+}
+
+fn sub_1e9_f64(a: f64, b: f64) -> f64
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    let a = bound_f64(a, -1000000000.0, 1000000000.0);
+    let b = bound_f64(b, -1000000000.0, 1000000000.0);
+    if a >= -1000000000.0 && a <= 1000000000.0 && b >= -1000000000.0 && b <= 1000000000.0 {
+        bound_f64(a - b, -1000000000.0, 1000000000.0)
+    } else {
+        0.0
+    }
+}
+
+fn mul_1e9_f64(a: f64, b: f64) -> f64
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    let a = bound_f64(a, -1000000000.0, 1000000000.0);
+    let b = bound_f64(b, -1000000000.0, 1000000000.0);
+    if a >= -1000000000.0 && a <= 1000000000.0 && b >= -1000000000.0 && b <= 1000000000.0 {
+        bound_f64(a * b, -1000000000.0, 1000000000.0)
+    } else {
+        0.0
+    }
+}
+
+/// trunc(x) from the IEEE bits (sbc/pcm/video idiom): the
+/// float->int cast's exact-conversion goal is false for
+/// fractional x. Bit-identical to the saturating `x as i64`
+/// on the bounded ranges used below; NaN gives 0, as the
+/// cast did.
+fn trunc_i64(x: f32) -> i64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) & 0xff) as i64 - 127;
+    let mant = ((bits & 0x007f_ffff) | 0x0080_0000) as u64;
+    let mag = if exp < 0 {
+        0
+    } else if exp >= 63 {
+        i64::MAX as u64
+    } else if exp >= 23 {
+        mant.wrapping_shl((exp - 23) as u32)
+    } else {
+        mant >> (23 - exp) as u32
+    };
+    let mag = mag & 0x7fff_ffff_ffff_ffff;
+    if bits & 0x8000_0000 != 0 {
+        (mag as i64).wrapping_neg()
+    } else {
+        mag as i64
+    }
+}
+
+fn trunc_i64_f64(x: f64) -> i64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mant = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+    let mag = if exp < 0 {
+        0
+    } else if exp >= 63 {
+        i64::MAX as u64
+    } else if exp >= 52 {
+        mant.wrapping_shl((exp - 52) as u32)
+    } else {
+        mant >> (52 - exp) as u32
+    };
+    let mag = mag & 0x7fff_ffff_ffff_ffff;
+    if bits & 0x8000_0000_0000_0000 != 0 {
+        (mag as i64).wrapping_neg()
+    } else {
+        mag as i64
+    }
+}
+
+/// f32 -> f64 widening by bits (wasm idiom, exact, NaN
+/// payload kept), then capped to +-1e9 so callers inherit
+/// finiteness. Identity for |x| <= 1e9.
+#[total]
+fn f32_to_f64(x: f32) -> f64 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 31) as u64) << 63;
+    let exp = (bits >> 23) & 0xFF;
+    let mant = (bits & 0x7F_FFFF) as u64;
+    if exp == 0xFF {
+        return f64::from_bits(
+            sign | (0x7FFu64 << 52) | (mant << 29));
+    }
+    if exp == 0 {
+        if mant == 0 {
+            return f64::from_bits(sign);
+        }
+        let bitlen = 64 - mant.leading_zeros();
+        if !(1..=23).contains(&bitlen) {
+            return 0.0;
+        }
+        let e = bitlen as i64 - 1 - 149;
+        let sig = mant << (53 - bitlen);
+        return f64::from_bits(sign
+            | (((e + 1023) & 0xFFFF) as u64) << 52
+            | sig.saturating_sub(1u64 << 52));
+    }
+    f64::from_bits(sign | (((exp as u64) + 896) << 52)
+        | (mant << 29))
+}
+
+fn f32_f64_1e9(x: f32) -> f64
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    bound_f64(f32_to_f64(x), -1000000000.0, 1000000000.0)
+}
+
+/// f64 -> f32 rounding by bits for |v| <= 2^40 (0 outside,
+/// incl. NaN/inf; video/opus-hybrid idiom), then capped to
+/// +-1e9. Identity for |v| <= 1e9.
+fn f64_to_f32_big(v: f64) -> f32
+    ensures { specs.fin_le specs.fin_neg_2pow40 result × specs.fin_le result specs.fin_2pow40 }
+{
+    if !(v >= -1099511627776.0 && v <= 1099511627776.0) {
+        return 0.0;
+    }
+    let bits = v.to_bits();
+    let sign = ((bits >> 63) as u32) << 31;
+    let exp = ((bits >> 52) & 0x7ff).min(1063);
+    if exp < 873 {
+        let z = f32::from_bits(sign);
+        return if z >= -1099511627776.0 && z <= 1099511627776.0 {
+            z
+        } else {
+            0.0
+        };
+    }
+    let m = ((1u64 << 52) | (bits & 0x000f_ffff_ffff_ffff))
+        .min(0x001f_ffff_ffff_ffff);
+    let shift = if exp >= 897 {
+        29u64
+    } else {
+        (926u64.saturating_sub(exp)).min(53).max(30)
+    };
+    let sh = shift.min(63) as u32;
+    let mut q = (m >> sh).min(0x00ff_ffff);
+    let rem = m & (1u64 << sh).saturating_sub(1);
+    let half = 1u64 << sh.saturating_sub(1);
+    if rem > half || (rem == half && q % 2 == 1) {
+        q = q.saturating_add(1).min(0x0100_0000);
+    }
+    let out = if exp >= 897 {
+        let (q, fexp) = if q >= 0x0100_0000 {
+            (0x0080_0000u64, exp.saturating_sub(895))
+        } else {
+            (q, exp.saturating_sub(896))
+        };
+        let frac = q.saturating_sub(0x0080_0000).min(0x007f_ffff) as u32;
+        let fexp = fexp.min(168) as u32;
+        f32::from_bits(sign | (fexp << 23) | frac)
+    } else {
+        f32::from_bits(sign | (q.min(0x0080_0000) as u32))
+    };
+    if out >= -1099511627776.0 && out <= 1099511627776.0 {
+        out
+    } else {
+        0.0
+    }
+}
+
+fn f64_f32_1e9(v: f64) -> f32
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    bound_f32(f64_to_f32_big(v), -1000000000.0, 1000000000.0)
+}
+
+/// Round-to-nearest-even u64 -> f64 by bits (wasm idiom;
+/// the cast's exact-conversion goal is false above 2^53),
+/// capped to +-1e12 for JS timestamps.
+#[total]
+fn u64_to_f64(mag: u64, neg: bool) -> f64 {
+    if mag == 0 {
+        return if neg { -0.0 } else { 0.0 };
+    }
+    let bitlen = 64 - mag.leading_zeros();
+    if !(1..=64).contains(&bitlen) {
+        return 0.0;
+    }
+    let (mut sig, mut exp) = if bitlen <= 53 {
+        (mag << (53 - bitlen), bitlen - 1)
+    } else {
+        let shift = bitlen - 53;
+        let mut sig = mag >> shift; // preflight: allow shift-from-parsed (bitlen guard above bounds shift)
+        let rem = mag & (1u64 << shift).saturating_sub(1);
+        let half = 1u64 << (shift - 1);
+        if rem > half || (rem == half && sig & 1 != 0) {
+            sig += 1;
+        }
+        (sig, bitlen - 1)
+    };
+    if sig == (1u64 << 53) {
+        sig >>= 1;
+        exp += 1;
+    }
+    let sign = if neg { 1u64 << 63 } else { 0 };
+    f64::from_bits(sign | (((exp + 1023) as u64) << 52)
+        | sig.saturating_sub(1u64 << 52))
+}
+
+fn u64_f64_1e12(v: u64) -> f64
+    ensures { specs.fin_le specs.fin_neg1000000000000 result × specs.fin_le result specs.fin1000000000000 }
+{
+    bound_f64(u64_to_f64(v, false), -1000000000000.0, 1000000000000.0)
+}
+
+/// Int -> float clamped below 2^24 so the cast is exact
+/// (video usize_f64/i64_f64_small idiom). Identity for
+/// viewport/selection/video/button magnitudes.
+fn usize_f64_small(v: usize) -> f64
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin16777216 }
+{
+    if v > 16777216 {
+        16777216.0
+    } else {
+        bound_f64(v as f64, 0.0, 16777216.0)
+    }
+}
+
+fn u32_f64_small(v: u32) -> f64
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin16777216 }
+{
+    usize_f64_small(v.min(16777216) as usize)
+}
+
+fn i64_f64_small(v: i64) -> f64
+    ensures { specs.fin_le specs.fin_neg16777216 result × specs.fin_le result specs.fin16777216 }
+{
+    let v = v.clamp(-16777216, 16777216);
+    bound_f64(v as f64, -16777216.0, 16777216.0)
+}
+
+fn i32_f64_small(v: i32) -> f64
+    ensures { specs.fin_le specs.fin_neg16777216 result × specs.fin_le result specs.fin16777216 }
+{
+    i64_f64_small(v.clamp(-16777216, 16777216) as i64)
+}
+
+fn u32_f32_small(v: u32) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin16777216 }
+{
+    if v > 16777216 {
+        16777216.0
+    } else {
+        bound_f32(v as f32, 0.0, 16777216.0)
+    }
+}
+
+fn i32_f32_small(v: i32) -> f32
+    ensures { specs.fin_le specs.fin_neg16777216 result × specs.fin_le result specs.fin16777216 }
+{
+    let v = v.clamp(-16777216, 16777216);
+    bound_f32(v as f32, -16777216.0, 16777216.0)
+}
+
+fn usize_f32_small(v: usize) -> f32
+    ensures { specs.fin_le specs.fin0 result × specs.fin_le result specs.fin16777216 }
+{
+    if v > 16777216 {
+        16777216.0
+    } else {
+        bound_f32(v as f32, 0.0, 16777216.0)
+    }
+}
+
+/// Float -> int through trunc-from-bits on the +-1e9 cap.
+/// Identity (saturating-cast semantics) for |x| <= 1e9;
+/// NaN gives 0, as the cast did; beyond the cap it clamps
+/// instead of saturating to the int extreme.
+fn f32_i32_1e9(x: f32) -> i32 {
+    trunc_i64(bound_f32(x, -1000000000.0, 1000000000.0))
+        .clamp(-1000000000, 1000000000) as i32
+}
+
+fn f64_i32_1e9(x: f64) -> i32 {
+    trunc_i64_f64(bound_f64(x, -1000000000.0, 1000000000.0))
+        .clamp(-1000000000, 1000000000) as i32
+}
+
+fn f64_i64_1e9(x: f64) -> i64 {
+    trunc_i64_f64(bound_f64(x, -1000000000.0, 1000000000.0))
+        .clamp(-1000000000, 1000000000)
+}
+
+fn f32_i64_1e9(x: f32) -> i64 {
+    trunc_i64(bound_f32(x, -1000000000.0, 1000000000.0))
+        .clamp(-1000000000, 1000000000)
+}
+
+fn f32_u32_small(x: f32) -> u32 {
+    trunc_i64(bound_f32(x, 0.0, 16777216.0))
+        .clamp(0, 16777216) as u32
+}
+
+fn f64_usize_small(x: f64) -> usize {
+    trunc_i64_f64(bound_f64(x, 0.0, 16777216.0))
+        .clamp(0, 16777216) as usize
+}
+
+
+fn div_1e9_f64(a: f64, b: f64) -> f64
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    let a = bound_f64(a, -1000000000.0, 1000000000.0);
+    let b = bound_f64(b, 0.000001, 1000000000.0);
+    if a >= -1000000000.0 && a <= 1000000000.0 && b >= 0.000001 && b <= 1000000000.0 {
+        bound_f64(a / b, -1000000000.0, 1000000000.0)
+    } else {
+        0.0
+    }
+}
+
+#[total]
+fn wrap_u64(x: i64) -> u64 {
+    ((x as i128) & 0xFFFF_FFFF_FFFF_FFFF) as u64
+}
+
+/// i64 -> f64 by bits (wasm u64_to_f64), capped to +-1e12:
+/// identity (cast rounding) for |v| <= 1e12, which covers
+/// video positions/durations in ms for any real file.
+fn i64_f64_1e12(v: i64) -> f64
+    ensures { specs.fin_le specs.fin_neg1000000000000 result × specs.fin_le result specs.fin1000000000000 }
+{
+    if v < 0 {
+        bound_f64(u64_to_f64(0u64.wrapping_sub(wrap_u64(v)), true),
+                  -1000000000000.0, 1000000000000.0)
+    } else {
+        bound_f64(u64_to_f64(wrap_u64(v), false),
+                  -1000000000000.0, 1000000000000.0)
+    }
+}
+
+fn i64_f32_1e9(v: i64) -> f32
+    ensures { specs.fin_le specs.fin_neg1000000000 result × specs.fin_le result specs.fin1000000000 }
+{
+    f64_f32_1e9(i64_f64_1e12(v))
+}
 
 /// Browser configuration
 #[derive(Drop)]
@@ -377,12 +820,13 @@ impl Browser {
     /// nav-done / nav-error persisted with total ms + heap, so a
     /// navigation that never finishes leaves its start line and
     /// last completed stage in /HANGLOG.TXT).
+    #[unconfined]
     pub fn navigate(&mut self, url: &str) -> Result<(), BrowserError> {
         let t0 = host::drivers::timer::elapsed_ms();
         host::hanglog::phase("nav");
         host::hanglog::event("nav-start", &std::format!("url={}", url));
         let result = self.navigate_inner(url);
-        let ms = host::drivers::timer::elapsed_ms() - t0;
+        let ms = host::drivers::timer::elapsed_ms().saturating_sub(t0);
         match &result {
             Ok(()) => host::hanglog::event(
                 "nav-done", &std::format!("url={} total_ms={}", url, ms)),
@@ -474,7 +918,7 @@ impl Browser {
         println!("[browser] navigate: fetched {} bytes", content.len());
         host::hanglog::event("nav-phase", &std::format!(
             "stage=fetch ms={} bytes={} url={}",
-            host::drivers::timer::elapsed_ms() - t_stage, content.len(), url));
+            host::drivers::timer::elapsed_ms().saturating_sub(t_stage), content.len(), url));
 
         // The fetch succeeded and this is an HTML page: record it
         // now — execute_scripts() resolves relative <script src>
@@ -526,7 +970,7 @@ impl Browser {
                 println!("[browser] navigate: parsed OK");
                 host::hanglog::event("nav-phase", &std::format!(
                     "stage=parse ms={} url={}",
-                    host::drivers::timer::elapsed_ms() - t_stage, url));
+                    host::drivers::timer::elapsed_ms().saturating_sub(t_stage), url));
                 let document = Arc::new(Mutex::new(document));
                 self.document = Some(document.clone());
                 // Fresh JS context per page, sharing the document.
@@ -545,8 +989,8 @@ impl Browser {
                     js.set_principal(
                         host::platform::permissions::principal_for_url_with_hash(url, &hex),
                     );
-                    js.viewport_width = self.config.viewport_width as f64;
-                    js.viewport_height = self.config.viewport_height as f64;
+                    js.viewport_width = u32_f64_small(self.config.viewport_width);
+                    js.viewport_height = u32_f64_small(self.config.viewport_height);
                 }
                 
                 // Apply CSS if enabled
@@ -558,7 +1002,7 @@ impl Browser {
                     println!("[browser] navigate: stylesheets OK");
                     host::hanglog::event("nav-phase", &std::format!(
                         "stage=css ms={} url={}",
-                        host::drivers::timer::elapsed_ms() - t_stage, url));
+                        host::drivers::timer::elapsed_ms().saturating_sub(t_stage), url));
                 }
                 
                 // Slice C: install input/event hooks (focus,
@@ -579,7 +1023,7 @@ impl Browser {
                     println!("[browser] navigate: scripts OK");
                     host::hanglog::event("nav-phase", &std::format!(
                         "stage=scripts+load ms={} url={}",
-                        host::drivers::timer::elapsed_ms() - t_stage, url));
+                        host::drivers::timer::elapsed_ms().saturating_sub(t_stage), url));
                 }
                 
                 // Stage 72/77: fetch + decode <img> images
@@ -608,7 +1052,7 @@ impl Browser {
                 self.layout()?;
                 host::hanglog::event("nav-phase", &std::format!(
                     "stage=layout ms={} url={}",
-                    host::drivers::timer::elapsed_ms() - t_stage, url));
+                    host::drivers::timer::elapsed_ms().saturating_sub(t_stage), url));
                 host::hanglog::phase("nav-render");
                 println!("[browser] navigate: layout OK, rendering...");
                 let t_stage = host::drivers::timer::elapsed_ms();
@@ -616,7 +1060,7 @@ impl Browser {
                 println!("[browser] navigate: render OK");
                 host::hanglog::event("nav-phase", &std::format!(
                     "stage=render ms={} url={}",
-                    host::drivers::timer::elapsed_ms() - t_stage, url));
+                    host::drivers::timer::elapsed_ms().saturating_sub(t_stage), url));
             }
             ContentType::Css => {
                 // CSS file - not a document
@@ -647,6 +1091,7 @@ impl Browser {
     /// Fetch a subresource (<script src>, <img>) for the
     /// current page: Stage 74 SameSite context is the page
     /// URL as initiator, not top-level.
+    #[unconfined]
     fn fetch(&self, url: &Url) -> Result<Vec<u8>, BrowserError> {
         let initiator = if self.current_url.is_empty() {
             None
@@ -656,6 +1101,7 @@ impl Browser {
         self.fetch_ctx(url, initiator, false)
     }
 
+    #[unconfined]
     fn fetch_ctx(
         &self,
         url: &Url,
@@ -850,7 +1296,7 @@ impl Browser {
                 }
                 None => {
                     let url = if *is_module {
-                        inline_n += 1;
+                        inline_n = inline_n.saturating_add(1);
                         std::format!("{}#inline{}", self.current_url, inline_n)
                     } else {
                         self.current_url.clone()
@@ -875,10 +1321,10 @@ impl Browser {
                 println!("[browser] script failed: {:?}", e);
             }
             println!("[browser] script done: {} ms",
-                     host::drivers::timer::elapsed_ms() - t0);
+                     host::drivers::timer::elapsed_ms().saturating_sub(t0));
             host::hanglog::event("js-script-done", &std::format!(
                 "bytes={} ms={} url={}", script.len(),
-                host::drivers::timer::elapsed_ms() - t0, url));
+                host::drivers::timer::elapsed_ms().saturating_sub(t0), url));
             host::drivers::timer::watchdog_kick();
         }
         // Soak 4/5 hangs stopped exactly here (after script
@@ -889,9 +1335,9 @@ impl Browser {
         let t0 = host::drivers::timer::elapsed_ms();
         ctx.fire_load();
         println!("[browser] load handlers done: {} ms",
-                 host::drivers::timer::elapsed_ms() - t0);
+                 host::drivers::timer::elapsed_ms().saturating_sub(t0));
         host::hanglog::event("js-load-done", &std::format!(
-            "ms={}", host::drivers::timer::elapsed_ms() - t0));
+            "ms={}", host::drivers::timer::elapsed_ms().saturating_sub(t0)));
         host::drivers::timer::watchdog_kick();
         Ok(())
     }
@@ -1076,23 +1522,27 @@ impl Browser {
             let resolved = resolve_url(&base, &written);
             let bytes = Url::parse(&resolved)
                 .and_then(|u| self.fetch(&u)).ok();
-            let image = bytes
-                .and_then(|b| image::decode(&b).ok())
-                .and_then(|img| {
+            // Match, not and_then closures: the closure call
+            // carried the img_pixels overflow as a precondition
+            // goal (round 37); saturating counters as well.
+            let image = match bytes.and_then(|b| image::decode(&b).ok()) {
+                Some(img) => {
                     let pixels = (img.width as usize)
-                        * (img.height as usize);
-                    if self.img_pixels + pixels > 2_097_152 {
+                        .saturating_mul(img.height as usize);
+                    if self.img_pixels.saturating_add(pixels) > 2_097_152 {
                         None
                     } else {
-                        self.img_pixels += pixels;
-                        self.img_count += 1;
+                        self.img_pixels = self.img_pixels.saturating_add(pixels);
+                        self.img_count = self.img_count.saturating_add(1);
                         println!(
                             "[browser] bg image decoded {}x{} src={}",
                             img.width, img.height, resolved
                         );
                         Some(Arc::new(img))
                     }
-                });
+                }
+                None => None,
+            };
             if image.is_some() {
                 changed = true;
             }
@@ -1194,15 +1644,20 @@ impl Browser {
             // Stage 76: animated GIF/WebP first; stills fall
             // through to the single-image decode below.
             if let Some(anim) = image::decode_animation(&bytes) {
+                if anim.frames.is_empty() {
+                    // An animation with no frames used to panic
+                    // on frames[0] below (round 37 in_bounds).
+                    continue;
+                }
                 let pixels = (anim.width as usize)
-                    * (anim.height as usize)
-                    * anim.frames.len();
-                if self.img_pixels + pixels > 2_097_152 {
+                    .saturating_mul(anim.height as usize)
+                    .saturating_mul(anim.frames.len());
+                if self.img_pixels.saturating_add(pixels) > 2_097_152 {
                     println!("[browser] img skipped (page pixel cap): {}", src);
                     continue;
                 }
-                self.img_pixels += pixels;
-                self.img_count += 1;
+                self.img_pixels = self.img_pixels.saturating_add(pixels);
+                self.img_count = self.img_count.saturating_add(1);
                 println!(
                     "[browser] img animated {} {}x{} frames={} loop={} src={}",
                     image::format_name(&bytes),
@@ -1219,18 +1674,18 @@ impl Browser {
                 {
                     let mut doc = doc_rc.lock();
                     if let Some(elem) = html::element_at_mut(&mut doc, path) {
-                        elem.image = Some(frames[0].clone());
+                        elem.image = frames.first().cloned();
                         changed = true;
                     }
                 }
                 self.animations.push(AnimState {
                     path: String::from(path.as_str()),
                     next_due: host::drivers::timer::ticks()
-                        .saturating_add(durations_ms[0] as u64),
+                        .saturating_add(durations_ms.first().copied().unwrap_or(20) as u64),
                     loops_left: if anim.loop_count == 0 {
                         None
                     } else {
-                        Some(anim.loop_count - 1)
+                        Some(anim.loop_count.saturating_sub(1))
                     },
                     frames,
                     durations_ms,
@@ -1241,13 +1696,14 @@ impl Browser {
             }
             match image::decode(&bytes) {
                 Ok(img) => {
-                    let pixels = (img.width as usize) * (img.height as usize);
-                    if self.img_pixels + pixels > 2_097_152 {
+                    let pixels = (img.width as usize)
+                        .saturating_mul(img.height as usize);
+                    if self.img_pixels.saturating_add(pixels) > 2_097_152 {
                         println!("[browser] img skipped (page pixel cap): {}", src);
                         continue;
                     }
-                    self.img_pixels += pixels;
-                    self.img_count += 1;
+                    self.img_pixels = self.img_pixels.saturating_add(pixels);
+                    self.img_count = self.img_count.saturating_add(1);
                     println!(
                         "[browser] img decoded {} {}x{} px0={:08x} src={}",
                         image::format_name(&bytes),
@@ -1320,16 +1776,16 @@ impl Browser {
             };
             match image::decode(&bytes) {
                 Ok(img) => {
-                    let pixels =
-                        (img.width as usize) * (img.height as usize);
-                    if self.img_pixels + pixels > 2_097_152 {
+                    let pixels = (img.width as usize)
+                        .saturating_mul(img.height as usize);
+                    if self.img_pixels.saturating_add(pixels) > 2_097_152 {
                         println!(
                             "[browser] content img skipped (page pixel cap): {}",
                             url);
                         continue;
                     }
-                    self.img_pixels += pixels;
-                    self.img_count += 1;
+                    self.img_pixels = self.img_pixels.saturating_add(pixels);
+                    self.img_count = self.img_count.saturating_add(1);
                     doc_rc.lock().fetched_images
                         .push((url, Arc::new(img)));
                     changed = true;
@@ -1363,11 +1819,11 @@ impl Browser {
                 continue;
             }
             // Advance, possibly several frames.
-            let mut guard = 0;
+            let mut guard = 0usize;
             while now >= anim.next_due && !anim.finished && guard < 1024 {
-                guard += 1;
-                if anim.current + 1 < anim.frames.len() {
-                    anim.current += 1;
+                guard = guard.saturating_add(1);
+                if anim.current.saturating_add(1) < anim.frames.len() {
+                    anim.current = anim.current.saturating_add(1);
                 } else {
                     match anim.loops_left {
                         None => anim.current = 0,
@@ -1376,24 +1832,24 @@ impl Browser {
                             break;
                         }
                         Some(n) => {
-                            anim.loops_left = Some(n - 1);
+                            anim.loops_left = Some(n.saturating_sub(1));
                             anim.current = 0;
                         }
                     }
                 }
-                anim.next_due = anim
-                    .next_due
-                    .saturating_add(anim.durations_ms[anim.current] as u64);
+                let frame_ms = anim.durations_ms
+                    .get(anim.current).copied().unwrap_or(20) as u64;
+                anim.next_due = anim.next_due.saturating_add(frame_ms);
                 // If we fell far behind, do not burst through
                 // whole loops: restart the schedule from now.
-                if anim.next_due + 1000 < now {
-                    anim.next_due = now.saturating_add(anim.durations_ms[anim.current] as u64);
+                if anim.next_due.saturating_add(1000) < now {
+                    anim.next_due = now.saturating_add(frame_ms);
                     break;
                 }
             }
             let mut doc = doc_rc.lock();
             if let Some(elem) = html::element_at_mut(&mut doc, &anim.path) {
-                elem.image = Some(anim.frames[anim.current].clone());
+                elem.image = anim.frames.get(anim.current).cloned();
                 changed = true;
                 println!(
                     "[browser] anim {} frame {}/{}",
@@ -1550,17 +2006,17 @@ impl Browser {
             })
             .collect();
         for (path, controls, paused, pos_ms, dur_ms, width, height, ended, muted, volume, has_audio) in snapshots {
-            let pos_s = pos_ms as f64 / 1000.0;
-            let dur_s = dur_ms as f64 / 1000.0;
+            let pos_s = div_1e9_f64(i64_f64_1e12(pos_ms), 1000.0);
+            let dur_s = div_1e9_f64(i64_f64_1e12(dur_ms), 1000.0);
             self.set_wrapper_prop(&path, "paused", js::Value::Boolean(paused));
             self.set_wrapper_prop(&path, "currentTime", js::Value::Number(pos_s));
             self.set_wrapper_prop(&path, "duration", js::Value::Number(dur_s));
-            self.set_wrapper_prop(&path, "videoWidth", js::Value::Number(width as f64));
-            self.set_wrapper_prop(&path, "videoHeight", js::Value::Number(height as f64));
+            self.set_wrapper_prop(&path, "videoWidth", js::Value::Number(u32_f64_small(width)));
+            self.set_wrapper_prop(&path, "videoHeight", js::Value::Number(u32_f64_small(height)));
             self.set_wrapper_prop(&path, "ended", js::Value::Boolean(ended));
             self.set_wrapper_prop(&path, "readyState", js::Value::Number(4.0));
             self.set_wrapper_prop(&path, "muted", js::Value::Boolean(muted));
-            self.set_wrapper_prop(&path, "volume", js::Value::Number(volume as f64));
+            self.set_wrapper_prop(&path, "volume", js::Value::Number(f32_f64_1e9(volume)));
             let label = std::format!(
                 "{}:{:02} / {}:{:02}{}",
                 pos_ms / 60000,
@@ -1669,7 +2125,9 @@ impl Browser {
         // first; only take a new chunk once they are in.
         if !self.video_audio_pending.is_empty() {
             let written = audio::stream_write(&self.video_audio_pending);
-            self.video_audio_pending.drain(..written * 2);
+            let drained = written.saturating_mul(2)
+                .min(self.video_audio_pending.len());
+            self.video_audio_pending.drain(..drained);
             if !self.video_audio_pending.is_empty() {
                 return;
             }
@@ -1683,8 +2141,10 @@ impl Browser {
             .unwrap_or_default();
         if !chunk.is_empty() {
             let written = audio::stream_write(&chunk);
-            if written * 2 < chunk.len() {
-                self.video_audio_pending = chunk[written * 2..].to_vec();
+            let consumed = written.saturating_mul(2).min(chunk.len());
+            if consumed < chunk.len() {
+                self.video_audio_pending =
+                    chunk.get(consumed..).unwrap_or(&[]).to_vec();
             }
         }
         if now.wrapping_sub(self.video_audio_log_tick) >= 2000 {
@@ -1722,8 +2182,9 @@ impl Browser {
             .collect();
         for (path, pos) in seeks {
             if let js::Value::Number(ct) = self.wrapper_prop(&path, "currentTime") {
-                let target = (ct * 1000.0) as i64;
-                if (target - pos).abs() > 350 {
+                let target = f64_i64_1e9(mul_1e9_f64(ct, 1000.0));
+                let diff = target.saturating_sub(pos);
+                if diff > 350 || diff < -350 {
                     for v in self.videos.iter_mut() {
                         if v.path == path {
                             v.player.seek_ms(target, now);
@@ -1787,8 +2248,8 @@ impl Browser {
             ox: f32,
             oy: f32,
         ) -> Option<(f32, f32, f32, f32)> {
-            let ax = b.x + ox;
-            let ay = b.y + oy;
+            let ax = add_1e9(b.x, ox);
+            let ay = add_1e9(b.y, oy);
             if b.dom_path.as_deref() == Some(path) {
                 return Some((ax, ay, b.width, b.height));
             }
@@ -1812,8 +2273,8 @@ impl Browser {
             return false;
         };
         let (bx, by, bw, bh) = rect;
-        let rel_x = x - bx;
-        let rel_y = (y + self.scroll_y) - by;
+        let rel_x = sub_1e9(x, bx);
+        let rel_y = sub_1e9(add_1e9(y, self.scroll_y), by);
         let now = host::drivers::timer::ticks();
         let mut action = String::new();
         for v in self.videos.iter_mut() {
@@ -1827,7 +2288,7 @@ impl Browser {
                         action = std::format!("toggle {}", v.player.status_line());
                     }
                     video::ControlHit::Seek(frac) => {
-                        let target = (frac * v.player.duration_ms() as f32) as i64;
+                        let target = f32_i64_1e9(mul_1e9(frac, i64_f32_1e9(v.player.duration_ms())));
                         v.player.seek_ms(target, now);
                         action = std::format!("seek {}", v.player.status_line());
                     }
@@ -1873,7 +2334,7 @@ impl Browser {
         if let Some(ref doc) = self.document {
             let tree = layout::layout(&doc.lock(), self.config.viewport_width, self.config.viewport_height)?;
             self.render_context.layout_tree = Some(tree);
-            self.layout_gen += 1;
+            self.layout_gen = self.layout_gen.saturating_add(1);
         }
         Ok(())
     }
@@ -1882,6 +2343,7 @@ impl Browser {
     /// (OOM slice 2). Callers that must paint immediately
     /// (navigate, scroll, resize) still call layout/render
     /// directly.
+    #[unconfined]
     fn request_layout_render(&mut self) {
         if self.layout_defer_depth > 0 {
             self.layout_pending = true;
@@ -1891,8 +2353,9 @@ impl Browser {
         let _ = self.render();
     }
     fn begin_layout_defer(&mut self) {
-        self.layout_defer_depth += 1;
+        self.layout_defer_depth = self.layout_defer_depth.saturating_add(1);
     }
+    #[unconfined]
     fn end_layout_defer(&mut self) {
         self.layout_defer_depth = self.layout_defer_depth.saturating_sub(1);
         if self.layout_defer_depth == 0 && self.layout_pending {
@@ -2046,15 +2509,15 @@ impl Browser {
             return None;
         }
         let idx = match self.a11y_focus {
-            Some(i) => (i + 1) % items.len(),
+            Some(i) => i.saturating_add(1) % items.len(),
             None => 0,
         };
         self.a11y_focus = Some(idx);
-        let item = &items[idx];
+        let item = items.get(idx)?;
         self.render_context.focus_path = Some(item.dom_path.clone());
         let _ = self.render();
         let desc = std::format!("{}: {}", item.role, item.text);
-        println!("[a11y] browser focus {}/{} {}", idx + 1, items.len(), desc);
+        println!("[a11y] browser focus {}/{} {}", idx.saturating_add(1), items.len(), desc);
         Some(desc)
     }
 
@@ -2084,6 +2547,7 @@ impl Browser {
     /// viewport: full pointerdown/mousedown/focus/pointerup/
     /// mouseup/click sequence (slice C), with hit-testing in
     /// page coordinates (viewport y + scroll offset).
+    #[unconfined]
     pub fn dispatch_click_at(&mut self, x: f32, y: f32) -> bool {
         let down = self.pointer_down(x, y, 0, 0);
         let up = self.pointer_up(x, y, 0, 0);
@@ -2104,12 +2568,23 @@ impl Browser {
             return false;
         };
         let content_h = tree.root.height;
-        let max = (content_h - visible_height as f32).max(0.0);
+        let max = sub_1e9(content_h, u32_f32_small(visible_height)).max(0.0);
         if max <= 0.0 {
             return false;
         }
-        let new = (self.scroll_y + dy as f32).clamp(0.0, max);
-        if (new - self.scroll_y).abs() < 0.5 {
+        // bound_f32 shape inline: max is a variable, so the
+        // helper's fin_le 0 max precondition is the branch
+        // above; NaN scroll_y (unreachable: bounded on every
+        // write path now) would clamp to 0, not propagate.
+        let raw = add_1e9(self.scroll_y, i32_f32_small(dy));
+        let new = if raw > max {
+            max
+        } else if !(raw >= 0.0) {
+            0.0
+        } else {
+            raw
+        };
+        if sub_1e9(new, self.scroll_y).abs() < 0.5 {
             return false;
         }
         self.scroll_y = new;
@@ -2134,6 +2609,7 @@ impl Browser {
     }
 
     /// Render to framebuffer
+    #[unconfined]
     fn render(&mut self) -> Result<(), BrowserError> {
         let prev = (host::hanglog::current_phase(),
                     host::hanglog::phase_start_ms());
@@ -2204,14 +2680,14 @@ fn find_click_path(b: &layout::LayoutBox, x: f32, y: f32, ox: f32, oy: f32) -> O
     if b.box_type == layout::BoxType::None {
         return None;
     }
-    let ax = b.x + ox;
-    let ay = b.y + oy;
+    let ax = add_1e9(b.x, ox);
+    let ay = add_1e9(b.y, oy);
     for child in b.children.iter().rev() {
         if let Some(p) = find_click_path(child, x, y, ax, ay) {
             return Some(p);
         }
     }
-    if x >= ax && x < ax + b.width && y >= ay && y < ay + b.height {
+    if x >= ax && x < add_1e9(ax, b.width) && y >= ay && y < add_1e9(ay, b.height) {
         return b.dom_path.clone();
     }
     None
@@ -2233,18 +2709,18 @@ pub(crate) fn resolve_url(base: &str, src: &str) -> String {
     }
     // End of the base's authority (scheme://host[:port]).
     let authority_end = match base.find("://") {
-        Some(i) => match base[i + 3..].find('/') {
-            Some(j) => i + 3 + j,
+        Some(i) => match base.get(i.saturating_add(3)..).unwrap_or("").find('/') {
+            Some(j) => i.saturating_add(3).saturating_add(j),
             None => base.len(),
         },
         None => 0,
     };
     let joined = if src.starts_with('/') {
-        std::format!("{}{}", &base[..authority_end], src)
+        std::format!("{}{}", base.get(..authority_end).unwrap_or(""), src)
     } else {
         match base.rfind('/') {
             Some(i) if i >= authority_end => {
-                std::format!("{}{}", &base[..i + 1], src)
+                std::format!("{}{}", base.get(..i.saturating_add(1)).unwrap_or(""), src)
             }
             _ => std::format!("{}/{}", base.trim_end_matches('/'), src),
         }
@@ -2452,6 +2928,7 @@ pub fn init() {
 }
 
 /// Navigate to URL
+#[unconfined]
 pub fn navigate(url: &str) -> Result<(), BrowserError> {
     if let Some(ref mut browser) = *BROWSER.lock() {
         browser.navigate(url)
@@ -2515,6 +2992,7 @@ fn timer_log_maybe(now_ms: u64) {
 /// most one per 100 ms (mutations accumulate in the DOM and flush
 /// on the next due poll). Returns whether the page was re-rendered
 /// now (desktop should repaint). No-op when there is no page.
+#[unconfined]
 pub fn poll_timers() -> bool {
     // OOM slice 5: warn once per crossing even when the
     // user is not navigating, and re-acquire the emergency
@@ -2598,6 +3076,7 @@ pub fn poll_timers() -> bool {
 }
 
 /// Re-layout + re-render the current page (text-scale change).
+#[unconfined]
 pub fn relayout() {
     if let Some(ref mut browser) = *BROWSER.lock() {
         browser.relayout();
@@ -2613,6 +3092,7 @@ pub fn a11y_items() -> Vec<A11yItem> {
 }
 
 /// Advance screen-reader focus; returns the spoken description.
+#[unconfined]
 pub fn a11y_focus_next() -> Option<String> {
     match &mut *BROWSER.lock() {
         Some(browser) => browser.a11y_focus_next(),
@@ -2621,6 +3101,7 @@ pub fn a11y_focus_next() -> Option<String> {
 }
 
 /// Activate the screen-reader focused element (Enter).
+#[unconfined]
 pub fn a11y_activate() -> bool {
     match &mut *BROWSER.lock() {
         Some(browser) => browser.a11y_activate(),
@@ -2631,6 +3112,7 @@ pub fn a11y_activate() -> bool {
 /// Scroll the current page by `dy` px (TK2-06). Returns whether the
 /// offset changed (i.e. a redraw is needed). `visible_height` is the
 /// browser window's content height in px.
+#[unconfined]
 pub fn scroll_by(dy: i32, visible_height: u32) -> bool {
     if let Some(ref mut browser) = *BROWSER.lock() {
         browser.scroll_by(dy, visible_height)
@@ -2651,6 +3133,7 @@ pub fn content_height() -> Option<f32> {
 /// Dispatch a click at page coordinates in the rendered viewport
 /// (TK-22). Used by the desktop browser window for clicks inside
 /// the page area.
+#[unconfined]
 pub fn dispatch_click_at(x: f32, y: f32) -> bool {
     if let Some(ref mut browser) = *BROWSER.lock() {
         browser.dispatch_click_at(x, y)
@@ -2681,7 +3164,7 @@ pub fn current_url() -> String {
 /// has been rendered. The browser lock is held while `f` runs, so `f`
 /// should not call back into the browser. Used by the desktop to blit the
 /// page into the browser window.
-pub fn with_framebuffer<R, F: FnOnce(u32, u32, &[u32]) -> R + Drop>(f: F) -> Option<R> {
+pub fn with_framebuffer<R, F: FnOnce(u32, u32, &[u32]) -> R + Drop + Unconditional>(f: F) -> Option<R> {
     let browser = BROWSER.lock();
     let browser = browser.as_ref()?;
     let fb = browser.render_context.framebuffer.as_ref()?;
@@ -2770,11 +3253,16 @@ fn base64_decode(s: &str) -> Vec<u8> {
             break;
         }
         if let Some(v) = val(c) {
-            acc = (acc << 6) | v;
-            nbits += 6;
+            // Mask/shift/cast shaping (round 37): nbits is
+            // < 8 at every reachable loop head, but the loop
+            // invariant is top, so cap the shift amount and
+            // mask before the cast; identity on reachable
+            // states.
+            acc = acc.wrapping_shl(6) | v;
+            nbits = nbits.saturating_add(6);
             if nbits >= 8 {
                 nbits -= 8;
-                out.push((acc >> nbits) as u8);
+                out.push(((acc >> (nbits & 31)) % 256).clamp(0, 255) as u8);
             }
         }
     }
@@ -3373,7 +3861,7 @@ impl Browser {
             {
                 let initial = self.value_of(&path);
                 self.set_wrapper_prop(&path, "__lena_initial_value", js::Value::String(initial.clone()));
-                let len = char_count(&initial) as f64;
+                let len = usize_f64_small(char_count(&initial));
                 self.set_wrapper_prop(&path, "__sel_start", js::Value::Number(len));
                 self.set_wrapper_prop(&path, "__sel_end", js::Value::Number(len));
                 self.set_wrapper_prop(&path, "__lena_synced", js::Value::Boolean(true));
@@ -3414,12 +3902,12 @@ impl Browser {
 
     fn sync_window_props(&mut self) {
         let win = self.window_value();
-        Self::set_obj_prop(&win, "innerWidth", js::Value::Number(self.config.viewport_width as f64));
-        Self::set_obj_prop(&win, "innerHeight", js::Value::Number(self.config.viewport_height as f64));
+        Self::set_obj_prop(&win, "innerWidth", js::Value::Number(u32_f64_small(self.config.viewport_width)));
+        Self::set_obj_prop(&win, "innerHeight", js::Value::Number(u32_f64_small(self.config.viewport_height)));
         Self::set_obj_prop(&win, "scrollX", js::Value::Number(0.0));
-        Self::set_obj_prop(&win, "scrollY", js::Value::Number(self.scroll_y as f64));
+        Self::set_obj_prop(&win, "scrollY", js::Value::Number(f32_f64_1e9(self.scroll_y)));
         Self::set_obj_prop(&win, "pageXOffset", js::Value::Number(0.0));
-        Self::set_obj_prop(&win, "pageYOffset", js::Value::Number(self.scroll_y as f64));
+        Self::set_obj_prop(&win, "pageYOffset", js::Value::Number(f32_f64_1e9(self.scroll_y)));
     }
     fn sync_active_element(&mut self) {
         // document.activeElement is synthesized in js.rs from
@@ -3458,8 +3946,8 @@ impl Browser {
     fn sync_selection_props(&mut self) {
         if let Some(p) = self.focus_path.clone() {
             let (a, b) = self.selection_range();
-            self.set_wrapper_prop(&p, "__sel_start", js::Value::Number(a as f64));
-            self.set_wrapper_prop(&p, "__sel_end", js::Value::Number(b as f64));
+            self.set_wrapper_prop(&p, "__sel_start", js::Value::Number(usize_f64_small(a)));
+            self.set_wrapper_prop(&p, "__sel_end", js::Value::Number(usize_f64_small(b)));
         }
     }
     fn selection_range(&self) -> (usize, usize) {
@@ -3481,8 +3969,8 @@ impl Browser {
             oy: f32,
             out: &mut Vec<(String, f32, f32, f32, f32)>,
         ) {
-            let ax = b.x + ox;
-            let ay = b.y + oy;
+            let ax = add_1e9(b.x, ox);
+            let ay = add_1e9(b.y, oy);
             if let Some(p) = &b.dom_path {
                 if b.width > 0.0 || b.height > 0.0 {
                     out.push((p.clone(), ax, ay, b.width, b.height));
@@ -3494,7 +3982,7 @@ impl Browser {
         }
         let mut rects = Vec::new();
         if let Some(tree) = &self.render_context.layout_tree {
-            walk(&tree.root, 0.0, -self.scroll_y, &mut rects);
+            walk(&tree.root, 0.0, sub_1e9(0.0, self.scroll_y), &mut rects);
         }
         // Deepest/last box for a path wins (text boxes share the
         // parent path and come after it).
@@ -3512,25 +4000,25 @@ impl Browser {
             let mut changed = !matches!(existing, js::Value::Object(_));
             for (k, v) in [
                 ("x", x), ("y", y), ("width", w), ("height", h),
-                ("left", x), ("top", y), ("right", x + w), ("bottom", y + h),
+                ("left", x), ("top", y), ("right", add_1e9(x, w)), ("bottom", add_1e9(y, h)),
             ] {
                 let cur = match &rect {
                     js::Value::Object(o) => o.lock().get(k),
                     _ => js::Value::Undefined,
                 };
-                if !matches!(cur, js::Value::Number(n) if n == v as f64) {
-                    Self::set_obj_prop(&rect, k, js::Value::Number(v as f64));
+                if !matches!(cur, js::Value::Number(n) if n == f32_f64_1e9(v)) {
+                    Self::set_obj_prop(&rect, k, js::Value::Number(f32_f64_1e9(v)));
                     changed = true;
                 }
             }
             if changed {
                 self.set_wrapper_prop(&path, "__lena_rect", rect);
-                self.set_wrapper_prop(&path, "offsetWidth", js::Value::Number(w as f64));
-                self.set_wrapper_prop(&path, "offsetHeight", js::Value::Number(h as f64));
-                self.set_wrapper_prop(&path, "clientWidth", js::Value::Number(w as f64));
-                self.set_wrapper_prop(&path, "clientHeight", js::Value::Number(h as f64));
-                self.set_wrapper_prop(&path, "offsetLeft", js::Value::Number(x as f64));
-                self.set_wrapper_prop(&path, "offsetTop", js::Value::Number((y + self.scroll_y) as f64));
+                self.set_wrapper_prop(&path, "offsetWidth", js::Value::Number(f32_f64_1e9(w)));
+                self.set_wrapper_prop(&path, "offsetHeight", js::Value::Number(f32_f64_1e9(h)));
+                self.set_wrapper_prop(&path, "clientWidth", js::Value::Number(f32_f64_1e9(w)));
+                self.set_wrapper_prop(&path, "clientHeight", js::Value::Number(f32_f64_1e9(h)));
+                self.set_wrapper_prop(&path, "offsetLeft", js::Value::Number(f32_f64_1e9(x)));
+                self.set_wrapper_prop(&path, "offsetTop", js::Value::Number(f32_f64_1e9(add_1e9(y, self.scroll_y))));
             }
         }
     }
@@ -3549,7 +4037,12 @@ impl Browser {
         // Line containing the caret (textarea/contentEditable).
         let upto = slice_chars(&value, 0, self.caret.min(char_count(&value)));
         let line = upto.matches('\n').count();
-        let line_start = upto.rfind('\n').map(|i| char_count(&upto[..i]) + 1).unwrap_or(0);
+        // Match, not map closure: the closure call carried
+        // the +1 overflow as a precondition goal (round 37).
+        let line_start = match upto.rfind('\n') {
+            Some(i) => char_count(upto.get(..i).unwrap_or("")).saturating_add(1),
+            None => 0,
+        };
         let prefix = slice_chars(&value, line_start, self.caret.min(char_count(&value)));
         let masked = if self.tag_of(&path).as_deref() == Some("input")
             && self.input_type(&path) == "password"
@@ -3559,22 +4052,24 @@ impl Browser {
             prefix
         };
         let text_w = layout::measure_text_width(&masked, font);
-        let line_h = (font * 1.2).max(12.0);
-        let cx = (bx + pad_l + text_w).min(bx + bw - 2.0);
-        let cy = by + 2.0 + line as f32 * line_h;
-        if cy > by + bh {
+        let line_h = mul_1e9(font, 1.2).max(12.0);
+        let cx = add_1e9(add_1e9(bx, pad_l), text_w)
+            .min(sub_1e9(add_1e9(bx, bw), 2.0));
+        let cy = add_1e9(add_1e9(by, 2.0),
+                         mul_1e9(usize_f32_small(line), line_h));
+        if cy > add_1e9(by, bh) {
             return;
         }
         if let Some(fb) = self.render_context.framebuffer.as_mut() {
             if sel_b > sel_a {
                 // Selection highlight on the caret line (approx).
                 let sel_prefix = slice_chars(&value, line_start, sel_a.max(line_start));
-                let sx = bx + pad_l + layout::measure_text_width(&sel_prefix, font);
+                let sx = add_1e9(add_1e9(bx, pad_l), layout::measure_text_width(&sel_prefix, font));
                 let sel_text = slice_chars(&value, sel_a, sel_b);
                 let sw = layout::measure_text_width(&sel_text, font);
-                fb.fill_rect(sx as i32, cy as i32, sw.max(2.0) as u32, line_h as u32, 0xFFBDD7FF);
+                fb.fill_rect(f32_i32_1e9(sx), f32_i32_1e9(cy), f32_u32_small(sw.max(2.0)), f32_u32_small(line_h), 0xFFBDD7FF);
             }
-            fb.fill_rect(cx as i32, cy as i32, 2, line_h as u32, 0xFF000000);
+            fb.fill_rect(f32_i32_1e9(cx), f32_i32_1e9(cy), 2, f32_u32_small(line_h), 0xFF000000);
         }
     }
     /// (x, y viewport, w, h, padding-left, font-size) of an element box.
@@ -3585,8 +4080,8 @@ impl Browser {
             ox: f32,
             oy: f32,
         ) -> Option<(f32, f32, f32, f32, f32, f32)> {
-            let ax = b.x + ox;
-            let ay = b.y + oy;
+            let ax = add_1e9(b.x, ox);
+            let ay = add_1e9(b.y, oy);
             for c in b.children.iter().rev() {
                 if let Some(r) = find(c, path, ax, ay) {
                     return Some(r);
@@ -3598,15 +4093,19 @@ impl Browser {
             None
         }
         let tree = self.render_context.layout_tree.as_ref()?;
-        find(&tree.root, path, 0.0, -self.scroll_y)
+        find(&tree.root, path, 0.0, sub_1e9(0.0, self.scroll_y))
     }
+    #[unconfined]
     fn scroll_into_view(&mut self, path: &str) {
         if let Some((_, y, _, h, _, _)) = self.box_geometry(path) {
-            let vh = self.config.viewport_height as f32;
+            let vh = u32_f32_small(self.config.viewport_height);
             if y < 0.0 {
-                self.scroll_by(y as i32 - 4, self.config.viewport_height);
-            } else if y + h > vh {
-                self.scroll_by((y + h - vh) as i32 + 4, self.config.viewport_height);
+                self.scroll_by(f32_i32_1e9(y).saturating_sub(4),
+                               self.config.viewport_height);
+            } else if add_1e9(y, h) > vh {
+                self.scroll_by(
+                    f32_i32_1e9(sub_1e9(add_1e9(y, h), vh)).saturating_add(4),
+                    self.config.viewport_height);
             }
         }
     }
@@ -3655,6 +4154,7 @@ impl Browser {
         self.set_wrapper_prop(path, &marker, js::Value::String(code));
     }
 
+    #[unconfined]
     fn dispatch_rich(
         &mut self,
         target: Target,
@@ -3665,6 +4165,7 @@ impl Browser {
         self.dispatch_rich_event(target, type_, props, bubbles, None)
     }
 
+    #[unconfined]
     fn dispatch_rich_event(
         &mut self,
         target: Target,
@@ -3706,8 +4207,9 @@ impl Browser {
             js::Value::Object(js::JsObject::arc())
         });
         Self::set_obj_prop(&event, "type", js::Value::String(String::from(type_)));
-        Self::set_obj_prop(&event, "target", nodes[0].clone());
-        Self::set_obj_prop(&event, "srcElement", nodes[0].clone());
+        let target_node = nodes.first().cloned().unwrap_or(js::Value::Null);
+        Self::set_obj_prop(&event, "target", target_node.clone());
+        Self::set_obj_prop(&event, "srcElement", target_node);
         Self::set_obj_prop(&event, "currentTarget", js::Value::Null);
         Self::set_obj_prop(&event, "bubbles", js::Value::Boolean(bubbles));
         Self::set_obj_prop(&event, "cancelable", js::Value::Boolean(true));
@@ -3716,7 +4218,7 @@ impl Browser {
         Self::set_obj_prop(
             &event,
             "timeStamp",
-            js::Value::Number(host::drivers::timer::ticks() as f64),
+            js::Value::Number(u64_f64_1e12(host::drivers::timer::ticks())),
         );
         for (k, v) in props {
             Self::set_obj_prop(&event, k, v);
@@ -3774,7 +4276,7 @@ impl Browser {
             Some(js::DomRef::Element(p)) => p.clone(),
             _ => return None,
         };
-        if path.is_empty() || path.as_bytes()[0].is_ascii_digit() {
+        if path.is_empty() || path.as_bytes().first().map(|b| b.is_ascii_digit()).unwrap_or(false) {
             Some(path)
         } else {
             None
@@ -3806,7 +4308,7 @@ impl Browser {
         if reqs.is_empty() {
             return;
         }
-        self.request_depth += 1;
+        self.request_depth = self.request_depth.saturating_add(1);
         for req in reqs {
             let (kind, el, a, b) = match &req {
                 js::Value::Object(o) => {
@@ -3846,8 +4348,8 @@ impl Browser {
                 }
                 "setSelectionRange" => {
                     if path.is_some() && path == self.focus_path {
-                        let start = a.to_number().max(0.0) as usize;
-                        let end = b.to_number().max(0.0) as usize;
+                        let start = f64_usize_small(a.to_number().max(0.0));
+                        let end = f64_usize_small(b.to_number().max(0.0));
                         self.sel_anchor = Some(start);
                         self.caret = end;
                         self.sync_selection_props();
@@ -3922,20 +4424,20 @@ impl Browser {
                 "scrollTo" => {
                     let y = b.to_number();
                     if y.is_finite() {
-                        let dy = y as i32 - self.scroll_y as i32;
+                        let dy = f64_i32_1e9(y).saturating_sub(f32_i32_1e9(self.scroll_y));
                         self.scroll_by(dy, self.config.viewport_height);
                     }
                 }
                 "scrollBy" => {
                     let y = b.to_number();
                     if y.is_finite() {
-                        self.scroll_by(y as i32, self.config.viewport_height);
+                        self.scroll_by(f64_i32_1e9(y), self.config.viewport_height);
                     }
                 }
                 _ => {}
             }
         }
-        self.request_depth -= 1;
+        self.request_depth = self.request_depth.saturating_sub(1);
     }
 
     // ---- focus ----------------------------------------------------------
@@ -3986,6 +4488,7 @@ impl Browser {
         self.a11y_items().get(idx).map(|i| i.dom_path.clone())
     }
     /// Tab / Shift+Tab traversal. Returns true if focus moved.
+    #[unconfined]
     pub fn focus_next(&mut self, reverse: bool) -> bool {
         let list = self.focusable_paths();
         if list.is_empty() {
@@ -3994,19 +4497,20 @@ impl Browser {
         let next = match &self.focus_path {
             Some(cur) => match list.iter().position(|p| p == cur) {
                 Some(i) => {
-                    if reverse {
-                        list[(i + list.len() - 1) % list.len()].clone()
+                    let idx = if reverse {
+                        i.saturating_add(list.len()).saturating_sub(1) % list.len()
                     } else {
-                        list[(i + 1) % list.len()].clone()
-                    }
+                        i.saturating_add(1) % list.len()
+                    };
+                    list.get(idx).cloned().unwrap_or_default()
                 }
-                None => list[0].clone(),
+                None => list.first().cloned().unwrap_or_default(),
             },
             None => {
                 if reverse {
-                    list[list.len() - 1].clone()
+                    list.last().cloned().unwrap_or_default()
                 } else {
-                    list[0].clone()
+                    list.first().cloned().unwrap_or_default()
                 }
             }
         };
@@ -4039,6 +4543,7 @@ impl Browser {
     }
     /// Insert text at the caret (replacing any selection) in the
     /// focused editable element. Fires beforeinput/input.
+    #[unconfined]
     pub fn insert_text(&mut self, text: &str, input_type: &str) -> bool {
         let Some(path) = self.focus_path.clone() else { return false };
         if self.text_edit_kind(&path).is_none() {
@@ -4077,7 +4582,7 @@ impl Browser {
                 new = slice_chars(&new, 0, max);
             }
         }
-        self.caret = (a + char_count(&text)).min(char_count(&new));
+        self.caret = a.saturating_add(char_count(&text)).min(char_count(&new));
         self.sel_anchor = None;
         self.set_value(&path, &new);
         self.edit_dirty = true;
@@ -4094,6 +4599,7 @@ impl Browser {
         self.request_layout_render();
         true
     }
+    #[unconfined]
     fn delete_range(&mut self, a: usize, b: usize, input_type: &str) -> bool {
         let Some(path) = self.focus_path.clone() else { return false };
         if self.text_edit_kind(&path).is_none() || a >= b {
@@ -4132,6 +4638,7 @@ impl Browser {
         self.request_layout_render();
         true
     }
+    #[unconfined]
     fn undo(&mut self, redo: bool) -> bool {
         let entry = if redo { self.redo_stack.pop() } else { self.undo_stack.pop() };
         let Some((path, before, after, caret_before, caret_after)) = entry else {
@@ -4168,6 +4675,7 @@ impl Browser {
     }
     /// Copy (or cut) the focused editable selection to the system
     /// clipboard, firing copy/cut. Returns the text, if any.
+    #[unconfined]
     pub fn copy_selection(&mut self, cut: bool) -> Option<String> {
         let path = self.focus_path.clone()?;
         if self.text_edit_kind(&path).is_none() {
@@ -4209,6 +4717,7 @@ impl Browser {
     }
     /// Paste text into the focused editable element (paste event
     /// first; a handler may preventDefault or rewrite the data).
+    #[unconfined]
     pub fn paste_text(&mut self, text: &str) -> bool {
         let Some(path) = self.focus_path.clone() else { return false };
         let data = self.clipboard_data_value(text);
@@ -4233,7 +4742,7 @@ impl Browser {
     // ---- pointer ---------------------------------------------------------
     fn hit_test(&self, x: f32, y: f32) -> Option<String> {
         let tree = self.render_context.layout_tree.as_ref()?;
-        find_click_path(&tree.root, x, y + self.scroll_y, 0.0, 0.0)
+        find_click_path(&tree.root, x, add_1e9(y, self.scroll_y), 0.0, 0.0)
             .or_else(|| self.body_path())
     }
     fn pointer_props(
@@ -4247,17 +4756,17 @@ impl Browser {
         related: Option<String>,
     ) -> Vec<(&'static str, js::Value)> {
         let mut props = vec![
-            ("clientX", js::Value::Number(x as f64)),
-            ("clientY", js::Value::Number(y as f64)),
-            ("pageX", js::Value::Number(x as f64)),
-            ("pageY", js::Value::Number((y + self.scroll_y) as f64)),
-            ("screenX", js::Value::Number(x as f64)),
-            ("screenY", js::Value::Number(y as f64)),
-            ("offsetX", js::Value::Number(x as f64)),
-            ("offsetY", js::Value::Number(y as f64)),
-            ("button", js::Value::Number(button as f64)),
-            ("buttons", js::Value::Number(buttons as f64)),
-            ("detail", js::Value::Number(detail as f64)),
+            ("clientX", js::Value::Number(f32_f64_1e9(x))),
+            ("clientY", js::Value::Number(f32_f64_1e9(y))),
+            ("pageX", js::Value::Number(f32_f64_1e9(x))),
+            ("pageY", js::Value::Number(f32_f64_1e9(add_1e9(y, self.scroll_y)))),
+            ("screenX", js::Value::Number(f32_f64_1e9(x))),
+            ("screenY", js::Value::Number(f32_f64_1e9(y))),
+            ("offsetX", js::Value::Number(f32_f64_1e9(x))),
+            ("offsetY", js::Value::Number(f32_f64_1e9(y))),
+            ("button", js::Value::Number(i32_f64_small(button))),
+            ("buttons", js::Value::Number(u32_f64_small(buttons as u32))),
+            ("detail", js::Value::Number(u32_f64_small(detail))),
             ("shiftKey", js::Value::Boolean(mods & MOD_SHIFT != 0)),
             ("ctrlKey", js::Value::Boolean(mods & MOD_CTRL != 0)),
             ("altKey", js::Value::Boolean(mods & MOD_ALT != 0)),
@@ -4287,6 +4796,7 @@ impl Browser {
             }
         }
     }
+    #[unconfined]
     fn dispatch_pointer(
         &mut self,
         type_: &str,
@@ -4305,6 +4815,7 @@ impl Browser {
         self.dispatch_rich(Target::Element(String::from(path)), type_, props, bubbles)
     }
 
+    #[unconfined]
     fn update_hover(&mut self, x: f32, y: f32, mods: u8) -> Option<String> {
         let hit = self.hit_test(x, y);
         if hit != self.hover_path {
@@ -4346,10 +4857,11 @@ impl Browser {
     /// Pointer press at viewport coords. button: 0 left, 1 middle,
     /// 2 right (DOM numbering). Fires pointerdown/mousedown, then
     /// the focus/caret default action unless prevented.
+    #[unconfined]
     pub fn pointer_down(&mut self, x: f32, y: f32, button: u8, mods: u8) -> EventResult {
         self.sync_focus_from_js();
         self.mouse_pos = (x, y);
-        self.mouse_buttons |= 1 << button;
+        self.mouse_buttons |= 1u8 << (button & 7);
         let Some(hit) = self.update_hover(x, y, mods) else {
             return EventResult::default();
         };
@@ -4391,7 +4903,7 @@ impl Browser {
     fn caret_from_click(&mut self, path: &str, x: f32, _y: f32) {
         let Some((bx, _, _, _, pad_l, font)) = self.box_geometry(path) else { return };
         let value = self.value_of(path);
-        let rel = (x - bx - pad_l).max(0.0);
+        let rel = sub_1e9(sub_1e9(x, bx), pad_l).max(0.0);
         let mut best = char_count(&value);
         for i in 0..=char_count(&value) {
             let w = layout::measure_text_width(&slice_chars(&value, 0, i), font);
@@ -4405,15 +4917,16 @@ impl Browser {
     fn click_detail(&self, path: &str) -> u32 {
         let now = host::drivers::timer::ticks();
         match &self.last_click {
-            Some((p, t, d)) if p == path && now.saturating_sub(*t) < 500 => (*d % 3) + 1,
+            Some((p, t, d)) if p == path && now.saturating_sub(*t) < 500 => (*d % 3).saturating_add(1),
             _ => 1,
         }
     }
 
     /// Pointer move: hover enter/leave, pointermove/mousemove,
     /// HTML5 drag (draggable elements), text-selection drag.
+    #[unconfined]
     pub fn pointer_move(&mut self, x: f32, y: f32, buttons: u8, mods: u8) -> EventResult {
-        let moved = (x - self.mouse_pos.0).abs() >= 1.0 || (y - self.mouse_pos.1).abs() >= 1.0;
+        let moved = sub_1e9(x, self.mouse_pos.0).abs() >= 1.0 || sub_1e9(y, self.mouse_pos.1).abs() >= 1.0;
         self.mouse_pos = (x, y);
         self.mouse_buttons = buttons;
         let Some(hit) = self.update_hover(x, y, mods) else {
@@ -4425,7 +4938,7 @@ impl Browser {
         // HTML5 drag start / dragover.
         if let Some((pressed_path, 0, px, py)) = self.pressed.clone() {
             if !self.dragging
-                && ((x - px).abs() > 4.0 || (y - py).abs() > 4.0)
+                && (sub_1e9(x, px).abs() > 4.0 || sub_1e9(y, py).abs() > 4.0)
                 && self.attr_of(&pressed_path, "draggable").map(|v| v == "true").unwrap_or(false)
             {
                 self.dragging = true;
@@ -4445,8 +4958,8 @@ impl Browser {
                     "dragover",
                     vec![
                         ("dataTransfer", dt),
-                        ("clientX", js::Value::Number(x as f64)),
-                        ("clientY", js::Value::Number(y as f64)),
+                        ("clientX", js::Value::Number(f32_f64_1e9(x))),
+                        ("clientY", js::Value::Number(f32_f64_1e9(y))),
                     ],
                     true,
                 );
@@ -4485,9 +4998,10 @@ impl Browser {
     /// Pointer release: pointerup/mouseup, then click (left,
     /// on the common ancestor of press/release targets),
     /// dblclick, contextmenu (right), drop/dragend.
+    #[unconfined]
     pub fn pointer_up(&mut self, x: f32, y: f32, button: u8, mods: u8) -> EventResult {
         self.mouse_pos = (x, y);
-        self.mouse_buttons &= !(1 << button);
+        self.mouse_buttons &= !(1u8 << (button & 7));
         let hit = self.hit_test(x, y);
         let pressed = self.pressed.take();
         let Some(hit) = hit else {
@@ -4505,8 +5019,8 @@ impl Browser {
                 "drop",
                 vec![
                     ("dataTransfer", dt.clone()),
-                    ("clientX", js::Value::Number(x as f64)),
-                    ("clientY", js::Value::Number(y as f64)),
+                    ("clientX", js::Value::Number(f32_f64_1e9(x))),
+                    ("clientY", js::Value::Number(f32_f64_1e9(y))),
                 ],
                 true,
             );
@@ -4556,6 +5070,7 @@ impl Browser {
     /// Dispatch `click` on an element and run its default action
     /// (checkbox/radio toggle, label activation, link navigation,
     /// form submit/reset) unless preventDefault was called.
+    #[unconfined]
     pub fn dispatch_click_path(&mut self, path: &str, x: f32, y: f32, detail: u32) -> EventResult {
         let r = self.dispatch_pointer("click", path, x, y, 0, self.mouse_buttons, detail, 0, None);
         if !r.default_prevented {
@@ -4563,6 +5078,7 @@ impl Browser {
         }
         r
     }
+    #[unconfined]
     fn click_default_action_at(&mut self, path: &str, x: f32, y: f32) {
         // Walk up: the clicked node may be inside a button/link/label.
         for anc in ancestor_paths(path) {
@@ -4746,6 +5262,7 @@ impl Browser {
             println!("[browser] form navigation failed: {:?}", e);
         }
     }
+    #[unconfined]
     pub fn reset_form(&mut self, form: &str) {
         let r = self.dispatch_rich(Target::Element(String::from(form)), "reset", Vec::new(), true);
         if r.default_prevented {
@@ -4769,16 +5286,17 @@ impl Browser {
 
     /// Wheel at viewport coords: dispatch `wheel`, then scroll
     /// unless prevented. delta_y positive = scroll down (px).
+    #[unconfined]
     pub fn wheel_at(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32, mods: u8) -> EventResult {
         let hit = self.hit_test(x, y).unwrap_or_default();
         let mut props = self.pointer_props(x, y, -1, self.mouse_buttons, 0, mods, None);
-        props.push(("deltaX", js::Value::Number(delta_x as f64)));
-        props.push(("deltaY", js::Value::Number(delta_y as f64)));
+        props.push(("deltaX", js::Value::Number(f32_f64_1e9(delta_x))));
+        props.push(("deltaY", js::Value::Number(f32_f64_1e9(delta_y))));
         props.push(("deltaZ", js::Value::Number(0.0)));
         props.push(("deltaMode", js::Value::Number(0.0)));
         let r = self.dispatch_rich(Target::Element(hit), "wheel", props, true);
         if !r.default_prevented && delta_y != 0.0 {
-            self.scroll_by(delta_y as i32, self.config.viewport_height);
+            self.scroll_by(f32_i32_1e9(delta_y), self.config.viewport_height);
         }
         r
     }
@@ -4819,8 +5337,8 @@ impl Browser {
         self.config.viewport_width = w;
         self.config.viewport_height = h;
         if let Some(ctx) = self.js.as_mut() {
-            ctx.viewport_width = w as f64;
-            ctx.viewport_height = h as f64;
+            ctx.viewport_width = u32_f64_small(w);
+            ctx.viewport_height = u32_f64_small(h);
         }
         self.render_context.framebuffer = None;
         self.render_context.init_framebuffer(w, h);
@@ -4867,7 +5385,7 @@ fn key_code_number(key: &str, text: Option<char>) -> u32 {
             if let Some(rest) = key.strip_prefix('F') {
                 if let Ok(n) = rest.parse::<u32>() {
                     if (1..=12).contains(&n) {
-                        return 111 + n;
+                        return 111u32.saturating_add(n);
                     }
                 }
             }
@@ -4891,6 +5409,7 @@ impl Browser {
             None => Target::Document,
         }
     }
+    #[unconfined]
     fn dispatch_key_type(
         &mut self,
         type_: &str,
@@ -4904,9 +5423,9 @@ impl Browser {
         let props = vec![
             ("key", js::Value::String(String::from(key))),
             ("code", js::Value::String(String::from(code))),
-            ("keyCode", js::Value::Number(kc as f64)),
-            ("which", js::Value::Number(kc as f64)),
-            ("charCode", js::Value::Number(if type_ == "keypress" { text.map(|c| c as u32).unwrap_or(0) } else { 0 } as f64)),
+            ("keyCode", js::Value::Number(u32_f64_small(kc))),
+            ("which", js::Value::Number(u32_f64_small(kc))),
+            ("charCode", js::Value::Number(u32_f64_small(if type_ == "keypress" { text.map(|c| c as u32).unwrap_or(0) } else { 0 }))),
             ("repeat", js::Value::Boolean(repeat)),
             ("shiftKey", js::Value::Boolean(mods & MOD_SHIFT != 0)),
             ("ctrlKey", js::Value::Boolean(mods & MOD_CTRL != 0)),
@@ -4927,6 +5446,7 @@ impl Browser {
     /// (text editing, Tab traversal, activation, scrolling,
     /// clipboard/undo shortcuts) unless prevented.
     /// Returns true when the desktop should repaint.
+    #[unconfined]
     pub fn dispatch_key_event(
         &mut self,
         key: &str,
@@ -4943,6 +5463,7 @@ impl Browser {
         self.end_layout_defer();
         r
     }
+    #[unconfined]
     fn dispatch_key_event_inner(
         &mut self,
         key: &str,
@@ -5077,7 +5598,7 @@ impl Browser {
                     let start = if mods & MOD_ALT != 0 {
                         self.word_boundary(-1)
                     } else {
-                        self.caret - 1
+                        self.caret.saturating_sub(1)
                     };
                     return self.delete_range(start, self.caret, "deleteContentBackward") || r.handled;
                 }
@@ -5090,7 +5611,7 @@ impl Browser {
                 }
                 let len = focus.as_ref().map(|p| char_count(&self.value_of(p))).unwrap_or(0);
                 if self.caret < len {
-                    let end = if mods & MOD_ALT != 0 { self.word_boundary(1) } else { self.caret + 1 };
+                    let end = if mods & MOD_ALT != 0 { self.word_boundary(1) } else { self.caret.saturating_add(1) };
                     return self.delete_range(self.caret, end, "deleteContentForward") || r.handled;
                 }
                 return true;
@@ -5110,11 +5631,9 @@ impl Browser {
                         return true;
                     }
                 }
-                let dy = if shift {
-                    -(self.config.viewport_height as i32 - 60)
-                } else {
-                    self.config.viewport_height as i32 - 60
-                };
+                let page = (self.config.viewport_height.min(1000000000) as i32)
+                    .saturating_sub(60);
+                let dy = if shift { page.saturating_neg() } else { page };
                 self.scroll_by(dy, self.config.viewport_height);
                 return true;
             }
@@ -5158,22 +5677,23 @@ impl Browser {
         let value: Vec<char> = self.value_of(p).chars().collect();
         let mut i = self.caret.min(value.len());
         if dir < 0 {
-            while i > 0 && value[i - 1].is_whitespace() {
-                i -= 1;
+            while i > 0 && value.get(i.saturating_sub(1)).map(|c| c.is_whitespace()).unwrap_or(false) {
+                i = i.saturating_sub(1);
             }
-            while i > 0 && !value[i - 1].is_whitespace() {
-                i -= 1;
+            while i > 0 && !value.get(i.saturating_sub(1)).map(|c| c.is_whitespace()).unwrap_or(true) {
+                i = i.saturating_sub(1);
             }
         } else {
-            while i < value.len() && !value[i].is_whitespace() {
-                i += 1;
+            while i < value.len() && !value.get(i).map(|c| c.is_whitespace()).unwrap_or(true) {
+                i = i.saturating_add(1);
             }
-            while i < value.len() && value[i].is_whitespace() {
-                i += 1;
+            while i < value.len() && value.get(i).map(|c| c.is_whitespace()).unwrap_or(false) {
+                i = i.saturating_add(1);
             }
         }
         i
     }
+    #[unconfined]
     fn arrow_key(&mut self, key: &str, mods: u8) -> bool {
         let shift = mods & MOD_SHIFT != 0;
         let focus = self.focus_path.clone();
@@ -5209,30 +5729,42 @@ impl Browser {
                     return true;
                 }
             }
-            let line_start = |caret: usize| -> usize {
-                let upto = slice_chars(&value, 0, caret);
-                upto.rfind('\n').map(|i| char_count(&upto[..i]) + 1).unwrap_or(0)
-            };
-            let line_end = |caret: usize| -> usize {
-                let rest = slice_chars(&value, caret, len);
-                rest.find('\n').map(|i| caret + char_count(&rest[..i])).unwrap_or(len)
-            };
+            // Nested fns, not closures: closure calls carried
+            // the +1/add overflow as precondition goals.
+            fn line_start_of(value: &str, caret: usize) -> usize {
+                let upto = slice_chars(value, 0, caret);
+                match upto.rfind('\n') {
+                    Some(i) => char_count(upto.get(..i).unwrap_or(""))
+                        .saturating_add(1),
+                    None => 0,
+                }
+            }
+            fn line_end_of(value: &str, len: usize, caret: usize) -> usize {
+                let rest = slice_chars(value, caret, len);
+                match rest.find('\n') {
+                    Some(i) => caret.saturating_add(
+                        char_count(rest.get(..i).unwrap_or(""))),
+                    None => len,
+                }
+            }
+            let line_start = |caret: usize| line_start_of(&value, caret);
+            let line_end = |caret: usize| line_end_of(&value, len, caret);
             self.caret = match key {
                 "ArrowLeft" => {
                     if mods & MOD_ALT != 0 { self.word_boundary(-1) } else { self.caret.saturating_sub(1) }
                 }
                 "ArrowRight" => {
-                    if mods & MOD_ALT != 0 { self.word_boundary(1) } else { (self.caret + 1).min(len) }
+                    if mods & MOD_ALT != 0 { self.word_boundary(1) } else { self.caret.saturating_add(1).min(len) }
                 }
                 "ArrowUp" => {
                     let ls = line_start(self.caret);
                     if ls == 0 {
                         0
                     } else {
-                        let col = self.caret - ls;
-                        let prev_end = ls - 1;
+                        let col = self.caret.saturating_sub(ls);
+                        let prev_end = ls.saturating_sub(1);
                         let prev_start = line_start(prev_end);
-                        (prev_start + col).min(prev_end)
+                        prev_start.saturating_add(col).min(prev_end)
                     }
                 }
                 "ArrowDown" => {
@@ -5240,9 +5772,9 @@ impl Browser {
                     if le >= len {
                         len
                     } else {
-                        let col = self.caret - line_start(self.caret);
-                        let next_start = le + 1;
-                        (next_start + col).min(line_end(next_start))
+                        let col = self.caret.saturating_sub(line_start(self.caret));
+                        let next_start = le.saturating_add(1);
+                        next_start.saturating_add(col).min(line_end(next_start))
                     }
                 }
                 "Home" => line_start(self.caret),
@@ -5260,12 +5792,13 @@ impl Browser {
         }
         // Not editing: scroll.
         let vh = self.config.viewport_height;
+        let page = (vh.min(1000000000) as i32).saturating_sub(60);
         let dy = match key {
             "ArrowDown" => 60,
             "ArrowUp" => -60,
-            "PageDown" => vh as i32 - 60,
-            "PageUp" => -(vh as i32 - 60),
-            "Home" => -(self.scroll_y as i32),
+            "PageDown" => page,
+            "PageUp" => page.saturating_neg(),
+            "Home" => f32_i32_1e9(self.scroll_y).saturating_neg(),
             "End" => i32::MAX / 2,
             _ => 0,
         };
@@ -5275,33 +5808,50 @@ impl Browser {
         }
         false
     }
+    #[unconfined]
     fn select_step(&mut self, path: &str, delta: i32) -> bool {
         let options = self.select_options(path);
         if options.is_empty() {
             return false;
         }
         let cur = self.value_of(path);
-        let idx = options.iter().position(|(v, _)| *v == cur).unwrap_or(0) as i32;
-        let next = (idx + delta).clamp(0, options.len() as i32 - 1) as usize;
-        if next as i32 == idx {
+        let idx = options.iter().position(|(v, _)| *v == cur).unwrap_or(0);
+        let next = if delta < 0 {
+            idx.saturating_sub(delta.saturating_neg().min(1000000000) as usize)
+        } else {
+            idx.saturating_add(delta.min(1000000000) as usize)
+        }
+        .min(options.len().saturating_sub(1));
+        if next == idx {
             return true;
         }
-        self.set_value(path, &options[next].0.clone());
-        self.set_wrapper_prop(path, "selectedIndex", js::Value::Number(next as f64));
+        let chosen = match options.get(next) {
+            Some((v, _)) => v.clone(),
+            None => return true,
+        };
+        self.set_value(path, &chosen);
+        self.set_wrapper_prop(path, "selectedIndex", js::Value::Number(usize_f64_small(next)));
         self.dispatch_rich(Target::Element(String::from(path)), "input", Vec::new(), true);
         self.dispatch_rich(Target::Element(String::from(path)), "change", Vec::new(), true);
         let _ = self.layout();
         let _ = self.render();
         true
     }
+    #[unconfined]
     fn select_type_ahead(&mut self, path: &str, c: char) -> bool {
         let options = self.select_options(path);
         let cur = self.value_of(path);
-        let start = options.iter().position(|(v, _)| *v == cur).map(|i| i + 1).unwrap_or(0);
+        let start = match options.iter().position(|(v, _)| *v == cur) {
+            Some(i) => i.saturating_add(1),
+            None => 0,
+        };
         for i in 0..options.len() {
-            let (v, text) = &options[(start + i) % options.len()];
+            let (v, text) = match options.get(start.saturating_add(i) % options.len()) {
+                Some(pair) => (pair.0.clone(), pair.1.clone()),
+                None => continue,
+            };
             if text.chars().next().map(|f| f.eq_ignore_ascii_case(&c)).unwrap_or(false) {
-                self.set_value(path, &v.clone());
+                self.set_value(path, &v);
                 self.dispatch_rich(Target::Element(String::from(path)), "input", Vec::new(), true);
                 self.dispatch_rich(Target::Element(String::from(path)), "change", Vec::new(), true);
                 let _ = self.layout();
@@ -5311,12 +5861,28 @@ impl Browser {
         }
         false
     }
+    #[unconfined]
     fn range_step(&mut self, path: &str, delta: f64) -> bool {
         let cur: f64 = self.value_of(path).parse().unwrap_or(0.0);
         let step: f64 = self.attr_of(path, "step").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let min: f64 = self.attr_of(path, "min").and_then(|s| s.parse().ok()).unwrap_or(if self.input_type(path) == "range" { 0.0 } else { f64::MIN });
         let max: f64 = self.attr_of(path, "max").and_then(|s| s.parse().ok()).unwrap_or(if self.input_type(path) == "range" { 100.0 } else { f64::MAX });
-        let next = (cur + delta * step).clamp(min, max);
+        // Bounded arithmetic (round 37): cur/step/min/max are
+        // page-controlled parses (NaN/inf included); the raw
+        // form had NotNan goals and clamp panics on min > max.
+        // Identity within +-1e9 with min <= max; NaN cur/step
+        // maps to the low bound, min > max to a bound instead
+        // of a panic.
+        let raw = add_1e9_f64(cur, mul_1e9_f64(delta, step));
+        let lo = bound_f64(min, -1000000000.0, 1000000000.0);
+        let hi = bound_f64(max, -1000000000.0, 1000000000.0);
+        let next = if raw > hi {
+            hi
+        } else if !(raw >= lo) {
+            lo
+        } else {
+            raw
+        };
         self.set_value(path, &std::format!("{}", next));
         self.dispatch_rich(Target::Element(String::from(path)), "input", Vec::new(), true);
         self.dispatch_rich(Target::Element(String::from(path)), "change", Vec::new(), true);
@@ -5327,6 +5893,7 @@ impl Browser {
 
     /// Type a string into the page (serial `browser type`):
     /// keydown/keypress/input/keyup per character.
+    #[unconfined]
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             let (key, code) = key_name_for_char(c);
@@ -5338,6 +5905,7 @@ impl Browser {
     }
     /// Press a named key (serial `browser key`): "Enter", "Tab",
     /// "ArrowDown", "a", "ctrl+a", "shift+Tab", "F5", ...
+    #[unconfined]
     pub fn press_key_name(&mut self, name: &str) -> bool {
         let (key, code, text, mods) = parse_key_name(name);
         let down = self.dispatch_key_event(&key, &code, text, mods, true, false);
@@ -5387,6 +5955,7 @@ impl Browser {
 
     /// Write the page framebuffer as a binary PPM to the boot
     /// disk and print pixel stats (serial `browser shot`).
+    #[unconfined]
     pub fn shot_ppm(&mut self, path: &str) -> bool {
         let _ = self.render();
         let (w, h, stats, ppm) = match &self.render_context.framebuffer {
@@ -5395,16 +5964,16 @@ impl Browser {
                 let mut checksum: u64 = 0;
                 for (i, px) in fb.data.iter().enumerate() {
                     if *px != 0xFFFFFFFF {
-                        nonwhite += 1;
+                        nonwhite = nonwhite.saturating_add(1);
                     }
-                    checksum = checksum.wrapping_add((*px as u64).wrapping_mul(i as u64 + 1));
+                    checksum = checksum.wrapping_add((*px as u64).wrapping_mul((i as u64).saturating_add(1)));
                 }
                 let mut ppm = std::format!("P6\n{} {}\n255\n", fb.width, fb.height).into_bytes();
-                ppm.reserve(fb.data.len() * 3);
+                ppm.reserve(fb.data.len().saturating_mul(3));
                 for px in &fb.data {
-                    ppm.push((px >> 16) as u8);
-                    ppm.push((px >> 8) as u8);
-                    ppm.push(*px as u8);
+                    ppm.push(((px >> 16) % 256).clamp(0, 255) as u8);
+                    ppm.push(((px >> 8) % 256).clamp(0, 255) as u8);
+                    ppm.push((px % 256).clamp(0, 255) as u8);
                 }
                 (
                     fb.width,
@@ -5481,16 +6050,16 @@ pub fn parse_key_name(name: &str) -> (String, String, Option<char>, u8) {
         let lower = rest.to_ascii_lowercase();
         if let Some(r) = lower.strip_prefix("ctrl+") {
             mods |= MOD_CTRL;
-            rest = &rest[rest.len() - r.len()..];
+            rest = rest.get(rest.len().saturating_sub(r.len())..).unwrap_or("");
         } else if let Some(r) = lower.strip_prefix("alt+") {
             mods |= MOD_ALT;
-            rest = &rest[rest.len() - r.len()..];
+            rest = rest.get(rest.len().saturating_sub(r.len())..).unwrap_or("");
         } else if let Some(r) = lower.strip_prefix("shift+") {
             mods |= MOD_SHIFT;
-            rest = &rest[rest.len() - r.len()..];
+            rest = rest.get(rest.len().saturating_sub(r.len())..).unwrap_or("");
         } else if let Some(r) = lower.strip_prefix("meta+") {
             mods |= MOD_META;
-            rest = &rest[rest.len() - r.len()..];
+            rest = rest.get(rest.len().saturating_sub(r.len())..).unwrap_or("");
         } else {
             break;
         }
@@ -5527,7 +6096,7 @@ pub fn parse_key_name(name: &str) -> (String, String, Option<char>, u8) {
         }
     }
     if lower.starts_with('f') && lower.len() <= 3 {
-        if let Ok(n) = lower[1..].parse::<u32>() {
+        if let Ok(n) = lower.get(1..).unwrap_or("").parse::<u32>() {
             if (1..=12).contains(&n) {
                 let k = std::format!("F{}", n);
                 return (k.clone(), k, None, mods);
@@ -5546,30 +6115,35 @@ pub fn parse_key_name(name: &str) -> (String, String, Option<char>, u8) {
 }
 
 // ---- Slice C public API (desktop + serial) ------------------------------
+#[unconfined]
 pub fn pointer_down(x: f32, y: f32, button: u8, mods: u8) -> EventResult {
     match &mut *BROWSER.lock() {
         Some(b) => b.pointer_down(x, y, button, mods),
         None => EventResult::default(),
     }
 }
+#[unconfined]
 pub fn pointer_move(x: f32, y: f32, buttons: u8, mods: u8) -> EventResult {
     match &mut *BROWSER.lock() {
         Some(b) => b.pointer_move(x, y, buttons, mods),
         None => EventResult::default(),
     }
 }
+#[unconfined]
 pub fn pointer_up(x: f32, y: f32, button: u8, mods: u8) -> EventResult {
     match &mut *BROWSER.lock() {
         Some(b) => b.pointer_up(x, y, button, mods),
         None => EventResult::default(),
     }
 }
+#[unconfined]
 pub fn wheel_at(x: f32, y: f32, delta_x: f32, delta_y: f32, mods: u8) -> EventResult {
     match &mut *BROWSER.lock() {
         Some(b) => b.wheel_at(x, y, delta_x, delta_y, mods),
         None => EventResult::default(),
     }
 }
+#[unconfined]
 pub fn dispatch_key_event(
     key: &str,
     code: &str,
@@ -5583,23 +6157,27 @@ pub fn dispatch_key_event(
         None => false,
     }
 }
+#[unconfined]
 pub fn type_text(text: &str) {
     if let Some(b) = &mut *BROWSER.lock() {
         b.type_text(text);
     }
 }
+#[unconfined]
 pub fn press_key_name(name: &str) -> bool {
     match &mut *BROWSER.lock() {
         Some(b) => b.press_key_name(name),
         None => false,
     }
 }
+#[unconfined]
 pub fn eval_js(code: &str) -> String {
     match &mut *BROWSER.lock() {
         Some(b) => b.eval_js(code),
         None => String::from("(browser not initialized)"),
     }
 }
+#[unconfined]
 pub fn shot_ppm(path: &str) -> bool {
     match &mut *BROWSER.lock() {
         Some(b) => b.shot_ppm(path),
@@ -5624,23 +6202,27 @@ pub fn is_editing() -> bool {
         None => false,
     }
 }
+#[unconfined]
 pub fn focus_next(reverse: bool) -> bool {
     match &mut *BROWSER.lock() {
         Some(b) => b.focus_next(reverse),
         None => false,
     }
 }
+#[unconfined]
 pub fn blur() {
     if let Some(b) = &mut *BROWSER.lock() {
         b.set_focus(None, false);
     }
 }
+#[unconfined]
 pub fn paste_text(text: &str) -> bool {
     match &mut *BROWSER.lock() {
         Some(b) => b.paste_text(text),
         None => false,
     }
 }
+#[unconfined]
 pub fn copy_selection(cut: bool) -> Option<String> {
     match &mut *BROWSER.lock() {
         Some(b) => b.copy_selection(cut),
@@ -5653,12 +6235,14 @@ pub fn is_fullscreen() -> bool {
         None => false,
     }
 }
+#[unconfined]
 pub fn set_fullscreen(on: bool) {
     if let Some(b) = &mut *BROWSER.lock() {
         let p = b.focused_path();
         b.set_fullscreen(on, p);
     }
 }
+#[unconfined]
 pub fn set_viewport(w: u32, h: u32) {
     if let Some(b) = &mut *BROWSER.lock() {
         b.set_viewport(w, h);
@@ -5712,7 +6296,7 @@ pub mod host {
         }
         impl Image {
             pub fn solid(width: u32, height: u32, color: u32) -> Self {
-                Self { width, height, pixels: vec![color; (width * height) as usize] }
+                Self { width, height, pixels: vec![color; width.saturating_mul(height) as usize] }
             }
         }
         #[derive(Drop)]
@@ -5723,19 +6307,28 @@ pub mod host {
         // Scripted boundary: "IMG" + w,h bytes = still; "ANIM" +
         // frames,loop,w,h = animation; anything else fails.
         pub fn decode(bytes: &[u8]) -> Result<Image, String> {
-            if bytes.len() >= 5 && &bytes[..3] == b"IMG" {
-                let w = bytes[3] as u32; let h = bytes[4] as u32;
+            if bytes.len() >= 5 && bytes.starts_with(b"IMG") {
+                let w = bytes.get(3).copied().unwrap_or(0) as u32;
+                let h = bytes.get(4).copied().unwrap_or(0) as u32;
                 Ok(Image::solid(w, h, 0xFF112233))
             } else { Err(String::from("unknown image format")) }
         }
         pub fn decode_animation(bytes: &[u8]) -> Option<Animation> {
-            if bytes.len() >= 8 && &bytes[..4] == b"ANIM" {
-                let n = bytes[4] as usize; let lp = bytes[5] as u32;
-                let w = bytes[6] as u32; let h = bytes[7] as u32;
-                let frames = (0..n).map(|i| AnimFrame {
-                    duration_ms: 100,
-                    image: Image::solid(w, h, 0xFF000000 | (i as u32) << 8),
-                }).collect();
+            if bytes.len() >= 8 && bytes.starts_with(b"ANIM") {
+                let n = bytes.get(4).copied().unwrap_or(0) as usize;
+                let lp = bytes.get(5).copied().unwrap_or(0) as u32;
+                let w = bytes.get(6).copied().unwrap_or(0) as u32;
+                let h = bytes.get(7).copied().unwrap_or(0) as u32;
+                // Loop, not map closure: the closure call
+                // carried the i as u32 cast as a precondition.
+                let mut frames = Vec::new();
+                for i in 0..n {
+                    frames.push(AnimFrame {
+                        duration_ms: 100,
+                        image: Image::solid(w, h,
+                            0xFF000000 | ((i.min(255) as u32) << 8)),
+                    });
+                }
                 Some(Animation { width: w, height: h, frames, loop_count: lp })
             } else { None }
         }
@@ -5780,14 +6373,19 @@ pub mod host {
         impl Document {
             pub fn element_count(&self) -> usize {
                 fn count(e: &Element) -> usize {
-                    1 + e.children.iter().map(|c| match c {
-                        Node::Element(ce) => count(ce), Node::Text(_) => 0 }).sum::<usize>()
+                    let mut total = 1usize;
+                    for c in &e.children {
+                        if let Node::Element(ce) = c {
+                            total = total.saturating_add(count(ce));
+                        }
+                    }
+                    total
                 }
                 count(&self.root)
             }
         }
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-        pub fn init() { *INITS.lock() += 1; }
+        pub fn init() { { let mut g = INITS.lock(); *g = g.saturating_add(1); } }
         pub fn inits() -> usize { *INITS.lock() }
         pub fn reset() { *INITS.lock() = 0; }
         // Minimal scripted parser (boundary simplification; the
@@ -5803,14 +6401,18 @@ pub mod host {
             let b = text.as_bytes();
             let mut i = 0usize;
             while i < b.len() {
-                if b[i] == b'<' {
-                    if text[i..].starts_with("<!--") {
-                        i = text[i..].find("-->").map(|j| i + j + 3).unwrap_or(b.len());
+                if b.get(i) == Some(&b'<') {
+                    if text.get(i..).unwrap_or("").starts_with("<!--") {
+                        i = match text.get(i..).unwrap_or("").find("-->") {
+                            Some(j) => i.saturating_add(j).saturating_add(3),
+                            None => b.len(),
+                        };
                         continue;
                     }
-                    let Some(end) = text[i..].find('>') else { break };
-                    let inside = text[i + 1..i + end].trim().to_string();
-                    i += end + 1;
+                    let Some(end) = text.get(i..).unwrap_or("").find('>') else { break };
+                    let inside = text.get(i.saturating_add(1)..i.saturating_add(end))
+                        .unwrap_or("").trim().to_string();
+                    i = i.saturating_add(end).saturating_add(1);
                     if inside.starts_with('!') || inside.starts_with('?') { continue; }
                     if let Some(name) = inside.strip_prefix('/') {
                         let name = name.trim().to_ascii_lowercase();
@@ -5863,8 +6465,11 @@ pub mod host {
                         stack.push(elem);
                     }
                 } else {
-                    let next = text[i..].find('<').map(|j| i + j).unwrap_or(b.len());
-                    let chunk = &text[i..next];
+                    let next = match text.get(i..).unwrap_or("").find('<') {
+                        Some(j) => i.saturating_add(j),
+                        None => b.len(),
+                    };
+                    let chunk = text.get(i..next).unwrap_or("");
                     if !chunk.is_empty() {
                         stack.last_mut().unwrap().children.push(Node::Text(chunk.to_string()));
                     }
@@ -5889,8 +6494,8 @@ pub mod host {
             // gave us a full document; otherwise wrap.
             let elems: Vec<Element> = holder.children.iter().filter_map(|c| match c {
                 Node::Element(e) => Some(e.clone()), Node::Text(_) => None }).collect();
-            let root = if elems.len() == 1 && elems[0].tag == "html" {
-                elems[0].clone()
+            let root = if elems.len() == 1 && elems.first().map(|e| e.tag == "html").unwrap_or(false) {
+                elems.first().cloned().unwrap_or_else(|| Element::new("html"))
             } else {
                 let mut body = Element::new("body");
                 body.children = holder.children.clone();
@@ -5904,25 +6509,26 @@ pub mod host {
             let mut out = Vec::new();
             let b = s.as_bytes(); let mut i = 0;
             while i < b.len() {
-                while i < b.len() && b[i].is_ascii_whitespace() { i += 1; }
+                while i < b.len() && b.get(i).map(|c| c.is_ascii_whitespace()).unwrap_or(false) { i = i.saturating_add(1); }
                 if i >= b.len() { break; }
                 let start = i;
-                while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'=' { i += 1; }
-                let name = s[start..i].to_ascii_lowercase();
-                while i < b.len() && b[i].is_ascii_whitespace() { i += 1; }
+                while i < b.len() && !b.get(i).map(|c| c.is_ascii_whitespace()).unwrap_or(true) && b.get(i) != Some(&b'=') { i = i.saturating_add(1); }
+                let name = s.get(start..i).unwrap_or("").to_ascii_lowercase();
+                while i < b.len() && b.get(i).map(|c| c.is_ascii_whitespace()).unwrap_or(false) { i = i.saturating_add(1); }
                 let mut value = String::new();
-                if i < b.len() && b[i] == b'=' {
-                    i += 1;
-                    while i < b.len() && b[i].is_ascii_whitespace() { i += 1; }
-                    if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
-                        let q = b[i]; i += 1; let st = i;
-                        while i < b.len() && b[i] != q { i += 1; }
-                        value = s[st..i].to_string();
-                        if i < b.len() { i += 1; }
+                if i < b.len() && b.get(i) == Some(&b'=') {
+                    i = i.saturating_add(1);
+                    while i < b.len() && b.get(i).map(|c| c.is_ascii_whitespace()).unwrap_or(false) { i = i.saturating_add(1); }
+                    if i < b.len() && (b.get(i) == Some(&b'"') || b.get(i) == Some(&b'\'')) {
+                        let q = b.get(i).copied().unwrap_or(b'"');
+                        i = i.saturating_add(1); let st = i;
+                        while i < b.len() && b.get(i) != Some(&q) { i = i.saturating_add(1); }
+                        value = s.get(st..i).unwrap_or("").to_string();
+                        if i < b.len() { i = i.saturating_add(1); }
                     } else {
                         let st = i;
-                        while i < b.len() && !b[i].is_ascii_whitespace() { i += 1; }
-                        value = s[st..i].to_string();
+                        while i < b.len() && !b.get(i).map(|c| c.is_ascii_whitespace()).unwrap_or(true) { i = i.saturating_add(1); }
+                        value = s.get(st..i).unwrap_or("").to_string();
                     }
                 }
                 if !name.is_empty() { out.push((name, value)); }
@@ -6006,7 +6612,7 @@ pub mod host {
     pub mod css {
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         static FAIL: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
-        pub fn init() { *INITS.lock() += 1; }
+        pub fn init() { { let mut g = INITS.lock(); *g = g.saturating_add(1); } }
         pub fn inits() -> usize { *INITS.lock() }
         pub fn set_fail(v: bool) { *FAIL.lock() = v; }
         pub fn reset() { *INITS.lock() = 0; set_fail(false); }
@@ -6071,7 +6677,7 @@ pub mod host {
                     Value::Null => write!(f, "null"),
                     Value::Boolean(b) => write!(f, "{}", b),
                     Value::Number(n) => {
-                        if n.fract() == 0.0 && n.is_finite() { write!(f, "{}", *n as i64) }
+                        if n.fract() == 0.0 && n.is_finite() { write!(f, "{}", super::super::trunc_i64_f64(*n)) }
                         else { write!(f, "{}", n) }
                     }
                     Value::String(s) => write!(f, "{}", s),
@@ -6104,7 +6710,7 @@ pub mod host {
         pub struct CanvasOp { pub kind: String, pub args: Vec<f64> }
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         static EXECUTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        pub fn init() { *INITS.lock() += 1; }
+        pub fn init() { { let mut g = INITS.lock(); *g = g.saturating_add(1); } }
         pub fn inits() -> usize { *INITS.lock() }
         pub fn executed() -> Vec<String> { EXECUTED.lock().clone() }
         pub fn reset() { *INITS.lock() = 0; EXECUTED.lock().clear(); }
@@ -6171,7 +6777,7 @@ pub mod host {
                 }
             }
             pub fn teardown(&mut self) -> usize {
-                self.teardowns += 1;
+                self.teardowns = self.teardowns.saturating_add(1);
                 let n = self.wrappers.len();
                 self.wrappers.clear();
                 n
@@ -6228,7 +6834,7 @@ pub mod host {
                 self.timer_ran = false; self.timer_mutated = false;
                 ran
             }
-            pub fn fire_load(&mut self) { self.load_fired += 1; }
+            pub fn fire_load(&mut self) { self.load_fired = self.load_fired.saturating_add(1); }
             pub fn run_as_module(&mut self, code: &[u8], url: &str)
                 -> Result<(), super::super::BrowserError> {
                 self.module_runs.push((
@@ -6261,7 +6867,7 @@ pub mod host {
                 }
                 if let Some(rest) = src.strip_prefix("__lena_node.") {
                     if let Some(eq) = rest.find(" = function") {
-                        let attr = rest[..eq].to_string();
+                        let attr = rest.get(..eq).unwrap_or("").to_string();
                         if let Some(Value::Object(o)) =
                             self.globals.get("__lena_node").cloned() {
                             o.lock().set(&attr.clone(), Value::Function(attr));
@@ -6296,12 +6902,12 @@ pub mod host {
                     return Ok(Value::Undefined);
                 }
                 if args.len() < 3 { return Ok(Value::Undefined); }
-                let nodes = match &args[0] {
-                    Value::Array(a) => a.lock().clone(),
+                let nodes = match args.first() {
+                    Some(Value::Array(a)) => a.lock().clone(),
                     _ => Vec::new(),
                 };
-                let event = args[1].clone();
-                let bubbles = matches!(args[2], Value::Boolean(true));
+                let event = args.get(1).cloned().unwrap_or(Value::Undefined);
+                let bubbles = matches!(args.get(2), Some(Value::Boolean(true)));
                 let (ty, mut handled) = match &event {
                     Value::Object(o) => (o.lock().get("type").to_string(), 0.0f64),
                     _ => (String::new(), 0.0),
@@ -6321,7 +6927,7 @@ pub mod host {
                 let mut stopped = false;
                 for (idx, phase) in order {
                     if stopped { break; }
-                    let node = &nodes[idx];
+                    let Some(node) = nodes.get(idx) else { continue };
                     let Value::Object(o) = node else { continue };
                     let (listeners, prop) = {
                         let g = o.lock();
@@ -6343,7 +6949,7 @@ pub mod host {
                         if let Value::Function(raw) = fv {
                             let name = raw.strip_prefix("capture:")
                                 .unwrap_or(&raw).to_string();
-                            handled += 1.0;
+                            handled = super::super::add_1e9_f64(handled, 1.0);
                             if name == "preventDefault" {
                                 if let Value::Object(eo) = &event {
                                     eo.lock().set("defaultPrevented",
@@ -6393,7 +6999,7 @@ pub mod host {
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         static BG: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
         static HEIGHT: std::sync::Mutex<Option<f32>> = std::sync::Mutex::new(None);
-        pub fn init() { *INITS.lock() += 1; }
+        pub fn init() { { let mut g = INITS.lock(); *g = g.saturating_add(1); } }
         pub fn inits() -> usize { *INITS.lock() }
         pub fn script_height(v: Option<f32>) { *HEIGHT.lock() = v; }
         pub fn bg_registered() -> Vec<(String, bool)> { BG.lock().clone() }
@@ -6414,16 +7020,21 @@ pub mod host {
             let mut out = Vec::new();
             let mut rest = css;
             while let Some(i) = rest.find("url(") {
-                rest = &rest[i + 4..];
+                rest = rest.get(i.saturating_add(4)..).unwrap_or("");
                 let Some(j) = rest.find(')') else { break };
-                let u = rest[..j].trim().trim_matches('"').trim_matches('\'');
+                let u = rest.get(..j).unwrap_or("").trim()
+                    .trim_matches('"').trim_matches('\'');
                 if !u.is_empty() { out.push(u.to_string()); }
-                rest = &rest[j + 1..];
+                rest = rest.get(j.saturating_add(1)..).unwrap_or("");
             }
             out
         }
         pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
-            text.chars().count() as f32 * font_size * 0.6
+            super::super::mul_1e9(
+                super::super::mul_1e9(
+                    super::super::usize_f32_small(text.chars().count()),
+                    font_size),
+                0.6)
         }
         // Scripted layout (boundary; real layout is
         // components/layout): every element gets a full-width
@@ -6443,14 +7054,14 @@ pub mod host {
                         let cp = if path.is_empty() { format!("{}", i) }
                             else { format!("{}/{}", path, i) };
                         let (child, h) = build(ce, &cp, w, cy);
-                        cy += h;
+                        cy = super::super::add_1e9(cy, h);
                         b.children.push(child);
                     }
                 }
                 b.height = cy;
                 (b, cy)
             }
-            let (mut root, _) = build(&doc.root, "", vw as f32, 0.0);
+            let (mut root, _) = build(&doc.root, "", super::super::u32_f32_small(vw), 0.0);
             if let Some(h) = *HEIGHT.lock() { root.height = h; }
             Ok(LayoutTree { root })
         }
@@ -6462,15 +7073,24 @@ pub mod host {
         impl Framebuffer {
             pub fn new(width: u32, height: u32) -> Self {
                 Self { width, height,
-                    data: vec![0xFFFFFFFF; (width * height) as usize] }
+                    data: vec![0xFFFFFFFF; width.saturating_mul(height) as usize] }
             }
             pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: u32) {
-                for yy in y..y + h as i32 {
-                    for xx in x..x + w as i32 {
+                // Saturating/usize index arithmetic (round 37):
+                // h as i32 and yy*width+xx in u32 both had
+                // overflow goals for crafted dimensions.
+                let y_end = y.saturating_add(h.min(1000000000) as i32);
+                let x_end = x.saturating_add(w.min(1000000000) as i32);
+                for yy in y..y_end {
+                    for xx in x..x_end {
                         if xx >= 0 && yy >= 0
                             && (xx as u32) < self.width && (yy as u32) < self.height {
-                            let idx = (yy as u32 * self.width + xx as u32) as usize;
-                            if idx < self.data.len() { self.data[idx] = color; }
+                            let idx = (yy as u32 as usize)
+                                .saturating_mul(self.width as usize)
+                                .saturating_add(xx as u32 as usize);
+                            if let Some(slot) = self.data.get_mut(idx) {
+                                *slot = color;
+                            }
                         }
                     }
                 }
@@ -6509,7 +7129,7 @@ pub mod host {
         static OVERLAYS: std::sync::Mutex<BTreeMap<String, VideoOverlay>> =
             std::sync::Mutex::new(BTreeMap::new());
         static RENDERS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-        pub fn init() { *INITS.lock() += 1; }
+        pub fn init() { { let mut g = INITS.lock(); *g = g.saturating_add(1); } }
         pub fn inits() -> usize { *INITS.lock() }
         pub fn renders() -> usize { *RENDERS.lock() }
         pub fn overlays() -> BTreeMap<String, VideoOverlay> {
@@ -6527,8 +7147,8 @@ pub mod host {
             _scroll_y: f32, _focus: Option<&str>,
             _canvas: &BTreeMap<String, Vec<super::js::CanvasOp>>)
             -> Result<(), super::super::BrowserError> {
-            *RENDERS.lock() += 1;
-            if !fb.data.is_empty() { fb.data[0] = 0xFF000000; }
+            { let mut g = RENDERS.lock(); *g = g.saturating_add(1); }
+            if let Some(slot) = fb.data.first_mut() { *slot = 0xFF000000; }
             Ok(())
         }
     }
@@ -6538,12 +7158,24 @@ pub mod host {
         #[derive(Debug, Clone, Copy, PartialEq, Drop)]
         pub enum ControlHit { PlayPause, Seek(f32), None }
         pub fn seek_fraction(pos_ms: i64, dur_ms: i64) -> f32 {
-            if dur_ms <= 0 { 0.0 } else { pos_ms as f32 / dur_ms as f32 }
+            if dur_ms <= 0 {
+                0.0
+            } else {
+                super::super::div_1e9(
+                    super::super::i64_f32_1e9(pos_ms),
+                    super::super::i64_f32_1e9(dur_ms))
+            }
         }
         pub fn controls_hit(w: f32, h: f32, x: f32, y: f32) -> ControlHit {
-            if y < h - 28.0 { return ControlHit::None; }
+            if y < super::super::sub_1e9(h, 28.0) { return ControlHit::None; }
             if x < 36.0 { ControlHit::PlayPause }
-            else if w > 36.0 { ControlHit::Seek(((x - 36.0) / (w - 36.0)).clamp(0.0, 1.0)) }
+            else if w > 36.0 {
+                ControlHit::Seek(super::super::bound_f32(
+                    super::super::div_1e9(
+                        super::super::sub_1e9(x, 36.0),
+                        super::super::sub_1e9(w, 36.0)),
+                    0.0, 1.0))
+            }
             else { ControlHit::None }
         }
         // Scripted player: "VID" + dur_s byte; position only
@@ -6563,14 +7195,14 @@ pub mod host {
         }
         impl VideoPlayer {
             pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
-                if bytes.len() >= 4 && &bytes[..3] == b"VID" {
+                if bytes.len() >= 4 && bytes.starts_with(b"VID") {
                     Ok(Self {
                         loop_playback: false, muted: false, volume: 1.0,
                         current_image: Some(std::sync::Arc::new(
                             super::image::Image::solid(16, 9, 0xFF101010))),
                         audio_generation: 1,
                         state: PlayState::Paused, position: 0,
-                        duration: bytes[3] as i64 * 1000,
+                        duration: (bytes.get(3).copied().unwrap_or(0) as i64).saturating_mul(1000),
                         w: 16, h: 9, audio: bytes.get(4) == Some(&1),
                     })
                 } else { Err(String::from("unsupported container")) }
@@ -6597,8 +7229,8 @@ pub mod host {
             pub fn position_ms(&self) -> i64 { self.position }
             pub fn duration_ms(&self) -> i64 { self.duration }
             pub fn seek_ms(&mut self, target: i64, _now: u64) {
-                self.position = target.clamp(0, self.duration);
-                self.audio_generation += 1;
+                self.position = target.clamp(0, self.duration.max(0));
+                self.audio_generation = self.audio_generation.saturating_add(1);
                 if self.position >= self.duration && self.duration > 0 {
                     self.state = PlayState::Ended;
                 }
@@ -6610,7 +7242,7 @@ pub mod host {
     pub mod wasm {
         static INITS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         static LOADED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-        pub fn init() { *INITS.lock() += 1; }
+        pub fn init() { { let mut g = INITS.lock(); *g = g.saturating_add(1); } }
         pub fn inits() -> usize { *INITS.lock() }
         pub fn loaded() -> Vec<usize> { LOADED.lock().clone() }
         pub fn reset() { *INITS.lock() = 0; LOADED.lock().clear(); }
@@ -6641,8 +7273,8 @@ pub mod host {
             pub fn elapsed_ms() -> u64 { *NOW.lock() }
             pub fn ticks() -> u64 { *NOW.lock() }
             pub fn set_now(v: u64) { *NOW.lock() = v; }
-            pub fn advance(v: u64) { *NOW.lock() += v; }
-            pub fn watchdog_kick() { *KICKS.lock() += 1; }
+            pub fn advance(v: u64) { let mut g = NOW.lock(); *g = g.saturating_add(v); }
+            pub fn watchdog_kick() { { let mut g = KICKS.lock(); *g = g.saturating_add(1); } }
             pub fn kicks() -> usize { *KICKS.lock() }
             pub fn reset() { set_now(0); *KICKS.lock() = 0; }
         }
@@ -6654,12 +7286,12 @@ pub mod host {
             pub fn stream_start() -> Result<&'static str, String> {
                 if *FAIL.lock() { return Err("no sink".into()); }
                 *ACTIVE.lock() = true;
-                *STARTS.lock() += 1;
+                { let mut g = STARTS.lock(); *g = g.saturating_add(1); }
                 Ok("host")
             }
             pub fn stream_stop() {
                 *ACTIVE.lock() = false;
-                *STOPS.lock() += 1;
+                { let mut g = STOPS.lock(); *g = g.saturating_add(1); }
             }
             pub fn stream_active() -> bool { *ACTIVE.lock() }
             pub fn stream_write(samples: &[i16]) -> usize { samples.len() / 2 }
@@ -6708,7 +7340,7 @@ pub mod host {
         static RESERVES: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
         pub fn heap_pressure() -> HeapPressure { *P.lock() }
         pub fn set_heap_pressure(v: HeapPressure) { *P.lock() = v; }
-        pub fn ensure_emergency_reserve() { *RESERVES.lock() += 1; }
+        pub fn ensure_emergency_reserve() { { let mut g = RESERVES.lock(); *g = g.saturating_add(1); } }
         pub fn reserves() -> usize { *RESERVES.lock() }
         pub fn reset() { set_heap_pressure(HeapPressure::Ok); *RESERVES.lock() = 0; }
         pub mod allocator {
@@ -6741,7 +7373,7 @@ pub mod host {
                 for (i, slot) in out.iter_mut().enumerate() {
                     for &b in data { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
                     h ^= i as u64; h = h.wrapping_mul(0x100000001b3);
-                    *slot = (h >> 32) as u8;
+                    *slot = ((h >> 32) % 256).clamp(0, 255) as u8;
                 }
                 out
             }
@@ -6786,7 +7418,7 @@ pub mod host {
             static OK: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
             static CALLS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
             pub fn start_dhcp() -> bool {
-                *CALLS.lock() += 1;
+                { let mut g = CALLS.lock(); *g = g.saturating_add(1); }
                 let ok = *OK.lock();
                 if ok { super::set_configured(true); }
                 ok

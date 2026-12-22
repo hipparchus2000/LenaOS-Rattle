@@ -15,6 +15,8 @@
 // checks below (Jeff method). Round 31: non-finite
 // weights/scales are Err on every path (inf/NaN Ok pins
 // inverted), block fns return Result, short block Err.
+// Round 37: ACT_B activation bound, NaN x Err on quant
+// paths, dot/sum saturation pins at the end.
 #[path = "lib.rs"]
 mod lib;
 use lib::*;
@@ -676,6 +678,75 @@ fn main() {
             } else {
                 ok &= r.is_ok() && o.iter().all(|v| v.is_finite());
             }
+        }
+        ok
+    });
+
+    // Round 37 Jeff boundary: ACT_B = 2^60 activation
+    // bound on quant dot paths (limit-1/limit/limit+1
+    // in f32 steps: spacing at 2^60 is 2^37), NaN/inf x
+    // Err on EVERY path incl. quant scalar/multiacc
+    // (the whisper-copy sat_act-first bug), xsums past
+    // ACT_B Err, F32 exact MAX retained, dot/sum
+    // saturation pin (no Err channel).
+    check("r37-act-boundary", {
+        let act = 1152921504606846976.0f32; // 2^60
+        let below = f32::from_bits(act.to_bits() - 1);
+        let above = f32::from_bits(act.to_bits() + 1);
+        let mut blk = [0u8; 34]; // Q8_0, d=0, qs=0
+        blk[2] = 1;
+        // d=0: term 0 whatever x (within bound).
+        dequant_dot_scalar(8, &blk, &[below; 32]).is_ok()
+            && dequant_dot_scalar(8, &blk, &[act; 32]).is_ok()
+            && dequant_dot_scalar(8, &blk, &[above; 32])
+                == Err("non-finite dot result")
+            && dequant_dot_scalar(8, &blk, &[-above; 32])
+                == Err("non-finite dot result")
+            && dequant_dot_multiacc(8, &blk, &[above; 32], &[])
+                == Err("non-finite dot result")
+            && dequant_dot(8, &blk, &[f32::NAN; 32])
+                == Err("non-finite dot result")
+            && dequant_dot_multiacc(2, &[0; 18], &[f32::NAN; 32], &[0.0])
+                == Err("non-finite dot result")
+            && dequant_dot_xsums(2, &[0; 18], &[1.0; 32], &[above])
+                == Err("non-finite dot result")
+            && dequant_dot_xsums(2, &[0; 18], &[1.0; 32], &[f32::INFINITY])
+                == Err("non-finite dot result")
+            // F32 exact: MAX Ok, MAX*2 Err (round-31 pin).
+            && dequant_dot_xsums(0, &f32::MAX.to_le_bytes(), &[1.0], &[])
+                == Ok(f32::MAX)
+            && dequant_dot_multiacc(0, &[0; 4], &[1.0], &[])
+                == Err("multiacc: type not implemented")
+            // dot/sum saturation: NaN -> -2^60 operand.
+            && dot_scalar(&[f32::NAN], &[1.0]) == -act
+            && sum_f32(&[f32::INFINITY]) == act
+            && dot(&[f32::MAX], &[f32::MAX]) == act
+    });
+    check("r37-seeded-finite-vs-ref", {
+        // Seeded random finite scales/activations, all
+        // quant types, every dot path vs reference row.
+        let mut ok = true;
+        for (ty, n, bb) in [(2u32, 64usize, 18usize), (3, 64, 20),
+            (6, 64, 22), (7, 64, 24), (8, 64, 34),
+            (12, 256, 144), (14, 256, 210)] {
+            let nbytes = n / 32 * bb / if ty >= 12 { 8 } else { 1 };
+            let mut data = lcg_bytes(nbytes, 0x3700 + ty);
+            for b in 0..nbytes / bb {
+                let o = if ty == 14 { b * bb + 208 } else { b * bb };
+                data[o..o + 2].copy_from_slice(&f16b(0x3400));
+                if ty == 12 || ty == 3 || ty == 7 {
+                    data[b * bb + 2..b * bb + 4].copy_from_slice(&f16b(0x3000));
+                }
+            }
+            let x = lcg_x(n, 0xBEEF + ty);
+            let row = ref_row(ty, &data, n);
+            let expect: f32 = row.iter().zip(&x).map(|(a, b)| a * b).sum();
+            let xsums: Vec<f32> =
+                x.chunks_exact(32).map(|c| sum_f32(c)).collect();
+            ok &= close(dequant_dot(ty, &data, &x).unwrap(), expect)
+                && close(dequant_dot_scalar(ty, &data, &x).unwrap(), expect)
+                && close(dequant_dot_xsums(ty, &data, &x, &xsums).unwrap(), expect)
+                && close(dequant_dot_multiacc(ty, &data, &x, &xsums).unwrap(), expect);
         }
         ok
     });

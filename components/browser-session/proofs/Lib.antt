@@ -1,3 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+-- Round 37 (21 Dec 2026): 88 errors shaped in src/lib.rt
+-- (IO unconfined propagation, bounded-float/cast helpers,
+-- saturating arithmetic, get-based indexing); no grind
+-- answers added -- goals were eliminated by shaping, not
+-- answered. Awaiting next VM proved-build.

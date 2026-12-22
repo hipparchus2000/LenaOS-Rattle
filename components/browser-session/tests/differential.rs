@@ -1,12 +1,19 @@
-// Differential vectors for src/lib.rt. UNVERIFIED as Rattle.
+// Differential vectors for src/lib.rt. Round 37 (88 errors,
+// /tmp/r37-browser-session-2.log): IO #[unconfined] propagation
+// to honest callers, bounded-float/cast helpers (specs/Lib.antt),
+// saturating counters/arithmetic, get/first over indexing,
+// closure-to-match shaping, host-stub shaping. NOT re-proved
+// (no VM run this slice). Behaviour pinned below: empty
+// animation skipped (was frames[0] panic), NaN/inf geometry
+// clamps finite, button >= 8 maps modulo 8, extreme scroll.
 // Sequential main: global BROWSER + host boundary globals shared.
-//   { echo 'pub mod browser_session {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' src/lib.rt; echo '}'; } > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-browser-session && timeout 60 /tmp/diff-browser-session
+//   { echo 'pub mod browser_session {'; grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' src/lib.rt | sed -E 's/, Drop\)/)/g; s/\(Drop, /(/g; s/ \+ Drop//g; s/ \+ Unconditional//g; s/ where fn\(\) -> T: Unconditional//g; s/self\.0\.lock\(\)/self.0.lock().unwrap()/g; s/\b(INITS|RENDERS|KICKS|STARTS|STOPS|RESERVES|CALLS|NOW|BG|HEIGHT|OVERLAYS|LOADED|PHASES|EVENTS|CURRENT|POSTS|DENY|CLIP|SCALE|CONFIGURED|OK|RESPONSES|REQUESTS|FILES|WRITE_FAIL|ACTIVE|FAIL|EXECUTED|P)\.lock\(\)/\1.lock().unwrap()/g'; echo '}'; } > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on tests/differential.rs -o /tmp/diff-browser-session && timeout 60 /tmp/diff-browser-session
 // Delete tests/lib.rs afterwards.
 #[path = "lib.rs"]
 mod lib;
 pub use lib::browser_session;
-use lib::browser_session::host::{css, drivers, fs, hanglog, html, js, layout, mm, net, platform, render, wasm};
+use lib::browser_session::host::{css, drivers, fs, hanglog, html, image, js, layout, mm, net, platform, render, video, wasm};
 use lib::browser_session::*;
 static mut PASS: u32 = 0;
 static mut FAIL: u32 = 0;
@@ -509,6 +516,48 @@ fn main() {
     check!("poll timers idle no repaint", !poll_timers());
     relayout();
     check!("global relayout ok", content_height().is_some());
+
+    // Round 37 boundary checks (limit-1/limit/limit+1 spirit):
+    check!("r37 seek_fraction exact", video::seek_fraction(5000, 10000) == 0.5);
+    check!("r37 seek_fraction extremes finite",
+        video::seek_fraction(i64::MAX, 1).is_finite()
+        && video::seek_fraction(i64::MIN, i64::MAX).is_finite()
+        && video::seek_fraction(5, 0) == 0.0);
+    check!("r37 controls_hit NaN/inf finite",
+        matches!(video::controls_hit(f32::INFINITY, f32::NAN, f32::INFINITY, 100.0),
+            video::ControlHit::Seek(f) if f.is_finite())
+        || matches!(video::controls_hit(f32::INFINITY, f32::NAN, f32::INFINITY, 100.0),
+            video::ControlHit::None));
+    check!("r37 measure NaN/inf font finite",
+        layout::measure_text_width("hello", f32::NAN).is_finite()
+        && layout::measure_text_width("hello", f32::INFINITY).is_finite()
+        && layout::measure_text_width("hello", 16.0) == 48.0);
+    check!("r37 solid pixels", image::Image::solid(3, 2, 7).pixels.len() == 6);
+    check!("r37 empty animation decodes empty",
+        image::decode_animation(b"ANIM\x00\x00\x02\x02")
+            .map(|a| a.frames.is_empty()).unwrap_or(false));
+    let mut fb = render::Framebuffer::new(4, 3);
+    fb.fill_rect(i32::MIN, i32::MIN, u32::MAX, u32::MAX, 1);
+    fb.fill_rect(1, 1, 2, 2, 0xFF112233);
+    check!("r37 fill_rect extremes no panic", fb.data.len() == 12);
+    check!("r37 js number display saturates",
+        format!("{}", js::Value::Number(42.0)) == "42"
+        && format!("{}", js::Value::Number(1e300)) == format!("{}", i64::MAX));
+    check!("r37 html comment/attrs parse",
+        html::parse(b"<html><!--x--><body a='1' b=2 c><p>hi</p></body></html>")
+            .map(|d| d.element_count() >= 3).unwrap_or(false));
+    // Empty-animation page: navigate must not panic (frames[0]).
+    host::reset_all();
+    fs::boot_disk::seed("/anim0.html",
+        b"<html><body><img src=\"data:,ANIM%00%00%02%02\"></body></html>");
+    check!("r37 empty animation page navigates",
+        navigate("file:///anim0.html").is_ok());
+    check!("r37 button >= 8 no panic",
+        pointer_down(10.0, 85.0, 9, 0).target.is_some()
+        || pointer_down(10.0, 85.0, 255, 0).target.is_none());
+    scroll_by(i32::MAX, 768);
+    scroll_by(i32::MIN, 768);
+    check!("r37 extreme scroll no panic", content_height().is_some());
 
     unsafe { println!("PASS {}/{}", PASS, PASS + FAIL); }
     if unsafe { FAIL } > 0 { std::process::exit(1); }
