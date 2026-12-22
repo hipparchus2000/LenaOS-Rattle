@@ -2,6 +2,8 @@
 
 **[LenaOS Team showcase — everything playable in the browser](https://hipparchus2000.github.io/)**
 
+**Support:** [LenaOS Team on Patreon](https://www.patreon.com/c/LenaOSTeam) — page in draft, not launched yet; support tiers coming soon.
+
 LenaOS as **userspace within Unix/Linux** — a Hurd-style set of
 cooperating LenaOS servers running on a Unix/Linux host, with its
 browser, desktop and local inference engine, written in Anthropic
