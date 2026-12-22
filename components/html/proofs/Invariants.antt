@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.html.crate.given use
+  impl-Element-get_attr-given,
+  contains_amp-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use Some
+from native.List use length, get_elem?
+
+-- Round 37 proved-fix invariants: only the two counted
+-- loops whose contract goals need a loop relation.
+-- get_attr: the scan index never passes the attribute
+-- list (the AttrMember witness is the index itself).
+-- contains_amp: the scan index never passes the input,
+-- the byte list is the input's, and no '&' occurs before
+-- the index -- so a true return's index witnesses
+-- ContainsAmp and a false return (index at the end)
+-- refutes every witness.
+
+abbrev pub impl-Element-get_attr {𝓁} :
+  impl-Element-get_attr-given {𝓁, _}
+impl-Element-get_attr = record {
+  loop-i = λ now.
+    now.i ≤ length now.args.self.now.attributes;
+  loop-i-measure = λ now.
+    length now.args.self.attributes - now.i;
+}
+
+abbrev pub contains_amp {𝓁} : contains_amp-given {𝓁, _}
+contains_amp = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.s.now)
+    × (now.bytes.now ≡ now.args.s.now)
+    × ((j : ℕ) → j < now.i
+        → ¬ (get_elem? now.args.s.now j ≡ Some 38));
+}

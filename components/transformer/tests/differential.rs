@@ -13,8 +13,9 @@
 // Round 31: sample-empty / rmsnorm-short / model dim
 // mismatch pins inverted (fixed both sides); Jeff
 // boundary + seeded random + type extremes added at
-// the end. NaN/inf sample/argmax pins unchanged
-// (float policy awaiting Jeff).
+// the end. Round 37: NaN/inf sample pins inverted
+// (fixed both sides), dot saturation, ACT_B/caps/
+// non-finite forward checks at the end.
 // (delete tests/lib.rs afterwards; it is generated)
 #[path = "lib.rs"]
 mod lib;
@@ -310,21 +311,22 @@ fn main() {
             check("sample-deterministic-vs-naive",
                   margin > 1e-3 && sample(&logits, temp, top_p, &mut rng) == expect && rng == st);
         }
-        // FINDING: any NaN logit (or NaN temp, or +inf/-inf
-        // logits) poisons the softmax sum to NaN; the draw
-        // loop never fires and sample falls through to the
-        // last entry of the sorted list (observed: last
-        // index), still consuming the RNG. No guard in source.
+        // Round 37 fix (was FINDING pin): NaN logits
+        // excluded, +inf wins first, all-non-finite
+        // and non-finite temp greedy, RNG untouched.
         let mut rng = 42u64;
-        check("sample-all-nan-pinned",
-              sample(&[f32::NAN, f32::NAN, f32::NAN], 1.0, 1.0, &mut rng) == 2 && rng == 0xa95514aaa);
-        check("sample-one-nan-poisons-pinned",
-              sample(&[f32::NAN, 1.0, 0.0], 1.0, 1.0, &mut 42u64) == 2);
-        check("sample-nan-temp-pinned",
-              sample(&[1.0, 2.0, 0.0], f32::NAN, 1.0, &mut 42u64) == 2);
-        check("sample-inf-logit-pinned",
-              sample(&[f32::INFINITY, 1.0], 1.0, 1.0, &mut 42u64) == 1
-              && sample(&[f32::NEG_INFINITY, f32::NEG_INFINITY], 1.0, 1.0, &mut 42u64) == 1);
+        check("sample-all-nan-greedy",
+              sample(&[f32::NAN, f32::NAN, f32::NAN], 1.0, 1.0, &mut rng) == 0
+              && rng == 42);
+        check("sample-one-nan-excluded",
+              sample(&[f32::NAN, 1.0, 0.0], 1.0, 1.0, &mut 42u64) != 0);
+        check("sample-nan-temp-greedy",
+              sample(&[1.0, 2.0, 0.0], f32::NAN, 1.0, &mut 42u64) == 1
+              && sample(&[1.0, 2.0, 0.0], f32::INFINITY, 1.0, &mut 42u64) == 1);
+        check("sample-inf-logit-wins",
+              sample(&[f32::INFINITY, 1.0], 1.0, 1.0, &mut 42u64) == 0
+              && sample(&[1.0, f32::INFINITY, f32::INFINITY], 1.0, 1.0, &mut 42u64) == 1
+              && sample(&[f32::NEG_INFINITY, f32::NEG_INFINITY], 1.0, 1.0, &mut 42u64) == 0);
         // top_p NaN: clamp passes NaN through, cutoff test
         // false, so it behaves as keep-everything.
         check("sample-topp-nan-keeps-all-pinned",
@@ -387,13 +389,13 @@ fn main() {
         // (rope) accepts Int. Asymmetric, pinned.
         check("model-int-hyperparam-missing-pinned",
               err(&|s| s.parsed.metadata[1].1 = MetaValue::Int(8)) == "missing qwen2.embedding_length");
-        // FINDING: u64 -> u32 truncation in get_u32: 2^32+8
-        // reads as 8 and is accepted.
+        // Round 37 fix: u64 -> u32 truncation refused
+        // (2^32+8 read as 8; kernel gguf flagged).
         {
             let mut s = make_stream(false);
             s.parsed.metadata[1].1 = MetaValue::Uint((1u64 << 32) + 8);
-            check("model-u32-truncation-pinned",
-                  Model::from_parsed(&s.parsed, 6).map(|m| m.n_embd) == Ok(8));
+            check("model-u32-truncation-err",
+                  Model::from_parsed(&s.parsed, 6).is_err());
         }
         check("model-missing-tensor", err(&|s| s.parsed.tensors.retain(|t| t.name != "blk.1.ffn_down.weight"))
               == "missing tensor blk.1.ffn_down.weight");
@@ -603,17 +605,29 @@ fn main() {
             }
         }
         check("jeff-rng-extremes", ok);
-        // rope_base boundary: 0 / negative / NaN / inf Err,
-        // tiny positive and huge finite Ok
+        // rope_base boundary: 0 / negative / NaN / inf
+        // Err, tiny positive Ok, cap 1e9 (round 37:
+        // 1e30 was Ok, now Err past the cap)
         for (val, expect_ok) in [(0.0f64, false), (-1.0, false), (f64::NAN, false),
                                  (f64::INFINITY, false), (1e-30, true), (1.0, true),
-                                 (1e30, true)] {
+                                 (1e9, true), (1.0000001e9, false), (1e30, false)] {
             let mut s = make_stream(false);
             let i = s.parsed.metadata.iter()
                 .position(|(k, _)| k == "qwen2.rope.freq_base").unwrap();
             s.parsed.metadata[i].1 = MetaValue::Float(val);
             check(&format!("jeff-rope-base-{val}"),
                   Model::from_parsed(&s.parsed, 6).is_ok() == expect_ok);
+        }
+        // f64 -> f32 by bits (meta_f32): bit-identical
+        // to the cast, incl. inexact and subnormal
+        for val in [0.1f64, 123456.789, 1e-40, 999999999.0, 500000.5] {
+            let mut s = make_stream(false);
+            let i = s.parsed.metadata.iter()
+                .position(|(k, _)| k == "qwen2.rope.freq_base").unwrap();
+            s.parsed.metadata[i].1 = MetaValue::Float(val);
+            let m = Model::from_parsed(&s.parsed, 6).unwrap();
+            check(&format!("r37-rope-f64-f32-bits-{val}"),
+                  m.rope_base.to_bits() == (val as f32).to_bits());
         }
         // odd head_dim Err; kv_bytes saturates at extremes
         let mut s = make_stream(false);
@@ -623,6 +637,12 @@ fn main() {
         let mut m = Model::from_parsed(&s.parsed, 6).unwrap();
         m.n_layer = usize::MAX;
         check("jeff-kv-bytes-saturates", m.kv_bytes() == usize::MAX);
+        // intermediate overflow then zero factor: exact
+        // product 0, not MAX (attempt 8 counterexample)
+        m.n_layer = 1usize << 32;
+        m.max_pos = 1usize << 32;
+        m.kv_dim = 0;
+        check("r37-kv-bytes-overflow-then-zero", m.kv_bytes() == 0);
         // mismatched RunState Err not panic; dot prefix
         let mut s = make_stream(false);
         let m = Model::from_parsed(&s.parsed, 6).unwrap();
@@ -632,7 +652,7 @@ fn main() {
               forward(&mut s, &m, &mut st, 1, 0) == Err(StreamError::BadTensorIndex));
         check("jeff-dot-prefix", dot(&[1.0, 2.0, 3.0], &[4.0, 5.0]) == 14.0
               && dot(&[], &[1.0]) == 0.0
-              && dot(&[f32::NAN], &[1.0]).is_nan());
+              && dot(&[f32::NAN], &[1.0]) == -1152921504606846976.0);
         // boundary shim checked products
         let mut s = make_stream(false);
         let m = Model::from_parsed(&s.parsed, 6).unwrap();
@@ -642,6 +662,64 @@ fn main() {
         check("jeff-gemv-batch-huge-batch-err",
               gemv_batch(&mut s, m.attn_q[0], &[1.0; 8], &mut ys, usize::MAX,
                          &mut row_buf, &mut deq) == Err(StreamError::BadTensorIndex));
+    }
+
+    // ---- round 37: non-finite loud Err + caps ----
+    {
+        // NaN norm weight -> forward Err, not NaN logits
+        let mut s = make_stream(false);
+        let m = Model::from_parsed(&s.parsed, 6).unwrap();
+        s.data[m.attn_norm[0]][0] = f32::NAN;
+        let mut st = RunState::new(&m);
+        check("r37-nan-norm-forward-err",
+              forward(&mut s, &m, &mut st, 1, 0)
+              == Err(StreamError::NonFiniteWeight));
+        // inf embedding -> Err
+        let mut s = make_stream(false);
+        let m = Model::from_parsed(&s.parsed, 6).unwrap();
+        s.data[m.tok_embd][0] = f32::INFINITY;
+        let mut st = RunState::new(&m);
+        check("r37-inf-embd-forward-err",
+              forward(&mut s, &m, &mut st, 0, 0)
+              == Err(StreamError::NonFiniteWeight));
+        // huge finite weight past ACT_B -> Err
+        let mut s = make_stream(false);
+        let m = Model::from_parsed(&s.parsed, 6).unwrap();
+        s.data[m.attn_q[0]][0] = 1e30;
+        let mut st = RunState::new(&m);
+        check("r37-huge-weight-forward-err",
+              forward(&mut s, &m, &mut st, 1, 0)
+              == Err(StreamError::NonFiniteWeight));
+        // batch path same
+        let mut s = make_stream(false);
+        let m = Model::from_parsed(&s.parsed, 6).unwrap();
+        s.data[m.ffn_gate[0]][0] = f32::NAN;
+        let mut st = RunState::new(&m);
+        check("r37-nan-batch-forward-err",
+              forward_batch(&mut s, &m, &mut st, &[1, 2], 0, true)
+              == Err(StreamError::NonFiniteWeight));
+        // caps: embd past cap, max_pos past cap
+        let mut s = make_stream(false);
+        s.parsed.metadata[1].1 = MetaValue::Uint(16392);
+        check("r37-embd-cap-err", Model::from_parsed(&s.parsed, 6).is_err());
+        let s = make_stream(false);
+        check("r37-maxpos-cap-err",
+              Model::from_parsed(&s.parsed, 1048577).is_err());
+        // sample seeded: NaN sprinkled never selected,
+        // result always a finite-logit index
+        let mut seed = 0x12345678u64;
+        let mut ok = true;
+        for _ in 0..200 {
+            let mut logits = [0.0f32; 6];
+            for v in logits.iter_mut() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                *v = ((seed >> 40) % 200) as f32 * 0.05 - 5.0;
+            }
+            logits[2] = f32::NAN;
+            let id = sample(&logits, 0.8, 0.95, &mut seed);
+            ok &= id != 2 && logits[id].is_finite();
+        }
+        check("r37-sample-seeded-nan-never", ok);
     }
 
     println!("{pass} passed");

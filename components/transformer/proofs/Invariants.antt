@@ -1,113 +1,181 @@
 from RattleGenerated.Prelude use ThisTarget, ◌⊎◌
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.transformer.crate.given use
+  check_act-given,
+  sqrt_f32-given,
+  ln_f32-given,
   dot_scalar-given,
+  read_dequant_row-given,
+  read_f32_tensor-given,
   gemv-given,
   gemv_batch-given,
-  impl-Model-from_parsed-given,
+  find-given,
   rmsnorm-given,
   apply_rope-given,
-  argmax-given,
   sample-given,
   forward_logits-given,
-  forward_batch-given
+  forward_batch-given,
+  impl-TensorInfo-n_elements-given,
+  impl-GgufFile-get-given
 from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌*◌
 from std.Path use ◌≡◌
 from native.List use length
+from Rattle.transformer.specs use fin0, fin1, fin5, fin_2pow60, fin_neg_2pow60, fin_le
 
--- Round 31 prove-prep: every loop is a counted range
--- loop with a name unique in its function; invariants
--- are the counter bounds. Float accumulators carry no
--- bound: weights/activations are arbitrary f32 and
--- NaN/inf propagation is the source semantics (the
--- NotNan wall awaiting Jeff's policy, as dequant).
+-- Round 37: loop-end counter invariants (piper/
+-- whisper proved form) plus ACT_B accumulator
+-- bounds where the body sat_act/guards them.
+
+abbrev pub check_act {𝓁} : check_act-given {𝓁, _}
+check_act = record {
+  loop-ca_i = λ now. now.ca_i ≤ now.ca_i-end;
+}
+
+
+abbrev pub sqrt_f32 {𝓁} : sqrt_f32-given {𝓁, _}
+sqrt_f32 = record {
+  loop-_step = λ now.
+    (fin_le fin1 now.y) × (fin_le now.y fin5)
+    × (fin_le fin1 now.m) × (fin_le now.m fin5)
+    × (now._step ≤ now._step-end);
+}
+
+abbrev pub ln_f32 {𝓁} : ln_f32-given {𝓁, _}
+ln_f32 = record {
+  loop-_step = λ now.
+    (fin_le fin0 now.v) × (fin_le now.adj fin0)
+    × (now._step ≤ now._step-end);
+}
 
 abbrev pub dot_scalar {𝓁} : dot_scalar-given {𝓁, _}
 dot_scalar = record {
-  loop-di = λ now. now.di ≤ length now.a.now;
+  loop-di = λ now.
+    (now.di ≤ now.di-end) × (fin_le fin_neg_2pow60 now.s) × (fin_le now.s fin_2pow60)
+    × (now.di ≡ 0 → now.s ≡ fin0)
+    × (now.di-end ≡ 0 → now.s ≡ fin0);
+}
+
+abbrev pub read_dequant_row {𝓁} : read_dequant_row-given {𝓁, _}
+read_dequant_row = record {
+  loop-rd_i = λ now. now.rd_i ≤ now.rd_i-end;
+}
+
+abbrev pub read_f32_tensor {𝓁} : read_f32_tensor-given {𝓁, _}
+read_f32_tensor = record {
+  loop-rf_i = λ now. now.rf_i ≤ now.rf_i-end;
 }
 
 abbrev pub gemv {𝓁} : gemv-given {𝓁, _}
 gemv = record {
-  loop-gr = λ now. now.gr ≤ length now.y.old;
+  loop-gr = λ now. now.gr ≤ now.gr-end;
 }
 
 abbrev pub gemv_batch {𝓁} : gemv_batch-given {𝓁, _}
 gemv_batch = record {
-  loop-gbr = λ now. now.gbr ≤ length now.ys.old;
-  loop-gbb = λ now. now.gbb ≤ now.batch;
+  loop-gbr = λ now. now.gbr ≤ now.gbr-end;
+  loop-gbb = λ now. now.gbb ≤ now.gbb-end;
 }
 
-abbrev pub impl-Model-from_parsed {𝓁} :
-  impl-Model-from_parsed-given {𝓁, _}
-impl-Model-from_parsed = record {
-  loop-fl = λ now. now.fl ≤ now.n_layer;
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+  loop-fi = λ now. now.fi ≤ now.fi-end;
 }
+
 
 abbrev pub rmsnorm {𝓁} : rmsnorm-given {𝓁, _}
 rmsnorm = record {
-  loop-rsi = λ now. now.rsi ≤ length now.x.now;
-  loop-roi = λ now. now.roi ≤ length now.x.now;
+  -- Lower bound is -2^60, not 0: sat_act's ensures
+  -- is only the +-2^60 bound (sign of ss+prod is not
+  -- in the known facts), so 0 ≤ ss was false
+  -- abstractly (round-37 attempt 7). The body
+  -- rechecks ss ≥ 0 after the loop before use.
+  loop-rsi = λ now.
+    (now.rsi ≤ now.rsi-end) × (fin_le fin_neg_2pow60 now.ss) × (fin_le now.ss fin_2pow60);
+  loop-roi = λ now. now.roi ≤ now.roi-end;
 }
 
 abbrev pub apply_rope {𝓁} : apply_rope-given {𝓁, _}
 apply_rope = record {
-  loop-rh = λ now. now.rh ≤ length now.v.old;
-  loop-rpi = λ now. now.rpi ≤ now.head_dim;
-}
-
-abbrev pub argmax {𝓁} : argmax-given {𝓁, _}
-argmax = record {
-  loop-ai = λ now.
-    (now.ai ≤ length now.logits.now)
-    × (now.best < length now.logits.now
-       ⊎ length now.logits.now ≡ 0);
+  loop-rh = λ now. now.rh ≤ now.rh-end;
+  loop-rpi = λ now. now.rpi ≤ now.rpi-end;
 }
 
 abbrev pub sample {𝓁} : sample-given {𝓁, _}
 sample = record {
-  loop-smi = λ now. now.smi ≤ length now.logits.now;
-  loop-spi = λ now. now.spi ≤ length now.logits.now;
-  loop-ssi = λ now. now.ssi ≤ length now.probs;
-  loop-sci = λ now. now.sci ≤ length now.probs;
-  loop-sti = λ now. now.sti ≤ now.keep;
-  loop-sdi = λ now. now.sdi ≤ now.keep;
+  loop-smi = λ now. now.smi ≤ now.smi-end;
+  -- -2^60 lower bounds as rmsnorm loop-rsi (sat_act
+  -- ensures carries no sign); body guards recheck
+  -- sum/cum/total ≥ 0 before each use.
+  loop-spi = λ now.
+    (now.spi ≤ now.spi-end) × (fin_le fin_neg_2pow60 now.sum) × (fin_le now.sum fin_2pow60);
+  loop-ssi = λ now. now.ssi ≤ now.ssi-end;
+  loop-sci = λ now.
+    (now.sci ≤ now.sci-end) × (fin_le fin_neg_2pow60 now.cum) × (fin_le now.cum fin_2pow60);
+  loop-sti = λ now.
+    (now.sti ≤ now.sti-end) × (fin_le fin_neg_2pow60 now.total) × (fin_le now.total fin_2pow60);
+  loop-sdi = λ now.
+    (now.sdi ≤ now.sdi-end) × (fin_le fin_neg_2pow60 now.draw) × (fin_le now.draw fin_2pow60);
 }
 
 abbrev pub forward_logits {𝓁} : forward_logits-given {𝓁, _}
 forward_logits = record {
-  loop-fwl = λ now. now.fwl ≤ now.model.now.n_layer;
-  loop-bias = λ now. now.fwl ≤ now.model.now.n_layer;
-  loop-fbi = λ now. now.fbi ≤ length now.st.old.w;
-  loop-fwhq = λ now. now.fwhq ≤ now.model.now.n_head;
-  loop-fwp1 = λ now. now.fwp1 ≤ now.pos + 1;
-  loop-fwp2 = λ now. now.fwp2 ≤ now.pos + 1;
-  loop-fwhi = λ now. now.fwhi ≤ now.model.now.head_dim;
-  loop-fwp3 = λ now. now.fwp3 ≤ now.pos + 1;
-  loop-fwx1 = λ now. now.fwx1 ≤ now.model.now.n_embd;
-  loop-fwgi = λ now. now.fwgi ≤ now.model.now.n_ff;
-  loop-fwx2 = λ now. now.fwx2 ≤ now.model.now.n_embd;
+  loop-bias = λ now. 0 ≤ 0;
+  loop-fwl = λ now. now.fwl ≤ now.fwl-end;
+  loop-fbi = λ now. now.fbi ≤ now.fbi-end;
+  loop-fwhq = λ now. now.fwhq ≤ now.fwhq-end;
+  loop-fwp1 = λ now. now.fwp1 ≤ now.fwp1-end;
+  -- -2^60 lower bound as rmsnorm loop-rsi (attempt
+  -- 8): sat_act's ensures carries no sign, so
+  -- 0 <= sum was false abstractly; the body
+  -- rechecks sum >= 0 each iteration and sum > 0
+  -- after the loop before use.
+  loop-fwp2 = λ now.
+    (now.fwp2 ≤ now.fwp2-end) × (fin_le fin_neg_2pow60 now.sum) × (fin_le now.sum fin_2pow60);
+  loop-fwhi = λ now. now.fwhi ≤ now.fwhi-end;
+  loop-fwp3 = λ now.
+    (now.fwp3 ≤ now.fwp3-end) × (fin_le fin_neg_2pow60 now.acc) × (fin_le now.acc fin_2pow60);
+  loop-fwx1 = λ now. now.fwx1 ≤ now.fwx1-end;
+  loop-fwgi = λ now. now.fwgi ≤ now.fwgi-end;
+  loop-fwx2 = λ now. now.fwx2 ≤ now.fwx2-end;
 }
 
 abbrev pub forward_batch {𝓁} : forward_batch-given {𝓁, _}
 forward_batch = record {
-  loop-btok = λ now. now.btok ≤ length now.tokens.now;
-  loop-szi = λ now. now.szi ≤ 9;
-  loop-bemb = λ now. now.bemb ≤ length now.tokens.now;
-  loop-bl = λ now. now.bl ≤ now.model.now.n_layer;
-  loop-brb1 = λ now. now.brb1 ≤ length now.tokens.now;
-  loop-bias = λ now. now.bl ≤ now.model.now.n_layer;
-  loop-bbi = λ now. now.bbi ≤ length now.tokens.now;
-  loop-bii = λ now. now.bii ≤ length now.st.old.w;
-  loop-brb2 = λ now. now.brb2 ≤ length now.tokens.now;
-  loop-bab = λ now. now.bab ≤ length now.tokens.now;
-  loop-bhq = λ now. now.bhq ≤ now.model.now.n_head;
-  loop-bp1 = λ now. now.bp1 ≤ now.model.now.max_pos;
-  loop-bp2 = λ now. now.bp2 ≤ now.model.now.max_pos;
-  loop-bhi = λ now. now.bhi ≤ now.model.now.head_dim;
-  loop-bp3 = λ now. now.bp3 ≤ now.model.now.max_pos;
-  loop-bxi = λ now. now.bxi ≤ length now.tokens.now * now.model.now.n_embd;
-  loop-brb3 = λ now. now.brb3 ≤ length now.tokens.now;
-  loop-bgi = λ now. now.bgi ≤ length now.tokens.now * now.model.now.n_ff;
-  loop-bx2 = λ now. now.bx2 ≤ length now.tokens.now * now.model.now.n_embd;
+  loop-bias = λ now. 0 ≤ 0;
+  loop-btok = λ now. now.btok ≤ now.btok-end;
+  loop-szi = λ now. now.szi ≤ now.szi-end;
+  loop-bemb = λ now. now.bemb ≤ now.bemb-end;
+  loop-bl = λ now. now.bl ≤ now.bl-end;
+  loop-brb1 = λ now. now.brb1 ≤ now.brb1-end;
+  loop-bbi = λ now. now.bbi ≤ now.bbi-end;
+  loop-bii = λ now. now.bii ≤ now.bii-end;
+  loop-brb2 = λ now. now.brb2 ≤ now.brb2-end;
+  loop-bab = λ now. now.bab ≤ now.bab-end;
+  loop-bhq = λ now. now.bhq ≤ now.bhq-end;
+  loop-bp1 = λ now. now.bp1 ≤ now.bp1-end;
+  -- -2^60 lower bound as loop-fwp2 above.
+  loop-bp2 = λ now.
+    (now.bp2 ≤ now.bp2-end) × (fin_le fin_neg_2pow60 now.sum) × (fin_le now.sum fin_2pow60);
+  loop-bhi = λ now. now.bhi ≤ now.bhi-end;
+  loop-bp3 = λ now.
+    (now.bp3 ≤ now.bp3-end) × (fin_le fin_neg_2pow60 now.acc) × (fin_le now.acc fin_2pow60);
+  loop-bxi = λ now. now.bxi ≤ now.bxi-end;
+  loop-brb3 = λ now. now.brb3 ≤ now.brb3-end;
+  loop-bgi = λ now. now.bgi ≤ now.bgi-end;
+  loop-bx2 = λ now. now.bx2 ≤ now.bx2-end;
+}
+
+abbrev pub impl-TensorInfo-n_elements {𝓁} :
+  impl-TensorInfo-n_elements-given {𝓁, _}
+impl-TensorInfo-n_elements = record {
+  loop-i = λ now.
+    (now.i ≤ length now.self.now.dims)
+    × (now.i ≡ 0 → now.acc ≡ 1)
+    × (length now.self.now.dims ≡ 0 → now.acc ≡ 1);
+}
+
+abbrev pub impl-GgufFile-get {𝓁} :
+  impl-GgufFile-get-given {𝓁, _}
+impl-GgufFile-get = record {
+  loop-gi = λ now. now.gi ≤ length now.self.now.metadata;
 }

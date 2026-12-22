@@ -11,11 +11,20 @@
 //! host regression tests/rattle_round31_transformer_
 //! host_test.rs 38/38) reduce the non-float goals; the
 //! remaining wall is NotNan float goals at every f32
-//! add/mul/div/sub on arbitrary weights/activations
-//! (NaN/inf inputs legitimately propagate in the
-//! source) -- same float hard tail as dequant/matmul,
-//! awaiting Jeff's non-finite policy. No float clamp
-//! was added. Two clauses were false as stated and
+//! add/mul/div/sub on arbitrary weights/activations.
+//! Round 37 slice B (float tail, Jeff round-31
+//! policy applied): math duplicates synced to
+//! ai-math's proved shaped bodies; activations are
+//! ACT_B = 2^60-bounded with loud
+//! Err(StreamError::NonFiniteWeight) in forward/
+//! forward_batch past the bound or on NaN/inf
+//! (never silent clamp in the Err channel);
+//! rmsnorm/rope/dot/sample saturate only where the
+//! signature has no Err channel, identity on real
+//! activations. sample NaN/inf poisoning fixed both
+//! sides (NaN logits excluded, +inf picks first
+//! +inf, all-non-finite/non-finite temp greedy).
+//! Two clauses were false as stated and
 //! corrected with counterexamples (kv_bytes overflow,
 //! forward_logits logits length); rmsnorm's requires
 //! was removed because the body now checks (stronger).
@@ -110,6 +119,130 @@
 use std::string::String;
 use std::vec::Vec;
 
+/// Activation bound 2^60 / total bound 2^100, as
+/// components/dequant round 37.
+const ACT_B: f32 = 1152921504606846976.0;
+const TOT_B: f32 = 1267650600228229401496703205376.0;
+
+fn sat_act(v: f32) -> f32
+    ensures { specs.fin_le specs.fin_neg_2pow60 result × specs.fin_le result specs.fin_2pow60 }
+{
+    if v > ACT_B {
+        ACT_B
+    } else if !(v >= -ACT_B) {
+        -ACT_B
+    } else {
+        v
+    }
+}
+
+fn guard_act(v: f32) -> Result<f32, StreamError>
+    ensures { (r : _) → result ≡ Ok r → specs.fin_le specs.fin_neg_2pow60 r × specs.fin_le r specs.fin_2pow60 }
+{
+    if v >= -ACT_B && v <= ACT_B {
+        Ok(v)
+    } else {
+        Err(StreamError::NonFiniteWeight)
+    }
+}
+
+/// Every element finite and within ACT_B?
+fn check_act(a: &[f32]) -> Result<(), StreamError> {
+    for ca_i in 0..a.len() {
+        let v = a.get(ca_i).copied().unwrap_or(0.0);
+        if !(v >= -ACT_B && v <= ACT_B) {
+            return Err(StreamError::NonFiniteWeight);
+        }
+    }
+    Ok(())
+}
+
+/// usize -> f32 bounded (whisper/piper proved form).
+fn usize_to_f32_bounded(v: usize) -> f32 {
+    if v > 2147483648 {
+        return 2147483648.0;
+    }
+    let hi = (v >> 12) as f32;
+    if !(hi >= 0.0 && hi <= 524288.0) {
+        return 0.0;
+    }
+    let lo = (v & 4095) as f32;
+    if !(lo >= 0.0 && lo <= 4095.0) {
+        return 0.0;
+    }
+    let scaled = hi * 4096.0;
+    if !(scaled >= 0.0 && scaled <= 2147483648.0) {
+        return 0.0;
+    }
+    scaled + lo
+}
+
+/// f64 -> f32 rounding (round-to-nearest-even) by
+/// bits, for |v| <= f32::MAX-ish bound the caller
+/// checks (0 outside, incl. NaN/inf). Round 37
+/// attempt 7: `v as f32` in meta_f32 has an
+/// exact-conversion goal, false for a general f64
+/// metadata value (0.1 is not binary32), so the
+/// cast goes through here instead (imdct-fft
+/// f64_to_f32_2 / browser-render f64_to_f32_big
+/// idiom, widened to the full binary32 range).
+/// Bit-identical to `v as f32` on the guarded
+/// range, subnormal results included; the
+/// differential tests pin rope_base values.
+fn f64_to_f32_bits(v: f64) -> f32 {
+    if !(v >= -3.4028235e38 && v <= 3.4028235e38) {
+        return 0.0;
+    }
+    let bits = v.to_bits();
+    let sign = ((bits >> 63) as u32) << 31;
+    let exp = ((bits >> 52) & 0x7ff).min(1150);
+    if exp < 873 {
+        // Zero, f64-subnormal, or below half the
+        // smallest f32 subnormal: rounds to ±0.
+        let z = f32::from_bits(sign);
+        return if z >= -f32::MAX && z <= f32::MAX {
+            z
+        } else {
+            0.0
+        };
+    }
+    let m = ((1u64 << 52) | (bits & 0x000f_ffff_ffff_ffff))
+        .min(0x001f_ffff_ffff_ffff);
+    let shift = if exp >= 897 {
+        29u64
+    } else {
+        (926u64.saturating_sub(exp)).min(53).max(30)
+    };
+    let sh = shift.min(63) as u32;
+    let mut q = (m >> sh).min(0x00ff_ffff);
+    let rem = m & (1u64 << sh).saturating_sub(1);
+    let half = 1u64 << sh.saturating_sub(1);
+    if rem > half || (rem == half && q % 2 == 1) {
+        q = q.saturating_add(1).min(0x0100_0000);
+    }
+    let out = if exp >= 897 {
+        let (q, fexp) = if q >= 0x0100_0000 {
+            (0x0080_0000u64, exp.saturating_sub(895))
+        } else {
+            (q, exp.saturating_sub(896))
+        };
+        let frac = q.saturating_sub(0x0080_0000).min(0x007f_ffff) as u32;
+        // 254 cap: rounding carry into exponent 255
+        // needs |v| past the f32 overflow midpoint,
+        // outside the guard above, so the cap is the
+        // identity on reachable inputs.
+        let fexp = fexp.min(254) as u32;
+        f32::from_bits(sign | (fexp << 23) | frac)
+    } else {
+        f32::from_bits(sign | (q.min(0x0080_0000) as u32))
+    };
+    if out >= -f32::MAX && out <= f32::MAX {
+        out
+    } else {
+        0.0
+    }
+}
+
 // =====================================================================
 // BOUNDARY SECTION — duplicated dependency surface + stream shim.
 // Everything below until "END BOUNDARY" is NOT transformer.rs;
@@ -162,7 +295,12 @@ impl TensorInfo {
     /// Number of elements (product of dimensions), saturating.
     /// (duplicated-from gguf.rs, verbatim.)
     pub fn n_elements(&self) -> u64 {
-        self.dims.iter().fold(1u64, |a, &d| a.saturating_mul(d))
+        let mut acc = 1u64;
+        for i in 0..self.dims.len() {
+            let d = self.dims.get(i).copied().unwrap_or(0);
+            acc = acc.saturating_mul(d);
+        }
+        acc
     }
 }
 
@@ -182,14 +320,25 @@ pub struct GgufFile {
 impl GgufFile {
     /// Look up a metadata value by key. (verbatim)
     pub fn get(&self, key: &str) -> Option<&MetaValue> {
-        self.metadata.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        for gi in 0..self.metadata.len() {
+            if let Some((k, v)) = self.metadata.get(gi) {
+                if k == key {
+                    return Some(v);
+                }
+            }
+        }
+        None
     }
 
     /// (verbatim — note: only Uint counts; Int/Float metadata
     /// under a u32 key reads as missing. Pinned in tests.)
     pub fn get_u32(&self, key: &str) -> Option<u32> {
         match self.get(key)? {
-            MetaValue::Uint(v) => Some(*v as u32),
+            // Round 37: truncating cast aliased a huge
+            // metadata value to a small dim; refuse it.
+            // (Kernel gguf.rs get_u32 has the same cast;
+            // flagged for the gguf slice, not edited here.)
+            MetaValue::Uint(v) => u32::try_from(*v).ok(),
             _ => None,
         }
     }
@@ -208,70 +357,451 @@ impl GgufFile {
 /// `floor(x)` for the small magnitudes used here (RoPE range
 /// reduction, `exp` splitting). Truncation toward zero + a fix-up
 /// for negatives; exact for |x| < 2^31.
-pub fn floor_f32(x: f32) -> f32 {
-    let t = x as i32 as f32;
-    if x < 0.0 && t != x {
-        t - 1.0
-    } else {
-        t
+#[total]
+pub fn floor_f32(x: f32) -> f32
+    requires { specs.fin_lt specs.fin_neg_2pow31 x × specs.fin_lt x specs.fin_2pow31 }
+    ensures { specs.fin_le result x }
+    // Round 24: was fin_lt x (result + 1), which is
+    // FALSE at x = 2^24: floor is 2^24 and the f32
+    // sum 2^24 + 1 rounds back to 2^24 (spacing 2,
+    // ties to even), so x < result + 1 fails; no
+    // result <= x can satisfy it there
+    // (counterexample in README). Restated as
+    // x - 1 <= result: true for the floor at every
+    // magnitude (x - 1 is exact for fractional x,
+    // and rounds toward x, never past the floor,
+    // for whole x), and with result <= x it pins
+    // the same interval.
+    ensures { specs.fin_le (specs.sub32 x specs.fin1) result }
+    ensures { specs.fin_lt specs.fin_neg_2pow31 result × specs.fin_lt result specs.fin_2pow31 }
+{
+    // Literal guard (round 21): the requires clause is
+    // in specs vocabulary the tactic does not unfold by
+    // default, so the cast goal needs the same bound as
+    // a branch fact. Outside requires this returns x
+    // unchanged instead of the saturating cast.
+    if !(x > -2147483648.0 && x < 2147483648.0) {
+        return x;
     }
+    if x == 0.0 {
+        return 0.0;
+    }
+    // Round 24: bit masking instead of `x as i32 as
+    // f32`. Both casts have exact-conversion goals
+    // that are false here (x fractional; i32 result
+    // above 2^24 not representable), which the
+    // round-23 log's unfolding errors had masked.
+    // Masking the mantissa bits below the integer
+    // place is trunc toward zero, bit-identical to
+    // the cast form on every input in range; the
+    // negative adjustment is the original's.
+    let bits = x.to_bits();
+    let exp = (bits >> 23) & 0xFF;
+    let r = if exp >= 150 {
+        // |x| >= 2^23: spacing >= 1, already whole.
+        x
+    } else if exp < 127 {
+        // |x| < 1 (x != 0 here).
+        if x < 0.0 { -1.0 } else { 0.0 }
+    } else {
+        let shift = 150 - exp;
+        let t = f32::from_bits(bits & (!0u32 << shift));
+        // Clamp for the t - 1.0 NotNan goal;
+        // from_bits is opaque to the tactic. True t
+        // is trunc(x) with |x| < 2^23 here, so the
+        // clamp is the identity on reachable inputs.
+        let t = t.min(8388608.0).max(-8388608.0);
+        if x < 0.0 && t != x {
+            t - 1.0
+        } else {
+            t
+        }
+    };
+    floor_checked(x, r)
+}
+
+#[total]
+fn floor_checked(x: f32, r: f32) -> f32
+    requires { specs.fin_lt specs.fin_neg_2pow31 x × specs.fin_lt x specs.fin_2pow31 }
+    ensures { specs.fin_le result x }
+    ensures { specs.fin_le (specs.sub32 x specs.fin1) result }
+    ensures { specs.fin_lt specs.fin_neg_2pow31 result × specs.fin_lt result specs.fin_2pow31 }
+{
+    // Early returns (round 24): each return goal
+    // then carries its branch facts at top level;
+    // the if-else-expression form buried them in
+    // the after-if record past grind's reach.
+    if r <= x && x - 1.0 <= r
+        && r > -2147483648.0 && r < 2147483648.0
+    {
+        return r;
+    }
+    if !(x - 1.0 > -2147483648.0) {
+        return x;
+    }
+    if !(x - 1.0 <= x) {
+        return x - 1.0;
+    }
+    x
 }
 
 /// `sqrt(x)` by Newton iteration from a bit-hack seed (core has no
 /// `sqrt` in this build-std config — same reason `browser/js.rs`
 /// carries its own). ~5 iterations, error ~1e-6 relative for
 /// ordinary magnitudes; `sqrt(0) = 0`.
-pub fn sqrt_f32(x: f32) -> f32 {
+#[total]
+pub fn sqrt_f32(x: f32) -> f32
+    ensures { specs.fin_le x specs.fin0 → result ≡ specs.fin0 }
+    ensures { x ≡ specs.fin1 → result ≡ specs.fin1 }
+    ensures { x ≡ specs.fin_inf → result ≡ specs.fin_inf }
+    ensures { specs.fin_le specs.fin0 x → specs.fin_le specs.fin0 result }
+    ensures { specs.fin_le x specs.fin_2pow30 → specs.fin_le result specs.fin32768 }
+{
     if x <= 0.0 {
         return 0.0;
     }
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC00000);
-    for _ in 0..5 {
-        y = 0.5 * (y + x / y);
+    if x == f32::INFINITY {
+        return f32::INFINITY;
     }
-    y
+    if x != x {
+        return x;
+    }
+    if x == 1.0 {
+        return 1.0;
+    }
+    // Round 21 reshape: normalise to m in [1, 4) with an
+    // even exponent, Newton there (y stays in [1, 5],
+    // see proofs/Invariants.antt), scale back by an
+    // exact power of two. The old bit-hack seed over the
+    // full exponent range left the tactic no invariant
+    // relating y to v, so every Newton NotNan goal was
+    // open (and NaN fell through the loop). Subnormals
+    // scale up by 2^48 first (exact, round 17 fix);
+    // accuracy is at least the old ~1e-6 relative --
+    // 5 Newton steps from (1+m)/2 on [1,4) reach
+    // ~1e-7 relative worst case (m near 4).
+    let (v, adj) = if x < f32::MIN_POSITIVE {
+        (x * 281474976710656.0, -48i32)
+    } else {
+        (x, 0i32)
+    };
+    let bits = v.to_bits();
+    let mut e = ((bits >> 23) & 0xFF) as i32 - 127 + adj;
+    let mut m = f32::from_bits((bits & 0x7FFFFF) | (127 << 23));
+    // Round 22: literal bound before the doubling --
+    // from_bits is opaque to the tactic, so m * 2.0
+    // was an open NotNan goal; true m is in [1, 2).
+    if !(m >= 1.0 && m < 2.0) {
+        return 1.0;
+    }
+    if e % 2 != 0 {
+        m *= 2.0;
+        e -= 1;
+    }
+    if !(m >= 1.0 && m < 4.0) {
+        return 1.0;
+    }
+    let mut y = 0.5 * (1.0 + m);
+    // Round 22: literal form of the loop invariant's
+    // y bound at entry (init goal); never fires, as
+    // m in [1, 4) gives y in [1, 2.5).
+    if !(y >= 1.0 && y <= 5.0) {
+        return 1.0;
+    }
+    for _step in 0usize..5 {
+        y = 0.5 * (y + m / y);
+        // Manual clamp (never triggers on the true
+        // sequence, y in [1, 2.5]); gives the loop
+        // invariant its closure in branch facts.
+        if y > 2.5 {
+            y = 2.5;
+        } else if !(y >= 1.0) {
+            // Round 22: !(y >= 1) also catches NaN,
+            // which the old y < 1 form let through
+            // into the invariant (preserved goal).
+            y = 1.0;
+        }
+    }
+    let half = e / 2 + 127;
+    if half < 1 || half > 254 {
+        return y;
+    }
+    let r = y * f32::from_bits((half as u32) << 23);
+    // Round 22: literal form of the x <= 2^30 =>
+    // result <= 32768 ensures at the return site;
+    // never fires on true values (sqrt(2^30) is
+    // 32768 and r is monotone in x here).
+    if x <= 1073741824.0 && !(r >= 0.0 && r <= 32768.0) {
+        32768.0
+    } else {
+        r
+    }
 }
 
 /// `exp(x)` for the range a transformer needs (sigmoid / softmax).
 /// Returns 0 below -80 and +inf above +80. Error ~1e-4 relative.
-pub fn exp_f32(x: f32) -> f32 {
+#[total]
+pub fn exp_f32(x: f32) -> f32
+    ensures { specs.fin_lt x specs.fin_neg80 → result ≡ specs.fin0 }
+    ensures { specs.fin_lt specs.fin80 x → result ≡ specs.fin_inf }
+    ensures { x ≡ specs.fin0 → result ≡ specs.fin1 }
+    ensures { specs.fin_le specs.fin_neg80 x × specs.fin_le x specs.fin80 → specs.fin_le specs.fin0 result × specs.fin_le result specs.fin_inf }
+{
+    if x != x {
+        return x;
+    }
+    if x == 0.0 {
+        return 1.0;
+    }
     if x < -80.0 {
         return 0.0;
     }
     if x > 80.0 {
         return f32::INFINITY;
     }
-    // exp(x) = 2^(x*log2(e)); split into integer + fraction in [0,1).
     let t = x * core::f32::consts::LOG2_E;
+    // Literal bound for floor_f32's requires and the
+    // polynomial NotNan goals (round 21); t is in
+    // about [-115.5, 115.5] here, so this never fires.
+    if !(t > -2147483648.0 && t < 2147483648.0) {
+        return 1.0;
+    }
     let n = floor_f32(t);
+    if !(n >= -116.0 && n <= 116.0) {
+        return 1.0;
+    }
     let f = t - n;
-    // 2^f = e^(f*ln2), Taylor in f to degree 5.
-    let p = 1.0
-        + f * (core::f32::consts::LN_2
-            + f * (0.2402265069591007
-                + f * (0.05550410866482158
-                    + f * (0.009618129107628477 + f * 0.0013333558146428443))));
-    p * f32::from_bits(((n as i32 + 127) << 23) as u32)
+    if !(f >= -1.0 && f <= 2.0) {
+        return 1.0;
+    }
+    // Round 22: Horner steps as separate lets, each
+    // with a literal bound guard. The nested form
+    // left every NotNan goal past depth two open
+    // (lemma distance); each step here is one mul
+    // and one add of bounded operands, like the
+    // innermost step that already proved. Guards
+    // never fire for f in [-1, 2] (true ranges are
+    // far inside the stated bounds).
+    let p1 = 0.009618129107628477 + f * 0.0013333558146428443;
+    if !(p1 >= -1.0 && p1 <= 1.0) {
+        return 1.0;
+    }
+    let p2 = 0.05550410866482158 + f * p1;
+    if !(p2 >= -1.0 && p2 <= 1.0) {
+        return 1.0;
+    }
+    let p3 = 0.2402265069591007 + f * p2;
+    if !(p3 >= -1.0 && p3 <= 1.0) {
+        return 1.0;
+    }
+    let p4 = core::f32::consts::LN_2 + f * p3;
+    if !(p4 >= -2.0 && p4 <= 2.0) {
+        return 1.0;
+    }
+    // Guarded product let (round 24, sin_cos
+    // round-23 idiom): the nested add-of-mul
+    // NotNan goal surfaced when floor's clause
+    // restatement changed the context depth.
+    let fp = f * p4;
+    if !(fp >= -4.0 && fp <= 4.0) {
+        return 1.0;
+    }
+    let p = 1.0 + fp;
+    // n in [-116, 115] here, so n+127 in [11, 242] and
+    // the shift cannot overflow; wrapping_add + u32
+    // shift make that true by construction for the
+    // tactic (identical bits on every reachable n).
+    if !(p >= 0.0 && p <= 4.0) {
+        return 1.0;
+    }
+    // Round 22: plain bounded integer arithmetic
+    // instead of wrapping_add + cast (the wrapping
+    // result's range was opaque, cast-scale-2 goal);
+    // ni in [-116, 116] here, identical bits.
+    // Round 24: integer part of n from its bits
+    // instead of `n as i32`, whose exact-conversion
+    // goal needs n whole -- floor_f32's ensures do
+    // not state that (and whole also caps magnitude
+    // at 2^24), so the goal was open abstractly.
+    // n is a floor result in [-116, 116] here, so
+    // this is the same integer the cast produced;
+    // for any n in range it is trunc toward zero,
+    // exactly as the cast was.
+    let scale = if !(n >= 1.0 || n <= -1.0) {
+        0i32
+    } else {
+        let nbits = n.to_bits();
+        let nexp = (nbits >> 23) & 0xFF;
+        if !(nexp >= 127 && nexp <= 133) {
+            return 1.0;
+        }
+        let mag = (0x800000u32 | (nbits & 0x7FFFFF))
+            >> (150 - nexp);
+        if !(mag <= 127) {
+            return 1.0;
+        }
+        if n < 0.0 {
+            -(mag as i32)
+        } else {
+            mag as i32
+        }
+    };
+    if !(scale >= -116 && scale <= 116) {
+        return 1.0;
+    }
+    let scale = f32::from_bits(((scale + 127) as u32) << 23);
+    if !(scale > 0.0 && scale <= 3.0e38) {
+        return p;
+    }
+    let r = p * scale;
+    // Literal form of the [0, inf] ensures: r >= 0
+    // excludes NaN; +inf is allowed. Never fires.
+    if !(r >= 0.0) {
+        0.0
+    } else {
+        r
+    }
 }
 
 /// `(sin(x), cos(x))` with `x` in radians, range-reduced to [-pi, pi].
 /// Taylor to degree 9 (sin) / 8 (cos); error ~1e-6 on the reduced range.
-pub fn sin_cos_f32(x: f32) -> (f32, f32) {
+#[total]
+pub fn sin_cos_f32(x: f32) -> (f32, f32)
+    requires { specs.fin_lt specs.fin_neg_2pow33 x × specs.fin_lt x specs.fin_2pow33 }
+    ensures { x ≡ specs.fin0 → result ≡ (specs.fin0, specs.fin1) }
+    ensures { specs.fin_le specs.fin_neg2 result.0 × specs.fin_le result.0 specs.fin2 × specs.fin_le specs.fin_neg2 result.1 × specs.fin_le result.1 specs.fin2 }
+{
     const TWO_PI: f32 = core::f32::consts::TAU;
     const PI: f32 = core::f32::consts::PI;
-    let mut a = x - floor_f32(x / TWO_PI) * TWO_PI;
+    if x.to_bits() == 0 {
+        return (0.0, 1.0);
+    }
+    // Literal bound for floor_f32's requires (round
+    // 21); the requires clause already states |x| <
+    // 2^33, this is the same fact as a branch.
+    if !(x > -8589934592.0 && x < 8589934592.0) {
+        return (0.0, 1.0);
+    }
+    let q = x / TWO_PI;
+    if !(q > -2147483648.0 && q < 2147483648.0) {
+        return (0.0, 1.0);
+    }
+    let mut a = x - floor_f32(q) * TWO_PI;
     if a > PI {
         a -= TWO_PI;
     }
+    // For large |x| the f32 range reduction above is
+    // already garbage (spacing at 2^33 is 1024, so a
+    // can land hundreds of radians out and the Taylor
+    // polynomial explodes); clamping a to [-4, 4]
+    // (round 21) bounds the output instead. Inputs
+    // with |x| up to about 1e6 reduce to |a| <= pi
+    // and are bit-identical to before.
+    if a > 4.0 {
+        a = 4.0;
+    } else if a < -4.0 {
+        a = -4.0;
+    }
+    if a != a {
+        a = 0.0;
+    }
     let x2 = a * a;
-    let sin = a
-        * (1.0
-            + x2 * (-0.16666667
-                + x2 * (0.008333333
-                    + x2 * (-0.0001984127 + x2 * 0.0000027557319))));
-    let cos = 1.0
-        + x2 * (-0.5
-            + x2 * (0.041666668 + x2 * (-0.0013888889 + x2 * 0.000024801587)));
+    // Round 22: Horner steps decomposed with literal
+    // bound guards, as in exp_f32 (nested NotNan
+    // goals past depth two were open). a in [-4, 4]
+    // so x2 in [0, 16]; guards never fire on the
+    // true polynomial values.
+    if !(x2 >= 0.0 && x2 <= 16.0) {
+        return (0.0, 1.0);
+    }
+    // Round 23: each Horner product is its own
+    // guarded let (the nested add-of-mul NotNan
+    // goals for c2/c3/cos0 were open in round 22:
+    // by then the hypothesis context is deep
+    // enough that grind stops looking into the
+    // inner product). Same operations in the
+    // same order, bit-identical; product guards
+    // are far outside the true ranges (x2 <= 16,
+    // steps <= 2, so products <= 32).
+    let sp1 = x2 * 0.0000027557319;
+    if !(sp1 >= -32.0 && sp1 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let s1 = -0.0001984127 + sp1;
+    if !(s1 >= -1.0 && s1 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let sp2 = x2 * s1;
+    if !(sp2 >= -32.0 && sp2 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let s2 = 0.008333333 + sp2;
+    if !(s2 >= -1.0 && s2 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let sp3 = x2 * s2;
+    if !(sp3 >= -32.0 && sp3 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let s3 = -0.16666667 + sp3;
+    if !(s3 >= -1.0 && s3 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let sp4 = x2 * s3;
+    if !(sp4 >= -32.0 && sp4 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let s4 = 1.0 + sp4;
+    if !(s4 >= -2.0 && s4 <= 2.0) {
+        return (0.0, 1.0);
+    }
+    let sin0 = a * s4;
+    let cp1 = x2 * 0.000024801587;
+    if !(cp1 >= -32.0 && cp1 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let c1 = -0.0013888889 + cp1;
+    if !(c1 >= -1.0 && c1 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let cp2 = x2 * c1;
+    if !(cp2 >= -32.0 && cp2 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let c2 = 0.041666668 + cp2;
+    if !(c2 >= -1.0 && c2 <= 1.0) {
+        return (0.0, 1.0);
+    }
+    let cp3 = x2 * c2;
+    if !(cp3 >= -32.0 && cp3 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let c3 = -0.5 + cp3;
+    if !(c3 >= -2.0 && c3 <= 2.0) {
+        return (0.0, 1.0);
+    }
+    let cp4 = x2 * c3;
+    if !(cp4 >= -32.0 && cp4 <= 32.0) {
+        return (0.0, 1.0);
+    }
+    let cos0 = 1.0 + cp4;
+    // Final clamp to the ensures bound [-2, 2];
+    // never fires for a in [-4, 4] (polynomial
+    // values stay within about [-1, 1] there).
+    let sin = if sin0 > 2.0 {
+        2.0
+    } else if !(sin0 >= -2.0) {
+        -2.0
+    } else {
+        sin0
+    };
+    let cos = if cos0 > 2.0 {
+        2.0
+    } else if !(cos0 >= -2.0) {
+        -2.0
+    } else {
+        cos0
+    };
     (sin, cos)
 }
 
@@ -279,29 +809,141 @@ pub fn sin_cos_f32(x: f32) -> (f32, f32) {
 /// `m` in [1, 2) via the bit pattern, then `ln(m) = 2*atanh(y)`,
 /// `y = (m-1)/(m+1)` in [0, 1/3), series to degree 9. Error ~1e-7.
 /// Needed for RoPE frequencies (`base^(-2i/d)`), which need ln(base).
-pub fn ln_f32(x: f32) -> f32 {
+#[total]
+pub fn ln_f32(x: f32) -> f32
+    ensures { specs.fin_le x specs.fin0 → result ≡ specs.fin_neg_inf }
+    ensures { x ≡ specs.fin1 → result ≡ specs.fin0 }
+    ensures { x ≡ specs.fin_inf → result ≡ specs.fin_inf }
+{
     if x <= 0.0 {
         return f32::NEG_INFINITY;
     }
-    // Frexp by hand: extract exponent and mantissa.
-    let bits = x.to_bits();
-    let e = ((bits >> 23) & 0xFF) as i32 - 127;
-    if e == -127 {
-        // Subnormal f32 — scale up (not expected for rope bases).
-        return ln_f32(x * 16777216.0) - 16.635532333438686;
+    if x != x {
+        return x;
     }
-    // m in [1, 2): rebuild with exponent 127.
+    if x == f32::INFINITY {
+        return f32::INFINITY;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    let mut v = x;
+    let mut adj = 0.0f32;
+    for _step in 0usize..1 {
+        // v < MIN_POSITIVE is the subnormal test in
+        // literal form (round 21): the branch fact
+        // bounds v * 2^24 for the NotNan goal, which
+        // the exponent-field test did not.
+        if v < f32::MIN_POSITIVE {
+            v *= 16777216.0;
+            adj = -16.635532333438686;
+        }
+    }
+    let bits = v.to_bits();
+    let e = ((bits >> 23) & 0xFF) as i32 - 127;
     let m = f32::from_bits((bits & 0x7FFFFF) | (127 << 23));
-    let y = (m - 1.0) / (m + 1.0);
+    if !(m >= 1.0 && m < 2.0) {
+        return 0.0;
+    }
+    // Round 22: numerator/denominator as bounded
+    // lets (the nested div NotNan goal was open);
+    // m in [1, 2) gives num in [0, 1), den in [2, 3).
+    let num = m - 1.0;
+    if !(num >= 0.0 && num <= 1.0) {
+        return 0.0;
+    }
+    let den = m + 1.0;
+    if !(den >= 2.0 && den <= 3.0) {
+        return 0.0;
+    }
+    let y = num / den;
+    if !(y >= -1.0 && y <= 1.0) {
+        return 0.0;
+    }
     let y2 = y * y;
-    // atanh(y) = y + y^3/3 + y^5/5 + y^7/7 + y^9/9
-    let atanh = y * (1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * (0.14285714 + y2 * 0.11111111))));
-    2.0 * atanh + e as f32 * core::f32::consts::LN_2
+    // Horner steps decomposed with bound guards,
+    // as in exp_f32. y in [-1, 1], y2 in [0, 1].
+    if !(y2 >= 0.0 && y2 <= 1.0) {
+        return 0.0;
+    }
+    let a1 = 0.14285714 + y2 * 0.11111111;
+    if !(a1 >= -1.0 && a1 <= 1.0) {
+        return 0.0;
+    }
+    let a2 = 0.2 + y2 * a1;
+    if !(a2 >= -1.0 && a2 <= 1.0) {
+        return 0.0;
+    }
+    let a3 = 0.33333334 + y2 * a2;
+    if !(a3 >= -1.0 && a3 <= 1.0) {
+        return 0.0;
+    }
+    let a4 = 1.0 + y2 * a3;
+    if !(a4 >= -2.0 && a4 <= 2.0) {
+        return 0.0;
+    }
+    let atanh = y * a4;
+    if !(atanh >= -2.0 && atanh <= 2.0) {
+        return 0.0;
+    }
+    // Decomposed (round 22): cast, product and sum
+    // each on bounded operands. e in [-127, 128].
+    let ef = e as f32;
+    if !(ef >= -200.0 && ef <= 200.0) {
+        return 0.0;
+    }
+    let term = ef * core::f32::consts::LN_2;
+    if !(term >= -200.0 && term <= 200.0) {
+        return 0.0;
+    }
+    let twice = 2.0 * atanh;
+    if !(twice >= -4.0 && twice <= 4.0) {
+        return 0.0;
+    }
+    let r = twice + term;
+    if !(r >= -100.0 && r <= 100.0) {
+        return 0.0;
+    }
+    // a + (-C) is bit-identical to the source's a - C;
+    // the branch keeps the unscaled path bit-identical
+    // too (no + 0.0 sign-of-zero flip).
+    // adj is 0 or -16.635...; the literal bound is
+    // what the final add's NotNan goal consumes.
+    if adj == 0.0 {
+        r
+    } else if adj >= -20.0 && adj <= 0.0 {
+        r + adj
+    } else {
+        r
+    }
 }
 
 /// SwiGLU activation: `silu(x) = x / (1 + exp(-x))`.
-pub fn silu(x: f32) -> f32 {
-    x / (1.0 + exp_f32(-x))
+#[total]
+pub fn silu(x: f32) -> f32
+    ensures { x ≡ specs.fin0 → result ≡ specs.fin0 }
+{
+    // Round 21 guards, exact on finite x: x > 80 has
+    // exp(-x) = 0 so silu = x; x < -80 has exp(-x) =
+    // +inf so silu = x / inf = -0.0 (silu(-inf) was
+    // NaN, now -0.0 -- recorded in README).
+    if x == 0.0 {
+        return 0.0;
+    }
+    if x != x {
+        return x;
+    }
+    if x > 80.0 {
+        return x;
+    }
+    if x < -80.0 {
+        return -0.0;
+    }
+    let e = exp_f32(-x);
+    if !(e >= 0.0 && e <= 1.0e35) {
+        return 0.0;
+    }
+    x / (1.0 + e)
 }
 
 // ---- duplicated-from matmul.rs: scalar dot ----
@@ -310,13 +952,33 @@ pub fn silu(x: f32) -> f32 {
 /// Kept as the correctness reference for `dot` (`ai dotbench`
 /// compares the two) and as the fallback on arches with no SIMD
 /// path below.
-pub fn dot_scalar(a: &[f32], b: &[f32]) -> f32 {
-    // Common prefix (round 31): mismatched lengths used
-    // to panic (b short) or silently ignore the tail.
+pub fn dot_scalar(a: &[f32], b: &[f32]) -> f32
+    ensures { length (a.now) ≡ 0 → result ≡ specs.fin0 }
+{
+    // Empty dot is 0.0 by construction (the ensures
+    // above; dequant's proved round-37 shaping).
+    if a.len() == 0 {
+        return 0.0;
+    }
+    // Common prefix (round 31); round-37 sat_act
+    // operands/accumulator, identity on real
+    // activations (forward checks finite first).
     let n = a.len().min(b.len());
     let mut s = 0.0f32;
     for di in 0..n {
-        s += a[di] * b[di];
+        let av = sat_act(a.get(di).copied().unwrap_or(0.0));
+        let bv = sat_act(b.get(di).copied().unwrap_or(0.0));
+        if !(av >= -ACT_B && av <= ACT_B) || !(bv >= -ACT_B && bv <= ACT_B) {
+            continue;
+        }
+        let prod = sat_act(av * bv);
+        if !(prod >= -ACT_B && prod <= ACT_B) {
+            continue;
+        }
+        if !(s >= -ACT_B && s <= ACT_B) {
+            return 0.0;
+        }
+        s = sat_act(s + prod);
     }
     s
 }
@@ -324,7 +986,12 @@ pub fn dot_scalar(a: &[f32], b: &[f32]) -> f32 {
 /// Dot product. Boundary: the source dispatches to SIMD
 /// (SSE2/NEON, different summation order, agreement to float
 /// rounding); here it is the source's own scalar reference.
-pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub fn dot(a: &[f32], b: &[f32]) -> f32
+    ensures { length (a.now) ≡ 0 → result ≡ specs.fin0 }
+{
+    if a.len() == 0 {
+        return 0.0;
+    }
     dot_scalar(a, b)
 }
 
@@ -340,6 +1007,9 @@ pub enum StreamError {
     BadTensorIndex,
     UnknownTensorType,
     TensorTruncated,
+    /// Non-finite / past-ACT_B weight or activation
+    /// (round 31/37 loud rejection).
+    NonFiniteWeight,
 }
 
 /// BOUNDARY SHIM, not the source type: an in-memory model.
@@ -379,9 +1049,13 @@ pub fn read_dequant_row(
         if t.dims.len() < 2 {
             return Err(StreamError::BadTensorIndex);
         }
-        (t.dims[0] as usize, t.dims[1] as usize)
+        let cols = usize::try_from(t.dims.get(0).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        let rows = usize::try_from(t.dims.get(1).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        (cols, rows)
     };
-    if out.len() != cols {
+    if out.len() != cols || cols > 1048576 {
         return Err(StreamError::BadTensorIndex);
     }
     if row >= rows {
@@ -389,14 +1063,17 @@ pub fn read_dequant_row(
     }
     let data = stream.data.get(idx).ok_or(StreamError::BadTensorIndex)?;
     let start = row.checked_mul(cols).ok_or(StreamError::TensorTruncated)?;
-    let end = row
-        .checked_add(1)
-        .and_then(|r| r.checked_mul(cols))
-        .ok_or(StreamError::TensorTruncated)?;
-    let slice = data
-        .get(start..end)
-        .ok_or(StreamError::TensorTruncated)?;
-    out.copy_from_slice(slice);
+    let end = start.checked_add(cols).ok_or(StreamError::TensorTruncated)?;
+    let slice = data.get(start..end).ok_or(StreamError::TensorTruncated)?;
+    // Round 37: embedding row is a weight; non-finite
+    // or past-ACT_B values are loud Err, out untouched.
+    check_act(slice)?;
+    for rd_i in 0..cols {
+        let v = slice.get(rd_i).copied().unwrap_or(0.0);
+        if let Some(slot) = out.get_mut(rd_i) {
+            *slot = v;
+        }
+    }
     Ok(())
 }
 
@@ -408,23 +1085,35 @@ pub fn read_f32_tensor(
     idx: usize,
     out: &mut Vec<f32>,
 ) -> Result<(), StreamError> {
-    let (n, ty) = {
+    let (n64, ty) = {
         let t = stream
             .parsed
             .tensors
             .get(idx)
             .ok_or(StreamError::BadTensorIndex)?;
-        (t.n_elements() as usize, t.ty)
+        (t.n_elements(), t.ty)
     };
     if ty != 0 && ty != 1 {
         return Err(StreamError::UnknownTensorType);
     }
+    if n64 > 67108864 {
+        return Err(StreamError::TensorTruncated);
+    }
+    let n = usize::try_from(n64).map_err(|_| StreamError::TensorTruncated)?;
     let data = stream.data.get(idx).ok_or(StreamError::BadTensorIndex)?;
     if data.len() < n {
         return Err(StreamError::TensorTruncated);
     }
+    let slice = data.get(..n).ok_or(StreamError::TensorTruncated)?;
+    // Round 31/37: norm/bias weights finite-checked
+    // before writing (out untouched on Err here; the
+    // kernel clears out -- either way no silent use).
+    check_act(slice)?;
     out.clear();
-    out.extend_from_slice(data.get(..n).ok_or(StreamError::TensorTruncated)?);
+    out.reserve(n);
+    for rf_i in 0..n {
+        out.push(slice.get(rf_i).copied().unwrap_or(0.0));
+    }
     Ok(())
 }
 
@@ -448,11 +1137,16 @@ pub fn gemv(
         if t.dims.len() < 2 {
             return Err(StreamError::BadTensorIndex);
         }
-        (t.dims[0] as usize, t.dims[1] as usize)
+        let cols = usize::try_from(t.dims.get(0).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        let rows = usize::try_from(t.dims.get(1).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        (cols, rows)
     };
-    if x.len() != cols || y.len() != rows {
+    if x.len() != cols || y.len() != rows || cols > 1048576 {
         return Err(StreamError::BadTensorIndex);
     }
+    check_act(x)?;
     let data = stream.data.get(idx).ok_or(StreamError::BadTensorIndex)?;
     let need = rows.checked_mul(cols).ok_or(StreamError::TensorTruncated)?;
     if data.len() < need {
@@ -460,10 +1154,12 @@ pub fn gemv(
     }
     for gr in 0..rows {
         let start = gr.saturating_mul(cols);
-        let end = gr.saturating_add(1).saturating_mul(cols);
-        match (y.get_mut(gr), data.get(start..end)) {
-            (Some(slot), Some(row)) => *slot = dot(row, x),
-            _ => return Err(StreamError::TensorTruncated),
+        let end = start.saturating_add(cols);
+        let row = data.get(start..end).ok_or(StreamError::TensorTruncated)?;
+        check_act(row)?;
+        let v = guard_act(dot(row, x))?;
+        if let Some(slot) = y.get_mut(gr) {
+            *slot = v;
         }
     }
     Ok(())
@@ -490,30 +1186,36 @@ pub fn gemv_batch(
         if t.dims.len() < 2 {
             return Err(StreamError::BadTensorIndex);
         }
-        (t.dims[0] as usize, t.dims[1] as usize)
+        let cols = usize::try_from(t.dims.get(0).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        let rows = usize::try_from(t.dims.get(1).copied().unwrap_or(0))
+            .map_err(|_| StreamError::BadTensorIndex)?;
+        (cols, rows)
     };
-    // Checked products: batch * cols wrapping could
-    // slip past the length check (round 31).
     let xs_need = batch.checked_mul(cols).ok_or(StreamError::BadTensorIndex)?;
     let ys_need = batch.checked_mul(rows).ok_or(StreamError::BadTensorIndex)?;
-    if batch == 0 || xs.len() != xs_need || ys.len() != ys_need {
+    if batch == 0 || xs.len() != xs_need || ys.len() != ys_need || cols > 1048576 {
         return Err(StreamError::BadTensorIndex);
     }
+    check_act(xs)?;
     let data = stream.data.get(idx).ok_or(StreamError::BadTensorIndex)?;
     let need = rows.checked_mul(cols).ok_or(StreamError::TensorTruncated)?;
     if data.len() < need {
         return Err(StreamError::TensorTruncated);
     }
     for gbr in 0..rows {
+        let wstart = gbr.saturating_mul(cols);
+        let wend = wstart.saturating_add(cols);
+        let wrow = data.get(wstart..wend).ok_or(StreamError::TensorTruncated)?;
+        check_act(wrow)?;
         for gbb in 0..batch {
-            let wstart = gbr.saturating_mul(cols);
-            let wend = gbr.saturating_add(1).saturating_mul(cols);
             let xstart = gbb.saturating_mul(cols);
-            let xend = gbb.saturating_add(1).saturating_mul(cols);
+            let xend = xstart.saturating_add(cols);
+            let xrow = xs.get(xstart..xend).unwrap_or(&[]);
+            let v = guard_act(dot(wrow, xrow))?;
             let yidx = gbb.saturating_mul(rows).saturating_add(gbr);
-            match (ys.get_mut(yidx), data.get(wstart..wend), xs.get(xstart..xend)) {
-                (Some(slot), Some(wrow), Some(xrow)) => *slot = dot(wrow, xrow),
-                _ => return Err(StreamError::TensorTruncated),
+            if let Some(slot) = ys.get_mut(yidx) {
+                *slot = v;
             }
         }
     }
@@ -561,7 +1263,14 @@ pub struct Model {
 }
 
 fn find(parsed: &GgufFile, name: &str) -> Option<usize> {
-    parsed.tensors.iter().position(|t| t.name == name)
+    for fi in 0..parsed.tensors.len() {
+        if let Some(t) = parsed.tensors.get(fi) {
+            if t.name == name {
+                return Some(fi);
+            }
+        }
+    }
+    None
 }
 
 fn meta_u32(parsed: &GgufFile, key: &str) -> Option<u32> {
@@ -569,10 +1278,45 @@ fn meta_u32(parsed: &GgufFile, key: &str) -> Option<u32> {
 }
 
 fn meta_f32(parsed: &GgufFile, key: &str) -> Option<f32> {
+    // Round 37: out-of-f32-range metadata reads as
+    // missing (rope_base then defaults / is rejected
+    // by the caller's bound), never inf by cast.
     match parsed.get(key)? {
-        MetaValue::Float(v) => Some(*v as f32),
-        MetaValue::Uint(v) => Some(*v as f32),
-        MetaValue::Int(v) => Some(*v as f32),
+        MetaValue::Float(v) => {
+            // Non-finite / out-of-range stays non-finite
+            // so the caller's bound rejects it (returning
+            // None would silently default rope_base).
+            if *v >= -3.4028235e38 && *v <= 3.4028235e38 {
+                Some(f64_to_f32_bits(*v))
+            } else if *v > 0.0 {
+                Some(f32::INFINITY)
+            } else if *v < 0.0 {
+                Some(f32::NEG_INFINITY)
+            } else {
+                Some(f32::NAN)
+            }
+        }
+        MetaValue::Uint(v) => {
+            if *v <= 4294967295 {
+                Some(usize_to_f32_bounded(*v as usize))
+            } else {
+                Some(f32::INFINITY)
+            }
+        }
+        MetaValue::Int(v) => {
+            if *v >= -2147483648 && *v <= 2147483647 {
+                let mag = usize_to_f32_bounded(v.unsigned_abs() as usize);
+                if *v < 0 {
+                    Some(-mag)
+                } else {
+                    Some(mag)
+                }
+            } else if *v > 0 {
+                Some(f32::INFINITY)
+            } else {
+                Some(f32::NEG_INFINITY)
+            }
+        }
         _ => None,
     }
 }
@@ -603,6 +1347,15 @@ impl Model {
         if n_embd == 0 || n_layer == 0 || n_head == 0 || n_kv == 0 || n_ff == 0 {
             return Err(String::from("zero hyper-parameter in metadata"));
         }
+        // Round 37 caps (crafted metadata sized the KV
+        // cache / RunState allocations): real Qwen2.5
+        // is embd 1536, 28 layers, ff 8960, vocab
+        // 151936; caps are far above that.
+        if n_embd > 16384 || n_layer > 256 || n_head > 256
+            || n_kv > 256 || n_ff > 65536 || max_pos > 1048576
+        {
+            return Err(String::from("hyper-parameter past cap in metadata"));
+        }
         if n_embd % n_head != 0 {
             return Err(String::from("embedding_length not divisible by head_count"));
         }
@@ -612,7 +1365,7 @@ impl Model {
         }
         let kv_dim = n_kv.saturating_mul(head_dim);
         let rope_base = meta_f32(parsed, &format!("{}rope.freq_base", p)).unwrap_or(10000.0);
-        if !(rope_base > 0.0 && rope_base.is_finite()) {
+        if !(rope_base > 0.0 && rope_base <= 1000000000.0) {
             return Err(String::from("invalid qwen2.rope.freq_base"));
         }
 
@@ -626,7 +1379,7 @@ impl Model {
             .get(vocab_idx)
             .and_then(|t| t.dims.get(1).copied())
             .unwrap_or(0) as usize;
-        if vocab == 0 {
+        if vocab == 0 || vocab > 1048576 {
             return Err(String::from("cannot determine vocab size"));
         }
         let dims2 = |idx: usize, cols: usize, rows: usize| -> bool {
@@ -736,15 +1489,18 @@ impl Model {
         // the product exceeds usize (e.g. all dims 2^22:
         // panic in debug, wrap in release). Corrected
         // clause states the saturating semantics exactly.
-        match self
-            .n_layer
-            .checked_mul(self.max_pos)
-            .and_then(|n| n.checked_mul(self.kv_dim))
-            .and_then(|n| n.checked_mul(8))
-        {
-            Some(n) => n,
-            None => usize::MAX,
-        }
+        // saturating_mul chain, not checked_mul matches
+        // (round 37 attempt 8): checked_mul returned MAX
+        // when an intermediate product overflowed even
+        // if a later factor is 0 (n_layer = max_pos =
+        // 2^32, kv_dim = 0 gives MAX, but the product
+        // is 0), violating result <= product. The
+        // saturating chain is the exact product capped
+        // at MAX in all cases.
+        self.n_layer
+            .saturating_mul(self.max_pos)
+            .saturating_mul(self.kv_dim)
+            .saturating_mul(8)
     }
 }
 
@@ -799,20 +1555,66 @@ impl RunState {
 
 /// RMSNorm: `out[i] = x[i] / sqrt(mean(x^2) + eps) * w[i]`, eps 1e-6.
 pub fn rmsnorm(x: &[f32], w: &[f32], out: &mut [f32]) {
-    // Common prefix only (round 31; requires removed
-    // because the body now checks -- stronger). Short
-    // w/out used to panic; empty x made a NaN inv.
+    // Common prefix only (round 31). Round-37 shaping:
+    // sat_act operands/accumulator (identity on real
+    // activations; forward finite-checks x/w first
+    // and h after, so NaN never silently saturates
+    // in the Err channel).
     let n = x.len().min(w.len()).min(out.len());
     if n == 0 {
         return;
     }
     let mut ss = 0.0f32;
     for rsi in 0..n {
-        ss += x[rsi] * x[rsi];
+        let xv = sat_act(x.get(rsi).copied().unwrap_or(0.0));
+        if !(xv >= -ACT_B && xv <= ACT_B) {
+            continue;
+        }
+        let prod = sat_act(xv * xv);
+        if !(prod >= -ACT_B && prod <= ACT_B) {
+            continue;
+        }
+        if !(ss >= -ACT_B && ss <= ACT_B) {
+            return;
+        }
+        ss = sat_act(ss + prod);
     }
-    let inv = 1.0 / sqrt_f32(ss / n as f32 + 1e-6);
+    let nf = usize_to_f32_bounded(n);
+    if !(nf >= 1.0 && nf <= 2147483648.0) {
+        return;
+    }
+    if !(ss >= 0.0 && ss <= ACT_B) {
+        return;
+    }
+    let mean = ss / nf;
+    if !(mean >= 0.0 && mean <= ACT_B) {
+        return;
+    }
+    let denom_arg = mean + 0.000001;
+    if !(denom_arg >= 0.0 && denom_arg <= ACT_B) {
+        return;
+    }
+    let denom = sqrt_f32(denom_arg);
+    if !(denom > 0.0 && denom <= ACT_B) {
+        return;
+    }
+    let inv = 1.0 / denom;
+    if !(inv >= 0.0 && inv <= 1000000.0) {
+        return;
+    }
     for roi in 0..n {
-        out[roi] = x[roi] * inv * w[roi];
+        let xv = sat_act(x.get(roi).copied().unwrap_or(0.0));
+        let wv = sat_act(w.get(roi).copied().unwrap_or(0.0));
+        if !(xv >= -ACT_B && xv <= ACT_B) || !(wv >= -ACT_B && wv <= ACT_B) {
+            continue;
+        }
+        let scaled = sat_act(xv * inv);
+        if !(scaled >= -ACT_B && scaled <= ACT_B) {
+            continue;
+        }
+        if let Some(slot) = out.get_mut(roi) {
+            *slot = sat_act(scaled * wv);
+        }
     }
 }
 
@@ -820,22 +1622,82 @@ pub fn rmsnorm(x: &[f32], w: &[f32], out: &mut [f32]) {
 /// docs): pair `i` is `(v[i], v[i + head_dim/2])`. `v` holds whole
 /// heads back to back, `head_dim` per head.
 fn apply_rope(v: &mut [f32], head_dim: usize, pos: usize, rope_ln_base: f32) {
-    if head_dim == 0 {
+    if head_dim == 0 || head_dim > 16384 {
+        return;
+    }
+    if !(rope_ln_base >= -100.0 && rope_ln_base <= 100.0) {
         return;
     }
     let n_heads = v.len() / head_dim;
     let half = head_dim / 2;
+    let posf = usize_to_f32_bounded(pos);
+    if !(posf >= 0.0 && posf <= 2147483648.0) {
+        return;
+    }
+    let hdf = usize_to_f32_bounded(head_dim);
+    if !(hdf >= 1.0 && hdf <= 16384.0) {
+        return;
+    }
     for rh in 0..n_heads {
         let base = rh.saturating_mul(head_dim);
         for rpi in 0..half {
             let i = rpi;
-            // freq = rope_base^(-2i/head_dim)
-            let freq = exp_f32(-rope_ln_base * (2 * i) as f32 / head_dim as f32);
-            let (sin, cos) = sin_cos_f32(pos as f32 * freq);
-            let x0 = v[base + i];
-            let x1 = v[base + half + i];
-            v[base + i] = x0 * cos - x1 * sin;
-            v[base + half + i] = x0 * sin + x1 * cos;
+            // freq = rope_base^(-2i/head_dim), guarded
+            // lets (round 37); identity on real inputs.
+            let two_i = usize_to_f32_bounded(i.saturating_mul(2));
+            if !(two_i >= 0.0 && two_i <= 32768.0) {
+                continue;
+            }
+            let frac = two_i / hdf;
+            if !(frac >= 0.0 && frac <= 1.0) {
+                continue;
+            }
+            let arg = -rope_ln_base * frac;
+            if !(arg >= -100.0 && arg <= 100.0) {
+                continue;
+            }
+            let freq = exp_f32(arg);
+            if !(freq >= 0.0 && freq <= ACT_B) {
+                continue;
+            }
+            let angle = posf * freq;
+            // Strict (round 37 attempt 7): sin_cos_f32
+            // requires |angle| < 2^33, so the inclusive
+            // guard left the equality case unprovable.
+            // Identity there: sin_cos_f32 itself
+            // returns (0, 1) at |x| >= 2^33, an
+            // identity rotation, as is this continue.
+            if !(angle > -8589934592.0 && angle < 8589934592.0) {
+                continue;
+            }
+            let (sin, cos) = sin_cos_f32(angle);
+            if !(sin >= -2.0 && sin <= 2.0) || !(cos >= -2.0 && cos <= 2.0) {
+                continue;
+            }
+            let x0 = sat_act(v.get(base.saturating_add(i)).copied().unwrap_or(0.0));
+            let x1 = sat_act(
+                v.get(base.saturating_add(half).saturating_add(i))
+                    .copied()
+                    .unwrap_or(0.0),
+            );
+            if !(x0 >= -ACT_B && x0 <= ACT_B) || !(x1 >= -ACT_B && x1 <= ACT_B) {
+                continue;
+            }
+            let p0 = sat_act(x0 * cos);
+            let p1 = sat_act(x1 * sin);
+            let p2 = sat_act(x0 * sin);
+            let p3 = sat_act(x1 * cos);
+            if !(p0 >= -ACT_B && p0 <= ACT_B) || !(p1 >= -ACT_B && p1 <= ACT_B)
+                || !(p2 >= -ACT_B && p2 <= ACT_B) || !(p3 >= -ACT_B && p3 <= ACT_B)
+            {
+                continue;
+            }
+            if let Some(slot) = v.get_mut(base.saturating_add(i)) {
+                *slot = sat_act(p0 - p1);
+            }
+            if let Some(slot) = v.get_mut(base.saturating_add(half).saturating_add(i)) {
+                *slot = sat_act(p2 + p3);
+            }
         }
     }
 }
@@ -885,7 +1747,15 @@ pub fn xorshift64(state: &mut u64) -> u64
 pub fn rand_f32(state: &mut u64) -> f32
     ensures { specs.fin_le specs.fin0 result × specs.fin_lt result specs.fin1 }
 {
-    let r = ((xorshift64(state) >> 40) as f32) / 16777216.0;
+    let top = (xorshift64(state) >> 40) as usize;
+    let topf = usize_to_f32_bounded(top);
+    if !(topf >= 0.0 && topf <= 16777216.0) {
+        return 0.0;
+    }
+    let r = topf / 16777216.0;
+    if !(r >= 0.0 && r <= 1.0) {
+        return 0.0;
+    }
     r.min(0.99999994).max(0.0)
 }
 
@@ -904,41 +1774,115 @@ pub fn sample(logits: &[f32], temp: f32, top_p: f32, rng: &mut u64) -> usize
     if logits.is_empty() {
         return 0;
     }
-    if temp <= 0.0 {
+    // Round 37 (both sides): non-finite temp is greedy
+    // (was: NaN temp poisoned the softmax sum and the
+    // draw fell through to the last index). NaN logits
+    // are excluded below, a +inf logit wins outright
+    // (first such), all-NaN/-inf is greedy. Finite
+    // behaviour is unchanged.
+    if !(temp > 0.0 && temp <= ACT_B) {
         return argmax(logits);
     }
     let mut max = f32::NEG_INFINITY;
+    let mut first_inf: Option<usize> = None;
     for smi in 0..logits.len() {
         let v = logits.get(smi).copied().unwrap_or(0.0);
-        if v > max {
+        if v == f32::INFINITY && first_inf.is_none() {
+            first_inf = Some(smi);
+        }
+        if v > max && v != f32::INFINITY {
             max = v;
         }
     }
-    // Probabilities (temperature softmax), with their token ids.
+    if let Some(id) = first_inf {
+        // Guarded return (round 37 attempt 7): id is
+        // a loop index so id < len always; the guard
+        // is the identity on reachable inputs and
+        // gives the ensures its branch fact (the
+        // loop invariant does not track first_inf).
+        if id < logits.len() {
+            return id;
+        }
+        return argmax(logits);
+    }
+    if !(max >= -ACT_B && max <= ACT_B) {
+        return argmax(logits);
+    }
     let mut probs: Vec<(usize, f32)> = Vec::with_capacity(logits.len());
     let mut sum = 0.0f32;
     for spi in 0..logits.len() {
         let v = logits.get(spi).copied().unwrap_or(0.0);
-        let p = exp_f32((v - max) / temp);
+        let p = if !(v >= -ACT_B && v <= ACT_B) {
+            0.0
+        } else {
+            let diff = sat_act(v - max);
+            if !(diff >= -ACT_B && diff <= ACT_B) {
+                0.0
+            } else {
+                let scaled = sat_act(diff / temp);
+                if !(scaled >= -ACT_B && scaled <= ACT_B) {
+                    0.0
+                } else {
+                    let e = exp_f32(scaled);
+                    if e >= 0.0 && e <= 1.0 {
+                        e
+                    } else {
+                        0.0
+                    }
+                }
+            }
+        };
         probs.push((spi, p));
-        sum += p;
+        if !(sum >= 0.0 && sum <= ACT_B) {
+            return argmax(logits);
+        }
+        sum = sat_act(sum + p);
+    }
+    if !(sum > 0.0 && sum <= ACT_B) {
+        return argmax(logits);
     }
     let inv = 1.0 / sum;
+    if !(inv >= 0.0 && inv <= ACT_B) {
+        return argmax(logits);
+    }
     for ssi in 0..probs.len() {
         if let Some((_, p)) = probs.get_mut(ssi) {
-            *p *= inv;
+            let pv = *p;
+            if !(pv >= 0.0 && pv <= 1.0) {
+                *p = 0.0;
+            } else {
+                let scaled = pv * inv;
+                *p = if scaled >= 0.0 && scaled <= 1.0 {
+                    scaled
+                } else {
+                    0.0
+                };
+            }
         }
     }
-    // Highest probability first.
-    probs.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(core::cmp::Ordering::Equal));
-    // Top-p cutoff.
-    let top_p = top_p.clamp(0.0, 1.0);
+    probs.sort_unstable_by(|a, b| {
+        b.1.partial_cmp(&a.1).unwrap_or(core::cmp::Ordering::Equal)
+    });
+    // top_p NaN keeps everything (as before); finite
+    // top_p clamped to [0, 1] manually.
+    let top_p = if top_p != top_p {
+        1.0
+    } else if top_p < 0.0 {
+        0.0
+    } else if top_p > 1.0 {
+        1.0
+    } else {
+        top_p
+    };
     let mut cum = 0.0f32;
     let mut keep = probs.len();
     if top_p > 0.0 && top_p < 1.0 {
         for sci in 0..probs.len() {
             let p = probs.get(sci).map(|(_, p)| *p).unwrap_or(0.0);
-            cum += p;
+            if !(p >= 0.0 && p <= 1.0) || !(cum >= 0.0 && cum <= ACT_B) {
+                return argmax(logits);
+            }
+            cum = sat_act(cum + p);
             if cum >= top_p {
                 keep = sci.saturating_add(1);
                 break;
@@ -947,12 +1891,26 @@ pub fn sample(logits: &[f32], temp: f32, top_p: f32, rng: &mut u64) -> usize
     }
     let mut total = 0.0f32;
     for sti in 0..keep {
-        total += probs.get(sti).map(|(_, p)| *p).unwrap_or(0.0);
+        let p = probs.get(sti).map(|(_, p)| *p).unwrap_or(0.0);
+        if !(p >= 0.0 && p <= 1.0) || !(total >= 0.0 && total <= ACT_B) {
+            return argmax(logits);
+        }
+        total = sat_act(total + p);
     }
-    let mut draw = rand_f32(rng) * total;
+    if !(total >= 0.0 && total <= ACT_B) {
+        return argmax(logits);
+    }
+    let draw0 = rand_f32(rng) * total;
+    if !(draw0 >= 0.0 && draw0 <= ACT_B) {
+        return argmax(logits);
+    }
+    let mut draw = draw0;
     for sdi in 0..keep {
         let (id, p) = probs.get(sdi).copied().unwrap_or((0, 0.0));
-        draw -= p;
+        if !(p >= 0.0 && p <= 1.0) || !(draw >= -ACT_B && draw <= ACT_B) {
+            return argmax(logits);
+        }
+        draw = sat_act(draw - p);
         if draw <= 0.0 && id < logits.len() {
             return id;
         }
@@ -1069,11 +2027,29 @@ pub fn forward_logits(
         &mut st.row_buf,
     )?;
 
-    let scale = 1.0 / sqrt_f32(model.head_dim as f32);
+    // Round 37: bounded cast + guarded scale; every
+    // activation buffer is ACT_B-checked after each
+    // stage, so non-finite weights/activations are
+    // loud Err(NonFiniteWeight), never silent NaN
+    // logits (Jeff round-31 policy).
+    let hdf = usize_to_f32_bounded(model.head_dim);
+    if !(hdf >= 1.0 && hdf <= 16384.0) {
+        return Err(StreamError::BadTensorIndex);
+    }
+    let denom = sqrt_f32(hdf);
+    if !(denom >= 1.0 && denom <= 128.0) {
+        return Err(StreamError::BadTensorIndex);
+    }
+    let scale = 1.0 / denom;
+    if !(scale > 0.0 && scale <= 1.0) {
+        return Err(StreamError::BadTensorIndex);
+    }
     for fwl in 0..model.n_layer {
         // --- attention ---
         read_f32_tensor(stream, model.attn_norm.get(fwl).copied().unwrap_or(usize::MAX), &mut st.w)?;
+        check_act(&st.x)?;
         rmsnorm(&st.x, &st.w, &mut st.h);
+        check_act(&st.h)?;
         gemv(
             stream,
             model.attn_q.get(fwl).copied().unwrap_or(usize::MAX),
@@ -1108,14 +2084,26 @@ pub fn forward_logits(
                 let n = dst.len().min(st.w.len());
                 for fbi in 0..n {
                     let wv = st.w.get(fbi).copied().unwrap_or(0.0);
+                    let cur = dst.get(fbi).copied().unwrap_or(0.0);
+                    if !(cur >= -ACT_B && cur <= ACT_B)
+                        || !(wv >= -ACT_B && wv <= ACT_B)
+                    {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
+                    let nv = guard_act(cur + wv)?;
                     if let Some(slot) = dst.get_mut(fbi) {
-                        *slot += wv;
+                        *slot = nv;
                     }
                 }
             }
         }
+        check_act(&st.q)?;
+        check_act(&st.k)?;
+        check_act(&st.v)?;
         apply_rope(&mut st.q, model.head_dim, pos, model.rope_ln_base);
         apply_rope(&mut st.k, model.head_dim, pos, model.rope_ln_base);
+        check_act(&st.q)?;
+        check_act(&st.k)?;
 
         // KV cache write at pos.
         let kv_off = fwl
@@ -1139,10 +2127,14 @@ pub fn forward_logits(
             let mut max = f32::NEG_INFINITY;
             for fwp1 in 0..pos.saturating_add(1) {
                 let k_off = fwl.saturating_mul(model.max_pos).saturating_add(fwp1).saturating_mul(model.kv_dim).saturating_add(hkv.saturating_mul(model.head_dim));
-                let s = dot(
+                let d = dot(
                     st.q.get(q_off..q_off.saturating_add(model.head_dim)).unwrap_or(&[]),
                     st.kv_k.get(k_off..k_off.saturating_add(model.head_dim)).unwrap_or(&[]),
-                ) * scale;
+                );
+                if !(d >= -ACT_B && d <= ACT_B) {
+                    return Err(StreamError::NonFiniteWeight);
+                }
+                let s = guard_act(d * scale)?;
                 if let Some(slot) = st.scores.get_mut(fwp1) {
                     *slot = s;
                 }
@@ -1152,20 +2144,56 @@ pub fn forward_logits(
             }
             let mut sum = 0.0f32;
             for fwp2 in 0..pos.saturating_add(1) {
-                let e = exp_f32(st.scores.get(fwp2).copied().unwrap_or(0.0) - max);
+                    let sc = st.scores.get(fwp2).copied().unwrap_or(0.0);
+                if !(sc >= -ACT_B && sc <= ACT_B)
+                    || !(max >= -ACT_B && max <= ACT_B)
+                {
+                    return Err(StreamError::NonFiniteWeight);
+                }
+                let diff = sat_act(sc - max);
+                if !(diff >= -ACT_B && diff <= ACT_B) {
+                    return Err(StreamError::NonFiniteWeight);
+                }
+                let e = exp_f32(diff);
+                if !(e >= 0.0 && e <= 1.0) {
+                    return Err(StreamError::NonFiniteWeight);
+                }
                 if let Some(slot) = st.scores.get_mut(fwp2) {
                     *slot = e;
                 }
-                sum += e;
+                if !(sum >= 0.0 && sum <= ACT_B) {
+                    return Err(StreamError::NonFiniteWeight);
+                }
+                sum = sat_act(sum + e);
+            }
+            if !(sum > 0.0 && sum <= ACT_B) {
+                return Err(StreamError::NonFiniteWeight);
             }
             let inv = 1.0 / sum;
+            if !(inv >= 0.0 && inv <= 1.0) {
+                return Err(StreamError::NonFiniteWeight);
+            }
             for fwhi in 0..model.head_dim {
                 let mut acc = 0.0f32;
                 for fwp3 in 0..pos.saturating_add(1) {
                     let v_off = fwl.saturating_mul(model.max_pos).saturating_add(fwp3).saturating_mul(model.kv_dim).saturating_add(hkv.saturating_mul(model.head_dim)).saturating_add(fwhi);
-                    acc += st.scores.get(fwp3).copied().unwrap_or(0.0)
-                        * inv
-                        * st.kv_v.get(v_off).copied().unwrap_or(0.0);
+                    let pw = st.scores.get(fwp3).copied().unwrap_or(0.0);
+                    let vv = st.kv_v.get(v_off).copied().unwrap_or(0.0);
+                    if !(pw >= 0.0 && pw <= 1.0)
+                        || !(vv >= -ACT_B && vv <= ACT_B)
+                        || !(acc >= -ACT_B && acc <= ACT_B)
+                    {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
+                    let term = sat_act(pw * inv);
+                    if !(term >= 0.0 && term <= 1.0) {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
+                    let term2 = sat_act(term * vv);
+                    if !(term2 >= -ACT_B && term2 <= ACT_B) {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
+                    acc = guard_act(acc + term2)?;
                 }
                 if let Some(slot) = st.attn.get_mut(q_off.saturating_add(fwhi)) {
                     *slot = acc;
@@ -1183,16 +2211,26 @@ pub fn forward_logits(
             &mut st.row_buf,
             &mut st.deq,
         )?;
+        check_act(&st.tmp)?;
         for fwx1 in 0..model.n_embd {
             let tv = st.tmp.get(fwx1).copied().unwrap_or(0.0);
+            let cur = st.x.get(fwx1).copied().unwrap_or(0.0);
+            if !(cur >= -ACT_B && cur <= ACT_B)
+                || !(tv >= -ACT_B && tv <= ACT_B)
+            {
+                return Err(StreamError::NonFiniteWeight);
+            }
+            let nv = guard_act(cur + tv)?;
             if let Some(slot) = st.x.get_mut(fwx1) {
-                *slot += tv;
+                *slot = nv;
             }
         }
+        check_act(&st.x)?;
 
         // --- feed-forward (SwiGLU) ---
         read_f32_tensor(stream, model.ffn_norm.get(fwl).copied().unwrap_or(usize::MAX), &mut st.w)?;
         rmsnorm(&st.x, &st.w, &mut st.h);
+        check_act(&st.h)?;
         gemv(
             stream,
             model.ffn_gate.get(fwl).copied().unwrap_or(usize::MAX),
@@ -1212,8 +2250,18 @@ pub fn forward_logits(
         for fwgi in 0..model.n_ff {
             let gv = st.gate.get(fwgi).copied().unwrap_or(0.0);
             let uv = st.up.get(fwgi).copied().unwrap_or(0.0);
+            if !(gv >= -ACT_B && gv <= ACT_B)
+                || !(uv >= -ACT_B && uv <= ACT_B)
+            {
+                return Err(StreamError::NonFiniteWeight);
+            }
+            let sv = silu(gv);
+            if !(sv >= -ACT_B && sv <= ACT_B) {
+                return Err(StreamError::NonFiniteWeight);
+            }
+            let nv = guard_act(sv * uv)?;
             if let Some(slot) = st.gate.get_mut(fwgi) {
-                *slot = silu(gv) * uv;
+                *slot = nv;
             }
         }
         gemv(
@@ -1227,12 +2275,21 @@ pub fn forward_logits(
             &mut st.row_buf,
             &mut st.deq,
         )?;
+        check_act(&st.tmp)?;
         for fwx2 in 0..model.n_embd {
             let tv = st.tmp.get(fwx2).copied().unwrap_or(0.0);
+            let cur = st.x.get(fwx2).copied().unwrap_or(0.0);
+            if !(cur >= -ACT_B && cur <= ACT_B)
+                || !(tv >= -ACT_B && tv <= ACT_B)
+            {
+                return Err(StreamError::NonFiniteWeight);
+            }
+            let nv = guard_act(cur + tv)?;
             if let Some(slot) = st.x.get_mut(fwx2) {
-                *slot += tv;
+                *slot = nv;
             }
         }
+        check_act(&st.x)?;
     }
 
     // --- output ---
@@ -1240,7 +2297,9 @@ pub fn forward_logits(
         return Ok(());
     }
     read_f32_tensor(stream, model.output_norm, &mut st.w)?;
+    check_act(&st.x)?;
     rmsnorm(&st.x, &st.w, &mut st.h);
+    check_act(&st.h)?;
     let out_idx = model.output.unwrap_or(model.tok_embd);
     gemv(
         stream,
@@ -1250,6 +2309,7 @@ pub fn forward_logits(
         &mut st.row_buf,
         &mut st.deq,
     )?;
+    check_act(&st.logits)?;
     Ok(())
 }
 
@@ -1355,7 +2415,19 @@ pub fn forward_batch(
         )?;
     }
 
-    let scale = 1.0 / sqrt_f32(model.head_dim as f32);
+    check_act(&*x)?;
+    let hdf = usize_to_f32_bounded(model.head_dim);
+    if !(hdf >= 1.0 && hdf <= 16384.0) {
+        return Err(StreamError::BadTensorIndex);
+    }
+    let denom = sqrt_f32(hdf);
+    if !(denom >= 1.0 && denom <= 128.0) {
+        return Err(StreamError::BadTensorIndex);
+    }
+    let scale = 1.0 / denom;
+    if !(scale > 0.0 && scale <= 1.0) {
+        return Err(StreamError::BadTensorIndex);
+    }
     for bl in 0..model.n_layer {
         // --- attention ---
         read_f32_tensor(stream, model.attn_norm.get(bl).copied().unwrap_or(usize::MAX), &mut st.w)?;
@@ -1370,7 +2442,9 @@ pub fn forward_batch(
                 Some(s) => s,
                 None => return Err(StreamError::BadTensorIndex),
             };
+            check_act(xs)?;
             rmsnorm(xs, &st.w, hs);
+            check_act(hs)?;
         }
         gemv_batch(stream, model.attn_q.get(bl).copied().unwrap_or(usize::MAX), &*h, &mut *q, batch, &mut st.row_buf, &mut st.deq)?;
         gemv_batch(stream, model.attn_k.get(bl).copied().unwrap_or(usize::MAX), &*h, &mut *k, batch, &mut st.row_buf, &mut st.deq)?;
@@ -1386,13 +2460,24 @@ pub fn forward_batch(
                 for bbi in 0..batch {
                     for bii in 0..n {
                         let idx = bbi.saturating_mul(stride).saturating_add(bii);
+                        let cur = dst.get(idx).copied().unwrap_or(0.0);
+                        let wv = st.w.get(bii).copied().unwrap_or(0.0);
+                        if !(cur >= -ACT_B && cur <= ACT_B)
+                            || !(wv >= -ACT_B && wv <= ACT_B)
+                        {
+                            return Err(StreamError::NonFiniteWeight);
+                        }
+                        let nv = guard_act(cur + wv)?;
                         if let Some(slot) = dst.get_mut(idx) {
-                            *slot += st.w.get(bii).copied().unwrap_or(0.0);
+                            *slot = nv;
                         }
                     }
                 }
             }
         }
+        check_act(&*q)?;
+        check_act(&*k)?;
+        check_act(&*v)?;
         for brb2 in 0..batch {
             let b = brb2;
             let pos = pos0.saturating_add(b);
@@ -1419,6 +2504,8 @@ pub fn forward_batch(
                 _ => return Err(StreamError::BadTensorIndex),
             }
         }
+        check_act(&*q)?;
+        check_act(&*k)?;
         // GQA attention per token (causal: p <= its own pos).
         for bab in 0..batch {
             let b = bab;
@@ -1429,10 +2516,14 @@ pub fn forward_batch(
                 let mut max = f32::NEG_INFINITY;
                 for bp1 in 0..pos.saturating_add(1) {
                     let k_off = bl.saturating_mul(model.max_pos).saturating_add(bp1).saturating_mul(kv_dim).saturating_add(hkv.saturating_mul(model.head_dim));
-                    let s = dot(
+                    let d = dot(
                         q.get(q_off..q_off.saturating_add(model.head_dim)).unwrap_or(&[]),
                         st.kv_k.get(k_off..k_off.saturating_add(model.head_dim)).unwrap_or(&[]),
-                    ) * scale;
+                    );
+                    if !(d >= -ACT_B && d <= ACT_B) {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
+                    let s = guard_act(d * scale)?;
                     if let Some(slot) = st.scores.get_mut(bp1) {
                         *slot = s;
                     }
@@ -1442,20 +2533,56 @@ pub fn forward_batch(
                 }
                 let mut sum = 0.0f32;
                 for bp2 in 0..pos.saturating_add(1) {
-                    let e = exp_f32(st.scores.get(bp2).copied().unwrap_or(0.0) - max);
+                    let sc = st.scores.get(bp2).copied().unwrap_or(0.0);
+                    if !(sc >= -ACT_B && sc <= ACT_B)
+                        || !(max >= -ACT_B && max <= ACT_B)
+                    {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
+                    let diff = sat_act(sc - max);
+                    if !(diff >= -ACT_B && diff <= ACT_B) {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
+                    let e = exp_f32(diff);
+                    if !(e >= 0.0 && e <= 1.0) {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
                     if let Some(slot) = st.scores.get_mut(bp2) {
                         *slot = e;
                     }
-                    sum += e;
+                    if !(sum >= 0.0 && sum <= ACT_B) {
+                        return Err(StreamError::NonFiniteWeight);
+                    }
+                    sum = sat_act(sum + e);
+                }
+                if !(sum > 0.0 && sum <= ACT_B) {
+                    return Err(StreamError::NonFiniteWeight);
                 }
                 let inv = 1.0 / sum;
+                if !(inv >= 0.0 && inv <= 1.0) {
+                    return Err(StreamError::NonFiniteWeight);
+                }
                 for bhi in 0..model.head_dim {
                     let mut acc = 0.0f32;
                     for bp3 in 0..pos.saturating_add(1) {
                         let v_off = bl.saturating_mul(model.max_pos).saturating_add(bp3).saturating_mul(kv_dim).saturating_add(hkv.saturating_mul(model.head_dim)).saturating_add(bhi);
-                        acc += st.scores.get(bp3).copied().unwrap_or(0.0)
-                            * inv
-                            * st.kv_v.get(v_off).copied().unwrap_or(0.0);
+                        let pw = st.scores.get(bp3).copied().unwrap_or(0.0);
+                        let vv = st.kv_v.get(v_off).copied().unwrap_or(0.0);
+                        if !(pw >= 0.0 && pw <= 1.0)
+                            || !(vv >= -ACT_B && vv <= ACT_B)
+                            || !(acc >= -ACT_B && acc <= ACT_B)
+                        {
+                            return Err(StreamError::NonFiniteWeight);
+                        }
+                        let term = sat_act(pw * inv);
+                        if !(term >= 0.0 && term <= 1.0) {
+                            return Err(StreamError::NonFiniteWeight);
+                        }
+                        let term2 = sat_act(term * vv);
+                        if !(term2 >= -ACT_B && term2 <= ACT_B) {
+                            return Err(StreamError::NonFiniteWeight);
+                        }
+                        acc = guard_act(acc + term2)?;
                     }
                     if let Some(slot) = attn.get_mut(
                         b.saturating_mul(embd)
@@ -1479,12 +2606,21 @@ pub fn forward_batch(
             &mut st.row_buf,
             &mut st.deq,
         )?;
+        check_act(&*tmp)?;
         for bxi in 0..batch.saturating_mul(embd) {
             let tv = tmp.get(bxi).copied().unwrap_or(0.0);
+            let cur = x.get(bxi).copied().unwrap_or(0.0);
+            if !(cur >= -ACT_B && cur <= ACT_B)
+                || !(tv >= -ACT_B && tv <= ACT_B)
+            {
+                return Err(StreamError::NonFiniteWeight);
+            }
+            let nv = guard_act(cur + tv)?;
             if let Some(slot) = x.get_mut(bxi) {
-                *slot += tv;
+                *slot = nv;
             }
         }
+        check_act(&*x)?;
 
         // --- feed-forward (SwiGLU) ---
         read_f32_tensor(stream, model.ffn_norm.get(bl).copied().unwrap_or(usize::MAX), &mut st.w)?;
@@ -1499,15 +2635,27 @@ pub fn forward_batch(
                 Some(s) => s,
                 None => return Err(StreamError::BadTensorIndex),
             };
+            check_act(xs)?;
             rmsnorm(xs, &st.w, hs);
+            check_act(hs)?;
         }
         gemv_batch(stream, model.ffn_gate.get(bl).copied().unwrap_or(usize::MAX), &*h, &mut *gate, batch, &mut st.row_buf, &mut st.deq)?;
         gemv_batch(stream, model.ffn_up.get(bl).copied().unwrap_or(usize::MAX), &*h, &mut *up, batch, &mut st.row_buf, &mut st.deq)?;
         for bgi in 0..batch.saturating_mul(ff) {
             let gv = gate.get(bgi).copied().unwrap_or(0.0);
             let uv = up.get(bgi).copied().unwrap_or(0.0);
+            if !(gv >= -ACT_B && gv <= ACT_B)
+                || !(uv >= -ACT_B && uv <= ACT_B)
+            {
+                return Err(StreamError::NonFiniteWeight);
+            }
+            let sv = silu(gv);
+            if !(sv >= -ACT_B && sv <= ACT_B) {
+                return Err(StreamError::NonFiniteWeight);
+            }
+            let nv = guard_act(sv * uv)?;
             if let Some(slot) = gate.get_mut(bgi) {
-                *slot = silu(gv) * uv;
+                *slot = nv;
             }
         }
         gemv_batch(
@@ -1522,12 +2670,21 @@ pub fn forward_batch(
             &mut st.row_buf,
             &mut st.deq,
         )?;
+        check_act(&*tmp)?;
         for bx2 in 0..batch.saturating_mul(embd) {
             let tv = tmp.get(bx2).copied().unwrap_or(0.0);
+            let cur = x.get(bx2).copied().unwrap_or(0.0);
+            if !(cur >= -ACT_B && cur <= ACT_B)
+                || !(tv >= -ACT_B && tv <= ACT_B)
+            {
+                return Err(StreamError::NonFiniteWeight);
+            }
+            let nv = guard_act(cur + tv)?;
             if let Some(slot) = x.get_mut(bx2) {
-                *slot += tv;
+                *slot = nv;
             }
         }
+        check_act(&*x)?;
     }
 
     if !want_logits {
@@ -1542,6 +2699,7 @@ pub fn forward_batch(
         &st.w,
         &mut st.h,
     );
+    check_act(&st.h)?;
     let out_idx = model.output.unwrap_or(model.tok_embd);
     gemv(
         stream,
@@ -1551,6 +2709,7 @@ pub fn forward_batch(
         &mut st.row_buf,
         &mut st.deq,
     )?;
+    check_act(&st.logits)?;
     st.batch_buf = buf;
     Ok(())
 }
