@@ -12,6 +12,96 @@
 //! #[total] only on plainly non-panicking, non-allocating
 //! get_attr and Tokenizer::peek/next.
 //!
+//! Round 37 slice A (21 Dec 2026, Jeff-approved arena DOM,
+//! generation handles, no user limit): the DOM is an arena,
+//! not a recursive tree. `Document` owns a `DomArena`;
+//! `Element.children` is `Vec<NodeHandle>` (index +
+//! generation), `Node::Element(Element)` is flat, and every
+//! tree walk takes the arena plus a handle. Removing a node
+//! bumps its slot generation, so a stale handle resolves to
+//! None even after the slot is reused; the arena grows
+//! without a node-count cap (the round-35 512 open-element
+//! parser depth cap is unchanged behaviour, not an arena
+//! limit). The private selector AST is arena-flattened the
+//! same way (`SelectorArena`, complex/compound indices), so
+//! no recursive type remains in the component: Element's
+//! fields are projectable in specs again, which is what
+//! blocked round 35 attempt 4. Behaviour, GUID and all 11
+//! contract clauses are preserved (clause propositions
+//! restated over arena resolution, none weakened -- see
+//! specs/Lib.antt). LenaOS migration is documented in
+//! ARENA-MIGRATION.md; this slice does not touch LenaOS.
+//!
+//! Round 37 proved-fix iteration (27 errors, log
+//! r37-html6): 3 ill-typed clause forms restated
+//! (peek: length self.now.input.now -- input is a
+//! RefSlice, length takes its byte list; next:
+//! self.new.pos ≡ self.old.pos -- `old` is not a clause
+//! binder; nth_matches: a ≡ pos 0 -- i64 numerals need
+//! pos, as in css). One clause was FALSE as stated:
+//! element_at claimed an empty path always returns the
+//! root, but a Document whose root handle is stale or
+//! denotes a text node returns None (counterexample:
+//! root = NodeHandle::invalid()); restated with the
+//! missing premise (root denotes an element), which is
+//! the proposition parse/create_test_document establish.
+//! No other clause weakened. The 21 goal errors are
+//! addressed by: ensures on alloc/get/get_mut/element/
+//! element_mut/build/element_at_in/contains_amp so the
+//! structural clauses follow at their return sites
+//! (build restates the normalised root shape after
+//! normalize_head_body; create_test_document writes
+//! children through element_mut; text_content's
+//! no-children case is a wrapper early return;
+//! parse_fragment clears roots on empty input, a no-op
+//! reachable); counted get_attr/contains_amp loops with
+//! invariants (proofs/Invariants.antt) and index-form
+//! AttrMember/ContainsAmp + get_elem?-defined NthSlot in
+//! specs (same propositions, x25519 pattern); saturating
+//! arithmetic where the bound is a length the tactic
+//! cannot carry (free_subtree/count_descendants counters,
+//! consume_raw_until/read_css_escape/parse_i64_saturating
+//! /parse_compound depth/is_disabled index -- identical
+//! on reachable values, saturation only where the plain
+//! operation would overflow); get(..).unwrap_or slices
+//! instead of indexing slices whose fits goal the tactic
+//! cannot discharge (identical where the slice fitted,
+//! which is every reachable path); match instead of
+//! and_then/filter/map/any closures whose precondition
+//! is known at the call site but not in the closure
+//! contract (decode_entities, match_part); alloc
+//! discarding a forged free-list entry via get_mut
+//! instead of panicking on slots[index]; and
+//! + Unconditional on the walk_descendants/find_first_from
+//! callbacks (hid-report/wasm pattern, deviation D4).
+//! Default tactic is with_lists (regex pattern).
+//!
+//! Round 37 proved-fix iteration 2 (13 errors, log
+//! r37-html-4): get_attr loop-i-measure added
+//! (proofs/Invariants.antt); explicit grind answers
+//! with unfolding + elements for the alloc/get/get_mut/
+//! element/element_mut/contains_amp/build/
+//! create_test_document/text_content structural goals
+//! (proofs/Lib.antt -- default with_lists does not
+//! unfold the specs predicates). Two goals were false
+//! abstractly as stated, not just unproved:
+//! create_test_document (element_mut could return None
+//! for a handle no clause said resolves -- fixed by a
+//! HandleResolves ensures on create_element, proved
+//! from alloc's ensures) and the tokenizer slice/
+//! overflow goals (consume_until/parse_attr_value with
+//! initial pos past the input end panics on the slice;
+//! i + 1 overflows at i = length = 2^64 - 1 in the
+//! model -- fixed with get(..).unwrap_or(&[]) slices
+//! and saturating scan arithmetic in tokenize's
+//! comment/CDATA/PI scans, identical on reachable
+//! paths). alloc's premise restated as
+//! specs.NodeIsElement (same proposition; preflight
+//! misread types.Node-Type.Element as Type.Element).
+//! No clause weakened. Preflight html: 26 clauses,
+//! 0 errors, 0 warnings. Differential 179/179 release
+//! and overflow-checks. Still UNVERIFIED.
+//!
 //! Target shape: a Rattle userspace library for LenaOS
 //! running in userspace within Unix/Linux (Hurd-style). No
 //! syscalls, no file/network I/O in the component: the
@@ -30,8 +120,10 @@
 //! create_test_document, path DOM helpers, serialize/
 //! escape, parse_fragment, and the full selector engine
 //! (split_top_level .. clone_element) -- verbatim bodies/
-//! constants apart from the deviations below (extraction
-//! was mechanical; see README). Nothing omitted/stubbed.
+//! constants apart from the deviations below and the
+//! round-37 arena redesign of the DOM/selector types and
+//! every walk over them (extraction was mechanical; see
+//! README). Nothing omitted/stubbed.
 //! No unsafe in the source; none introduced (0 unsafe).
 //!
 //! Deviations (complete list):
@@ -45,6 +137,12 @@
 //!   the real link they are the browser server's types.
 //!   crate::println in init() becomes std println!.
 //! D3 contract clauses and #[total] added (see above).
+//! D4 walk_descendants/find_first_from callbacks carry
+//!   `+ Unconditional` (the callback must have no
+//!   preconditions; discharges the FnMut/Fn call requires
+//!   goals, hid-report shape). LenaOS keeps the plain
+//!   dyn FnMut/Fn types; the differential strip recipe
+//!   removes the annotation.
 //!   Round 35 attempt 2: 7 clause forms rejected by the
 //!   contracts step restated with existential `(k : T) × P`,
 //!   `self.now`/`s.now`/`doc.now.root` and specs predicates
@@ -66,8 +164,8 @@
 //!   flattened (children/text kept, end tag swallowed).
 //!   count/text/serialize/walk/clone/find are iterative,
 //!   so crafted deep trees do not overflow those paths
-//!   (derived Clone/Drop still recurse -- parser cap is
-//!   what bounds parsed trees). Selector nesting capped
+//!   (round 37 arena types are flat, so derived Clone/Drop
+//!   do not recurse either). Selector nesting capped
 //!   at 64, compounds per complex selector at 256.
 //! * Invalid selectors match nothing -- empty, leading/
 //!   trailing/doubled combinators, "#", ".", ":not()",
@@ -209,8 +307,8 @@ impl std::fmt::Debug for Image {
 /// start tags are flattened (the element is dropped, its
 /// children/text flow into the deepest kept ancestor, and
 /// its end tag is swallowed) rather than nesting without
-/// bound, so recursive Clone/Drop and every tree walk stay
-/// within a conservative stack budget. 512 is far above
+/// bound, so every tree walk stays within a conservative
+/// stack budget. 512 is far above
 /// real-world nesting and well below a stack-overflow depth.
 const MAX_DOM_DEPTH: usize = 512;
 /// Cap on `:not/:is/:has` selector nesting and on compounds
@@ -218,13 +316,416 @@ const MAX_DOM_DEPTH: usize = 512;
 const MAX_SELECTOR_DEPTH: usize = 64;
 const MAX_SELECTOR_PARTS: usize = 256;
 
-/// HTML Document
+/// Handle to a node in a `DomArena`: slot index plus the
+/// slot generation at allocation. Copyable and cheap; a
+/// handle whose generation no longer matches its slot (the
+/// node was removed and the slot reused, or the handle was
+/// forged) resolves to None everywhere -- it can never
+/// silently alias a different node. Generation 0 is never
+/// issued, so `NodeHandle::invalid()` never resolves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Drop)]
+pub struct NodeHandle {
+    pub index: usize,
+    pub generation: u64,
+}
+
+impl NodeHandle {
+    /// A handle that never resolves in any arena.
+    pub fn invalid() -> Self {
+        NodeHandle { index: usize::MAX, generation: 0 }
+    }
+}
+
+/// One arena slot. `generation` is the generation of the
+/// current occupant, bumped on removal so the next occupant
+/// is issued a different handle for the same index. A slot
+/// whose generation reaches u64::MAX is retired on removal
+/// (never reused) rather than wrapping into an old handle.
+#[derive(Clone, Drop)]
+struct DomSlot {
+    generation: u64,
+    node: Option<Node>,
+}
+
+/// Arena owning every DOM node of a document (or fragment).
+/// Nodes are allocated with `alloc` and addressed by
+/// `NodeHandle`; children lists hold handles, never nodes,
+/// so no type in the component is recursive. There is no
+/// node-count cap: the slot vector grows as needed and
+/// removed slots are recycled through the free list.
+/// Detaching a node from its parent does not free it (DOM
+/// semantics: a detached node is still a live object);
+/// `remove`/`free_subtree` are the explicit invalidation
+/// operations that bump generations.
+#[derive(Clone, Drop)]
+pub struct DomArena {
+    slots: Vec<DomSlot>,
+    free: Vec<usize>,
+}
+
+impl DomArena {
+    pub fn new() -> Self {
+        DomArena { slots: Vec::new(), free: Vec::new() }
+    }
+
+    /// Allocate a node, reusing a freed slot when one is
+    /// available. The returned handle carries the slot's
+    /// current generation.
+    pub fn alloc(&mut self, node: Node) -> NodeHandle
+        ensures { (e : types.Element-Type) → specs.NodeIsElement node e → specs.HandleIsElement self.new result e }
+    {
+        // A free-list entry past the slot vector cannot
+        // arise through the API (remove only pushes live
+        // indices); discard it instead of indexing blindly,
+        // so the in-bounds goal is discharged by get_mut.
+        if let Some(index) = self.free.pop() {
+            if let Some(slot) = self.slots.get_mut(index) {
+                slot.node = Some(node);
+                return NodeHandle { index, generation: slot.generation };
+            }
+        }
+        let index = self.slots.len();
+        self.slots.push(DomSlot { generation: 1, node: Some(node) });
+        NodeHandle { index, generation: 1 }
+    }
+
+    /// Allocate an element with the given tag (createElement).
+    pub fn create_element(&mut self, tag: &str) -> NodeHandle
+        ensures { specs.HandleResolves self.new result }
+    {
+        self.alloc(Node::Element(Element::new(tag)))
+    }
+
+    /// Allocate a text node.
+    pub fn create_text(&mut self, text: &str) -> NodeHandle {
+        self.alloc(Node::Text(String::from(text)))
+    }
+
+    /// Allocate a comment node.
+    pub fn create_comment(&mut self, text: &str) -> NodeHandle {
+        self.alloc(Node::Comment(String::from(text)))
+    }
+
+    /// Resolve a handle. None for a stale (removed/reused),
+    /// forged or out-of-range handle. The Some/None ensures
+    /// of get/get_mut/element/element_mut are one × clause
+    /// each (round 37 iteration 6, log r37-html-9): as two
+    /// clauses only the first was nameable at call sites
+    /// (`ensures.value` is the first clause alone, a
+    /// function -- projecting `.0`/`.1` from it was
+    /// ill-typed), so the None clause that element's,
+    /// element_mut's and text_content's goals need could
+    /// not be listed for grind. The × form is the same
+    /// conjunction, neither component weakened, and makes
+    /// both components nameable as ensures.value.0/.1.
+    pub fn get(&self, handle: NodeHandle) -> Option<&Node>
+        ensures { ((n : _) → result ≡ Some n → specs.HandleIsNode self.now handle n.now) × (result ≡ None → (n : types.Node-Type) → ¬ specs.HandleIsNode self.now handle n) }
+    {
+        match self.slots.get(handle.index) {
+            Some(slot) if slot.generation == handle.generation => {
+                slot.node.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    /// Mutable resolve; same staleness rules as `get`.
+    pub fn get_mut(&mut self, handle: NodeHandle) -> Option<&mut Node>
+        ensures { ((n : _) → result ≡ Some n → specs.HandleIsNode self.new handle n.new) × (result ≡ None → (n : types.Node-Type) → ¬ specs.HandleIsNode self.new handle n) }
+    {
+        match self.slots.get_mut(handle.index) {
+            Some(slot) if slot.generation == handle.generation => {
+                slot.node.as_mut()
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve a handle to its element, if it is one.
+    pub fn element(&self, handle: NodeHandle) -> Option<&Element>
+        ensures { ((e : _) → result ≡ Some e → specs.HandleIsElement self.now handle e.now) × (result ≡ None → (e : types.Element-Type) → ¬ specs.HandleIsElement self.now handle e) }
+    {
+        match self.get(handle) {
+            Some(Node::Element(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Mutable element resolve.
+    pub fn element_mut(&mut self, handle: NodeHandle) -> Option<&mut Element>
+        ensures { ((e : _) → result ≡ Some e → specs.HandleIsElement self.new handle e.new) × (result ≡ None → (e : types.Element-Type) → ¬ specs.HandleIsElement self.new handle e) }
+    {
+        match self.get_mut(handle) {
+            Some(Node::Element(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Is this handle currently live in this arena?
+    pub fn is_live(&self, handle: NodeHandle) -> bool {
+        self.get(handle).is_some()
+    }
+
+    /// Total slots ever allocated (live + free + retired).
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Currently live nodes.
+    pub fn live_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.node.is_some()).count()
+    }
+
+    /// Remove one node (not its children: their handles stay
+    /// live, detached). The slot generation is bumped, so
+    /// `handle` is stale from here on even after reuse.
+    /// Returns the removed node, or None if already stale.
+    pub fn remove(&mut self, handle: NodeHandle) -> Option<Node> {
+        let slot = self.slots.get_mut(handle.index)?;
+        if slot.generation != handle.generation {
+            return None;
+        }
+        let node = slot.node.take()?;
+        if slot.generation == u64::MAX {
+            // Retire the slot: wrapping would resurrect the
+            // generation-1 handle. The arena simply grows a
+            // fresh slot next time -- no user-visible limit.
+        } else {
+            slot.generation += 1;
+            self.free.push(handle.index);
+        }
+        Some(node)
+    }
+
+    /// Remove a node and every descendant reachable through
+    /// children handles. Cycle- and sharing-safe: each live
+    /// handle is freed at most once. Returns how many nodes
+    /// were freed (0 for a stale handle).
+    pub fn free_subtree(&mut self, handle: NodeHandle) -> usize {
+        let mut order: Vec<NodeHandle> = Vec::new();
+        let mut stack: Vec<NodeHandle> = std::vec![handle];
+        while let Some(h) = stack.pop() {
+            if order.contains(&h) || !self.is_live(h) {
+                continue;
+            }
+            order.push(h);
+            if let Some(e) = self.element(h) {
+                for child in e.children.iter().rev() {
+                    stack.push(*child);
+                }
+            }
+        }
+        let mut freed = 0usize;
+        for h in order {
+            if self.remove(h).is_some() {
+                freed = freed.saturating_add(1);
+            }
+        }
+        freed
+    }
+
+    /// Would appending `child` under `parent` create a cycle
+    /// (child is parent, or an ancestor of parent)? Checked
+    /// by searching child's subtree for parent, cycle-safe.
+    fn would_cycle(&self, parent: NodeHandle, child: NodeHandle) -> bool {
+        let mut seen: Vec<NodeHandle> = Vec::new();
+        let mut stack: Vec<NodeHandle> = std::vec![child];
+        while let Some(h) = stack.pop() {
+            if h == parent {
+                return true;
+            }
+            if seen.contains(&h) {
+                continue;
+            }
+            seen.push(h);
+            if let Some(e) = self.element(h) {
+                for c in &e.children {
+                    stack.push(*c);
+                }
+            }
+        }
+        false
+    }
+
+    /// Append `child` to `parent`'s children. False (no
+    /// change) if either handle is stale, parent is not an
+    /// element, or the append would create a cycle. Does
+    /// NOT detach child from any previous parent -- the
+    /// arena has no parent pointers, so the caller detaches
+    /// first (DOM appendChild move semantics live in the
+    /// caller, which knows the old parent).
+    pub fn append_child(&mut self, parent: NodeHandle, child: NodeHandle) -> bool {
+        if !self.is_live(child) || self.would_cycle(parent, child) {
+            return false;
+        }
+        match self.element_mut(parent) {
+            Some(e) => {
+                e.children.push(child);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Insert `child` at `index` in `parent`'s children
+    /// (index clamped to the end). Same guards as
+    /// `append_child`.
+    pub fn insert_child(
+        &mut self,
+        parent: NodeHandle,
+        index: usize,
+        child: NodeHandle,
+    ) -> bool {
+        if !self.is_live(child) || self.would_cycle(parent, child) {
+            return false;
+        }
+        match self.element_mut(parent) {
+            Some(e) => {
+                let at = index.min(e.children.len());
+                e.children.insert(at, child);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Detach the first occurrence of `child` from `parent`'s
+    /// children. The child node stays live (detached DOM
+    /// node); use `free_subtree` to invalidate it. False if
+    /// parent is stale/not an element or child is not there.
+    pub fn detach_child(&mut self, parent: NodeHandle, child: NodeHandle) -> bool {
+        match self.element_mut(parent) {
+            Some(e) => match e.children.iter().position(|c| *c == child) {
+                Some(i) => {
+                    e.children.remove(i);
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        }
+    }
+
+    /// Child handles of an element, if the handle resolves
+    /// to one.
+    pub fn children(&self, handle: NodeHandle) -> Option<&[NodeHandle]> {
+        self.element(handle).map(|e| e.children.as_slice())
+    }
+
+    /// Count an element plus its descendant elements
+    /// (iterative; a crafted cycle is truncated at the
+    /// repeated ancestor, a shared DAG subtree counts once
+    /// per occurrence, as the old owned tree's copies did).
+    /// 0 for a stale or non-element handle.
+    pub fn count_descendants(&self, handle: NodeHandle) -> usize {
+        let mut count = 0usize;
+        let mut ancestors: Vec<NodeHandle> = Vec::new();
+        let mut stack: Vec<(NodeHandle, bool)> = std::vec![(handle, false)];
+        while let Some((h, exit)) = stack.pop() {
+            if exit {
+                ancestors.pop();
+                continue;
+            }
+            let Some(e) = self.element(h) else { continue };
+            if ancestors.contains(&h) {
+                continue;
+            }
+            count = count.saturating_add(1);
+            ancestors.push(h);
+            stack.push((h, true));
+            for child in e.children.iter().rev() {
+                stack.push((*child, false));
+            }
+        }
+        count
+    }
+
+    /// Deep-copy the subtree at `handle` in `other` into
+    /// this arena, remapping handles (fragment import).
+    /// Sharing/cycles in the source are preserved as sharing
+    /// in the copy via the handle map. None if stale.
+    pub fn import_from(
+        &mut self,
+        other: &DomArena,
+        handle: NodeHandle,
+    ) -> Option<NodeHandle> {
+        // Iterative post-order with an explicit map, so a
+        // deep source cannot overflow the call stack.
+        let mut map: Vec<(NodeHandle, NodeHandle)> = Vec::new();
+        let mut stack: Vec<(NodeHandle, bool)> = std::vec![(handle, false)];
+        while let Some((h, done)) = stack.pop() {
+            if map.iter().any(|(src, _)| *src == h) {
+                continue;
+            }
+            match other.get(h) {
+                None => return None,
+                Some(Node::Text(t)) => {
+                    let text = t.clone();
+                    let new = self.alloc(Node::Text(text));
+                    map.push((h, new));
+                }
+                Some(Node::Comment(c)) => {
+                    let text = c.clone();
+                    let new = self.alloc(Node::Comment(text));
+                    map.push((h, new));
+                }
+                Some(Node::Element(e)) => {
+                    if !done {
+                        stack.push((h, true));
+                        for child in e.children.iter().rev() {
+                            stack.push((*child, false));
+                        }
+                        continue;
+                    }
+                    let mut copy = shallow_copy(e, Vec::new());
+                    copy.iframe_content = e.iframe_content.clone();
+                    for child in &e.children {
+                        if let Some((_, new)) =
+                            map.iter().find(|(src, _)| src == child)
+                        {
+                            copy.children.push(*new);
+                        }
+                    }
+                    let new = self.alloc(Node::Element(copy));
+                    map.push((h, new));
+                }
+            }
+        }
+        map.iter()
+            .find(|(src, _)| *src == handle)
+            .map(|(_, new)| *new)
+    }
+}
+
+/// Shallow element copy with the given children: every field
+/// carried except fetched iframe content (cloneNode
+/// semantics, as before the arena).
+fn shallow_copy(elem: &Element, children: Vec<NodeHandle>) -> Element {
+    Element {
+        tag: elem.tag.clone(),
+        attributes: elem.attributes.clone(),
+        children,
+        computed_styles: elem.computed_styles.clone(),
+        image: elem.image.clone(),
+        image_src: elem.image_src.clone(),
+        namespace: elem.namespace.clone(),
+        namespace_null: elem.namespace_null,
+        prefix: elem.prefix.clone(),
+        attr_namespaces: elem.attr_namespaces.clone(),
+        iframe_content: None,
+    }
+}
+
+/// HTML Document: owns the arena every node lives in;
+/// `root` is the handle of the <html> element.
 #[derive(Drop)]
 pub struct Document {
     /// Document type
     pub doctype: Option<String>,
-    /// Root element (<html>)
-    pub root: Element,
+    /// Arena owning all nodes of this document
+    pub arena: DomArena,
+    /// Root element (<html>) handle
+    pub root: NodeHandle,
     /// Document scripts
     pub scripts: Vec<Script>,
     /// Document stylesheets
@@ -239,7 +740,58 @@ pub struct Document {
 impl Document {
     /// Get total element count
     pub fn element_count(&self) -> usize {
-        self.root.count_descendants()
+        self.arena.count_descendants(self.root)
+    }
+
+    /// The root <html> element, if the root handle is live.
+    pub fn root_element(&self) -> Option<&Element> {
+        self.arena.element(self.root)
+    }
+
+    /// Resolve a handle in this document's arena.
+    pub fn element(&self, handle: NodeHandle) -> Option<&Element> {
+        self.arena.element(handle)
+    }
+
+    /// Mutable resolve in this document's arena.
+    pub fn element_mut(&mut self, handle: NodeHandle) -> Option<&mut Element> {
+        self.arena.element_mut(handle)
+    }
+
+    /// Handle of the <head> element (root child 0 after
+    /// normalisation), if present.
+    pub fn head(&self) -> Option<NodeHandle> {
+        let root = self.root_element()?;
+        let h = *root.children.get(0)?;
+        self.arena.element(h).map(|_| h)
+    }
+
+    /// Handle of the <body> element (root child 1 after
+    /// normalisation), if present.
+    pub fn body(&self) -> Option<NodeHandle> {
+        let root = self.root_element()?;
+        let h = *root.children.get(1)?;
+        self.arena.element(h).map(|_| h)
+    }
+}
+
+/// A parsed fragment: its own arena plus the top-level
+/// node handles, in order. Import the roots into a
+/// document arena with `DomArena::import_from` (deep copy,
+/// handles remapped) before attaching them there.
+#[derive(Clone, Drop)]
+pub struct Fragment {
+    pub arena: DomArena,
+    pub roots: Vec<NodeHandle>,
+}
+
+impl Fragment {
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.roots.len()
     }
 }
 
@@ -250,8 +802,8 @@ pub struct Element {
     pub tag: String,
     /// Attributes
     pub attributes: Vec<(String, String)>,
-    /// Child nodes
-    pub children: Vec<Node>,
+    /// Child node handles (resolve in the owning arena)
+    pub children: Vec<NodeHandle>,
     /// Computed styles (filled by CSS engine)
     pub computed_styles: Vec<(String, String)>,
     /// Stage 72: decoded <img> image, filled by the browser
@@ -309,32 +861,24 @@ impl Element {
     pub fn get_attr(&self, name: &str) -> Option<&str>
         ensures { (v : _) → result ≡ Some v → (k : List ℕ) × specs.AttrMember self.now k v.now }
     {
-        for (k, v) in &self.attributes {
+        // Counted loop (regex/tokenizer proved form): the
+        // index is the AttrMember witness.
+        let mut i = 0usize;
+        while i < self.attributes.len() {
+            let (k, v) = &self.attributes[i];
             if k == name {
                 return Some(v);
             }
+            i += 1;
         }
         None
     }
 
-    /// Count all descendant elements (iterative: a crafted
-    /// or deeply nested tree must not overflow the stack).
-    pub fn count_descendants(&self) -> usize {
-        let mut count = 0usize;
-        let mut stack: Vec<&Element> = std::vec![self];
-        while let Some(elem) = stack.pop() {
-            count += 1;
-            for child in &elem.children {
-                if let Node::Element(child_elem) = child {
-                    stack.push(child_elem);
-                }
-            }
-        }
-        count
-    }
 }
 
-/// DOM Node
+/// DOM Node. Flat since round 37: an element's children are
+/// handles into the owning arena, not nested nodes, so this
+/// enum (and Element) is not recursive.
 #[derive(Clone, Drop)]
 pub enum Node {
     Element(Element),
@@ -394,14 +938,14 @@ impl<'a> Tokenizer<'a> {
 
     #[total]
     fn peek(&self) -> Option<u8>
-        ensures { self.now.pos ≥ length self.now.input → result ≡ None }
+        ensures { self.now.pos ≥ length self.now.input.now → result ≡ None }
     {
         self.input.get(self.pos).copied()
     }
 
     #[total]
     fn next(&mut self) -> Option<u8>
-        ensures { result ≡ None → self.pos ≡ old self.pos }
+        ensures { result ≡ None → self.new.pos ≡ self.old.pos }
     {
         let ch = self.peek()?;
         self.pos += 1;
@@ -429,7 +973,7 @@ impl<'a> Tokenizer<'a> {
             }
             self.next();
         }
-        String::from_utf8_lossy(&self.input[start..self.pos]).into_owned()
+        String::from_utf8_lossy(self.input.get(start..self.pos).unwrap_or(&[])).into_owned()
     }
 
     fn tokenize(&mut self) -> Vec<Token> {
@@ -481,35 +1025,35 @@ impl<'a> Tokenizer<'a> {
                             } else {
                                 let mut end = self.input.len();
                                 let mut i = self.pos;
-                                while i + 1 < self.input.len() {
-                                    if self.input[i] == b'-'
-                                        && self.input[i + 1] == b'-'
+                                while i.saturating_add(1) < self.input.len() {
+                                    if self.input.get(i) == Some(&b'-')
+                                        && self.input.get(i.saturating_add(1)) == Some(&b'-')
                                     {
-                                        if self.input.get(i + 2) == Some(&b'>') {
+                                        if self.input.get(i.saturating_add(2)) == Some(&b'>') {
                                             end = i;
-                                            self.pos = i + 3;
+                                            self.pos = i.saturating_add(3);
                                             break;
                                         }
-                                        if self.input.get(i + 2) == Some(&b'!')
-                                            && self.input.get(i + 3) == Some(&b'>')
+                                        if self.input.get(i.saturating_add(2)) == Some(&b'!')
+                                            && self.input.get(i.saturating_add(3)) == Some(&b'>')
                                         {
                                             end = i;
-                                            self.pos = i + 4;
+                                            self.pos = i.saturating_add(4);
                                             break;
                                         }
                                     }
-                                    i += 1;
+                                    i = i.saturating_add(1);
                                 }
                                 if end == self.input.len() {
                                     self.pos = self.input.len();
                                 }
                                 let comment = String::from_utf8_lossy(
-                                    &self.input[start..end],
+                                    self.input.get(start..end).unwrap_or(&[]),
                                 )
                                 .replace('\0', "\u{fffd}");
                                 tokens.push(Token::Comment(comment));
                             }
-                        } else if self.input[self.pos..]
+                        } else if self.input.get(self.pos..).unwrap_or(&[])
                             .starts_with(b"[CDATA[")
                         {
                             // CDATA section: literal text.
@@ -517,20 +1061,20 @@ impl<'a> Tokenizer<'a> {
                             let start = self.pos;
                             let mut end = self.input.len();
                             let mut i = self.pos;
-                            while i + 2 < self.input.len() {
-                                if &self.input[i..i + 3] == b"]]>"
+                            while i.saturating_add(2) < self.input.len() {
+                                if self.input.get(i..i.saturating_add(3)) == Some(b"]]>".as_slice())
                                 {
                                     end = i;
-                                    self.pos = i + 3;
+                                    self.pos = i.saturating_add(3);
                                     break;
                                 }
-                                i += 1;
+                                i = i.saturating_add(1);
                             }
                             if end == self.input.len() {
                                 self.pos = self.input.len();
                             }
                             let text = String::from_utf8_lossy(
-                                &self.input[start..end])
+                                self.input.get(start..end).unwrap_or(&[]))
                                 .replace('\0', "\u{fffd}");
                             if !text.is_empty() {
                                 tokens.push(Token::Text(text));
@@ -555,15 +1099,15 @@ impl<'a> Tokenizer<'a> {
                         let start = self.pos;
                         let mut end = self.input.len();
                         let mut i = self.pos;
-                        while i + 1 < self.input.len() {
-                            if self.input[i] == b'?'
-                                && self.input[i + 1] == b'>'
+                        while i.saturating_add(1) < self.input.len() {
+                            if self.input.get(i) == Some(&b'?')
+                                && self.input.get(i.saturating_add(1)) == Some(&b'>')
                             {
                                 end = i;
-                                self.pos = i + 2;
+                                self.pos = i.saturating_add(2);
                                 break;
                             }
-                            i += 1;
+                            i = i.saturating_add(1);
                         }
                         if end == self.input.len() {
                             // Unterminated: bogus comment to '>'.
@@ -573,7 +1117,7 @@ impl<'a> Tokenizer<'a> {
                                 std::format!("?{}", content)));
                         } else {
                             let inner = String::from_utf8_lossy(
-                                &self.input[start..end])
+                                self.input.get(start..end).unwrap_or(&[]))
                                 .replace('\0', "\u{fffd}");
                             let inner = inner.trim_start();
                             let (target, data) = match inner
@@ -622,7 +1166,7 @@ impl<'a> Tokenizer<'a> {
                             // convenience, not content). Without
                             // this every such block gained a
                             // blank first line.
-                            if self.input[self.pos..].starts_with(b"\r\n") {
+                            if self.input.get(self.pos..).unwrap_or(&[]).starts_with(b"\r\n") {
                                 self.pos += 2;
                             } else if matches!(
                                 self.input.get(self.pos),
@@ -705,7 +1249,7 @@ impl<'a> Tokenizer<'a> {
             if self.input[self.pos] == b'<' {
                 let mut matches = true;
                 for (i, &b) in end_bytes.iter().enumerate() {
-                    match self.input.get(self.pos + i) {
+                    match self.input.get(self.pos.saturating_add(i)) {
                         Some(&c) if c.to_ascii_lowercase() == b => {}
                         _ => {
                             matches = false;
@@ -714,7 +1258,7 @@ impl<'a> Tokenizer<'a> {
                     }
                 }
                 if matches {
-                    match self.input.get(self.pos + end_bytes.len()) {
+                    match self.input.get(self.pos.saturating_add(end_bytes.len())) {
                         None => break,
                         Some(&c)
                             if c.is_ascii_whitespace()
@@ -729,7 +1273,7 @@ impl<'a> Tokenizer<'a> {
             }
             self.pos += 1;
         }
-        String::from_utf8_lossy(&self.input[start..self.pos]).into_owned()
+        String::from_utf8_lossy(self.input.get(start..self.pos).unwrap_or(&[])).into_owned()
     }
 
     fn parse_tag_name(&mut self) -> String {
@@ -866,7 +1410,7 @@ impl<'a> Tokenizer<'a> {
                 self.next();
             }
             decode_entities(
-                &String::from_utf8_lossy(&self.input[start..self.pos])
+                &String::from_utf8_lossy(self.input.get(start..self.pos).unwrap_or(&[]))
                     .into_owned(),
             )
             .replace('\0', "\u{fffd}")
@@ -880,10 +1424,31 @@ impl<'a> Tokenizer<'a> {
 /// A numeric reference to NUL, a surrogate or a value above
 /// U+10FFFF decodes to U+FFFD (WHATWG), however many digits
 /// or leading zeroes it is written with.
+/// Is there an '&' byte in `s`? Counted scan whose
+/// contract is stated in the same ContainsAmp vocabulary
+/// as decode_entities' clause, so the clause's
+/// contradiction at the final return is definitional
+/// (the core contains/find pattern spec does not connect
+/// to ContainsAmp for the tactic).
+fn contains_amp(s: &str) -> bool
+    ensures { result ≡ true → specs.ContainsAmp s.now }
+    ensures { result ≡ false → ¬ specs.ContainsAmp s.now }
+{
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 pub fn decode_entities(s: &str) -> String
     ensures { ¬ specs.ContainsAmp s.now → result ≡ s.now }
 {
-    if !s.contains('&') {
+    if !contains_amp(s) {
         return String::from(s);
     }
     let mut out = String::with_capacity(s.len());
@@ -891,9 +1456,18 @@ pub fn decode_entities(s: &str) -> String
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         let tail = &rest[i..];
-        let semi = tail.find(';').filter(|&j| j <= 32);
-        let decoded: Option<(char, usize)> = semi.and_then(|j| {
-            let body = &tail[1..j];
+        let semi = match tail.find(';') {
+            Some(j) if j <= 32 => Some(j),
+            _ => None,
+        };
+        // Match, not and_then: a closure's precondition
+        // (the &tail[1..j] slice fitting) is not discharged
+        // from the filter result; in a match arm j and the
+        // get() slice are in the same context.
+        let decoded: Option<(char, usize)> = match semi {
+            None => None,
+            Some(j) => {
+            let body = tail.get(1..j).unwrap_or("");
             let ch = match body {
                 "amp" => Some('&'),
                 "lt" => Some('<'),
@@ -937,10 +1511,10 @@ pub fn decode_entities(s: &str) -> String
                     // then map NUL / surrogates / out-of-range
                     // to U+FFFD.
                     let numeric: Option<u32> =
-                        if let Some(hex) = body
-                            .strip_prefix("#x")
-                            .or_else(|| body.strip_prefix("#X"))
-                        {
+                        if let Some(hex) = match body.strip_prefix("#x") {
+                            Some(rest) => Some(rest),
+                            None => body.strip_prefix("#X"),
+                        } {
                             if hex.is_empty()
                                 || !hex.bytes().all(|b| b.is_ascii_hexdigit())
                             {
@@ -972,7 +1546,7 @@ pub fn decode_entities(s: &str) -> String
                                 for b in dec.bytes() {
                                     v = v
                                         .saturating_mul(10)
-                                        .saturating_add((b - b'0') as u32);
+                                        .saturating_add(b.saturating_sub(b'0') as u32);
                                     if v > 0x10FFFF {
                                         v = 0x110000;
                                         break;
@@ -983,25 +1557,30 @@ pub fn decode_entities(s: &str) -> String
                         } else {
                             None
                         };
-                    numeric.map(|v| {
-                        if v == 0 {
+                    match numeric {
+                        Some(v) => Some(if v == 0 {
                             '\u{fffd}'
                         } else {
                             char::from_u32(v).unwrap_or('\u{fffd}')
-                        }
-                    })
+                        }),
+                        None => None,
+                    }
                 }
             };
-            ch.map(|c| (c, j + 1))
-        });
+            match ch {
+                Some(c) => Some((c, j.saturating_add(1))),
+                None => None,
+            }
+            }
+        };
         match decoded {
             Some((c, used)) => {
                 out.push(c);
-                rest = &tail[used..];
+                rest = tail.get(used..).unwrap_or("");
             }
             None => {
                 out.push('&');
-                rest = &tail[1..];
+                rest = tail.get(1..).unwrap_or("");
             }
         }
     }
@@ -1009,21 +1588,45 @@ pub fn decode_entities(s: &str) -> String
     out
 }
 
-/// Build DOM from tokens
+/// Write the root tag and children, stating both facts
+/// in the ensures so DomBuilder::build's RootTagIsHtml/
+/// RootTwoChildren clauses follow at the return site
+/// instead of through String::from's from_gives model
+/// and a record rebuild after the tag write in both
+/// match arms (round 37 iterations 5-6, logs
+/// r37-html-8/9: value-field refusals; RootTwoChildren
+/// regressed when the tag helper landed before the
+/// children assignment). The helper call is now the
+/// last write to the element in both arms, and its
+/// ensures.value is the × of exactly the two facts the
+/// clauses need. Same assignments, same values.
+fn set_html_root(e: &mut Element, head: NodeHandle, body: NodeHandle)
+    ensures { e.new.tag ≡ [ 104, 116, 109, 108 ] × length e.new.children ≡ 2 }
+{
+    e.tag = String::from("html");
+    e.children = std::vec![head, body];
+}
+
+/// Build DOM from tokens. Round 37: the builder allocates
+/// every node in the arena as its start tag is seen and the
+/// open-element stack holds handles; folding an element is
+/// appending its handle to its parent's children. Same
+/// tree, same order, same caps as the owned-tree builder.
 #[derive(Drop)]
 struct DomBuilder {
-    stack: Vec<Element>,
+    arena: DomArena,
+    stack: Vec<NodeHandle>,
     scripts: Vec<Script>,
     stylesheets: Vec<StylesheetRef>,
     /// Top-level nodes with no parent element (TK2-26): a bare
     /// fragment (`<h1>…</h1><p>…</p>`, no html/body wrapper) used to
     /// drop every element here, leaving an empty `<html>`. They are
     /// collected and wrapped in an implicit `<body>` at the end.
-    orphans: Vec<Node>,
+    orphans: Vec<NodeHandle>,
     /// The finished <html> root, once closed. Kept out of the
     /// stack: pushing it back there made close_to(</html>) loop
     /// forever (pop, re-attach, pop, ...).
-    root: Option<Element>,
+    root: Option<NodeHandle>,
     /// Start tags flattened by the MAX_DOM_DEPTH cap, in
     /// order. Their children flow into the deepest kept
     /// ancestor; a matching end tag pops from here instead
@@ -1034,6 +1637,7 @@ struct DomBuilder {
 impl DomBuilder {
     fn new() -> Self {
         Self {
+            arena: DomArena::new(),
             stack: Vec::new(),
             scripts: Vec::new(),
             stylesheets: Vec::new(),
@@ -1043,15 +1647,24 @@ impl DomBuilder {
         }
     }
 
+    fn tag_of(&self, handle: NodeHandle) -> &str {
+        self.arena
+            .element(handle)
+            .map(|e| e.tag.as_str())
+            .unwrap_or("")
+    }
+
     /// Attach a finished element to its parent (or the orphan
     /// list / root slot at the top level).
-    fn attach(&mut self, elem: Element) {
-        if let Some(parent) = self.stack.last_mut() {
-            parent.children.push(Node::Element(elem));
-        } else if elem.tag == "html" && self.root.is_none() {
-            self.root = Some(elem);
+    fn attach(&mut self, handle: NodeHandle) {
+        if let Some(parent) = self.stack.last().copied() {
+            if let Some(p) = self.arena.element_mut(parent) {
+                p.children.push(handle);
+            }
+        } else if self.tag_of(handle) == "html" && self.root.is_none() {
+            self.root = Some(handle);
         } else {
-            self.orphans.push(Node::Element(elem));
+            self.orphans.push(handle);
         }
     }
 
@@ -1077,7 +1690,7 @@ impl DomBuilder {
         let Some(pos) = self
             .stack
             .iter()
-            .rposition(|e| e.tag.eq_ignore_ascii_case(tag))
+            .rposition(|h| self.tag_of(*h).eq_ignore_ascii_case(tag))
         else {
             return false;
         };
@@ -1085,28 +1698,36 @@ impl DomBuilder {
         // descendant still open above it.
         self.suppressed.clear();
         while self.stack.len() > pos {
-            let elem = self.stack.pop().unwrap();
+            let handle = self.stack.pop().unwrap();
             // Capture script/style text however the element
             // is closed -- by its own end tag, an ancestor's,
             // or an implied close -- not only as the target.
-            if elem.tag == "script" || elem.tag == "style" {
-                self.capture_raw(&elem);
+            let t = self.tag_of(handle);
+            if t == "script" || t == "style" {
+                self.capture_raw(handle);
             }
-            self.attach(elem);
+            self.attach(handle);
         }
         true
     }
 
     /// Record inline script/style text into the script/stylesheet
     /// lists (the entries were pushed at the start tag).
-    fn capture_raw(&mut self, elem: &Element) {
-        match elem.tag.as_str() {
+    fn capture_raw(&mut self, handle: NodeHandle) {
+        let Some(elem) = self.arena.element(handle) else {
+            return;
+        };
+        let tag = elem.tag.clone();
+        let children = elem.children.clone();
+        match tag.as_str() {
             "script" => {
                 if let Some(last) = self.scripts.last_mut() {
                     if last.src.is_none() {
                         let mut content = Vec::new();
-                        for child in &elem.children {
-                            if let Node::Text(text) = child {
+                        for child in &children {
+                            if let Some(Node::Text(text)) =
+                                self.arena.get(*child)
+                            {
                                 content.extend_from_slice(text.as_bytes());
                             }
                         }
@@ -1118,8 +1739,10 @@ impl DomBuilder {
                 if let Some(last) = self.stylesheets.last_mut() {
                     if last.href.is_none() {
                         let mut content = String::new();
-                        for child in &elem.children {
-                            if let Node::Text(text) = child {
+                        for child in &children {
+                            if let Some(Node::Text(text)) =
+                                self.arena.get(*child)
+                            {
                                 content.push_str(text);
                             }
                         }
@@ -1162,9 +1785,10 @@ impl DomBuilder {
         // Close repeatedly (a <tr> closes an open <td> then <tr>).
         loop {
             let mut target: Option<&str> = None;
-            for e in self.stack.iter().rev() {
-                if closes.contains(&e.tag.as_str()) {
-                    target = Some(match e.tag.as_str() {
+            for h in self.stack.iter().rev() {
+                let tag = self.tag_of(*h);
+                if closes.contains(&tag) {
+                    target = Some(match tag {
                         "li" => "li", "p" => "p", "dt" => "dt", "dd" => "dd",
                         "td" => "td", "th" => "th", "tr" => "tr",
                         "thead" => "thead", "tbody" => "tbody",
@@ -1174,7 +1798,7 @@ impl DomBuilder {
                     break;
                 }
                 // Scope boundaries stop the scan.
-                if matches!(e.tag.as_str(),
+                if matches!(tag,
                     "html" | "body" | "table" | "ul" | "ol" | "select" | "button")
                 {
                     break;
@@ -1191,7 +1815,10 @@ impl DomBuilder {
         }
     }
 
-    fn build(mut self, tokens: &[Token]) -> Result<Document, BrowserError> {
+    fn build(mut self, tokens: &[Token]) -> Result<Document, BrowserError>
+        ensures { (d : types.Document) → result ≡ Ok d → specs.RootTagIsHtml d }
+        ensures { (d : types.Document) → result ≡ Ok d → specs.RootTwoChildren d }
+    {
         let mut doctype = None;
         const VOID_ELEMENTS: &[&str] = &[
             "area", "base", "br", "col", "embed", "hr",
@@ -1215,16 +1842,14 @@ impl DomBuilder {
                     // (foreignObject, viewBox, ...), which is
                     // also what makes the integration-point
                     // check below reachable at all.
-                    let parent_namespace = self
-                        .stack
-                        .last()
+                    let parent = self.stack.last().copied();
+                    let parent_namespace = parent
+                        .and_then(|p| self.arena.element(p))
                         .and_then(|p| p.namespace.clone());
-                    let parent_integration = self
-                        .stack
-                        .last()
+                    let parent_integration = parent
                         .map(|p| {
                             matches!(
-                                p.tag.as_str(),
+                                self.tag_of(p),
                                 "foreignObject" | "desc" | "title"
                                     | "annotation-xml"
                             )
@@ -1313,14 +1938,17 @@ impl DomBuilder {
                         _ => {}
                     }
 
+                    let handle = self.arena.alloc(Node::Element(elem));
                     // Void and self-closing elements attach
                     // directly; without this <meta> stayed on the
                     // stack and swallowed following siblings.
                     if VOID_ELEMENTS.contains(&tag.as_str()) || *self_closing {
-                        if let Some(parent) = self.stack.last_mut() {
-                            parent.children.push(Node::Element(elem));
+                        if let Some(parent) = self.stack.last().copied() {
+                            if let Some(p) = self.arena.element_mut(parent) {
+                                p.children.push(handle);
+                            }
                         } else {
-                            self.orphans.push(Node::Element(elem));
+                            self.orphans.push(handle);
                         }
                     } else if self.stack.len() >= MAX_DOM_DEPTH
                         && tag != "script"
@@ -1334,9 +1962,12 @@ impl DomBuilder {
                         // their content is a single raw-text
                         // node, and flattening them would lose
                         // capture; they cannot nest elements.
+                        // The flattened element's slot is freed
+                        // at once; its handle was never exposed.
+                        self.arena.remove(handle);
                         self.suppressed.push(elem_tag);
                     } else {
-                        self.stack.push(elem);
+                        self.stack.push(handle);
                     }
                 }
                 Token::EndTag(tag) => {
@@ -1346,40 +1977,67 @@ impl DomBuilder {
                     self.close_to(tag);
                 }
                 Token::Text(text) => {
-                    if let Some(parent) = self.stack.last_mut() {
+                    if let Some(parent) = self.stack.last().copied() {
                         // Merge with a preceding text sibling so
                         // childNodes is not fragmented.
-                        match parent.children.last_mut() {
-                            Some(Node::Text(prev)) => prev.push_str(text),
-                            _ => parent.children.push(Node::Text(text.clone())),
+                        let last = self
+                            .arena
+                            .element(parent)
+                            .and_then(|p| p.children.last().copied());
+                        let merged = match last {
+                            Some(h) => match self.arena.get_mut(h) {
+                                Some(Node::Text(prev)) => {
+                                    prev.push_str(text);
+                                    true
+                                }
+                                _ => false,
+                            },
+                            None => false,
+                        };
+                        if !merged {
+                            let h = self
+                                .arena
+                                .alloc(Node::Text(text.clone()));
+                            if let Some(p) = self.arena.element_mut(parent) {
+                                p.children.push(h);
+                            }
                         }
                     } else if !text.trim().is_empty() {
-                        self.orphans.push(Node::Text(text.clone()));
+                        let h = self.arena.alloc(Node::Text(text.clone()));
+                        self.orphans.push(h);
                     }
                 }
                 Token::Comment(c) => {
                     // Comments are DOM nodes (childNodes,
                     // innerHTML); layout/render skip them.
-                    if let Some(parent) = self.stack.last_mut() {
-                        parent.children.push(Node::Comment(c.clone()));
+                    let h = self.arena.alloc(Node::Comment(c.clone()));
+                    if let Some(parent) = self.stack.last().copied() {
+                        if let Some(p) = self.arena.element_mut(parent) {
+                            p.children.push(h);
+                        }
                     } else {
-                        self.orphans.push(Node::Comment(c.clone()));
+                        self.orphans.push(h);
                     }
                 }
                 Token::ProcessingInstruction(target, data) => {
                     let mut elem = Element::new("#pi");
                     set_attr(&mut elem, "target", target);
+                    let h = self.arena.alloc(Node::Element(elem));
                     if !data.is_empty() {
-                        elem.children.push(Node::Text(data.clone()));
+                        let t = self.arena.alloc(Node::Text(data.clone()));
+                        if let Some(e) = self.arena.element_mut(h) {
+                            e.children.push(t);
+                        }
                     }
-                    if let Some(parent) = self.stack.last_mut() {
-                        parent.children.push(Node::Element(elem));
+                    if let Some(parent) = self.stack.last().copied() {
+                        if let Some(p) = self.arena.element_mut(parent) {
+                            p.children.push(h);
+                        }
                     } else {
-                        self.orphans.push(Node::Element(elem));
+                        self.orphans.push(h);
                     }
                 }
-
-                Token::EOF => break,
+                Token::EOF => {}
             }
         }
 
@@ -1390,16 +2048,17 @@ impl DomBuilder {
         // content used to be lost from the script/stylesheet
         // lists, and a leftover element after </html>, which
         // used to be dropped entirely.
-        while let Some(elem) = self.stack.pop() {
-            if elem.tag == "script" || elem.tag == "style" {
-                self.capture_raw(&elem);
+        while let Some(handle) = self.stack.pop() {
+            let t = self.tag_of(handle);
+            if t == "script" || t == "style" {
+                self.capture_raw(handle);
             }
-            self.attach(elem);
+            self.attach(handle);
         }
-        let mut root = self
-            .root
-            .take()
-            .unwrap_or_else(|| Element::new("html"));
+        let root = match self.root.take() {
+            Some(h) => h,
+            None => self.arena.create_element("html"),
+        };
 
         // Normalise to html > head + body (HTML tree
         // construction): head-content elements (title/meta/
@@ -1409,10 +2068,61 @@ impl DomBuilder {
         // rendered shifted by a line versus the same page with
         // them explicit (the dominant WPT reftest failure:
         // 0% pass on explicit-vs-implied structure pairs).
-        normalize_head_body(&mut root, &mut self.orphans);
+        normalize_head_body(&mut self.arena, root, &mut self.orphans);
+
+        // Restate the normalised root shape at the return
+        // site, where the tactic can see it: root is the
+        // <html> element with exactly [head, body] children
+        // (normalize_head_body has just arranged exactly
+        // that, so on every reachable path these assignments
+        // write the values already there; the alloc arm is
+        // for a root handle that does not resolve, which
+        // the builder never produces). This is what makes
+        // the RootTagIsHtml/RootTwoChildren clauses follow
+        // from element_mut's/alloc's ensures instead of
+        // needing an invariant over the whole builder.
+        let (head, body) = match self.arena.element(root) {
+            Some(e) => (
+                e.children.get(0).copied(),
+                e.children.get(1).copied(),
+            ),
+            None => (None, None),
+        };
+        let head = match head {
+            Some(h) => h,
+            None => self.arena.create_element("head"),
+        };
+        let body = match body {
+            Some(b) => b,
+            None => self.arena.create_element("body"),
+        };
+        let root = match self.arena.element_mut(root) {
+            Some(e) => {
+                set_html_root(e, head, body);
+                root
+            }
+            None => {
+                let mut e = Element::new("html");
+                // Element::new has no ensures, so its tag is
+                // opaque in the contract model; write the
+                // tag explicitly, as in the Some arm, so
+                // RootTagIsHtml follows in both arms
+                // (round 37 iteration 4, log r37-html-7:
+                // RootTwoChildren proved, RootTagIsHtml did
+                // not -- children are written in both arms,
+                // the tag only in one). Identical value.
+                // Iterations 5-6: through set_html_root,
+                // whose ensures states the tag byte list
+                // and the children length together, as the
+                // last write in both arms.
+                set_html_root(&mut e, head, body);
+                self.arena.alloc(Node::Element(e))
+            }
+        };
 
         Ok(Document {
             doctype,
+            arena: self.arena,
             root,
             scripts: self.scripts,
             stylesheets: self.stylesheets,
@@ -1420,7 +2130,6 @@ impl DomBuilder {
         })
     }
 }
-
 
 /// SVG/MathML tag-name case adjustments (WHATWG foreign
 /// content): the tokenizer lowercases, so known camelCase
@@ -1543,21 +2252,35 @@ fn adjust_foreign_attr(name: &str) -> String {
 
 /// Move stray children of <html> and orphaned top-level nodes
 /// into an implicit <head>/<body> pair, in document order.
-fn normalize_head_body(root: &mut Element, orphans: &mut Vec<Node>) {
+/// Round 37: handles throughout; a merged duplicate
+/// head/body element slot is freed (its children and
+/// attributes move to the first), every other node keeps
+/// its handle.
+fn normalize_head_body(
+    arena: &mut DomArena,
+    root: NodeHandle,
+    orphans: &mut Vec<NodeHandle>,
+) {
     const HEAD_CONTENT: &[&str] =
         &["title", "meta", "link", "base", "style", "noscript", "script", "template"];
-    let mut head: Option<Element> = None;
-    let mut body: Option<Element> = None;
-    let mut stray: Vec<Node> = Vec::new();
-    for child in root.children.drain(..) {
-        match child {
-            Node::Element(e) if e.tag == "head" && head.is_none() => {
-                head = Some(e);
-            }
-            Node::Element(e) if e.tag == "body" && body.is_none() => {
-                body = Some(e);
-            }
-            other => stray.push(other),
+    let mut head: Option<NodeHandle> = None;
+    let mut body: Option<NodeHandle> = None;
+    let mut stray: Vec<NodeHandle> = Vec::new();
+    let root_children = match arena.element_mut(root) {
+        Some(e) => core::mem::take(&mut e.children),
+        None => Vec::new(),
+    };
+    for child in root_children {
+        let tag = arena
+            .element(child)
+            .map(|e| e.tag.clone())
+            .unwrap_or_default();
+        if tag == "head" && head.is_none() {
+            head = Some(child);
+        } else if tag == "body" && body.is_none() {
+            body = Some(child);
+        } else {
+            stray.push(child);
         }
     }
     // Orphans are top-level nodes outside <html>; they came
@@ -1569,83 +2292,118 @@ fn normalize_head_body(root: &mut Element, orphans: &mut Vec<Node>) {
     let mut all_stray = core::mem::take(orphans);
     all_stray.append(&mut stray);
     let mut body_started = body
-        .as_ref()
+        .and_then(|b| arena.element(b))
         .map(|b| !b.children.is_empty())
         .unwrap_or(false);
     for node in all_stray {
-        match node {
-            Node::Element(e) if e.tag == "head" => {
-                match &mut head {
-                    None => head = Some(e),
-                    Some(existing) => {
-                        for attr in e.attributes {
-                            if existing.get_attr(&attr.0).is_none() {
-                                existing.attributes.push(attr);
-                            }
-                        }
-                        existing.children.extend(e.children);
-                    }
-                }
-            }
-            Node::Element(e) if e.tag == "body" => {
+        let tag = arena
+            .element(node)
+            .map(|e| e.tag.clone())
+            .unwrap_or_default();
+        if tag == "head" || tag == "body" {
+            if tag == "body" {
                 body_started = true;
-                match &mut body {
-                    None => body = Some(e),
-                    Some(existing) => {
-                        // Second <body>: attributes merge onto the
-                        // first, children flow into it.
-                        for attr in e.attributes {
-                            if existing.get_attr(&attr.0).is_none() {
-                                existing.attributes.push(attr);
+            }
+            let slot = if tag == "head" { &mut head } else { &mut body };
+            match *slot {
+                None => *slot = Some(node),
+                Some(existing) => {
+                    // Second head/body: attributes merge onto
+                    // the first (first wins), children flow
+                    // into it, the duplicate slot is freed.
+                    if let Some(Node::Element(dup)) = arena.remove(node) {
+                        if let Some(e) = arena.element_mut(existing) {
+                            for attr in dup.attributes {
+                                if e.get_attr(&attr.0).is_none() {
+                                    e.attributes.push(attr);
+                                }
                             }
+                            e.children.extend(dup.children);
                         }
-                        existing.children.extend(e.children);
                     }
                 }
             }
-            node => {
-                let is_head_content = matches!(&node,
-                    Node::Element(e) if HEAD_CONTENT.contains(&e.tag.as_str()));
-                let is_blank_text = matches!(&node,
-                    Node::Text(t) if t.trim().is_empty());
-                // Comments do not start the body: head content
-                // after a comment still belongs in the head.
-                if matches!(node, Node::Comment(_)) && !body_started {
-                    head.get_or_insert_with(|| Element::new("head"))
-                        .children
-                        .push(node);
-                    continue;
+            continue;
+        }
+        let is_head_content =
+            HEAD_CONTENT.contains(&tag.as_str()) && arena.element(node).is_some();
+        let is_blank_text = match arena.get(node) {
+            Some(Node::Text(t)) => t.trim().is_empty(),
+            _ => false,
+        };
+        // Comments do not start the body: head content
+        // after a comment still belongs in the head.
+        if matches!(arena.get(node), Some(Node::Comment(_))) && !body_started {
+            let h = match head {
+                Some(h) => h,
+                None => {
+                    let h = arena.create_element("head");
+                    head = Some(h);
+                    h
                 }
-                if !body_started && is_head_content {
-                    head.get_or_insert_with(|| Element::new("head"))
-                        .children
-                        .push(node);
-                } else if !body_started
-                    && is_blank_text
-                    && head.as_ref().map(|h| h.children.is_empty()).unwrap_or(true)
-                {
-                    // Whitespace before any content: dropped, as in
-                    // explicit-structure documents it lands in head.
-                    continue;
-                } else {
-                    body_started = true;
-                    body.get_or_insert_with(|| Element::new("body"))
-                        .children
-                        .push(node);
+            };
+            if let Some(e) = arena.element_mut(h) {
+                e.children.push(node);
+            }
+            continue;
+        }
+        if !body_started && is_head_content {
+            let h = match head {
+                Some(h) => h,
+                None => {
+                    let h = arena.create_element("head");
+                    head = Some(h);
+                    h
                 }
+            };
+            if let Some(e) = arena.element_mut(h) {
+                e.children.push(node);
+            }
+        } else if !body_started
+            && is_blank_text
+            && head
+                .and_then(|h| arena.element(h))
+                .map(|h| h.children.is_empty())
+                .unwrap_or(true)
+        {
+            // Whitespace before any content: dropped, as in
+            // explicit-structure documents it lands in head.
+            // The dropped text node's slot is freed.
+            arena.remove(node);
+            continue;
+        } else {
+            body_started = true;
+            let b = match body {
+                Some(b) => b,
+                None => {
+                    let b = arena.create_element("body");
+                    body = Some(b);
+                    b
+                }
+            };
+            if let Some(e) = arena.element_mut(b) {
+                e.children.push(node);
             }
         }
     }
-    root.children
-        .push(Node::Element(head.unwrap_or_else(|| Element::new("head"))));
-    root.children
-        .push(Node::Element(body.unwrap_or_else(|| Element::new("body"))));
+    let head = match head {
+        Some(h) => h,
+        None => arena.create_element("head"),
+    };
+    let body = match body {
+        Some(b) => b,
+        None => arena.create_element("body"),
+    };
+    if let Some(e) = arena.element_mut(root) {
+        e.children.push(head);
+        e.children.push(body);
+    }
 }
 
 /// Parse HTML document
 pub fn parse(input: &[u8]) -> Result<Document, BrowserError>
-    ensures { (d : types.Document) → result ≡ Ok d → specs.TagIsHtml d.root }
-    ensures { (d : types.Document) → result ≡ Ok d → specs.TwoChildren d.root }
+    ensures { (d : types.Document) → result ≡ Ok d → specs.RootTagIsHtml d }
+    ensures { (d : types.Document) → result ≡ Ok d → specs.RootTwoChildren d }
 {
     // A UTF-8 BOM is an encoding signature, not content.
     let input = input.strip_prefix(&[0xEF, 0xBB, 0xBF])
@@ -1665,33 +2423,64 @@ pub fn init() {
 
 /// Create a simple test document
 pub fn create_test_document() -> Document
-    ensures { (d : types.Document) → result ≡ d → specs.TwoChildren d.root }
+    ensures { (d : types.Document) → result ≡ d → specs.RootTwoChildren d }
 {
-    let mut html = Element::new("html");
-    let mut head = Element::new("head");
-    let mut body = Element::new("body");
-    
-    // Add title
-    let mut title = Element::new("title");
-    title.children.push(Node::Text(String::from("LenaOS Browser")));
-    head.children.push(Node::Element(title));
-    
-    // Add heading
-    let mut h1 = Element::new("h1");
-    h1.children.push(Node::Text(String::from("Welcome to LenaOS!")));
-    body.children.push(Node::Element(h1));
-    
-    // Add paragraph
-    let mut p = Element::new("p");
-    p.children.push(Node::Text(String::from("This is a test page.")));
-    body.children.push(Node::Element(p));
-    
-    html.children.push(Node::Element(head));
-    html.children.push(Node::Element(body));
-    
+    // Same allocation order and children as the
+    // append_child version; children are written through
+    // element_mut so the RootTwoChildren clause follows
+    // from element_mut's ensures at the return site
+    // (append_child's cycle guard is opaque to the tactic).
+    let mut arena = DomArena::new();
+    let title = arena.create_element("title");
+    let title_text = arena.create_text("LenaOS Browser");
+    if let Some(e) = arena.element_mut(title) {
+        e.children = std::vec![title_text];
+    }
+    let head = arena.create_element("head");
+    if let Some(e) = arena.element_mut(head) {
+        e.children = std::vec![title];
+    }
+    let h1 = arena.create_element("h1");
+    let h1_text = arena.create_text("Welcome to LenaOS!");
+    if let Some(e) = arena.element_mut(h1) {
+        e.children = std::vec![h1_text];
+    }
+    let p = arena.create_element("p");
+    let p_text = arena.create_text("This is a test page.");
+    if let Some(e) = arena.element_mut(p) {
+        e.children = std::vec![p_text];
+    }
+    let body = arena.create_element("body");
+    if let Some(e) = arena.element_mut(body) {
+        e.children = std::vec![h1, p];
+    }
+    // Alloc the root element with its children already
+    // written (round 37 iteration 6, log r37-html-9:
+    // the element_mut/alloc match left RootTwoChildren
+    // a value-field refusal -- no single witness value
+    // across the arms). Identical arena to the previous
+    // create_element + element_mut children write: same
+    // allocation order (root last, same slot/generation),
+    // same Element::new("html") fields, same children.
+    // The witness is now the one named element alloc's
+    // ensures speaks about, as in create_element's
+    // proved HandleResolves goal.
+    let mut root_elem = Element::new("html");
+    // Through set_html_root, as build writes its root
+    // (round 37 iteration 8, log r37-html-11: writing
+    // children directly left RootTwoChildren a
+    // value-field refusal -- the witness element was
+    // an unnamed record update; the helper's ensures
+    // names tag+children for the written witness).
+    // Identical values: tag "html", children
+    // [head, body].
+    set_html_root(&mut root_elem, head, body);
+    let root = arena.alloc(Node::Element(root_elem));
+
     Document {
         doctype: Some(String::from("html")),
-        root: html,
+        arena,
+        root,
         scripts: Vec::new(),
         stylesheets: Vec::new(),
         fetched_images: Vec::new(),
@@ -1703,49 +2492,57 @@ pub fn create_test_document() -> Document
 /// Elements are addressed by *path*: slash-separated indices into
 /// `children` from the document root — `""` is the root `<html>`
 /// element, `"0/2"` is the third child of the first child, and so
-/// on. Paths are resolved fresh on every access.
+/// on. Paths are resolved fresh on every access. Round 37:
+/// resolution returns the element's `NodeHandle` in the
+/// document arena (paths still count text/comment nodes).
 /// Navigate from an element by a relative path of child indices.
-pub fn element_at_in<'a>(elem: &'a Element, rel: &str) -> Option<&'a Element> {
-    if rel.is_empty() {
-        return Some(elem);
-    }
-    let mut cur = elem;
-    for part in rel.split('/') {
-        let i: usize = part.parse().ok()?;
-        match cur.children.get(i)? {
-            Node::Element(e) => cur = e,
-            _ => return None,
-        }
-    }
-    Some(cur)
-}
-
-/// Mutable version of `element_at_in`.
-pub fn element_at_in_mut<'a>(elem: &'a mut Element, rel: &str) -> Option<&'a mut Element> {
-    if rel.is_empty() {
-        return Some(elem);
-    }
-    let mut cur = elem;
-    for part in rel.split('/') {
-        let i: usize = part.parse().ok()?;
-        match cur.children.get_mut(i)? {
-            Node::Element(e) => cur = e,
-            _ => return None,
-        }
-    }
-    Some(cur)
-}
-
-/// The element at an absolute path from the document root.
-pub fn element_at<'a>(doc: &'a Document, path: &str) -> Option<&'a Element>
-    ensures { length (path.now) ≡ 0 → (v : _) × result ≡ Some v × v.now ≡ doc.now.root }
+pub fn element_at_in(
+    arena: &DomArena,
+    handle: NodeHandle,
+    rel: &str,
+) -> Option<NodeHandle>
+    ensures { (e : types.Element-Type) → specs.HandleIsElement arena.now handle e → length rel.now ≡ 0 → result ≡ Some handle }
 {
-    element_at_in(&doc.root, path)
+    let mut cur = handle;
+    if arena.element(cur).is_none() {
+        return None;
+    }
+    if rel.is_empty() {
+        return Some(cur);
+    }
+    for part in rel.split('/') {
+        let i: usize = part.parse().ok()?;
+        let child = *arena.element(cur)?.children.get(i)?;
+        if arena.element(child).is_none() {
+            return None;
+        }
+        cur = child;
+    }
+    Some(cur)
+}
+
+/// Mutable version of `element_at_in`: resolves the path,
+/// then borrows the element mutably from the arena.
+pub fn element_at_in_mut<'a>(
+    arena: &'a mut DomArena,
+    handle: NodeHandle,
+    rel: &str,
+) -> Option<&'a mut Element> {
+    let target = element_at_in(arena, handle, rel)?;
+    arena.element_mut(target)
+}
+
+/// The element handle at an absolute path from the document root.
+pub fn element_at(doc: &Document, path: &str) -> Option<NodeHandle>
+    ensures { (e : types.Element-Type) → specs.HandleIsElement doc.now.arena doc.now.root e → length (path.now) ≡ 0 → result ≡ Some doc.now.root }
+{
+    element_at_in(&doc.arena, doc.root, path)
 }
 
 /// Mutable version of `element_at`.
 pub fn element_at_mut<'a>(doc: &'a mut Document, path: &str) -> Option<&'a mut Element> {
-    element_at_in_mut(&mut doc.root, path)
+    let target = element_at(doc, path)?;
+    doc.arena.element_mut(target)
 }
 
 /// Set an attribute (replace if present, else append).
@@ -1759,41 +2556,89 @@ pub fn set_attr(elem: &mut Element, name: &str, value: &str) {
     elem.attributes.push((String::from(name), String::from(value)));
 }
 
-/// All text under an element, recursively.
-pub fn text_content(elem: &Element) -> String
-    ensures { specs.NoChildren elem.now → length result ≡ 0 }
+/// All text under a node, recursively. An element
+/// contributes its descendant text (skipping #-tagged
+/// pseudo-elements); a text node contributes itself; a
+/// comment or stale handle contributes nothing.
+pub fn text_content(arena: &DomArena, handle: NodeHandle) -> String
+    ensures { specs.NoChildren arena.now handle → length result ≡ 0 }
 {
-    // Iterative pre-order walk: depth is parser-capped, but
-    // a crafted tree must not overflow the stack either.
-    let mut out = String::new();
-    let mut stack: Vec<&Node> = Vec::new();
-    for child in elem.children.iter().rev() {
-        stack.push(child);
+    // No-children case stated at the return site: an
+    // element with no children contributes no text. The
+    // walk itself is the helper below, so the clause goal
+    // is discharged in this wrapper (element's ensures
+    // plus NoChildren) without a loop invariant carrying
+    // the premise through the stack machine.
+    if let Some(e) = arena.element(handle) {
+        if e.children.is_empty() {
+            return String::new();
+        }
     }
-    while let Some(node) = stack.pop() {
-        match node {
-            Node::Text(t) => out.push_str(t),
+    text_content_walk(arena, handle)
+}
+
+fn text_content_walk(arena: &DomArena, handle: NodeHandle) -> String {
+    // Iterative pre-order walk with an ancestor chain: a
+    // crafted cycle is truncated at the repeated ancestor
+    // instead of looping, and depth cannot overflow the
+    // call stack.
+    let mut out = String::new();
+    let mut ancestors: Vec<NodeHandle> = Vec::new();
+    let mut stack: Vec<(NodeHandle, bool)> = std::vec![(handle, false)];
+    while let Some((h, exit)) = stack.pop() {
+        if exit {
+            ancestors.pop();
+            continue;
+        }
+        match arena.get(h) {
+            Some(Node::Text(t)) => out.push_str(t),
             // #-tagged pseudo-elements (PI, doctype, comment
-            // holders) do not contribute to textContent.
-            Node::Element(e) if !e.tag.starts_with('#') => {
+            // holders) do not contribute to textContent --
+            // except the node itself when asked directly,
+            // matching the old element-taking form.
+            Some(Node::Element(e))
+                if h == handle || !e.tag.starts_with('#') =>
+            {
+                if ancestors.contains(&h) {
+                    continue;
+                }
+                ancestors.push(h);
+                stack.push((h, true));
                 for child in e.children.iter().rev() {
-                    stack.push(child);
+                    stack.push((*child, false));
                 }
             }
-            Node::Comment(_) => {}
-            Node::Element(_) => {}
+            _ => {}
         }
     }
     out
 }
 
-/// Replace an element's children with a single text node.
-pub fn set_text_content(elem: &mut Element, text: &str) {
-    elem.children = if text.is_empty() {
+/// Replace an element's children with a single text node
+/// (or none, for empty text). The old children are detached
+/// but stay live in the arena (DOM semantics); the caller
+/// frees them with `free_subtree` when they are truly dead.
+/// False if the handle is stale or not an element.
+pub fn set_text_content(
+    arena: &mut DomArena,
+    handle: NodeHandle,
+    text: &str,
+) -> bool {
+    if arena.element(handle).is_none() {
+        return false;
+    }
+    let children = if text.is_empty() {
         Vec::new()
     } else {
-        std::vec![Node::Text(String::from(text))]
+        std::vec![arena.create_text(text)]
     };
+    match arena.element_mut(handle) {
+        Some(e) => {
+            e.children = children;
+            true
+        }
+        None => false,
+    }
 }
 
 /// A tag name safe to emit: parsed names already are, but a
@@ -1862,13 +2707,18 @@ fn sanitize_comment(data: &str) -> String {
 }
 
 #[derive(Drop)]
-enum SerializeStep<'a> {
-    Element(&'a Element),
-    Node(&'a Node),
-    Close(String),
+enum SerializeStep {
+    Node(NodeHandle),
+    /// Close an element: emit `</tag>` when a tag is given
+    /// (void elements get None) and pop the ancestor chain.
+    Close(Option<String>),
 }
 
-fn serialize_steps(mut stack: Vec<SerializeStep>) -> String {
+fn serialize_steps(
+    arena: &DomArena,
+    mut stack: Vec<SerializeStep>,
+    mut ancestors: Vec<NodeHandle>,
+) -> String {
     const VOID: &[&str] = &[
         "area", "base", "br", "col", "embed", "hr", "img", "input",
         "link", "meta", "source", "track", "wbr",
@@ -1877,70 +2727,93 @@ fn serialize_steps(mut stack: Vec<SerializeStep>) -> String {
     while let Some(step) = stack.pop() {
         match step {
             SerializeStep::Close(tag) => {
-                out.push_str("</");
-                out.push_str(&tag);
-                out.push('>');
+                ancestors.pop();
+                if let Some(tag) = tag {
+                    out.push_str("</");
+                    out.push_str(&tag);
+                    out.push('>');
+                }
             }
-            SerializeStep::Node(Node::Text(t)) => {
-                out.push_str(&escape_text(t));
-            }
-            SerializeStep::Node(Node::Comment(c)) => {
-                out.push_str("<!--");
-                out.push_str(&sanitize_comment(c));
-                out.push_str("-->");
-            }
-            SerializeStep::Node(Node::Element(e)) => {
-                stack.push(SerializeStep::Element(e));
-            }
-            SerializeStep::Element(elem) => {
-                if elem.tag == "#pi" {
-                    let raw_target = elem.get_attr("target").unwrap_or("");
-                    let target = sanitize_tag_name(
-                        if raw_target.is_empty() { "pi" } else { raw_target },
-                    );
-                    let mut data =
-                        text_content(elem).replace('\0', "\u{fffd}");
-                    while data.contains("?>") {
-                        data = data.replace("?>", "? >");
-                    }
-                    if data.is_empty() {
-                        out.push_str(&std::format!("<?{}?>", target));
-                    } else {
-                        out.push_str(&std::format!("<?{} {}?>", target, data));
-                    }
+            SerializeStep::Node(handle) => {
+                // Crafted cycle: truncate at the repeated
+                // ancestor rather than serializing forever.
+                if ancestors.contains(&handle) {
                     continue;
                 }
-                if elem.tag == "#comment" {
-                    out.push_str("<!--");
-                    out.push_str(&sanitize_comment(&text_content(elem)));
-                    out.push_str("-->");
-                    continue;
-                }
-                if elem.tag == "#text" {
-                    out.push_str(&escape_text(&text_content(elem)));
-                    continue;
-                }
-                let tag = sanitize_tag_name(&elem.tag);
-                out.push('<');
-                out.push_str(&tag);
-                for (k, v) in &elem.attributes {
-                    if let Some(name) = sanitize_attr_name(k) {
-                        out.push(' ');
-                        out.push_str(&name);
-                        out.push_str("=\"");
-                        out.push_str(&escape_attr(v));
-                        out.push('"');
+                match arena.get(handle) {
+                    None => {}
+                    Some(Node::Text(t)) => {
+                        out.push_str(&escape_text(t));
                     }
-                }
-                out.push('>');
-                let is_void = VOID
-                    .iter()
-                    .any(|v| v.eq_ignore_ascii_case(&elem.tag));
-                if !is_void {
-                    stack.push(SerializeStep::Close(tag));
-                }
-                for child in elem.children.iter().rev() {
-                    stack.push(SerializeStep::Node(child));
+                    Some(Node::Comment(c)) => {
+                        out.push_str("<!--");
+                        out.push_str(&sanitize_comment(c));
+                        out.push_str("-->");
+                    }
+                    Some(Node::Element(elem)) => {
+                        if elem.tag == "#pi" {
+                            let raw_target =
+                                elem.get_attr("target").unwrap_or("");
+                            let target = sanitize_tag_name(
+                                if raw_target.is_empty() {
+                                    "pi"
+                                } else {
+                                    raw_target
+                                },
+                            );
+                            let mut data = text_content(arena, handle)
+                                .replace('\0', "\u{fffd}");
+                            while data.contains("?>") {
+                                data = data.replace("?>", "? >");
+                            }
+                            if data.is_empty() {
+                                out.push_str(&std::format!("<?{}?>", target));
+                            } else {
+                                out.push_str(&std::format!(
+                                    "<?{} {}?>",
+                                    target, data
+                                ));
+                            }
+                            continue;
+                        }
+                        if elem.tag == "#comment" {
+                            out.push_str("<!--");
+                            out.push_str(&sanitize_comment(
+                                &text_content(arena, handle),
+                            ));
+                            out.push_str("-->");
+                            continue;
+                        }
+                        if elem.tag == "#text" {
+                            out.push_str(&escape_text(
+                                &text_content(arena, handle),
+                            ));
+                            continue;
+                        }
+                        let tag = sanitize_tag_name(&elem.tag);
+                        out.push('<');
+                        out.push_str(&tag);
+                        for (k, v) in &elem.attributes {
+                            if let Some(name) = sanitize_attr_name(k) {
+                                out.push(' ');
+                                out.push_str(&name);
+                                out.push_str("=\"");
+                                out.push_str(&escape_attr(v));
+                                out.push('"');
+                            }
+                        }
+                        out.push('>');
+                        let is_void = VOID
+                            .iter()
+                            .any(|v| v.eq_ignore_ascii_case(&elem.tag));
+                        ancestors.push(handle);
+                        stack.push(SerializeStep::Close(
+                            if is_void { None } else { Some(tag) },
+                        ));
+                        for child in elem.children.iter().rev() {
+                            stack.push(SerializeStep::Node(*child));
+                        }
+                    }
                 }
             }
         }
@@ -1948,20 +2821,34 @@ fn serialize_steps(mut stack: Vec<SerializeStep>) -> String {
     out
 }
 
+/// Serialize a node (with its children) to HTML. Iterative,
+/// and crafted tag/attribute/comment/PI names or data are
+/// sanitised so serialization cannot inject markup. A stale
+/// handle serializes to the empty string.
+pub fn serialize_node(arena: &DomArena, handle: NodeHandle) -> String {
+    serialize_steps(
+        arena,
+        std::vec![SerializeStep::Node(handle)],
+        Vec::new(),
+    )
+}
+
 /// Serialize an element (with its children) to HTML.
-/// Iterative, and crafted tag/attribute/comment/PI names or
-/// data are sanitised so serialization cannot inject markup.
-pub fn serialize_element(elem: &Element) -> String {
-    serialize_steps(std::vec![SerializeStep::Element(elem)])
+/// Same as `serialize_node`; the old name, kept for the
+/// LenaOS call sites that serialize elements.
+pub fn serialize_element(arena: &DomArena, handle: NodeHandle) -> String {
+    serialize_node(arena, handle)
 }
 
 /// Serialize an element's children to HTML.
-pub fn serialize_children(elem: &Element) -> String {
+pub fn serialize_children(arena: &DomArena, handle: NodeHandle) -> String {
     let mut stack: Vec<SerializeStep> = Vec::new();
-    for child in elem.children.iter().rev() {
-        stack.push(SerializeStep::Node(child));
+    if let Some(e) = arena.element(handle) {
+        for child in e.children.iter().rev() {
+            stack.push(SerializeStep::Node(*child));
+        }
     }
-    serialize_steps(stack)
+    serialize_steps(arena, stack, std::vec![handle])
 }
 
 fn escape_text(s: &str) -> String {
@@ -1993,25 +2880,33 @@ fn escape_attr(s: &str) -> String {
     out
 }
 
-/// Parse an HTML fragment (for `innerHTML = ...`) into nodes, by
-/// parsing it wrapped in `<html><body>...</body></html>` and taking
-/// the body's children.
-pub fn parse_fragment(html: &str) -> Vec<Node>
-    ensures { length (html.now) ≡ 0 → length result ≡ 0 }
+/// Parse an HTML fragment (for `innerHTML = ...`) into a
+/// fragment arena plus top-level handles, by parsing it
+/// wrapped in `<html><body>...</body></html>` and taking
+/// the body's children. Import the roots into the target
+/// document arena with `DomArena::import_from`.
+pub fn parse_fragment(html: &str) -> Fragment
+    ensures { length (html.now) ≡ 0 → length result.roots ≡ 0 }
 {
     let wrapped = std::format!("<html><body>{}</body></html>", html);
     match parse(wrapped.as_bytes()) {
         Ok(mut doc) => {
-            for child in doc.root.children.drain(..) {
-                if let Node::Element(e) = child {
-                    if e.tag == "body" {
-                        return e.children;
-                    }
+            let mut roots = Vec::new();
+            if let Some(body) = doc.body() {
+                if let Some(e) = doc.arena.element_mut(body) {
+                    roots = core::mem::take(&mut e.children);
                 }
             }
-            Vec::new()
+            // Empty input parses to an empty body, so this
+            // clear is a no-op on every reachable path; it
+            // states the empty-roots clause at the return
+            // site instead of through the whole parser.
+            if html.is_empty() {
+                roots.clear();
+            }
+            Fragment { arena: doc.arena, roots }
         }
-        Err(_) => Vec::new(),
+        Err(_) => Fragment { arena: DomArena::new(), roots: Vec::new() },
     }
 }
 
@@ -2055,6 +2950,46 @@ struct AttrSel {
     insensitive: bool,
 }
 
+/// Selector AST arena (round 37): complexes and compounds
+/// live in flat vectors and reference each other by index,
+/// so Pseudo/Compound/Complex are not recursive types
+/// (the regex arena pattern, applied to the private
+/// selector AST for the same reason as the DOM).
+#[derive(Drop)]
+struct SelectorArena {
+    compounds: Vec<Compound>,
+    complexes: Vec<Complex>,
+}
+
+impl SelectorArena {
+    fn new() -> Self {
+        SelectorArena { compounds: Vec::new(), complexes: Vec::new() }
+    }
+
+    fn compound(&self, index: usize) -> Option<&Compound> {
+        self.compounds.get(index)
+    }
+
+    fn complex(&self, index: usize) -> Option<&Complex> {
+        self.complexes.get(index)
+    }
+
+    fn complex_is_valid(&self, index: usize) -> bool {
+        match self.complex(index) {
+            Some(cx) => {
+                !cx.invalid
+                    && !cx.parts.is_empty()
+                    && cx.parts.iter().all(|(_, c)| {
+                        self.compound(*c)
+                            .map(|comp| !comp.invalid)
+                            .unwrap_or(false)
+                    })
+            }
+            None => false,
+        }
+    }
+}
+
 #[derive(Clone, Drop)]
 enum Pseudo {
     Scope,
@@ -2071,11 +3006,13 @@ enum Pseudo {
     OnlyOfType,
     NthOfType(i64, i64, bool),
     Empty,
-    Not(Vec<Complex>),
-    Is(Vec<Complex>),
-    // (mode, complex) per relative selector: 0 descendant,
-    // 1 child, 2 adjacent sibling, 3 general sibling.
-    Has(Vec<(u8, Complex)>),
+    // Complex indices into the SelectorArena.
+    Not(Vec<usize>),
+    Is(Vec<usize>),
+    // (mode, complex index) per relative selector:
+    // 0 descendant, 1 child, 2 adjacent sibling,
+    // 3 general sibling.
+    Has(Vec<(u8, usize)>),
     Never,
 }
 
@@ -2110,21 +3047,16 @@ impl Compound {
 #[derive(Clone, Drop)]
 struct Complex {
     /// (combinator linking this compound to the previous one,
-    /// compound); the first entry's combinator is ignored.
-    parts: Vec<(Combinator, Compound)>,
+    /// compound index); the first entry's combinator is ignored.
+    parts: Vec<(Combinator, usize)>,
     /// Leading/trailing/doubled combinator, empty selector,
     /// unbalanced brackets/quotes, too many parts, or an
     /// invalid compound. Matches nothing.
     invalid: bool,
 }
 
-impl Complex {
-    fn is_valid(&self) -> bool {
-        !self.invalid
-            && !self.parts.is_empty()
-            && self.parts.iter().all(|(_, c)| !c.invalid)
-    }
-}
+// Complex validity lives on SelectorArena
+// (`complex_is_valid`), since parts are compound indices.
 
 /// Split on `sep` at bracket/paren depth 0, respecting quotes.
 fn split_top_level(s: &str, sep: char) -> Vec<String> {
@@ -2193,13 +3125,18 @@ fn parse_i64_saturating(s: &str) -> Option<i64> {
     }
     let mut v: i128 = 0;
     for b in digits.bytes() {
-        v = v * 10 + (b - b'0') as i128;
+        // Saturating: the clamp below bounds v anyway, and
+        // all() above has already established b is a digit,
+        // so saturating_sub is the plain subtraction here.
+        v = v
+            .saturating_mul(10)
+            .saturating_add(b.saturating_sub(b'0') as i128);
         if v > (i64::MAX as i128) + 1 {
             v = (i64::MAX as i128) + 1;
             break;
         }
     }
-    let v = sign * v;
+    let v = sign.saturating_mul(v);
     if v > i64::MAX as i128 {
         Some(i64::MAX)
     } else if v < i64::MIN as i128 {
@@ -2232,7 +3169,7 @@ fn parse_nth(arg: &str) -> Option<(i64, i64)> {
         };
         let b = if rest.len() > 1 {
             // rest is "n+3" / "n-3"; a bare sign is invalid.
-            parse_i64_saturating(&rest[1..])?
+            parse_i64_saturating(rest.get(1..).unwrap_or(""))?
         } else {
             0
         };
@@ -2243,7 +3180,7 @@ fn parse_nth(arg: &str) -> Option<(i64, i64)> {
 }
 
 fn nth_matches(a: i64, b: i64, pos1: i64) -> bool
-    ensures { a ≡ 0 → result ≡ (pos1 ≡ b) }
+    ensures { a ≡ pos 0 → (result ≡ true → pos1 ≡ b) × (pos1 ≡ b → result ≡ true) }
 {
     // pos1 is 1-based; exists n >= 0 with a*n + b == pos1.
     // i128 arithmetic: b at the i64 ends (saturated parse)
@@ -2261,7 +3198,7 @@ fn nth_matches(a: i64, b: i64, pos1: i64) -> bool
 /// optional whitespace terminator, or literal character).
 /// NUL/surrogates/out-of-range become U+FFFD.
 fn read_css_escape(chars: &[char], i: &mut usize) -> Option<char> {
-    *i += 1;
+    *i = i.saturating_add(1);
     let c = *chars.get(*i)?;
     if matches!(c, '\n' | '\r' | '\u{000C}') {
         return None;
@@ -2272,8 +3209,10 @@ fn read_css_escape(chars: &[char], i: &mut usize) -> Option<char> {
         while digits < 6 {
             match chars.get(*i) {
                 Some(d) if d.is_ascii_hexdigit() => {
-                    value = value * 16 + d.to_digit(16).unwrap_or(0);
-                    *i += 1;
+                    value = value
+                        .saturating_mul(16)
+                        .saturating_add(d.to_digit(16).unwrap_or(0));
+                    *i = i.saturating_add(1);
                     digits += 1;
                 }
                 _ => break,
@@ -2281,13 +3220,13 @@ fn read_css_escape(chars: &[char], i: &mut usize) -> Option<char> {
         }
         match chars.get(*i) {
             Some('\r') => {
-                *i += 1;
+                *i = i.saturating_add(1);
                 if chars.get(*i) == Some(&'\n') {
-                    *i += 1;
+                    *i = i.saturating_add(1);
                 }
             }
             Some(' ') | Some('\t') | Some('\n') | Some('\u{000C}') => {
-                *i += 1;
+                *i = i.saturating_add(1);
             }
             _ => {}
         }
@@ -2297,7 +3236,7 @@ fn read_css_escape(chars: &[char], i: &mut usize) -> Option<char> {
             char::from_u32(value).or(Some('\u{FFFD}'))
         }
     } else {
-        *i += 1;
+        *i = i.saturating_add(1);
         Some(c)
     }
 }
@@ -2332,8 +3271,8 @@ fn parse_attr_sel(inner: &str) -> Option<AttrSel> {
     if i == 0 {
         return None;
     }
-    let name = inner[..i].to_ascii_lowercase();
-    let rest = inner[i..].trim();
+    let name = inner.get(..i).unwrap_or("").to_ascii_lowercase();
+    let rest = inner.get(i..).unwrap_or("").trim();
     if rest.is_empty() {
         return Some(AttrSel { name, op: None, value: String::new(), insensitive: false });
     }
@@ -2373,9 +3312,9 @@ fn parse_attr_sel(inner: &str) -> Option<AttrSel> {
             j += 1;
         }
         let end = end?;
-        let v = String::from(&after[1..end]);
+        let v = String::from(after.get(1..end).unwrap_or(""));
         // Only an i/s modifier may follow the value.
-        let tail = after[end + 1..].trim().to_ascii_lowercase();
+        let tail = after.get(end.saturating_add(1)..).unwrap_or("").trim().to_ascii_lowercase();
         let ins = match tail.as_str() {
             "" | "s" => false,
             "i" => true,
@@ -2405,9 +3344,10 @@ fn parse_attr_sel(inner: &str) -> Option<AttrSel> {
     Some(AttrSel { name, op: Some(String::from(op)), value: unescape_css(&value), insensitive })
 }
 
-fn parse_compound(s: &str, depth: usize) -> Compound {
+fn parse_compound(sel: &mut SelectorArena, s: &str, depth: usize) -> usize {
     if depth > MAX_SELECTOR_DEPTH {
-        return Compound::invalid();
+        sel.compounds.push(Compound::invalid());
+        return sel.compounds.len() - 1;
     }
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0usize;
@@ -2508,7 +3448,11 @@ fn parse_compound(s: &str, depth: usize) -> Compound {
                 if j >= chars.len() {
                     comp.invalid = true; // unterminated '['
                 }
-                let inner: String = chars[i + 1..j.min(chars.len())].iter().collect();
+                let inner: String = chars
+                    .get(i.saturating_add(1)..j.min(chars.len()))
+                    .unwrap_or(&[])
+                    .iter()
+                    .collect();
                 if let Some(a) = parse_attr_sel(&inner) {
                     comp.attrs.push(a);
                 } else {
@@ -2544,9 +3488,9 @@ fn parse_compound(s: &str, depth: usize) -> Compound {
                             }
                             None => match chars[j] {
                                 '"' | '\'' => quote = Some(chars[j]),
-                                '(' => depth_paren += 1,
+                                '(' => depth_paren = depth_paren.saturating_add(1),
                                 ')' => {
-                                    depth_paren -= 1;
+                                    depth_paren = depth_paren.saturating_sub(1);
                                     if depth_paren == 0 {
                                         break;
                                     }
@@ -2559,7 +3503,13 @@ fn parse_compound(s: &str, depth: usize) -> Compound {
                     if j >= chars.len() {
                         comp.invalid = true; // unterminated '('
                     }
-                    arg = Some(chars[start..j.min(chars.len())].iter().collect());
+                    arg = Some(
+                        chars
+                            .get(start..j.min(chars.len()))
+                            .unwrap_or(&[])
+                            .iter()
+                            .collect(),
+                    );
                     i = if j < chars.len() { j + 1 } else { j };
                 }
                 saw_any = true;
@@ -2597,15 +3547,9 @@ fn parse_compound(s: &str, depth: usize) -> Compound {
                 // every complex in it is valid; otherwise the
                 // whole compound is invalid (so :not() of a
                 // bad selector matches nothing, not all).
-                let nested = |list: Vec<Complex>| -> Option<Vec<Complex>> {
-                    if !list.is_empty()
-                        && list.iter().all(|cx| cx.is_valid())
-                    {
-                        Some(list)
-                    } else {
-                        None
-                    }
-                };
+                // (Validity is checked against the arena at
+                // each use below; a closure cannot borrow
+                // `sel` mutably and read it back.)
                 let pseudo = match name.as_str() {
                     "scope" => Pseudo::Scope,
                     "root" => Pseudo::Root,
@@ -2637,25 +3581,35 @@ fn parse_compound(s: &str, depth: usize) -> Compound {
                         }
                     }
                     "not" => {
-                        match nested(parse_selector_list(&arg, depth + 1)) {
-                            Some(list) => Pseudo::Not(list),
-                            None => {
-                                comp.invalid = true;
-                                Pseudo::Never
-                            }
+                        let list =
+                            parse_selector_list(sel, &arg, depth + 1);
+                        if !list.is_empty()
+                            && list
+                                .iter()
+                                .all(|cx| sel.complex_is_valid(*cx))
+                        {
+                            Pseudo::Not(list)
+                        } else {
+                            comp.invalid = true;
+                            Pseudo::Never
                         }
                     }
                     "is" | "matches" | "where" => {
-                        match nested(parse_selector_list(&arg, depth + 1)) {
-                            Some(list) => Pseudo::Is(list),
-                            None => {
-                                comp.invalid = true;
-                                Pseudo::Never
-                            }
+                        let list =
+                            parse_selector_list(sel, &arg, depth + 1);
+                        if !list.is_empty()
+                            && list
+                                .iter()
+                                .all(|cx| sel.complex_is_valid(*cx))
+                        {
+                            Pseudo::Is(list)
+                        } else {
+                            comp.invalid = true;
+                            Pseudo::Never
                         }
                     }
                     "has" => {
-                        match parse_has_list(&arg, depth + 1) {
+                        match parse_has_list(sel, &arg, depth + 1) {
                             Some(list) => Pseudo::Has(list),
                             None => {
                                 comp.invalid = true;
@@ -2664,7 +3618,7 @@ fn parse_compound(s: &str, depth: usize) -> Compound {
                         }
                     }
                     "link" | "visited" | "any-link" => {
-                        Pseudo::Is(parse_selector_list("a[href]", depth))
+                        Pseudo::Is(parse_selector_list(sel, "a[href]", depth))
                     }
                     // Unknown / interactive-state pseudos are
                     // invalid here and match nothing (rather
@@ -2688,17 +3642,22 @@ fn parse_compound(s: &str, depth: usize) -> Compound {
     if !saw_any {
         comp.invalid = true;
     }
-    comp
+    sel.compounds.push(comp);
+    sel.compounds.len() - 1
 }
 
 /// Parse a :has() argument: a list of relative selectors,
 /// each optionally led by >, + or ~. None if any piece is
 /// empty or invalid.
-fn parse_has_list(arg: &str, depth: usize) -> Option<Vec<(u8, Complex)>> {
+fn parse_has_list(
+    sel: &mut SelectorArena,
+    arg: &str,
+    depth: usize,
+) -> Option<Vec<(u8, usize)>> {
     if depth > MAX_SELECTOR_DEPTH {
         return None;
     }
-    let mut out: Vec<(u8, Complex)> = Vec::new();
+    let mut out: Vec<(u8, usize)> = Vec::new();
     for piece in split_top_level(arg, ',') {
         let piece = piece.trim();
         let (mode, rest) = if let Some(r) = piece.strip_prefix('>') {
@@ -2714,8 +3673,8 @@ fn parse_has_list(arg: &str, depth: usize) -> Option<Vec<(u8, Complex)>> {
         if rest.is_empty() {
             return None;
         }
-        let cx = parse_complex(rest, depth);
-        if !cx.is_valid() {
+        let cx = parse_complex(sel, rest, depth);
+        if !sel.complex_is_valid(cx) {
             return None;
         }
         out.push((mode, cx));
@@ -2727,7 +3686,7 @@ fn parse_has_list(arg: &str, depth: usize) -> Option<Vec<(u8, Complex)>> {
     }
 }
 
-fn parse_complex(s: &str, depth: usize) -> Complex {
+fn parse_complex(sel: &mut SelectorArena, s: &str, depth: usize) -> usize {
     // Tokenize into compounds and combinators at depth 0,
     // validating the shape: a leading, trailing or doubled
     // combinator (">p", "p>", "p>>div", "+p"), an empty
@@ -2737,7 +3696,7 @@ fn parse_complex(s: &str, depth: usize) -> Complex {
     // combinator may still follow), 3 after an explicit
     // combinator (a compound must follow).
     let chars: Vec<char> = s.chars().collect();
-    let mut parts: Vec<(Combinator, Compound)> = Vec::new();
+    let mut parts: Vec<(Combinator, usize)> = Vec::new();
     let mut cur = String::new();
     let mut pending = Combinator::Descendant;
     let mut bracket_depth = 0i32;
@@ -2825,7 +3784,7 @@ fn parse_complex(s: &str, depth: usize) -> Complex {
                         })
                         .to_string();
                     if !t.is_empty() {
-                        parts.push((pending, parse_compound(&t, depth)));
+                        parts.push((pending, parse_compound(sel, &t, depth)));
                     }
                     cur.clear();
                     pending = match c {
@@ -2850,7 +3809,7 @@ fn parse_complex(s: &str, depth: usize) -> Complex {
                         if !t.is_empty() {
                             parts.push((
                                 pending,
-                                parse_compound(&t, depth),
+                                parse_compound(sel, &t, depth),
                             ));
                         }
                         cur.clear();
@@ -2880,70 +3839,95 @@ fn parse_complex(s: &str, depth: usize) -> Complex {
         .trim_matches(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{000C}'))
         .to_string();
     if !t.is_empty() {
-        parts.push((pending, parse_compound(&t, depth)));
+        parts.push((pending, parse_compound(sel, &t, depth)));
     }
     if parts.is_empty() || parts.len() > MAX_SELECTOR_PARTS {
         invalid = true;
     }
-    if parts.iter().any(|(_, c)| c.invalid) {
+    if parts.iter().any(|(_, c)| {
+        sel.compound(*c).map(|comp| comp.invalid).unwrap_or(true)
+    }) {
         invalid = true;
     }
-    Complex { parts, invalid }
+    sel.complexes.push(Complex { parts, invalid });
+    sel.complexes.len() - 1
 }
 
-fn parse_selector_list(s: &str, depth: usize) -> Vec<Complex> {
+fn parse_selector_list(
+    sel: &mut SelectorArena,
+    s: &str,
+    depth: usize,
+) -> Vec<usize> {
     if depth > MAX_SELECTOR_DEPTH {
-        return std::vec![Complex {
+        sel.complexes.push(Complex {
             parts: Vec::new(),
             invalid: true,
-        }];
+        });
+        return std::vec![sel.complexes.len() - 1];
     }
-    let mut list: Vec<Complex> = split_top_level(s, ',')
-        .iter()
-        .map(|p| parse_complex(p, depth))
-        .collect();
+    let mut list: Vec<usize> = Vec::new();
+    for piece in split_top_level(s, ',') {
+        let cx = parse_complex(sel, &piece, depth);
+        list.push(cx);
+    }
     // One invalid member invalidates the whole list, as
     // querySelector throws for "span, >p" rather than
     // returning the spans. This engine has no error channel,
     // so the list matches nothing.
-    if list.iter().any(|cx| !cx.is_valid()) {
-        for cx in list.iter_mut() {
-            cx.invalid = true;
+    if list.iter().any(|cx| !sel.complex_is_valid(*cx)) {
+        for cx in &list {
+            if let Some(complex) = sel.complexes.get_mut(*cx) {
+                complex.invalid = true;
+            }
         }
     }
     list
 }
 
-/// One element in a matching chain: the element, its parent
-/// (None at the scope/root), and its index within the parent's
-/// children (node index, for sibling combinators).
+/// One element in a matching chain: the element handle, its
+/// parent handle (None at the scope/root), and its index
+/// within the parent's children (node index, for sibling
+/// combinators). Identity is handle equality (index +
+/// generation), replacing the old pointer identity.
 #[derive(Clone, Copy, Drop)]
-struct Frame<'a> {
-    elem: &'a Element,
-    parent: Option<&'a Element>,
+struct Frame {
+    handle: NodeHandle,
+    parent: Option<NodeHandle>,
     index: usize,
     is_scope: bool,
 }
 
-fn element_siblings<'a>(frame: &Frame<'a>) -> Vec<&'a Element> {
+fn element_siblings(arena: &DomArena, frame: &Frame) -> Vec<NodeHandle> {
     match frame.parent {
-        Some(p) => p
-            .children
-            .iter()
-            .filter_map(|n| match n {
-                Node::Element(e) => Some(e),
-                _ => None,
-            })
-            .collect(),
-        None => vec![frame.elem],
+        Some(p) => match arena.element(p) {
+            Some(parent) => parent
+                .children
+                .iter()
+                .copied()
+                .filter(|h| arena.element(*h).is_some())
+                .collect(),
+            None => std::vec![frame.handle],
+        },
+        None => std::vec![frame.handle],
     }
 }
 
-fn matches_compound(frame: &Frame, ancestors: &[Frame], c: &Compound) -> bool {
+fn matches_compound(
+    arena: &DomArena,
+    sel: &SelectorArena,
+    frame: &Frame,
+    ancestors: &[Frame],
+    compound: usize,
+) -> bool {
+    let Some(c) = sel.compound(compound) else {
+        return false;
+    };
     if c.invalid {
         return false;
     }
-    let elem = frame.elem;
+    let Some(elem) = arena.element(frame.handle) else {
+        return false;
+    };
     if let Some(t) = &c.tag {
         // Tag compare is case-insensitive so a selector for
         // foreignObject (lowercased by the compound parser)
@@ -2997,7 +3981,7 @@ fn matches_compound(frame: &Frame, ancestors: &[Frame], c: &Compound) -> bool {
         }
     }
     for p in &c.pseudos {
-        if !matches_pseudo(frame, ancestors, p) {
+        if !matches_pseudo(arena, sel, frame, ancestors, p) {
             return false;
         }
     }
@@ -3008,7 +3992,10 @@ fn matches_compound(frame: &Frame, ancestors: &[Frame], c: &Compound) -> bool {
 /// disableable element, an option in a disabled optgroup, or
 /// a form control descended from a disabled fieldset without
 /// being inside that fieldset's first legend element child.
-fn is_disabled(elem: &Element, ancestors: &[Frame]) -> bool {
+fn is_disabled(arena: &DomArena, handle: NodeHandle, ancestors: &[Frame]) -> bool {
+    let Some(elem) = arena.element(handle) else {
+        return false;
+    };
     match elem.tag.as_str() {
         "button" | "input" | "select" | "textarea" | "fieldset"
         | "optgroup" => {
@@ -3021,10 +4008,12 @@ fn is_disabled(elem: &Element, ancestors: &[Frame]) -> bool {
                 return true;
             }
             if let Some(parent) = ancestors.last() {
-                if parent.elem.tag == "optgroup"
-                    && parent.elem.get_attr("disabled").is_some()
-                {
-                    return true;
+                if let Some(p) = arena.element(parent.handle) {
+                    if p.tag == "optgroup"
+                        && p.get_attr("disabled").is_some()
+                    {
+                        return true;
+                    }
                 }
             }
             return false;
@@ -3035,23 +4024,26 @@ fn is_disabled(elem: &Element, ancestors: &[Frame]) -> bool {
         return false;
     }
     for (i, anc) in ancestors.iter().enumerate() {
-        if anc.elem.tag == "fieldset"
-            && anc.elem.get_attr("disabled").is_some()
+        let Some(anc_elem) = arena.element(anc.handle) else {
+            continue;
+        };
+        if anc_elem.tag == "fieldset"
+            && anc_elem.get_attr("disabled").is_some()
         {
             // Child of the fieldset on the path to elem.
-            let child = if i + 1 < ancestors.len() {
-                ancestors[i + 1].elem
+            let child = if i.saturating_add(1) < ancestors.len() {
+                ancestors[i.saturating_add(1)].handle
             } else {
-                elem
+                handle
             };
-            let first_legend = anc.elem.children.iter().find_map(|n| {
-                match n {
-                    Node::Element(e) if e.tag == "legend" => Some(e),
-                    _ => None,
-                }
+            let first_legend = anc_elem.children.iter().copied().find(|h| {
+                arena
+                    .element(*h)
+                    .map(|e| e.tag == "legend")
+                    .unwrap_or(false)
             });
             let in_first_legend = first_legend
-                .map(|l| core::ptr::eq(l, child))
+                .map(|l| l == child)
                 .unwrap_or(false);
             if !in_first_legend {
                 return true;
@@ -3061,8 +4053,16 @@ fn is_disabled(elem: &Element, ancestors: &[Frame]) -> bool {
     false
 }
 
-fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
-    let elem = frame.elem;
+fn matches_pseudo(
+    arena: &DomArena,
+    sel: &SelectorArena,
+    frame: &Frame,
+    ancestors: &[Frame],
+    p: &Pseudo,
+) -> bool {
+    let Some(elem) = arena.element(frame.handle) else {
+        return false;
+    };
     match p {
         Pseudo::Never => false,
         Pseudo::Scope => frame.is_scope,
@@ -3072,7 +4072,7 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
                 || elem.get_attr("selected").is_some()
                 || elem.get_attr("__checked").is_some()
         }
-        Pseudo::Disabled => is_disabled(elem, ancestors),
+        Pseudo::Disabled => is_disabled(arena, frame.handle, ancestors),
         Pseudo::Enabled => {
             // Hyperlinks are :enabled; form controls are
             // :enabled when not disabled.
@@ -3081,19 +4081,20 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
                 || (matches!(elem.tag.as_str(),
                         "button" | "input" | "select" | "textarea"
                         | "optgroup" | "option" | "fieldset")
-                    && !is_disabled(elem, ancestors))
+                    && !is_disabled(arena, frame.handle, ancestors))
         }
-        Pseudo::Empty => elem.children.iter().all(|n| match n {
-            Node::Text(t) => t.is_empty(),
-            Node::Element(_) => false,
-            Node::Comment(_) => true,
+        Pseudo::Empty => elem.children.iter().all(|h| match arena.get(*h) {
+            Some(Node::Text(t)) => t.is_empty(),
+            Some(Node::Element(_)) => false,
+            // Comments and stale handles do not count.
+            _ => true,
         }),
         Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild
         | Pseudo::NthChild(..) => {
-            let sibs = element_siblings(frame);
+            let sibs = element_siblings(arena, frame);
             let pos = (sibs
                 .iter()
-                .position(|e| core::ptr::eq(*e, elem))
+                .position(|h| *h == frame.handle)
                 .unwrap_or(0)
                 .min((i64::MAX - 1) as usize)
                 as i64)
@@ -3111,13 +4112,18 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
         }
         Pseudo::FirstOfType | Pseudo::LastOfType | Pseudo::OnlyOfType
         | Pseudo::NthOfType(..) => {
-            let sibs: Vec<&Element> = element_siblings(frame)
+            let sibs: Vec<NodeHandle> = element_siblings(arena, frame)
                 .into_iter()
-                .filter(|e| e.tag == elem.tag)
+                .filter(|h| {
+                    arena
+                        .element(*h)
+                        .map(|e| e.tag == elem.tag)
+                        .unwrap_or(false)
+                })
                 .collect();
             let pos = (sibs
                 .iter()
-                .position(|e| core::ptr::eq(*e, elem))
+                .position(|h| *h == frame.handle)
                 .unwrap_or(0)
                 .min((i64::MAX - 1) as usize)
                 as i64)
@@ -3133,8 +4139,12 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
                 _ => unreachable!(),
             }
         }
-        Pseudo::Not(list) => !list.iter().any(|cx| matches_complex(frame, ancestors, cx)),
-        Pseudo::Is(list) => list.iter().any(|cx| matches_complex(frame, ancestors, cx)),
+        Pseudo::Not(list) => !list
+            .iter()
+            .any(|cx| matches_complex(arena, sel, frame, ancestors, *cx)),
+        Pseudo::Is(list) => list
+            .iter()
+            .any(|cx| matches_complex(arena, sel, frame, ancestors, *cx)),
         Pseudo::Has(list) => list.iter().any(|(mode, cx)| {
             match mode {
                 // Adjacent / general sibling relative selectors.
@@ -3142,8 +4152,11 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
                     let Some(parent) = frame.parent else {
                         return false;
                     };
+                    let Some(parent_elem) = arena.element(parent) else {
+                        return false;
+                    };
                     let mut seen_self = false;
-                    for (i, child) in parent.children.iter().enumerate() {
+                    for (i, child) in parent_elem.children.iter().enumerate() {
                         if i == frame.index {
                             seen_self = true;
                             continue;
@@ -3151,14 +4164,14 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
                         if !seen_self {
                             continue;
                         }
-                        if let Node::Element(e) = child {
+                        if arena.element(*child).is_some() {
                             let sib = Frame {
-                                elem: e,
+                                handle: *child,
                                 parent: Some(parent),
                                 index: i,
                                 is_scope: false,
                             };
-                            if matches_complex(&sib, ancestors, cx) {
+                            if matches_complex(arena, sel, &sib, ancestors, *cx) {
                                 return true;
                             }
                             if *mode == 2 {
@@ -3172,28 +4185,37 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
                 // this element, with it as :scope ancestor so
                 // multi-compound selectors can anchor on it.
                 _ => {
-                    fn search<'a>(
-                        elem: &'a Element,
-                        cx: &Complex,
+                    fn search(
+                        arena: &DomArena,
+                        sel: &SelectorArena,
+                        handle: NodeHandle,
+                        cx: usize,
                         child_only: bool,
                         depth: usize,
-                        ancestors: &mut Vec<Frame<'a>>,
+                        ancestors: &mut Vec<Frame>,
                     ) -> bool {
+                        let Some(elem) = arena.element(handle) else {
+                            return false;
+                        };
                         for (i, child) in elem.children.iter().enumerate() {
-                            if let Node::Element(e) = child {
+                            if arena.element(*child).is_some() {
                                 let frame = Frame {
-                                    elem: e,
-                                    parent: Some(elem),
+                                    handle: *child,
+                                    parent: Some(handle),
                                     index: i,
                                     is_scope: false,
                                 };
-                                if matches_complex(&frame, ancestors, cx) {
+                                if matches_complex(
+                                    arena, sel, &frame, ancestors, cx,
+                                ) {
                                     return true;
                                 }
                                 if !child_only && depth < 64 {
                                     ancestors.push(frame);
                                     let found = search(
-                                        e,
+                                        arena,
+                                        sel,
+                                        *child,
                                         cx,
                                         child_only,
                                         depth + 1,
@@ -3209,13 +4231,13 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
                         false
                     }
                     let scope = Frame {
-                        elem,
+                        handle: frame.handle,
                         parent: frame.parent,
                         index: frame.index,
                         is_scope: true,
                     };
                     let mut chain: Vec<Frame> = std::vec![scope];
-                    search(elem, cx, *mode == 1, 0, &mut chain)
+                    search(arena, sel, frame.handle, *cx, *mode == 1, 0, &mut chain)
                 }
             }
         }),
@@ -3227,29 +4249,71 @@ fn matches_pseudo(frame: &Frame, ancestors: &[Frame], p: &Pseudo) -> bool {
 /// look at preceding element siblings of the relevant frame;
 /// their own ancestors are the same chain (an approximation that
 /// is exact for the common cases).
-fn matches_complex(frame: &Frame, ancestors: &[Frame], cx: &Complex) -> bool {
-    if cx.invalid || cx.parts.is_empty() {
-        return false;
+fn matches_complex(
+    arena: &DomArena,
+    sel: &SelectorArena,
+    frame: &Frame,
+    ancestors: &[Frame],
+    cx: usize,
+) -> bool {
+    match sel.complex(cx) {
+        Some(complex) if !complex.invalid && !complex.parts.is_empty() => {
+            match_part(arena, sel, frame, ancestors, cx, complex.parts.len() - 1)
+        }
+        _ => false,
     }
-    match_part(frame, ancestors, cx, cx.parts.len() - 1)
 }
 
-fn match_part(frame: &Frame, ancestors: &[Frame], cx: &Complex, part: usize) -> bool {
-    if !matches_compound(frame, ancestors, &cx.parts[part].1) {
+fn match_part(
+    arena: &DomArena,
+    sel: &SelectorArena,
+    frame: &Frame,
+    ancestors: &[Frame],
+    cx: usize,
+    part: usize,
+) -> bool {
+    let Some(complex) = sel.complex(cx) else {
+        return false;
+    };
+    let Some((combinator, compound)) = complex.parts.get(part).copied() else {
+        return false;
+    };
+    if !matches_compound(arena, sel, frame, ancestors, compound) {
         return false;
     }
     if part == 0 {
         return true;
     }
-    match cx.parts[part].0 {
+    match combinator {
         Combinator::Child => match ancestors.last() {
-            Some(parent) => match_part(parent, &ancestors[..ancestors.len() - 1], cx, part - 1),
+            Some(parent) => match_part(
+                arena,
+                sel,
+                parent,
+                ancestors
+                    .get(..ancestors.len().saturating_sub(1))
+                    .unwrap_or(&[]),
+                cx,
+                part - 1,
+            ),
             None => false,
         },
         Combinator::Descendant => {
+            // get(), not indexing: the counted rev range's
+            // bound is not carried into the index/slice
+            // goals by the tactic.
             for i in (0..ancestors.len()).rev() {
-                if match_part(&ancestors[i], &ancestors[..i], cx, part - 1) {
-                    return true;
+                if let Some(anc) = ancestors.get(i) {
+                    if match_part(
+                        arena,
+                        sel,
+                        anc,
+                        ancestors.get(..i).unwrap_or(&[]),
+                        cx,
+                        part - 1,
+                    ) {
+                        return true;
+                    }
                 }
             }
             false
@@ -3258,56 +4322,94 @@ fn match_part(frame: &Frame, ancestors: &[Frame], cx: &Complex, part: usize) -> 
             let Some(parent) = frame.parent else {
                 return false;
             };
+            let Some(parent_elem) = arena.element(parent) else {
+                return false;
+            };
             // Preceding element siblings, nearest first.
             let mut prev: Vec<Frame> = Vec::new();
-            for (i, child) in parent.children.iter().enumerate() {
+            for (i, child) in parent_elem.children.iter().enumerate() {
                 if i >= frame.index {
                     break;
                 }
-                if let Node::Element(e) = child {
-                    prev.push(Frame { elem: e, parent: Some(parent), index: i, is_scope: false });
+                if arena.element(*child).is_some() {
+                    prev.push(Frame {
+                        handle: *child,
+                        parent: Some(parent),
+                        index: i,
+                        is_scope: false,
+                    });
                 }
             }
-            if cx.parts[part].0 == Combinator::Adjacent {
+            if combinator == Combinator::Adjacent {
                 match prev.last() {
-                    Some(sib) => match_part(sib, ancestors, cx, part - 1),
+                    Some(sib) => {
+                        match_part(arena, sel, sib, ancestors, cx, part - 1)
+                    }
                     None => false,
                 }
             } else {
-                prev.iter().rev().any(|sib| match_part(sib, ancestors, cx, part - 1))
+                // Explicit loop, not any(): the closure's
+                // precondition (part >= 1, for part - 1) is
+                // known here but not inside the closure
+                // contract.
+                for sib in prev.iter().rev() {
+                    if match_part(arena, sel, sib, ancestors, cx, part - 1) {
+                        return true;
+                    }
+                }
+                false
             }
         }
     }
 }
 
-fn matches_any(frame: &Frame, ancestors: &[Frame], list: &[Complex]) -> bool {
-    list.iter().any(|cx| matches_complex(frame, ancestors, cx))
+fn matches_any(
+    arena: &DomArena,
+    sel: &SelectorArena,
+    frame: &Frame,
+    ancestors: &[Frame],
+    list: &[usize],
+) -> bool {
+    list.iter()
+        .any(|cx| matches_complex(arena, sel, frame, ancestors, *cx))
 }
 
-/// Walk descendants of `elem`, visiting (element, path, frame,
+/// Walk descendants of `scope`, visiting (handle, path, frame,
 /// ancestors). The scope element itself is ancestors[0] for its
-/// children (so `:scope > .x` works) but is not visited.
+/// children (so `:scope > .x` works) but is not visited. A
+/// crafted cycle is truncated: a child already on the
+/// ancestor chain is not visited again.
 #[derive(Drop)]
-enum WalkStep<'a> {
-    Enter(&'a Element, String, Frame<'a>),
+enum WalkStep {
+    Enter(NodeHandle, String, Frame),
     Exit,
 }
 
-fn walk_descendants<'a>(
-    elem: &'a Element,
+fn walk_descendants(
+    arena: &DomArena,
+    scope: NodeHandle,
     base: &str,
-    ancestors: &mut Vec<Frame<'a>>,
-    visit: &mut dyn FnMut(&'a Element, String, &Frame<'a>, &[Frame<'a>]),
+    ancestors: &mut Vec<Frame>,
+    visit: &mut (dyn FnMut(NodeHandle, String, &Frame, &[Frame]) + Unconditional),
 ) {
     // Iterative pre-order walk (explicit stack with exit
     // markers maintaining `ancestors`): tree depth, parser-
     // capped or crafted, must not overflow the call stack.
     let mut stack: Vec<WalkStep> = Vec::new();
-    for (i, child) in elem.children.iter().enumerate().rev() {
-        if let Node::Element(e) = child {
-            let p = child_path_str(base, i);
-            let frame = Frame { elem: e, parent: Some(elem), index: i, is_scope: false };
-            stack.push(WalkStep::Enter(e, p, frame));
+    if let Some(elem) = arena.element(scope) {
+        for (i, child) in elem.children.iter().enumerate().rev() {
+            if arena.element(*child).is_some()
+                && !ancestors.iter().any(|f| f.handle == *child)
+            {
+                let p = child_path_str(base, i);
+                let frame = Frame {
+                    handle: *child,
+                    parent: Some(scope),
+                    index: i,
+                    is_scope: false,
+                };
+                stack.push(WalkStep::Enter(*child, p, frame));
+            }
         }
     }
     while let Some(step) = stack.pop() {
@@ -3315,24 +4417,28 @@ fn walk_descendants<'a>(
             WalkStep::Exit => {
                 ancestors.pop();
             }
-            WalkStep::Enter(e, p, frame) => {
-                visit(e, p.clone(), &frame, ancestors);
+            WalkStep::Enter(handle, p, frame) => {
+                visit(handle, p.clone(), &frame, ancestors);
                 ancestors.push(frame);
                 stack.push(WalkStep::Exit);
-                for (i, child) in e.children.iter().enumerate().rev() {
-                    if let Node::Element(child_elem) = child {
-                        let child_path = child_path_str(&p, i);
-                        let child_frame = Frame {
-                            elem: child_elem,
-                            parent: Some(e),
-                            index: i,
-                            is_scope: false,
-                        };
-                        stack.push(WalkStep::Enter(
-                            child_elem,
-                            child_path,
-                            child_frame,
-                        ));
+                if let Some(e) = arena.element(handle) {
+                    for (i, child) in e.children.iter().enumerate().rev() {
+                        if arena.element(*child).is_some()
+                            && !ancestors.iter().any(|f| f.handle == *child)
+                        {
+                            let child_path = child_path_str(&p, i);
+                            let child_frame = Frame {
+                                handle: *child,
+                                parent: Some(handle),
+                                index: i,
+                                is_scope: false,
+                            };
+                            stack.push(WalkStep::Enter(
+                                *child,
+                                child_path,
+                                child_frame,
+                            ));
+                        }
                     }
                 }
             }
@@ -3340,22 +4446,28 @@ fn walk_descendants<'a>(
     }
 }
 
-/// All descendants of `elem` matching `selector`, in document
+/// All descendants of `scope` matching `selector`, in document
 /// order. Paths are relative to `base` (the scope element's own
 /// path). The scope element is `:scope`; compounds cannot match
 /// ancestors above the scope (a real browser evaluates against
 /// the whole document, then filters — noted approximation).
-pub fn query_all_from(elem: &Element, base: &str, selector: &str) -> Vec<String> {
-    let list = parse_selector_list(selector, 0);
+pub fn query_all_from(
+    arena: &DomArena,
+    scope: NodeHandle,
+    base: &str,
+    selector: &str,
+) -> Vec<String> {
+    let mut sel = SelectorArena::new();
+    let list = parse_selector_list(&mut sel, selector, 0);
     let mut out = Vec::new();
     let mut ancestors: Vec<Frame> = vec![Frame {
-        elem,
+        handle: scope,
         parent: None,
         index: 0,
         is_scope: true,
     }];
-    walk_descendants(elem, base, &mut ancestors, &mut |_e, p, frame, anc| {
-        if matches_any(frame, anc, &list) {
+    walk_descendants(arena, scope, base, &mut ancestors, &mut |_h, p, frame, anc| {
+        if matches_any(arena, &sel, frame, anc, &list) {
             out.push(p);
         }
     });
@@ -3366,27 +4478,50 @@ pub fn query_all_from(elem: &Element, base: &str, selector: &str) -> Vec<String>
 /// (`element.matches(...)`)? Ancestors are the real chain from
 /// the root, so descendant/child combinators work.
 pub fn matches_path(doc: &Document, path: &str, selector: &str) -> bool {
-    let list = parse_selector_list(selector, 0);
+    let mut sel = SelectorArena::new();
+    let list = parse_selector_list(&mut sel, selector, 0);
     // Build the frame chain root -> ... -> target.
     let mut frames: Vec<Frame> = Vec::new();
-    let mut cur = &doc.root;
-    frames.push(Frame { elem: cur, parent: None, index: 0, is_scope: false });
+    let mut cur = doc.root;
+    if doc.arena.element(cur).is_none() {
+        return false;
+    }
+    frames.push(Frame {
+        handle: cur,
+        parent: None,
+        index: 0,
+        is_scope: false,
+    });
     if !path.is_empty() {
         for part in path.split('/') {
             let Ok(i) = part.parse::<usize>() else { return false };
-            match cur.children.get(i) {
-                Some(Node::Element(e)) => {
-                    frames.push(Frame { elem: e, parent: Some(cur), index: i, is_scope: false });
-                    cur = e;
-                }
-                _ => return false,
+            let Some(parent) = doc.arena.element(cur) else {
+                return false;
+            };
+            let Some(child) = parent.children.get(i).copied() else {
+                return false;
+            };
+            if doc.arena.element(child).is_none() {
+                return false;
             }
+            frames.push(Frame {
+                handle: child,
+                parent: Some(cur),
+                index: i,
+                is_scope: false,
+            });
+            cur = child;
         }
     }
     let (target, ancestors) = frames.split_last().unwrap();
     // :scope in matches() is the element itself.
-    let target = Frame { elem: target.elem, parent: target.parent, index: target.index, is_scope: true };
-    matches_any(&target, ancestors, &list)
+    let target = Frame {
+        handle: target.handle,
+        parent: target.parent,
+        index: target.index,
+        is_scope: true,
+    };
+    matches_any(&doc.arena, &sel, &target, ancestors, &list)
 }
 
 /// Nearest ancestor-or-self of the element at `path` matching
@@ -3407,71 +4542,105 @@ pub fn closest_path(doc: &Document, path: &str, selector: &str) -> Option<String
     }
 }
 
-/// All descendants of `elem` with the given tag (`*` matches all).
-pub fn get_by_tag_from(elem: &Element, base: &str, tag: &str) -> Vec<String> {
+/// All descendants of `scope` with the given tag (`*` matches all).
+pub fn get_by_tag_from(
+    arena: &DomArena,
+    scope: NodeHandle,
+    base: &str,
+    tag: &str,
+) -> Vec<String> {
     let tag = tag.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut ancestors: Vec<Frame> = Vec::new();
-    walk_descendants(elem, base, &mut ancestors, &mut |e, p, _f, _a| {
-        if tag == "*" || e.tag.eq_ignore_ascii_case(&tag) {
-            out.push(p);
+    walk_descendants(arena, scope, base, &mut ancestors, &mut |h, p, _f, _a| {
+        if let Some(e) = arena.element(h) {
+            if tag == "*" || e.tag.eq_ignore_ascii_case(&tag) {
+                out.push(p);
+            }
         }
     });
     out
 }
 
-/// All descendants of `elem` with the given class.
-pub fn get_by_class_from(elem: &Element, base: &str, class: &str) -> Vec<String> {
+/// All descendants of `scope` with the given class.
+pub fn get_by_class_from(
+    arena: &DomArena,
+    scope: NodeHandle,
+    base: &str,
+    class: &str,
+) -> Vec<String> {
     let mut out = Vec::new();
     let mut ancestors: Vec<Frame> = Vec::new();
-    walk_descendants(elem, base, &mut ancestors, &mut |e, p, _f, _a| {
-        let have: Vec<&str> = e.get_attr("class").unwrap_or("").split_whitespace().collect();
-        if have.contains(&class) {
-            out.push(p);
+    walk_descendants(arena, scope, base, &mut ancestors, &mut |h, p, _f, _a| {
+        if let Some(e) = arena.element(h) {
+            let have: Vec<&str> =
+                e.get_attr("class").unwrap_or("").split_whitespace().collect();
+            if have.contains(&class) {
+                out.push(p);
+            }
         }
     });
     out
 }
 
-/// First descendant of `elem` with the given id.
-pub fn find_by_id_from(elem: &Element, base: &str, id: &str) -> Option<String> {
-    // Iterative pre-order search.
-    let mut stack: Vec<(&Element, String)> = Vec::new();
-    for (i, child) in elem.children.iter().enumerate().rev() {
-        if let Node::Element(e) = child {
-            stack.push((e, child_path_str(base, i)));
-        }
-    }
-    while let Some((e, p)) = stack.pop() {
-        if e.get_attr("id") == Some(id) {
-            return Some(p);
-        }
-        for (i, child) in e.children.iter().enumerate().rev() {
-            if let Node::Element(child_elem) = child {
-                stack.push((child_elem, child_path_str(&p, i)));
+/// First descendant of `scope` with the given id.
+pub fn find_by_id_from(
+    arena: &DomArena,
+    scope: NodeHandle,
+    base: &str,
+    id: &str,
+) -> Option<String> {
+    find_first_from(arena, scope, base, &|e: &Element| {
+        e.get_attr("id") == Some(id)
+    })
+}
+
+/// First descendant of `scope` with the given tag
+/// (case-insensitive, like get_by_tag: "DIV" and
+/// "foreignObject" both find their element).
+pub fn find_first_tag_from(
+    arena: &DomArena,
+    scope: NodeHandle,
+    base: &str,
+    tag: &str,
+) -> Option<String> {
+    find_first_from(arena, scope, base, &|e: &Element| {
+        e.tag.eq_ignore_ascii_case(tag)
+    })
+}
+
+/// Iterative pre-order first-match search, cycle-truncated
+/// by the ancestor chain carried in each stack entry.
+fn find_first_from(
+    arena: &DomArena,
+    scope: NodeHandle,
+    base: &str,
+    pred: &(dyn Fn(&Element) -> bool + Unconditional),
+) -> Option<String> {
+    let mut stack: Vec<(NodeHandle, String, Vec<NodeHandle>)> = Vec::new();
+    if let Some(elem) = arena.element(scope) {
+        for (i, child) in elem.children.iter().enumerate().rev() {
+            if arena.element(*child).is_some() && *child != scope {
+                stack.push((
+                    *child,
+                    child_path_str(base, i),
+                    std::vec![scope],
+                ));
             }
         }
     }
-    None
-}
-
-/// First descendant of `elem` with the given tag
-/// (case-insensitive, like get_by_tag: "DIV" and
-/// "foreignObject" both find their element).
-pub fn find_first_tag_from(elem: &Element, base: &str, tag: &str) -> Option<String> {
-    let mut stack: Vec<(&Element, String)> = Vec::new();
-    for (i, child) in elem.children.iter().enumerate().rev() {
-        if let Node::Element(e) = child {
-            stack.push((e, child_path_str(base, i)));
-        }
-    }
-    while let Some((e, p)) = stack.pop() {
-        if e.tag.eq_ignore_ascii_case(tag) {
+    while let Some((handle, p, ancestors)) = stack.pop() {
+        let Some(e) = arena.element(handle) else {
+            continue;
+        };
+        if pred(e) {
             return Some(p);
         }
+        let mut chain = ancestors;
+        chain.push(handle);
         for (i, child) in e.children.iter().enumerate().rev() {
-            if let Node::Element(child_elem) = child {
-                stack.push((child_elem, child_path_str(&p, i)));
+            if arena.element(*child).is_some() && !chain.contains(child) {
+                stack.push((*child, child_path_str(&p, i), chain.clone()));
             }
         }
     }
@@ -3487,78 +4656,89 @@ pub fn query_all(doc: &Document, selector: &str) -> Vec<String> {
     if matches_path(doc, "", selector) {
         out.push(String::new());
     }
-    out.extend(query_all_from(&doc.root, "", selector));
+    out.extend(query_all_from(&doc.arena, doc.root, "", selector));
     out
 }
 
 pub fn get_by_tag(doc: &Document, tag: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if tag == "*" || doc.root.tag.eq_ignore_ascii_case(tag) {
-        out.push(String::new());
+    if let Some(root) = doc.root_element() {
+        if tag == "*" || root.tag.eq_ignore_ascii_case(tag) {
+            out.push(String::new());
+        }
     }
-    out.extend(get_by_tag_from(&doc.root, "", tag));
+    out.extend(get_by_tag_from(&doc.arena, doc.root, "", tag));
     out
 }
 
 pub fn get_by_class(doc: &Document, class: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let have: Vec<&str> = doc.root.get_attr("class").unwrap_or("").split_whitespace().collect();
-    if have.contains(&class) {
-        out.push(String::new());
+    if let Some(root) = doc.root_element() {
+        let have: Vec<&str> =
+            root.get_attr("class").unwrap_or("").split_whitespace().collect();
+        if have.contains(&class) {
+            out.push(String::new());
+        }
     }
-    out.extend(get_by_class_from(&doc.root, "", class));
+    out.extend(get_by_class_from(&doc.arena, doc.root, "", class));
     out
 }
 
 pub fn find_by_id(doc: &Document, id: &str) -> Option<String> {
-    if doc.root.get_attr("id") == Some(id) {
-        return Some(String::new());
+    if let Some(root) = doc.root_element() {
+        if root.get_attr("id") == Some(id) {
+            return Some(String::new());
+        }
     }
-    find_by_id_from(&doc.root, "", id)
+    find_by_id_from(&doc.arena, doc.root, "", id)
 }
 
 pub fn find_first_tag(doc: &Document, tag: &str) -> Option<String> {
-    if doc.root.tag.eq_ignore_ascii_case(tag) {
-        return Some(String::new());
-    }
-    find_first_tag_from(&doc.root, "", tag)
-}
-
-/// Deep/shallow clone of an element (`cloneNode`). A shallow
-/// clone drops children (CharacterData clones keep their
-/// data); computed styles and the decoded image are carried
-/// over, fetched iframe content is not. Deep cloning is
-/// iterative (post-order with an explicit stack) so a deep
-/// tree cannot overflow the call stack.
-pub fn clone_element(elem: &Element, deep: bool) -> Element {
-    fn shallow(elem: &Element, children: Vec<Node>) -> Element {
-        Element {
-            tag: elem.tag.clone(),
-            attributes: elem.attributes.clone(),
-            children,
-            computed_styles: elem.computed_styles.clone(),
-            image: elem.image.clone(),
-            image_src: elem.image_src.clone(),
-            namespace: elem.namespace.clone(),
-            namespace_null: elem.namespace_null,
-            prefix: elem.prefix.clone(),
-            attr_namespaces: elem.attr_namespaces.clone(),
-            iframe_content: None,
+    if let Some(root) = doc.root_element() {
+        if root.tag.eq_ignore_ascii_case(tag) {
+            return Some(String::new());
         }
     }
+    find_first_tag_from(&doc.arena, doc.root, "", tag)
+}
+
+/// Deep/shallow clone of a node within its arena
+/// (`cloneNode`), returning the new node's handle. A
+/// shallow clone drops children (CharacterData clones keep
+/// their data); computed styles and the decoded image are
+/// carried over, fetched iframe content is not. Deep
+/// cloning is iterative (post-order with an explicit
+/// stack) so a deep tree cannot overflow the call stack;
+/// a crafted cycle is truncated at the repeated ancestor
+/// and a shared DAG subtree is cloned per occurrence, as
+/// the old owned tree's copies were. None if stale.
+pub fn clone_element(
+    arena: &mut DomArena,
+    handle: NodeHandle,
+    deep: bool,
+) -> Option<NodeHandle> {
+    let elem = arena.element(handle)?;
     if !deep && !matches!(elem.tag.as_str(), "#text" | "#comment" | "#pi") {
-        return shallow(elem, Vec::new());
+        let copy = shallow_copy(elem, Vec::new());
+        return Some(arena.alloc(Node::Element(copy)));
     }
-    // Post-order: (element, children_done). Finished clones
-    // accumulate in `results` in document order.
-    let mut stack: Vec<(&Element, bool)> = std::vec![(elem, false)];
-    let mut results: Vec<Element> = Vec::new();
-    while let Some((e, done)) = stack.pop() {
+    // Post-order: (handle, children_done, ancestors).
+    // Finished clones accumulate in `results` in document
+    // order, as in the owned-tree version.
+    let mut stack: Vec<(NodeHandle, bool, Vec<NodeHandle>)> =
+        std::vec![(handle, false, Vec::new())];
+    let mut results: Vec<NodeHandle> = Vec::new();
+    while let Some((h, done, ancestors)) = stack.pop() {
+        let Some(e) = arena.element(h) else {
+            continue;
+        };
         if !done {
-            stack.push((e, true));
+            let mut chain = ancestors.clone();
+            chain.push(h);
+            stack.push((h, true, ancestors));
             for child in e.children.iter().rev() {
-                if let Node::Element(child_elem) = child {
-                    stack.push((child_elem, false));
+                if arena.element(*child).is_some() && !chain.contains(child) {
+                    stack.push((*child, false, chain.clone()));
                 }
             }
             continue;
@@ -3566,26 +4746,44 @@ pub fn clone_element(elem: &Element, deep: bool) -> Element {
         let element_children = e
             .children
             .iter()
-            .filter(|c| matches!(c, Node::Element(_)))
+            .filter(|c| {
+                arena.element(**c).is_some()
+                    && !ancestors.contains(c)
+                    && **c != h
+            })
             .count();
         let split = results.len().saturating_sub(element_children);
-        let cloned_children: Vec<Element> = results.drain(split..).collect();
+        let cloned_children: Vec<NodeHandle> = results.drain(split..).collect();
         let mut cloned_iter = cloned_children.into_iter();
-        let mut children: Vec<Node> = Vec::new();
-        for child in &e.children {
-            match child {
-                Node::Element(_) => {
+        let source_children = e.children.clone();
+        let mut children: Vec<NodeHandle> = Vec::new();
+        for child in &source_children {
+            match arena.get(*child) {
+                Some(Node::Element(_)) => {
+                    if ancestors.contains(child) || *child == h {
+                        // Cycle back to an ancestor: truncated.
+                        continue;
+                    }
                     if let Some(cloned) = cloned_iter.next() {
-                        children.push(Node::Element(cloned));
+                        children.push(cloned);
                     }
                 }
-                Node::Text(t) => children.push(Node::Text(t.clone())),
-                Node::Comment(c) => {
-                    children.push(Node::Comment(c.clone()))
+                Some(Node::Text(t)) => {
+                    let text = t.clone();
+                    children.push(arena.alloc(Node::Text(text)));
                 }
+                Some(Node::Comment(c)) => {
+                    let text = c.clone();
+                    children.push(arena.alloc(Node::Comment(text)));
+                }
+                None => {}
             }
         }
-        results.push(shallow(e, children));
+        let copy = match arena.element(h) {
+            Some(e) => shallow_copy(e, children),
+            None => continue,
+        };
+        results.push(arena.alloc(Node::Element(copy)));
     }
-    results.pop().unwrap_or_else(|| shallow(elem, Vec::new()))
+    results.pop()
 }

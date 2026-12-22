@@ -39,9 +39,11 @@
 // common ranges), so measurement/line-breaking vectors
 // pin arithmetic against that boundary, not real glyph
 // advances or real bidi tables. NOT run against Rattle.
-//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!' \
-//     src/lib.rt > tests/lib.rs
-//   ~/.cargo/bin/rustc --edition 2021 -O \
+//   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[targets' \
+//     src/lib.rt | sed -E 's/, Drop\)/)/g; s/\(Drop, /(/g; s/ \+ Drop//g; \
+//     s/ \+ Unconditional//g; s/self\.0\.lock\(\)/self.0.lock().unwrap()/g' \
+//     > tests/lib.rs
+//   ~/.cargo/bin/rustc --edition 2021 -O -C overflow-checks=on \
 //     tests/differential.rs -o /tmp/diff-layout \
 //     && timeout 60 /tmp/diff-layout
 // (Delete tests/lib.rs afterwards; it is generated.)
@@ -135,7 +137,11 @@ fn main() {
     check!("round-large-int-finding", round_f32(16777215.0) == 16777216.0);
     check!("rem-euclid", rem_euclid_f32(5.0, 3.0) == 2.0 && rem_euclid_f32(-5.0, 3.0) == 1.0
         && rem_euclid_f32(5.0, -3.0) == 2.0 && rem_euclid_f32(-5.0, -3.0) == 1.0);
-    check!("rem-euclid-nan", rem_euclid_f32(5.0, 0.0).is_nan());
+    // Round 37 shaping: frem by zero saturates to 0, not NaN.
+    check!("rem-euclid-zero-divisor", rem_euclid_f32(5.0, 0.0) == 0.0
+        && rem_euclid_f32(f32::NAN, 3.0).is_finite());
+    check!("round-inf-nan-clamp", round_f32(f32::INFINITY) == 1.0e18
+        && round_f32(f32::NAN).is_finite());
     // FINDING: result can equal |y|.
     check!("rem-euclid-eq-divisor-finding", rem_euclid_f32(-1.0, 33554432.0) == 33554432.0);
 
@@ -479,12 +485,11 @@ fn main() {
     check!("counter-reset-none-finding", content_texts(
         "p{counter-reset:a 1 none b 2} p::before{content:counter(a) counter(b)}", &[])
         == vec!["00", "body"]);
-    // FINDING: cjk-decimal at i32::MIN panics (abs overflow + index).
-    std::panic::set_hook(Box::new(|_| {}));
-    let panicked = std::panic::catch_unwind(|| {
-        content_texts("p{counter-reset:c -2147483648}             p::before{content:counter(c, cjk-decimal)}", &[])
-    }).is_err();
-    check!("counter-cjk-min-panic-finding", panicked);
+    // Round 37 shaping: cjk-decimal at i32::MIN saturates
+    // (saturating_abs) instead of panicking on abs overflow.
+    check!("counter-cjk-min-saturates", content_texts(
+        "p{counter-reset:c -2147483648} p::before{content:counter(c, cjk-decimal)}", &[])
+        .iter().any(|t| t.starts_with('-') && t.chars().count() > 2));
     // Slice 8: named grid-column start synthesises its end
     // (grid_shorthand_end real); numeric/span/auto do not.
     let s = styled("div{display:grid;grid-column:main}");
@@ -547,9 +552,11 @@ fn main() {
     check!("measure-boundary", approx(measure_text_width("hello", 16.0), 42.0)
         && measure_text_width("", 16.0) == 0.0
         && approx(measure_text_width("ab", 10.0), 10.5));
-    // FINDING: no guard on font size sign/NaN.
+    // FINDING: no guard on font size sign. Round 37
+    // shaping: NaN font size maps to the low bound, so
+    // the measure is finite (huge negative), not NaN.
     check!("measure-negative-nan-finding", measure_text_width("a", -16.0) < 0.0
-        && measure_text_width("a", f32::NAN).is_nan());
+        && measure_text_width("a", f32::NAN).is_finite());
     check!("monospace-family", is_monospace_family("Courier New, serif")
         && is_monospace_family("'Consolas'")
         && is_monospace_family(" ui-monospace ")

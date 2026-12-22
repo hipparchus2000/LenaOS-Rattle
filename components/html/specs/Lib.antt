@@ -1,121 +1,160 @@
 -- specs/Lib.antt — contract vocabulary for the HTML
 -- parser/DOM component (src/lib.rt).
 --
--- UNVERIFIED AnTT, written 21 Dec 2026 (round 35 attempt 2;
--- attempt 3 qualified the Element type, see below)
--- after the proved build's contracts step rejected 7 clause
--- forms (see README): the `∃ (k : String), ...` binder
--- (existentials are `(k : T) × P`, the fat-read-path form),
--- `contains`/`∈` (not in clause scope), `.tag`/`.children`
--- projection from the recursive Element type (not a record
--- in the clause layer: `types.Element-Type`/`Element-Value`),
--- and `doc.root` on a `&Document` (RefValue, only `.now`).
--- No proposition was weakened: each predicate below is the
--- original clause content stated over the generated Element
--- type, following the fat-read-path/tlsf specs pattern
--- (specs predicates over generated types, field access in
--- specs). Whether Element's fields are projectable here is
--- exactly what the next proved attempt must confirm; if the
--- recursive type is abstract in specs too, these definitions
--- are where that error will land, with the propositions
--- intact rather than dropped.
+-- Round 37 slice A (21 Dec 2026, Jeff-approved arena DOM):
+-- Element/Node are no longer recursive. Element.children
+-- is a list of NodeHandle records (index + generation),
+-- Node is a flat sum over Element, and Document owns the
+-- DomArena (slots + free list) with root a NodeHandle.
+-- Element is therefore a plain record again and its fields
+-- project in specs -- the round-35 attempt-4 blocker
+-- ("projects from a record, but this has type
+-- Element", because Element.children : Vec<Node> made
+-- the type abstract) is gone by construction, not by
+-- restating around it. The private selector AST is
+-- arena-flattened the same way, so no recursive type
+-- remains in the component.
 --
--- BLOCKER, confirmed round 35 attempt 4 (21 Dec 2026, log
--- html-c.log): Element's fields are NOT projectable in
--- specs either. The contracts step's only 4 errors are
--- exactly the projections below -- `.attributes` (line 52),
--- `.tag` (63), `.children` (69, 74): "projects from a
--- record, but this has type `Element-Type`". No error at
--- any clause site (`specs.TagIsHtml d.root`,
--- `specs.AttrMember self.now ...`, `specs.NoChildren
--- elem.now`), so `Element-Type` is the correct model type
--- name for Element; it is simply abstract, not a record,
--- because Element/Node are mutually recursive
--- (Element.children : Vec<Node>, Node::Element(Element)).
--- Document, by contrast, is a plain record (`d.root`
--- projects fine). There is currently no way to state these
--- four propositions without weakening them:
---  * No `Model` impl pattern exists to copy: searching
---    every component's specs/src/proofs, the only mention
---    is tlsf-allocator's comment that "a ghost field /
---    Model on Heap" is the proper fix there -- no syntax,
---    no example, nothing proved. Inventing `impl Model`
---    syntax would be guessing at the toolchain.
---  * The fat-read-path/tlsf pattern (import the generated
---    type, project its fields in specs) works only for
---    non-recursive types (Fat32Fs/DirEntry/Heap are plain
---    records); Element is the recursive case it cannot do.
---  * The one proved recursive-type pattern, regex's arena
---    (children as usize indices), applied to a private
---    Node inside Regex. Here Element/Node are the public
---    DOM API (pub fields, tree-walking helpers taking
---    &Element, differential tests matching Node::Element
---    and reading .children/.tag directly), so an arena is
---    an API-breaking redesign that would also have to land
---    identically in LenaOS -- a decision for Jeff, not a
---    specs fix. js/wasm/css/layout recursive types are all
---    still UNVERIFIED with no specs pattern to copy.
---  * Restating without projection (e.g. an existential
---    over a tag/children value not tied to `e`) would be
---    vacuously true and weaken the propositions; refused.
--- What unblocks this, in order of preference: (1) Rattle
--- support for recursive-type models -- a Model/ghost-field
--- declaration, generated field accessors, or an eliminator
--- for Element-Type that specs can use; (2) Jeff's decision
--- to arena-ize the DOM both sides. Until then the four
--- definitions below stay as written, propositions intact,
--- and html cannot pass the contracts step. ContainsAmp
--- (no Element projection) is unaffected.
+-- No proposition was weakened. Each predicate below is the
+-- original clause content, with tree projection replaced
+-- by arena resolution: a handle denotes an element when
+-- the slot at its index exists, carries its generation,
+-- and holds that element. RootTagIsHtml/RootTwoChildren
+-- add the generation match the old owned tree had by
+-- construction, so they are strictly stronger statements
+-- about the same facts (root tag "html", root has exactly
+-- two children). AttrMember and ContainsAmp are unchanged
+-- from round 35.
 --
--- Models: String/slices/Vec are List ℕ (bytes); integers ℕ;
--- `x.now` is the value behind a shared reference, so a
+-- Models: String/slices/Vec are List ℕ (bytes); integers
+-- ℕ; `x.now` is the value behind a shared reference, so a
 -- `&str` argument/result contributes its byte list as
--- `s.now`/`v.now`, and `doc.now.root` is the root Element.
+-- `s.now`/`v.now`, `doc.now.root` is the root handle and
+-- `doc.now.arena` the arena record. Generated type names
+-- are written fully qualified with the `-Type` suffix, as
+-- round 35 attempt 3/4 established for Element (bare
+-- `Element` is ambiguous with the Node variant
+-- constructor `Rattle.html.types.Node-Type.Element`).
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, suc, zero
 from std.Path use ◌≡◌
-from native.List use length
+from native.List use length, get_elem?
 from RattleGenerated.Prelude use List, ◌⊎◌, ◌∷◌, []
--- No `use Element` import (attempt 3): bare `Element` is
--- ambiguous -- it is also a variant constructor name
--- (`Rattle.html.types.Node-Type.Element` and
--- `Rattle.html.types.SerializeStep.Element`), so the
--- contracts step rejected it in type position at all four
--- predicate signatures below. The struct type itself is
--- `Element-Type`, written fully qualified as
--- `Rattle.html.types.Element-Type` at each signature.
--- Only the type name was qualified; every proposition
--- below is unchanged, none weakened.
+from RattleGenerated.Prelude use Option, Some, None
 
 -- get_attr: the returned value is the second component of
 -- some attribute pair of the element (original clause:
--- ∃ k, (k, v) ∈ self.attributes).
+-- ∃ k, (k, v) ∈ self.attributes). Element is a record
+-- again, so e.attributes projects directly.
+-- Round 37 proved-fix: stated in index form (a witness
+-- index whose get_elem? is the pair) instead of the
+-- recursive membership form. The two are the same
+-- proposition (induction on the list both ways); the
+-- index form is what the counted get_attr loop produces
+-- and what the native.List elements ruleset connects to
+-- indexing (the x25519 get_or pattern). No weakening:
+-- the clause in src/lib.rt is unchanged.
 abbrev pub AttrMemberIn : List (List ℕ × List ℕ) → List ℕ → List ℕ → Type 0
-AttrMemberIn [] k v = ⊥
-AttrMemberIn (p ∷ ps) k v =
-  (p.0 ≡ k × p.1 ≡ v) ⊎ AttrMemberIn ps k v
+AttrMemberIn ps k v =
+  (i : ℕ) × (p : List ℕ × List ℕ)
+  × get_elem? ps i ≡ Some p × p.0 ≡ k × p.1 ≡ v
 
 abbrev pub AttrMember : Rattle.html.types.Element-Type → List ℕ → List ℕ → Type 0
 AttrMember e k v = AttrMemberIn e.attributes k v
 
 -- decode_entities: the input byte list contains '&' (38)
--- (original clause: contains s '&').
+-- (original clause: contains s '&'). Index form, as
+-- AttrMemberIn above: same proposition as the recursive
+-- form (induction both ways), stated with the witness
+-- index the counted contains_amp scan produces.
 abbrev pub ContainsAmp : List ℕ → Type 0
-ContainsAmp [] = ⊥
-ContainsAmp (b ∷ bs) = b ≡ 38 ⊎ ContainsAmp bs
+ContainsAmp xs = (i : ℕ) × get_elem? xs i ≡ Some 38
+
+-- Arena resolution: the slot at a list index, if any.
+-- Round 37 proved-fix: defined as native.List get_elem?
+-- itself, not a private recursion with the same equations
+-- (the x25519 nth/get_or pattern: as a separate head
+-- symbol it was opaque to grind, with no lemma connecting
+-- it to slots.get/index/set). Same function, no clause
+-- weakened.
+abbrev pub NthSlot :
+  List Rattle.html.types.DomSlot → ℕ →
+  Option Rattle.html.types.DomSlot
+NthSlot slots i = get_elem? slots i
+
+-- A handle denotes node `n` in an arena (the general form
+-- of HandleIsElement, for get/get_mut ensures).
+abbrev pub HandleIsNode :
+  Rattle.html.types.DomArena →
+  Rattle.html.types.NodeHandle →
+  Rattle.html.types.Node-Type → Type 0
+HandleIsNode arena handle n =
+  (slot : Rattle.html.types.DomSlot)
+  × NthSlot arena.slots handle.index ≡ Some slot
+  × slot.generation ≡ handle.generation
+  × slot.node ≡ Some n
+
+-- A handle denotes element `e` in an arena: the slot at
+-- the handle's index exists, its generation matches the
+-- handle's (so the handle is not stale), and it holds e.
+abbrev pub HandleIsElement :
+  Rattle.html.types.DomArena →
+  Rattle.html.types.NodeHandle →
+  Rattle.html.types.Element-Type → Type 0
+HandleIsElement arena handle e =
+  (slot : Rattle.html.types.DomSlot)
+  × NthSlot arena.slots handle.index ≡ Some slot
+  × slot.generation ≡ handle.generation
+  × slot.node ≡ Some (Rattle.html.types.Node-Type.Element e)
+
+-- A node is the Element variant carrying e (alloc's
+-- ensures premise; stated here because the clause form
+-- `node ≡ types.Node-Type.Element e` is misread by
+-- preflight's bare-variant check as Type.Element).
+-- Same proposition.
+abbrev pub NodeIsElement :
+  Rattle.html.types.Node-Type →
+  Rattle.html.types.Element-Type → Type 0
+NodeIsElement node e =
+  node ≡ Rattle.html.types.Node-Type.Element e
+
+-- A handle resolves to some element (create_element's
+-- ensures: the handle it returns denotes an element in
+-- the arena after allocation, which is what excludes
+-- element_mut's None arm at the create_test_document
+-- return site).
+abbrev pub HandleResolves :
+  Rattle.html.types.DomArena →
+  Rattle.html.types.NodeHandle → Type 0
+HandleResolves arena handle =
+  (e : Rattle.html.types.Element-Type)
+  × HandleIsElement arena handle e
 
 -- parse: the root element's tag is "html"
--- (original clause: d.root.tag ≡ [ 104, 116, 109, 108 ]).
-abbrev pub TagIsHtml : Rattle.html.types.Element-Type → Type 0
-TagIsHtml e = e.tag ≡ [ 104, 116, 109, 108 ]
+-- (original clause: d.root.tag ≡ [ 104, 116, 109, 108 ],
+-- with d.root now a handle resolved in d.arena).
+abbrev pub RootTagIsHtml : Rattle.html.types.Document → Type 0
+RootTagIsHtml d =
+  (e : Rattle.html.types.Element-Type)
+  × HandleIsElement d.arena d.root e
+  × e.tag ≡ [ 104, 116, 109, 108 ]
 
 -- parse / create_test_document: the root has exactly two
 -- children, head and body
 -- (original clause: length d.root.children ≡ 2).
-abbrev pub TwoChildren : Rattle.html.types.Element-Type → Type 0
-TwoChildren e = length e.children ≡ 2
+abbrev pub RootTwoChildren : Rattle.html.types.Document → Type 0
+RootTwoChildren d =
+  (e : Rattle.html.types.Element-Type)
+  × HandleIsElement d.arena d.root e
+  × length e.children ≡ 2
 
 -- text_content: the element has no children
--- (original clause: length elem.children ≡ 0).
-abbrev pub NoChildren : Rattle.html.types.Element-Type → Type 0
-NoChildren e = length e.children ≡ 0
+-- (original clause: length elem.children ≡ 0, with elem
+-- now a handle resolved in the arena argument).
+abbrev pub NoChildren :
+  Rattle.html.types.DomArena →
+  Rattle.html.types.NodeHandle → Type 0
+NoChildren arena handle =
+  (e : Rattle.html.types.Element-Type)
+  × HandleIsElement arena handle e
+  × length e.children ≡ 0

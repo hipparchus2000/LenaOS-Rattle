@@ -1,3 +1,584 @@
-from RattleGenerated.Prelude use ThisTarget
+-- proofs/Lib.antt — html proof answers.
+--
+-- Round 37 proved-fix iteration (27 errors in
+-- /tmp/r37-html6.log): default tactic auto -> with_lists
+-- (the regex/bignum pattern; every value here is a list
+-- model -- attribute pairs, byte lists, arena slots,
+-- children handle lists). Loop invariants for the two
+-- counted loops whose clause goals need them are in
+-- proofs/Invariants.antt; the remaining goals were
+-- discharged by code reshaping in src/lib.rt (saturating
+-- arithmetic, get().unwrap_or slices, match instead of
+-- closure combinators, + Unconditional callbacks, and
+-- ensures on alloc/get/element/element_mut/build/
+-- element_at_in/contains_amp so structural clauses follow
+-- at their return sites). No clause weakened; the one
+-- false clause (element_at) was restated with its missing
+-- premise, counterexample in README.
+--
+-- Round 37 proved-fix iteration 2 (13 errors in
+-- /tmp/r37-html-4.log): the default with_lists tactic
+-- does not unfold the specs predicates, so every
+-- structural goal below is an explicit grind answer
+-- naming the specs abbrevs it must see inside on the
+-- unfolding line, with the native.List elements ruleset
+-- (get_elem? over set/push, the x25519 pattern) for the
+-- slot reasoning: alloc (reuse arm: get_elem? of the
+-- set slot list at the free index; push arm: get_elem?
+-- of the appended list at the old length), get/get_mut
+-- None arms (a HandleIsNode witness contradicts the
+-- missing/mismatched/empty slot), element/element_mut
+-- None arms (a HandleIsElement witness is a
+-- HandleIsNode witness for the Element node, against
+-- get/get_mut's clauses), contains_amp false arm (the
+-- loop invariant refutes every ContainsAmp witness
+-- index), build (both restatement arms witness
+-- RootTagIsHtml/RootTwoChildren: element_mut's ensures
+-- with tag/children rewritten, or alloc's ensures for
+-- the constructed html element), create_test_document
+-- (element_mut's ensures with children [head, body];
+-- the None arm is excluded by create_element's new
+-- ensures, without which the goal was false abstractly
+-- -- element_mut could return None for a handle no
+-- clause said resolves), text_content (NoChildren plus
+-- element's clauses force the empty-children early
+-- return; the walk result is unreachable under the
+-- premise), and create_element itself (alloc's ensures
+-- at the Element::new witness). get_attr's missing
+-- loop-i-measure is in proofs/Invariants.antt. The
+-- tokenizer fits/overflow goals were abstractly false
+-- as stated (consume_until/parse_attr_value with an
+-- initial pos past the input end panics on the slice;
+-- i + 1 overflows at i = length = 2^64 - 1 in the
+-- model), so no invariant over reachable states proves
+-- them: src/lib.rt now uses get(..).unwrap_or(&[])
+-- slices and saturating scan arithmetic there,
+-- identical on every reachable path (the round-37
+-- pattern). No clause weakened.
+-- Round 37 proved-fix iteration 3 (10 errors in
+-- /tmp/r37-html-5.log): get_attr's loop-i-measure drops
+-- the .now (in a measure a reference stands for what it
+-- points to now; proofs/Invariants.antt). The other 9
+-- are the structural grind answers below: 5 value-field
+-- refusals (alloc x2, get_mut, build RootTagIsHtml,
+-- create_test_document -- grind found no witness value
+-- at which the later fields prove, because the Vec/String
+-- model encoding was opaque) and 4 no-proof goals
+-- (get_mut/element/element_mut None arms, text_content).
+-- Every failing goal now names the encoding definitions
+-- the log said do not unfold there -- native.List
+-- replicate, std.List zip_with, and usize_bits imported
+-- from RattleSpecs.ThisTarget directly (the
+-- RattleGenerated.Prelude re-export drops the unfoldable
+-- mark, the ai-math round-24 pattern) -- and the 4
+-- no-proof goals also list the instance the log said the
+-- first search took none of: get/get_mut's ensures.value
+-- for the element/element_mut None arms (a
+-- HandleIsElement witness is a HandleIsNode witness for
+-- the Element node, against get/get_mut's None clause),
+-- ranges.self-free-facts.1 for get_mut's None arm, and
+-- ranges.arena-free-facts.1 plus element's ensures.value
+-- for text_content (NoChildren's witness against
+-- element's None clause). The 4 answers that passed
+-- (create_element, get None arm, contains_amp false arm,
+-- build RootTwoChildren) are untouched. No clause
+-- weakened, no src change.
+-- Round 37 proved-fix iteration 4 (10 errors in
+-- /tmp/r37-html-7.log; iteration 3's unfolding/instance
+-- additions changed nothing, and fixing get_attr's
+-- measure exposed its returns-then-eq goal): the log's
+-- own instruction for the 5 value-field refusals is
+-- "write each value, and call grind for each other
+-- field", so alloc (both arms) and get_mut now write
+-- the slot witness as a record and grind the three
+-- fields, listing the ensures instances that connect
+-- the slot list to the operation (get_mut/deref_mut/
+-- push/len/end-slot/end-self, field names from the
+-- r37-html-4 known dumps). The 4 no-proof goals are
+-- universal/negated: grind took no instance because
+-- the witness was not instantiated, so the answers
+-- introduce the binders (eq, e/n, h) by lambda and
+-- grind with h and the relevant ensures instance
+-- listed -- the bogus ranges.*-free-facts.1 instances
+-- from iteration 3 (free-list facts, irrelevant to
+-- slot resolution) are dropped. get_attr's exposed
+-- goal writes its AttrMember witness explicitly
+-- (k = the matched pair's key, i = loop-i.i, p = the
+-- pair) and grinds the fields from has_elements/
+-- has_text. build RootTagIsHtml was abstractly
+-- unprovable in the alloc arm (Element::new has no
+-- ensures, so that arm's tag was opaque; children,
+-- written in both arms, proved) -- src now writes
+-- the tag explicitly in both arms, and
+-- create_test_document gets build's match/alloc-arm
+-- shape so neither needs a None-arm refutation.
+-- Both build/create_test answers introduce d/eq.
+-- The 4 answers that passed are untouched.
+-- No clause weakened.
+-- Round 37 proved-fix iteration 5 (9 errors in
+-- /tmp/r37-html-8.log): the countermodels show grind
+-- abstracting away the very terms that connect the slot
+-- list to the operation -- the append in alloc's push
+-- arm, has_elements/GetsOr in the get_mut arms, and the
+-- second (None) ensures clause in element/element_mut/
+-- text_content (listing ensures.value, the product,
+-- took no instance of either component). So: alloc's
+-- push arm lists an instantiated get_elem?-over-append
+-- lemma (proved below by induction); the get_mut arms
+-- list deref_mut.ensures.before/.after, get_mut's
+-- GetsOr ensures and end-slot/end-self;
+-- element/element_mut
+-- None arms and text_content list the ensures
+-- components ensures.value.0/.1 with the introduced
+-- witness h. build's RootTagIsHtml was still a
+-- value-field refusal: the tag equality was buried in
+-- from_gives for String::from("html") in both arms, so
+-- src now writes the tag through set_html_root_tag,
+-- whose ensures states e.new.tag as the byte list
+-- directly (same assignment, same value). get_attr's
+-- witness tuple nests as the error instructs:
+-- (k, (i, p, grind, grind, grind)). No clause weakened.
+-- Round 37 proved-fix iteration 6 (9 errors in
+-- /tmp/r37-html-9.log; alloc push arm and get_attr now
+-- pass, build RootTwoChildren regressed): 3 errors are
+-- ill-typed ensures.value.0/.1 projections -- the log
+-- shows ensures.value is the FIRST ensures clause alone
+-- (a function), so the second (None) clause of
+-- get/get_mut was never nameable at element/
+-- element_mut/text_content call sites, which is why
+-- listing it never helped in iterations 3-4 (the
+-- countermodels have get.result = none with a live
+-- HandleIsElement witness, contradicting only the
+-- None clause). src now states each Some/None pair as
+-- one x clause (same conjunction, neither component
+-- weakened), making ensures.value.0/.1 the two
+-- components; the four answers below are tuples of
+-- the two component proofs (get's None component is
+-- the grind that already passed; the Some components
+-- were previously default-tactic goals). The slot
+-- chain goals (alloc reuse, get_mut both components)
+-- additionally list the instances the log names as
+-- untaken (ranges-*.self-*-facts.1) and deref_mut's
+-- range-last_length/range-length (the length terms
+-- grind said it did not look into), and unfold the
+-- slice model definitions the known dump names
+-- (Self-DerefSlice.has_elements, specs.slice.GetsOr,
+-- I-SliceIndex.fits/picks/is_kept) -- the chain from
+-- NthSlot self.new.slots through end-self,
+-- has_elements and GetsOr to the get_mut result is
+-- exactly those definitions. build RootTwoChildren
+-- gets the replicate/zip_with/usize_bits unfolding
+-- the log hints at; build RootTagIsHtml also lists
+-- the element_mut match branch (tlsf pattern) so
+-- grind can case-split the witness, and src writes
+-- tag+children through one set_html_root helper whose
+-- ensures is the x of both clause facts, as the last
+-- write in both arms. create_test_document allocs
+-- its root with children preset (identical arena:
+-- same order/slot/generation/fields) instead of the
+-- element_mut/alloc match whose witness grind could
+-- not pick. No clause weakened.
+-- Round 37 proved-fix iteration 7 (6 errors in
+-- /tmp/r37-html-10.log): Self-DerefSlice.has_elements
+-- (and the specs.slice/I-SliceIndex names after it on
+-- the same lines) are known-dump names, not in scope
+-- in proofs -- dropped from the alloc-reuse/get_mut
+-- unfolding lines, so iteration 6's listed instances
+-- (deref_mut before/after, get_mut GetsOr ensures,
+-- ranges facts, end-self) are what grind now tests.
+-- The 4 grind no-proof/value-field goals all had
+-- countermodels in one match branch (element/
+-- element_mut: get/get_mut result none with a live
+-- HandleIsElement witness; text_content: element
+-- result none; build: witness element unpicked), so
+-- each answer now elims the match branch from known
+-- and lists the ensures component applied to the
+-- branch's own is-proof (the instance the log said
+-- the first search took none of): element/element_mut
+-- None arms split inl (result Some, contra eq) /
+-- inr-in-None (ensures.1 applied) / inr-in-Some
+-- (Text/Comment against ensures.0 applied + h);
+-- text_content inl (ensures.0 applied + is_empty
+-- false against NoChildren) / inr (ensures.1 applied
+-- to h.0); build writes the witness element per arm
+-- (element_mut field-0.new / borrow-e.new) and grinds
+-- HandleIsElement from element_mut/alloc ensures
+-- applied, tag from set_html_root ensures.0.
+-- No clause weakened, no src change.
+-- Round 37 proved-fix iteration 8 (5 errors in
+-- /tmp/r37-html-11.log; element/element_mut/
+-- text_content/build-inl now pass): the remaining
+-- slot-chain goals (alloc reuse, get_mut both
+-- components) still abstract the deref_mut
+-- has_elements / slice get_mut GetsOr chain under
+-- full grind with listed instances -- the
+-- countermodels keep length 1, index 0 and
+-- NthSlot = none. Iteration 7's elim pattern was
+-- not yet applied to get_mut: its branch equations
+-- (in-Some.is, if-generation-generation.is,
+-- as_mut ensures found/updates, end-slot,
+-- value-2-is, inr end-value) live inside
+-- after-match-get_mut.branch, not in known, so no
+-- listed instance ever named them. get_mut now
+-- elims the branch in both components (Some: inl
+-- writes the slot record, inr contradicts eq;
+-- None: inl as_mut-found, inr-in-None get_mut
+-- none, inr-in-Some generation mismatch) and the
+-- slot field is grind only over the exact chain
+-- (branch equations + get_mut/deref_mut ensures +
+-- end-self), so the search cannot abstract the
+-- connecting terms away. alloc reuse likewise
+-- grind only, now including in-Some-get_mut.is
+-- (the get_mut result equation, never listed
+-- before). build inr: the log lists the branch
+-- fields -- no borrow-e; the witness element is
+-- borrow-set_html_root-in-None.new (e after the
+-- set_html_root write, the value alloc's ensures
+-- speaks about) and the helper call is
+-- set_html_root-in-None. create_test_document:
+-- root_elem.children written directly left the
+-- witness an unnamed record update; src now
+-- writes tag+children through set_html_root as
+-- build does (identical values), and the answer
+-- writes the witness borrow-set_html_root.new,
+-- HandleIsElement from alloc-root ensures applied,
+-- length from set_html_root ensures.1.
+-- No clause weakened.
+-- Round 37 proved-fix iteration 9 (3 errors in
+-- /tmp/r37-html-12.log; build/create_test_document now
+-- pass): the last three are the slot-chain goals
+-- (alloc reuse, get_mut Some, get_mut None-inl).
+-- grind only over the exact chain still did not look
+-- into the connecting terms themselves --
+-- set deref_mut.result.old index slot.new,
+-- length deref_mut.result.old and
+-- length_in DomSlot-Value deref_mut.result.new --
+-- countermodels length 1, index 0, NthSlot = none.
+-- The log's instruction is to list a lemma about the
+-- terms it did not look into, or take only out; both:
+-- get_elem_set_same / length_set /
+-- get_elem_some_length are proved below by induction
+-- (the get_elem_append_length pattern) and listed
+-- instantiated at the exact set/length terms the log
+-- names, and the three calls drop only (keeping the
+-- elim branch equations and every listed instance,
+-- plus steps) so no hypothesis is fenced off.
+-- Passing grind only calls are untouched.
+-- No clause weakened, no src change.
+-- Round 37 proved-fix iteration 10 (1 error in
+-- /tmp/r37-html-13.log; alloc reuse, get_mut Some and
+-- get_mut None-inl now pass): the last goal is get_mut
+-- None's inr/inr arm (slot present, generation
+-- mismatch), the one slot-chain arm iteration 9 did
+-- not touch because it had not failed before. Same
+-- diagnosis in the log: grind only did not look into
+-- set deref_mut.result.old handle.index
+-- way2.in-Some.field-0.new, length
+-- deref_mut.result.old or length_in DomSlot-Value
+-- deref_mut.result.new, so the witness slot h.0 in
+-- self.new.slots was never equated with the mismatched
+-- slot and its generation fact never contradicted h.
+-- Same fix: list get_elem_set_same / length_set /
+-- get_elem_some_length instantiated at that exact
+-- set/length/index (field names from the log's
+-- countermodel) and drop only, keeping every listed
+-- instance, plus steps. The passing inl arm's grind
+-- only is untouched. No clause weakened, no src
+-- change.
+from RattleGenerated.Prelude use ThisTarget, Some, inl, inr
 mod proofs ⦃this_target : ThisTarget⦄ where
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from native.List use elements, replicate, length, get_elem?, set
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌
+from RattleGenerated.Prelude use List, ◌++◌, ◌∷◌, []
+from std.Path use ◌≡◌, refl
+from std.List use zip_with
+from RattleSpecs.ThisTarget use usize_bits
+from Rattle.html.specs use
+  HandleIsNode, HandleIsElement, HandleResolves,
+  NodeIsElement, NthSlot,
+  ContainsAmp, AttrMember, AttrMemberIn,
+  RootTagIsHtml, RootTwoChildren, NoChildren
+from Rattle.html.crate.needs use
+  impl-DomArena-alloc-returns-in-Some-goal,
+  impl-DomArena-alloc-returns-goal,
+  impl-DomArena-create_element-returns-goal,
+  impl-DomArena-get-returns-goal,
+  impl-DomArena-get_mut-returns-goal,
+  impl-DomArena-element-returns-goal,
+  impl-DomArena-element_mut-returns-goal,
+  contains_amp-returns-clause-unnamed-2-goal,
+  impl-DomBuilder-build-returns-goal,
+  impl-DomBuilder-build-returns-clause-unnamed-2-goal,
+  create_test_document-returns-goal,
+  text_content-returns-goal,
+  impl-Element-get_attr-returns-then-eq-goal
+
+pub get_elem_append_length : {A : Type 0} → (xs : List A)
+  → (v : A) → get_elem? (xs ++ [ v ]) (length xs) ≡ Some v
+get_elem_append_length [] v = grind (with_lists, elements)
+get_elem_append_length (x ∷ xs) v =
+  grind (with_lists, elements, get_elem_append_length xs v)
+
+pub get_elem_set_same : {A : Type 0} → (xs : List A)
+  → (i : ℕ) → (v : A)
+  → i < length xs → get_elem? (set xs i v) i ≡ Some v
+get_elem_set_same [] i v = grind (with_lists, elements)
+get_elem_set_same (x ∷ xs) zero v = grind (with_lists, elements)
+get_elem_set_same (x ∷ xs) (suc i) v =
+  grind (with_lists, elements, get_elem_set_same xs i v)
+
+pub length_set : {A : Type 0} → (xs : List A)
+  → (i : ℕ) → (v : A)
+  → length (set xs i v) ≡ length xs
+length_set [] i v = grind (with_lists, elements)
+length_set (x ∷ xs) zero v = grind (with_lists, elements)
+length_set (x ∷ xs) (suc i) v =
+  grind (with_lists, elements, length_set xs i v)
+
+pub get_elem_some_length : {A : Type 0} → (xs : List A)
+  → (i : ℕ) → (w : A)
+  → get_elem? xs i ≡ Some w → i < length xs
+get_elem_some_length [] i w = grind (with_lists, elements)
+get_elem_some_length (x ∷ xs) zero w = grind (with_lists, elements)
+get_elem_some_length (x ∷ xs) (suc i) w =
+  grind (with_lists, elements, get_elem_some_length xs i w)
+
+pub impl-DomArena-alloc-returns-in-Some {𝓁} : impl-DomArena-alloc-returns-in-Some-goal {𝓁}
+unfolding NodeIsElement HandleIsElement NthSlot replicate zip_with usize_bits
+impl-DomArena-alloc-returns-in-Some known =
+  λ e eq. (record { generation =
+      known.in-Some-get_mut.field-0.old.generation;
+    node = Some known.args.node; },
+    grind (with_lists, elements, eq,
+      get_elem_set_same known.deref_mut.result.old
+        known.in-Some.field-0
+        known.in-Some-get_mut.field-0.new,
+      length_set known.deref_mut.result.old
+        known.in-Some.field-0
+        known.in-Some-get_mut.field-0.new,
+      get_elem_some_length known.deref_mut.result.old
+        known.in-Some.field-0
+        known.in-Some-get_mut.field-0.old,
+      known.in-Some-get_mut.is,
+      known.get_mut.ensures.value,
+      known.deref_mut.ensures.before,
+      known.deref_mut.ensures.after,
+      known.deref_mut.range-last_length,
+      known.deref_mut.range-length,
+      known.ranges-returned-self-slots.self-slots-facts.1,
+      known.ranges-returned-self-free.self-free-facts.1,
+      known.end-slot, known.end-self) steps 12800000,
+    grind (with_lists, elements) steps 12800000,
+    grind (with_lists, elements, eq) steps 12800000)
+
+pub impl-DomArena-alloc-returns {𝓁} : impl-DomArena-alloc-returns-goal {𝓁}
+unfolding NodeIsElement HandleIsElement NthSlot replicate zip_with usize_bits
+impl-DomArena-alloc-returns known =
+  λ e eq. (record { generation = 1;
+    node = Some known.args.node; },
+    grind (with_lists, elements, eq,
+      known.push.ensures.value,
+      known.len-index.ensures.value,
+      known.end-self,
+      get_elem_append_length known.after-match-pop.self-slots
+        (record { generation = 1;
+          node = Some known.args.node; })) steps 12800000,
+    grind (with_lists, elements) steps 12800000,
+    grind (with_lists, elements, eq) steps 12800000)
+
+pub impl-DomArena-create_element-returns {𝓁} : impl-DomArena-create_element-returns-goal {𝓁}
+unfolding HandleResolves NodeIsElement HandleIsElement NthSlot
+impl-DomArena-create_element-returns known = grind (with_lists, elements) steps 12800000
+
+pub impl-DomArena-get-returns {𝓁} : impl-DomArena-get-returns-goal {𝓁}
+unfolding HandleIsNode NthSlot replicate zip_with usize_bits
+impl-DomArena-get-returns known =
+  ((λ n eq. grind (with_lists, elements, eq) steps 12800000),
+   (λ eq n h. grind (with_lists, elements, eq, h)
+      steps 12800000))
+
+pub impl-DomArena-get_mut-returns {𝓁} : impl-DomArena-get_mut-returns-goal {𝓁}
+unfolding HandleIsNode NthSlot replicate zip_with usize_bits
+impl-DomArena-get_mut-returns known =
+  ((λ n eq. elim known.after-match-get_mut.branch
+      [ inl way ↦ (record { generation =
+            known.args.handle.generation;
+          node = Some n.new; },
+          grind (with_lists, elements, eq,
+            get_elem_set_same known.deref_mut.result.old
+              known.args.handle.index
+              way.in-Some.field-0.new,
+            length_set known.deref_mut.result.old
+              known.args.handle.index
+              way.in-Some.field-0.new,
+            get_elem_some_length known.deref_mut.result.old
+              known.args.handle.index
+              way.in-Some.field-0.old,
+            way.value-2-is, way.in-Some.is,
+            way.if-generation-generation.is,
+            way.as_mut.ensures.found,
+            way.as_mut.ensures.updates,
+            way.end-slot,
+            known.get_mut.ensures.value,
+            known.deref_mut.ensures.before,
+            known.deref_mut.ensures.after,
+            known.deref_mut.range-last_length,
+            known.deref_mut.range-length,
+            known.end-self) steps 12800000,
+          grind (with_lists, elements) steps 12800000,
+          grind (with_lists, elements, eq) steps 12800000)
+      | inr way ↦ absurd (grind only (eq, way.value-2-is)) ]),
+   (λ eq n h. elim known.after-match-get_mut.branch
+      [ inl way ↦ absurd (grind
+            (with_lists, elements, eq, h,
+            get_elem_set_same known.deref_mut.result.old
+              known.args.handle.index
+              way.in-Some.field-0.new,
+            length_set known.deref_mut.result.old
+              known.args.handle.index
+              way.in-Some.field-0.new,
+            get_elem_some_length known.deref_mut.result.old
+              known.args.handle.index
+              way.in-Some.field-0.old,
+            way.value-2-is, way.in-Some.is,
+            way.if-generation-generation.is,
+            way.as_mut.ensures.found,
+            way.as_mut.ensures.updates,
+            way.end-slot,
+            known.get_mut.ensures.value,
+            known.deref_mut.ensures.before,
+            known.deref_mut.ensures.after,
+            known.deref_mut.range-last_length,
+            known.deref_mut.range-length,
+            known.end-self) steps 12800000)
+      | inr way ↦ elim way.not-in-Some.branch
+          [ inl way2 ↦ absurd (grind only
+                (with_lists, elements, eq, h,
+                way.value-2-is, way.end-value,
+                way2.in-None.is,
+                known.get_mut.ensures.value,
+                known.deref_mut.ensures.before,
+                known.deref_mut.ensures.after,
+                known.deref_mut.range-last_length,
+                known.deref_mut.range-length,
+                known.end-self))
+          | inr way2 ↦ absurd (grind
+                (with_lists, elements, eq, h,
+                get_elem_set_same known.deref_mut.result.old
+                  known.args.handle.index
+                  way2.in-Some.field-0.new,
+                length_set known.deref_mut.result.old
+                  known.args.handle.index
+                  way2.in-Some.field-0.new,
+                get_elem_some_length known.deref_mut.result.old
+                  known.args.handle.index
+                  way2.in-Some.field-0.old,
+                way.value-2-is, way.end-value,
+                way2.in-Some.is,
+                way2.if-generation-generation.is,
+                known.get_mut.ensures.value,
+                known.deref_mut.ensures.before,
+                known.deref_mut.ensures.after,
+                known.deref_mut.range-last_length,
+                known.deref_mut.range-length,
+                known.end-self) steps 12800000) ] ]))
+
+pub impl-DomArena-element-returns {𝓁} : impl-DomArena-element-returns-goal {𝓁}
+unfolding HandleIsElement HandleIsNode NthSlot replicate zip_with usize_bits
+impl-DomArena-element-returns known =
+  ((λ e eq. grind (with_lists, elements, eq,
+      known.get.ensures.value.0) steps 12800000),
+   (λ eq e h. elim known.after-match-get.branch
+      [ inl way ↦ absurd (grind only (eq, way.value-is))
+      | inr way ↦ elim way.not-in-Some.branch
+          [ inl way2 ↦ absurd (grind (with_lists, elements, eq, h,
+              known.get.ensures.value.1 way2.in-None.is
+                (Rattle.html.types.Node-Type.Element e))
+              steps 12800000)
+          | inr way2 ↦ absurd (grind (with_lists, elements, eq, h,
+              known.get.ensures.value.0 way2.in-Some.field-0
+                way2.in-Some.is,
+              way2.in_default.is) steps 12800000) ] ]))
+
+pub impl-DomArena-element_mut-returns {𝓁} : impl-DomArena-element_mut-returns-goal {𝓁}
+unfolding HandleIsElement HandleIsNode NthSlot replicate zip_with usize_bits
+impl-DomArena-element_mut-returns known =
+  ((λ e eq. grind (with_lists, elements, eq,
+      known.get_mut.ensures.value.0) steps 12800000),
+   (λ eq e h. elim known.after-match-get_mut.branch
+      [ inl way ↦ absurd (grind only (eq, way.value-2-is))
+      | inr way ↦ elim way.not-in-Some.branch
+          [ inl way2 ↦ absurd (grind (with_lists, elements, eq, h,
+              known.get_mut.ensures.value.1 way2.in-None.is
+                (Rattle.html.types.Node-Type.Element e))
+              steps 12800000)
+          | inr way2 ↦ absurd (grind (with_lists, elements, eq, h,
+              known.get_mut.ensures.value.0 way2.in-Some.field-0
+                way2.in-Some.is,
+              way2.in_default.is) steps 12800000) ] ]))
+
+pub contains_amp-returns-clause-unnamed-2 {𝓁} : contains_amp-returns-clause-unnamed-2-goal {𝓁}
+unfolding ContainsAmp
+contains_amp-returns-clause-unnamed-2 known = grind (with_lists, elements) steps 12800000
+
+pub impl-DomBuilder-build-returns {𝓁} : impl-DomBuilder-build-returns-goal {𝓁}
+unfolding RootTagIsHtml NodeIsElement HandleIsElement NthSlot replicate zip_with usize_bits
+impl-DomBuilder-build-returns known =
+  λ d eq. elim known.match-element_mut-2.branch
+    [ inl way ↦ (way.in-Some-element_mut-6.field-0.new,
+        grind (with_lists, elements, eq, way.root-is,
+          way.self-arena-is,
+          known.element_mut-2.ensures.value.0
+            way.in-Some-element_mut-6.field-0
+            way.in-Some-element_mut-6.is) steps 12800000,
+        grind (with_lists, elements, eq,
+          way.set_html_root.ensures.value.0) steps 12800000)
+    | inr way ↦ (way.borrow-set_html_root-in-None.new,
+        grind only (with_lists, elements, eq, way.root-is,
+          way.self-arena-is,
+          way.alloc-root.ensures.value
+            way.borrow-set_html_root-in-None.new refl),
+        grind (with_lists, elements, eq,
+          way.set_html_root-in-None.ensures.value.0)
+          steps 12800000) ]
+
+pub impl-DomBuilder-build-returns-clause-unnamed-2 {𝓁} : impl-DomBuilder-build-returns-clause-unnamed-2-goal {𝓁}
+unfolding RootTwoChildren NodeIsElement HandleIsElement NthSlot replicate zip_with usize_bits
+impl-DomBuilder-build-returns-clause-unnamed-2 known = grind (with_lists, elements) steps 12800000
+
+pub create_test_document-returns {𝓁} : create_test_document-returns-goal {𝓁}
+unfolding RootTwoChildren HandleResolves HandleIsElement NthSlot replicate zip_with usize_bits
+create_test_document-returns known =
+  λ d eq. (known.borrow-set_html_root.new,
+    grind only (with_lists, elements, eq,
+      known.alloc-root.ensures.value
+        known.borrow-set_html_root.new refl),
+    grind (with_lists, elements, eq,
+      known.set_html_root.ensures.value.1) steps 12800000)
+
+pub text_content-returns {𝓁} : text_content-returns-goal {𝓁}
+unfolding NoChildren HandleIsElement NthSlot replicate zip_with usize_bits
+text_content-returns known =
+  λ h. elim known.after-match-element.branch
+    [ inl way ↦ absurd (grind (with_lists, elements, h,
+        known.element.ensures.value.0 way.in-Some.field-0
+          way.in-Some.is,
+        way.is_empty.ensures.value, way.if-is_empty.is)
+        steps 12800000)
+    | inr way ↦ absurd (grind (with_lists, elements, h,
+        known.element.ensures.value.1 way.in-None.is h.0)
+        steps 12800000) ]
+
+pub impl-Element-get_attr-returns-then-eq {𝓁} : impl-Element-get_attr-returns-then-eq-goal {𝓁}
+unfolding AttrMember AttrMemberIn replicate zip_with usize_bits
+impl-Element-get_attr-returns-then-eq known =
+  λ v eqv. (known.element-value.value.0,
+    (known.loop-i.i, known.element-value.value,
+    grind (with_lists, elements, eqv,
+      known.deref-k.ensures.value) steps 12800000,
+    grind (with_lists, elements) steps 12800000,
+    grind (with_lists, elements, eqv,
+      known.deref-then-eq.ensures.value) steps 12800000))
+

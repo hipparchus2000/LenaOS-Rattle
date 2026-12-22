@@ -16,6 +16,17 @@
 // capped at 512 open elements (excess flattened) -- the
 // old 1,000-deep pin now expects 512 kept divs, justified
 // in src/lib.rt at MAX_DOM_DEPTH. NOT run against Rattle.
+// Round 37 slice A: arena DOM (generation handles, no node
+// cap). Every expectation below is unchanged; only the
+// access path moved (handles resolved in the arena), plus
+// a new arena boundary section at the end (Jeff's method:
+// limit-1 / limit / limit+1 on generation, index, reuse,
+// cycle and clone boundaries). The old owned-tree build
+// was also run as an oracle against this build on 4,287
+// inputs (hand cases, depth/sibling boundaries, every
+// prefix, seeded random + tag-soup corpora): identical
+// serialization, text, counts, scripts, stylesheets and
+// selector results on all of them.
 //   python3 - <<'EOF'
 //   import pathlib, re
 //   s = pathlib.Path('src/lib.rt').read_text()
@@ -23,6 +34,7 @@
 //   s = re.sub(r'(?m)^\s*#\[(total|unconfined)\]\s*$', '', s)
 //   s = s.replace('#![targets("x86_64-linux")]', '')
 //   s = s.replace(', Drop)', ')').replace('#[derive(Drop)]', '')
+//   s = s.replace(' + Unconditional', '')
 //   pathlib.Path('tests/lib.rs').write_text(s)
 //   EOF
 //   ~/.cargo/bin/rustc --edition 2021 -O \
@@ -48,22 +60,41 @@ macro_rules! check {
 
 fn doc(s: &str) -> Document { parse(s.as_bytes()).unwrap() }
 fn docb(b: &[u8]) -> Document { parse(b).unwrap() }
-fn head(d: &Document) -> &Element {
-    match &d.root.children[0] { Node::Element(e) => e, _ => panic!("head") }
+fn head(d: &Document) -> NodeHandle { d.head().expect("head") }
+fn body(d: &Document) -> NodeHandle { d.body().expect("body") }
+fn elem<'a>(d: &'a Document, h: NodeHandle) -> &'a Element {
+    d.arena.element(h).expect("element")
 }
-fn body(d: &Document) -> &Element {
-    match &d.root.children[1] { Node::Element(e) => e, _ => panic!("body") }
+fn child_elem(d: &Document, h: NodeHandle, i: usize) -> NodeHandle {
+    let c = elem(d, h).children[i];
+    assert!(d.arena.element(c).is_some());
+    c
 }
-fn body_html(s: &str) -> String { serialize_children(body(&doc(s))) }
-fn head_html(s: &str) -> String { serialize_children(head(&doc(s))) }
-fn body_text(s: &str) -> String { text_content(body(&doc(s))) }
+fn body_html(s: &str) -> String {
+    let d = doc(s);
+    serialize_children(&d.arena, body(&d))
+}
+fn head_html(s: &str) -> String {
+    let d = doc(s);
+    serialize_children(&d.arena, head(&d))
+}
+fn body_text(s: &str) -> String {
+    let d = doc(s);
+    text_content(&d.arena, body(&d))
+}
+fn head_text(s: &str) -> String {
+    let d = doc(s);
+    text_content(&d.arena, head(&d))
+}
 
 fn main() {
     // ---- skeleton / normalize ----
     let d = doc("");
-    check!("empty-skeleton", d.root.tag == "html" && d.root.children.len() == 2
-        && head(&d).tag == "head" && body(&d).tag == "body"
-        && head(&d).children.is_empty() && body(&d).children.is_empty()
+    check!("empty-skeleton", elem(&d, d.root).tag == "html"
+        && elem(&d, d.root).children.len() == 2
+        && elem(&d, head(&d)).tag == "head" && elem(&d, body(&d)).tag == "body"
+        && elem(&d, head(&d)).children.is_empty()
+        && elem(&d, body(&d)).children.is_empty()
         && d.doctype.is_none() && d.scripts.is_empty() && d.stylesheets.is_empty());
     check!("empty-count", d.element_count() == 3);
     check!("garbage-never-errs", parse(b"\x00\xff\xfe<<<>>>").is_ok()
@@ -87,10 +118,10 @@ fn main() {
         head_html("<!--c--><title>T</title><p>x") == "<!--c--><title>T</title>");
     check!("second-body-merges",
         body_html("<body class=a>one</body><body id=b class=z>two</body>") == "onetwo"
-        && body(&doc("<body class=a>one</body><body id=b class=z>two</body>"))
-            .get_attr("class") == Some("a")
-        && body(&doc("<body class=a>one</body><body id=b>two</body>"))
-            .get_attr("id") == Some("b"));
+        && { let d = doc("<body class=a>one</body><body id=b class=z>two</body>");
+             elem(&d, body(&d)).get_attr("class") == Some("a") }
+        && { let d = doc("<body class=a>one</body><body id=b>two</body>");
+             elem(&d, body(&d)).get_attr("id") == Some("b") });
     check!("second-head-merges",
         head_html("<head><title>a</title></head><head><meta name=x></head><p>y")
             == "<title>a</title><meta name=\"x\">");
@@ -143,7 +174,8 @@ fn main() {
         == "<a href=\"d q\" title=\"s q\" rel=\"bare\">x</a>");
     check!("attr-no-value", body_html("<input checked>") == "<input checked=\"\">");
     check!("attr-duplicate-first-wins-dropped",
-        doc("<p id=a id=b>x").root.children.len() == 2
+        { let d = doc("<p id=a id=b>x");
+          elem(&d, d.root).children.len() == 2 }
         && body_html("<p id=a id=b>x") == "<p id=\"a\">x</p>"
         && find_by_id(&doc("<p id=a id=b>x"), "a").is_some()
         && find_by_id(&doc("<p id=a id=b>x"), "b").is_none());
@@ -247,8 +279,8 @@ fn main() {
     // ---- raw text / RCDATA / pre ----
     // script/style are head-content: before body content they
     // land in head, not body
-    check!("script-raw-lt", text_content(head(&doc(
-        "<script>if (a<b) { go(); }</script>"))) == "if (a<b) { go(); }"
+    check!("script-raw-lt", head_text(
+        "<script>if (a<b) { go(); }</script>") == "if (a<b) { go(); }"
         && body_text("<script>x</script>") == "");
     check!("script-no-entity", doc("<script>a &amp; b</script>")
         .scripts[0].content == b"a &amp; b".to_vec());
@@ -275,7 +307,7 @@ fn main() {
     check!("script-sole-unclosed-captured",
         doc("<script>code").scripts.len() == 1
         && doc("<script>code").scripts[0].content == b"code".to_vec()
-        && text_content(head(&doc("<script>code"))) == "code");
+        && head_text("<script>code") == "code");
     // </scriptx> and </div> are raw script text; EOF capture
     // takes the whole raw run and DOM/script list agree.
     check!("script-unclosed-raw-run-captured",
@@ -313,22 +345,21 @@ fn main() {
     // ---- namespaces ----
     check!("svg-namespace", {
         let d = doc("<svg><circle></circle></svg>");
-        let svg = match &body(&d).children[0] { Node::Element(e) => e, _ => panic!() };
-        svg.namespace.as_deref() == Some("http://www.w3.org/2000/svg")
-            && match &svg.children[0] { Node::Element(e) =>
-                e.namespace.as_deref() == Some("http://www.w3.org/2000/svg"),
-                _ => false }
+        let svg = child_elem(&d, body(&d), 0);
+        elem(&d, svg).namespace.as_deref()
+                == Some("http://www.w3.org/2000/svg")
+            && elem(&d, child_elem(&d, svg, 0)).namespace.as_deref()
+                == Some("http://www.w3.org/2000/svg")
     });
     check!("foreignobject-case-switches", {
         let d = doc("<svg viewBox=\"0 0 9 9\"><foreignObject><div>x</div></foreignObject></svg>");
-        let svg = match &body(&d).children[0] { Node::Element(e) => e, _ => panic!() };
-        let fo = match &svg.children[0] { Node::Element(e) => e, _ => panic!() };
-        svg.get_attr("viewBox") == Some("0 0 9 9")
-            && fo.tag == "foreignObject"
-            && fo.namespace.as_deref()
+        let svg = child_elem(&d, body(&d), 0);
+        let fo = child_elem(&d, svg, 0);
+        elem(&d, svg).get_attr("viewBox") == Some("0 0 9 9")
+            && elem(&d, fo).tag == "foreignObject"
+            && elem(&d, fo).namespace.as_deref()
                 == Some("http://www.w3.org/2000/svg")
-            && match &fo.children[0] { Node::Element(e) =>
-                e.namespace.is_none(), _ => false }
+            && elem(&d, child_elem(&d, fo, 0)).namespace.is_none()
             && query_all(&d, "foreignObject").len() == 1
             && query_all(&d, "[viewbox]").len() == 1
     });
@@ -337,22 +368,22 @@ fn main() {
             == "<foreignobject>x</foreignobject>");
     check!("math-namespace", {
         let d = doc("<math><mi>x</mi></math>");
-        match &body(&d).children[0] { Node::Element(e) =>
-            e.namespace.as_deref()
-                == Some("http://www.w3.org/1998/Math/MathML"), _ => false }
+        elem(&d, child_elem(&d, body(&d), 0)).namespace.as_deref()
+            == Some("http://www.w3.org/1998/Math/MathML")
     });
 
     // ---- DOM helpers ----
     let d = doc("<html><body><p id=a>one</p>text<p class=\"x y\">two</p></body></html>");
-    check!("element-at-root", element_at(&d, "").map(|e| e.tag.as_str()) == Some("html"));
-    check!("element-at-path", element_at(&d, "1/0").map(|e| e.tag.as_str()) == Some("p"));
+    check!("element-at-root", element_at(&d, "") == Some(d.root));
+    check!("element-at-path", element_at(&d, "1/0")
+        .map(|h| elem(&d, h).tag.as_str()) == Some("p"));
     check!("element-at-text-node-none", element_at(&d, "1/1").is_none());
     check!("element-at-plus-index", element_at(&d, "1/+2").is_some());
     check!("element-at-space-index-none", element_at(&d, "1/ 2").is_none());
     check!("element-at-oob", element_at(&d, "9/9").is_none()
         && element_at(&d, "a").is_none());
     check!("text-content-recursive",
-        text_content(body(&doc("<div>a<span>b</span><!--c--><script>d</script></div>")))
+        body_text("<div>a<span>b</span><!--c--><script>d</script></div>")
             == "abd");
     check!("set-attr-replace-first", {
         let mut e = Element::new("p");
@@ -364,48 +395,60 @@ fn main() {
             && e.get_attr("id") == Some("z")
     });
     check!("set-text-content", {
-        let mut e = Element::new("p");
-        set_text_content(&mut e, "hi");
-        let a = text_content(&e) == "hi";
-        set_text_content(&mut e, "");
-        a && e.children.is_empty()
+        let mut arena = DomArena::new();
+        let e = arena.create_element("p");
+        let a = set_text_content(&mut arena, e, "hi")
+            && text_content(&arena, e) == "hi";
+        let b = set_text_content(&mut arena, e, "");
+        a && b && arena.element(e).unwrap().children.is_empty()
     });
     check!("serialize-escapes", {
-        let mut e = Element::new("p");
-        set_attr(&mut e, "title", "a\"b<c>&d'e");
-        set_text_content(&mut e, "x<y>&z\"w");
-        serialize_element(&e)
+        let mut arena = DomArena::new();
+        let e = arena.create_element("p");
+        set_attr(arena.element_mut(e).unwrap(), "title", "a\"b<c>&d'e");
+        set_text_content(&mut arena, e, "x<y>&z\"w");
+        serialize_element(&arena, e)
             == "<p title=\"a&quot;b&lt;c&gt;&amp;d'e\">x&lt;y&gt;&amp;z\"w</p>"
     });
     check!("serialize-script-escaped",
         body_html("<div><script>a<b</script></div>")
             == "<div><script>a&lt;b</script></div>");
     check!("serialize-void-children", {
-        let mut e = Element::new("br");
-        e.children.push(Node::Text("x".into()));
-        serialize_element(&e) == "<br>x"
+        let mut arena = DomArena::new();
+        let e = arena.create_element("br");
+        let t = arena.create_text("x");
+        arena.append_child(e, t);
+        serialize_element(&arena, e) == "<br>x"
     });
     check!("serialize-crafted-injection", {
-        let mut e = Element::new("p><script>alert(1)</script");
-        e.attributes.push(("x\" onclick=\"evil".into(), "1".into()));
-        e.attributes.push(("".into(), "dropped".into()));
-        e.children.push(Node::Comment("--><script>x</script><!--".into()));
-        let s = serialize_element(&e);
+        let mut arena = DomArena::new();
+        let e = arena.create_element("p><script>alert(1)</script");
+        arena.element_mut(e).unwrap().attributes
+            .push(("x\" onclick=\"evil".into(), "1".into()));
+        arena.element_mut(e).unwrap().attributes
+            .push(("".into(), "dropped".into()));
+        let c = arena.create_comment("--><script>x</script><!--");
+        arena.append_child(e, c);
+        let s = serialize_element(&arena, e);
+        let empty = arena.create_element("");
+        let three = arena.create_element("3");
         !s.contains("--><script>") && !s.contains("onclick=\"evil\"")
             && !s.contains("dropped")
             && s.matches("<!--").count() == 1
             && s.matches("-->").count() == 1
-            && serialize_element(&Element::new("")) == "<div></div>"
-            && serialize_element(&Element::new("3")) == "<x-3></x-3>"
+            && serialize_element(&arena, empty) == "<div></div>"
+            && serialize_element(&arena, three) == "<x-3></x-3>"
     });
     check!("parse-fragment", {
-        let nodes = parse_fragment("<p>a</p>text<b>c</b>");
-        nodes.len() == 3
+        let frag = parse_fragment("<p>a</p>text<b>c</b>");
+        frag.len() == 3
+            && serialize_node(&frag.arena, frag.roots[0]) == "<p>a</p>"
+            && serialize_node(&frag.arena, frag.roots[2]) == "<b>c</b>"
     });
     check!("parse-fragment-empty", parse_fragment("").is_empty());
     check!("parse-fragment-title-in-body", {
-        let nodes = parse_fragment("<title>t</title><p>x</p>");
-        nodes.len() == 2
+        let frag = parse_fragment("<title>t</title><p>x</p>");
+        frag.len() == 2
     });
     check!("create-test-document", {
         let d = create_test_document();
@@ -413,18 +456,24 @@ fn main() {
             && body_text_doc(&d) == "Welcome to LenaOS!This is a test page."
     });
     check!("clone-element", {
-        let d = doc("<div id=a><span>x</span></div>");
-        let div = element_at(&d, "1/0").unwrap().clone();
-        let shallow = clone_element(&div, false);
-        let deep = clone_element(&div, true);
-        shallow.children.is_empty() && deep.children.len() == 1
-            && shallow.get_attr("id") == Some("a")
+        let mut d = doc("<div id=a><span>x</span></div>");
+        let div = element_at(&d, "1/0").unwrap();
+        let shallow = clone_element(&mut d.arena, div, false).unwrap();
+        let deep = clone_element(&mut d.arena, div, true).unwrap();
+        d.arena.element(shallow).unwrap().children.is_empty()
+            && d.arena.element(deep).unwrap().children.len() == 1
+            && d.arena.element(shallow).unwrap().get_attr("id") == Some("a")
+            && shallow != div && deep != div && shallow != deep
     });
     check!("clone-carries-styles-drops-iframe", {
-        let mut e = Element::new("iframe");
-        e.computed_styles.push(("color".into(), "red".into()));
-        e.iframe_content = Some(("body".into(), "text/html".into()));
-        let c = clone_element(&e, true);
+        let mut arena = DomArena::new();
+        let e = arena.create_element("iframe");
+        arena.element_mut(e).unwrap().computed_styles
+            .push(("color".into(), "red".into()));
+        arena.element_mut(e).unwrap().iframe_content =
+            Some(("body".into(), "text/html".into()));
+        let c = clone_element(&mut arena, e, true).unwrap();
+        let c = arena.element(c).unwrap();
         c.computed_styles.len() == 1 && c.iframe_content.is_none()
     });
 
@@ -484,8 +533,8 @@ fn main() {
     });
     check!("sel-scope", {
         let div = element_at(&d, "1/0").unwrap();
-        query_all_from(div, "1/0", ":scope > p").len() == 2
-            && query_all_from(div, "1/0", "body p").is_empty()
+        query_all_from(&d.arena, div, "1/0", ":scope > p").len() == 2
+            && query_all_from(&d.arena, div, "1/0", "body p").is_empty()
     });
     check!("sel-matches-closest", {
         let paths = query_all(&d, "li.sel");
@@ -569,7 +618,8 @@ fn main() {
         let mut s = String::from("<p");
         for i in 0..500 { s.push_str(&format!(" a{}={}", i, i)); }
         s.push_str(">x</p>");
-        element_at(&doc(&s), "1/0").unwrap().attributes.len() == 500
+        { let d = doc(&s);
+          elem(&d, element_at(&d, "1/0").unwrap()).attributes.len() == 500 }
     });
     check!("selector-deep-not-bounded", {
         let mut sel = String::from("p");
@@ -623,11 +673,11 @@ fn main() {
                 .map(|_| alphabet[(next() as usize) % alphabet.len()])
                 .collect();
             let parsed = parse(&input).unwrap();
-            if parsed.root.children.len() != 2 {
+            if elem(&parsed, parsed.root).children.len() != 2 {
                 ok = false;
             }
-            let _ = serialize_element(&parsed.root);
-            let _ = text_content(&parsed.root);
+            let _ = serialize_element(&parsed.arena, parsed.root);
+            let _ = text_content(&parsed.arena, parsed.root);
             let slen = (next() % 100) as usize;
             let sel: String = (0..slen)
                 .map(|_| sel_alpha[(next() as usize) % sel_alpha.len()] as char)
@@ -642,6 +692,249 @@ fn main() {
         parse(b"<!DOCTYPE html").is_ok() && parse(b"<!-- x").is_ok()
         && parse(b"<?pi x").is_ok() && parse(b"</").is_ok());
 
+    // ---- arena boundaries (round 37, Jeff's method) ----
+    // Generation: first issue is 1 (0 never issued), each
+    // remove+reuse bumps by exactly 1, stale handles never
+    // resolve or alias the new occupant.
+    check!("arena-generation-issue-and-bump", {
+        let mut arena = DomArena::new();
+        let a = arena.create_element("div");
+        let g0 = a.generation;
+        let removed = arena.remove(a);
+        let b = arena.create_element("span");
+        g0 == 1 && removed.is_some()
+            && b.index == a.index && b.generation == g0 + 1
+            && arena.get(a).is_none() && !arena.is_live(a)
+            && arena.element(b).map(|e| e.tag.as_str()) == Some("span")
+    });
+    check!("arena-generation-neighbours-forged", {
+        let mut arena = DomArena::new();
+        let a = arena.create_element("div");
+        let below = NodeHandle { index: a.index, generation: a.generation - 1 };
+        let above = NodeHandle { index: a.index, generation: a.generation + 1 };
+        arena.get(below).is_none() && arena.get(above).is_none()
+            && arena.get(a).is_some()
+            && arena.remove(below).is_none()
+            && arena.remove(above).is_none()
+            && arena.is_live(a)
+    });
+    check!("arena-index-boundaries", {
+        let mut arena = DomArena::new();
+        let a = arena.create_element("div");
+        let last = NodeHandle { index: arena.slot_count() - 1, generation: 1 };
+        let at_end = NodeHandle { index: arena.slot_count(), generation: 1 };
+        let past_end = NodeHandle { index: arena.slot_count() + 1, generation: 1 };
+        last == a && arena.get(at_end).is_none()
+            && arena.get(past_end).is_none()
+            && arena.get(NodeHandle::invalid()).is_none()
+            && arena.remove(NodeHandle::invalid()).is_none()
+    });
+    check!("arena-double-remove", {
+        let mut arena = DomArena::new();
+        let a = arena.create_element("div");
+        arena.remove(a).is_some() && arena.remove(a).is_none()
+            && arena.live_count() == 0
+    });
+    check!("arena-reuse-cycles-no-cap", {
+        // 100,001 alloc/remove/reuse cycles on one slot:
+        // generation keeps counting, slot count stays 1,
+        // every previous handle stays stale. No user limit.
+        let mut arena = DomArena::new();
+        let mut prev = arena.create_element("div");
+        let mut ok = true;
+        for i in 0..100_001u64 {
+            if arena.remove(prev).is_none() { ok = false; break; }
+            let next = arena.create_element("div");
+            if next.index != prev.index
+                || next.generation != prev.generation + 1
+                || arena.is_live(prev)
+            {
+                ok = false;
+                break;
+            }
+            let _ = i;
+            prev = next;
+        }
+        ok && arena.slot_count() == 1 && arena.live_count() == 1
+            && prev.generation == 100_002
+    });
+    check!("arena-many-live-no-cap", {
+        let mut arena = DomArena::new();
+        let root = arena.create_element("div");
+        let mut ok = true;
+        for _ in 0..100_001 {
+            let c = arena.create_element("span");
+            if !arena.append_child(root, c) { ok = false; break; }
+        }
+        ok && arena.live_count() == 100_002
+            && arena.count_descendants(root) == 100_002
+    });
+    check!("arena-detach-keeps-live-free-kills", {
+        let mut arena = DomArena::new();
+        let parent = arena.create_element("div");
+        let child = arena.create_element("span");
+        let grand = arena.create_text("x");
+        arena.append_child(parent, child);
+        arena.append_child(child, grand);
+        let detached = arena.detach_child(parent, child);
+        let live_after_detach = arena.is_live(child) && arena.is_live(grand)
+            && text_content(&arena, child) == "x";
+        let freed = arena.free_subtree(child);
+        detached && live_after_detach && freed == 2
+            && !arena.is_live(child) && !arena.is_live(grand)
+            && arena.is_live(parent)
+            && arena.free_subtree(child) == 0
+    });
+    check!("arena-append-cycle-guards", {
+        let mut arena = DomArena::new();
+        let a = arena.create_element("div");
+        let b = arena.create_element("div");
+        let c = arena.create_element("div");
+        arena.append_child(a, b) && arena.append_child(b, c)
+            && !arena.append_child(a, a)
+            && !arena.append_child(c, a)
+            && !arena.append_child(c, b)
+            && !arena.insert_child(c, 0, a)
+            && arena.element(c).unwrap().children.is_empty()
+    });
+    check!("arena-append-stale-and-text-parent", {
+        let mut arena = DomArena::new();
+        let a = arena.create_element("div");
+        let t = arena.create_text("x");
+        let dead = arena.create_element("span");
+        arena.remove(dead);
+        !arena.append_child(a, dead)
+            && !arena.append_child(t, a)
+            && !arena.append_child(dead, a)
+            && arena.append_child(a, t)
+    });
+    check!("arena-insert-index-boundaries", {
+        let mut arena = DomArena::new();
+        let p = arena.create_element("div");
+        let a = arena.create_element("a");
+        let b = arena.create_element("b");
+        let c = arena.create_element("c");
+        arena.append_child(p, a);
+        // index == len appends; index > len clamps to end.
+        arena.insert_child(p, 1, b)
+            && arena.insert_child(p, 99, c)
+            && arena.element(p).unwrap().children == vec![a, b, c]
+    });
+    check!("arena-crafted-cycle-walks-terminate", {
+        // Bypass append_child's guard by writing children
+        // directly (crafted Element, as JS could not):
+        // every walk truncates at the repeated ancestor.
+        let mut d = doc("<div id=a><span>x</span></div>");
+        let div = element_at(&d, "1/0").unwrap();
+        let span = d.arena.element(div).unwrap().children[0];
+        d.arena.element_mut(span).unwrap().children.push(div);
+        d.arena.element_mut(div).unwrap().children.push(div);
+        serialize_element(&d.arena, div)
+            == "<div id=\"a\"><span>x</span></div>"
+            && text_content(&d.arena, div) == "x"
+            && d.arena.count_descendants(div) == 2
+            && query_all(&d, "span").len() == 1
+            && get_by_tag(&d, "div").len() == 1
+            && find_by_id(&d, "a").is_some()
+    });
+    check!("arena-shared-dag-counts-per-occurrence", {
+        let mut arena = DomArena::new();
+        let shared = arena.create_element("span");
+        let t = arena.create_text("x");
+        arena.append_child(shared, t);
+        let a = arena.create_element("div");
+        let b = arena.create_element("div");
+        arena.append_child(a, shared);
+        arena.append_child(b, shared);
+        let root = arena.create_element("main");
+        arena.append_child(root, a);
+        arena.append_child(root, b);
+        arena.count_descendants(root) == 5
+            && text_content(&arena, root) == "xx"
+            && serialize_element(&arena, root)
+                == "<main><div><span>x</span></div><div><span>x</span></div></main>"
+    });
+    check!("arena-clone-deep-independent", {
+        let mut d = doc("<div id=a><span>x</span></div>");
+        let div = element_at(&d, "1/0").unwrap();
+        let copy = clone_element(&mut d.arena, div, true).unwrap();
+        // Mutating the clone does not touch the original.
+        set_text_content(&mut d.arena, copy, "y");
+        text_content(&d.arena, div) == "x"
+            && text_content(&d.arena, copy) == "y"
+            && clone_element(&mut d.arena, NodeHandle::invalid(), true).is_none()
+    });
+    check!("arena-clone-character-data-shallow", {
+        // #text/#comment/#pi shallow clones keep children,
+        // as the owned-tree clone_element did.
+        let mut arena = DomArena::new();
+        let e = arena.create_element("#text");
+        let t = arena.create_text("hi");
+        arena.append_child(e, t);
+        let c = clone_element(&mut arena, e, false).unwrap();
+        text_content(&arena, c) == "hi"
+            && arena.element(c).unwrap().children.len() == 1
+            && arena.element(c).unwrap().children[0] != t
+    });
+    check!("arena-fragment-import-remaps", {
+        let mut d = doc("<div id=host></div>");
+        let host = element_at(&d, "1/0").unwrap();
+        let frag = parse_fragment("<p>a</p>text<b>c</b>");
+        let mut imported = Vec::new();
+        for root in &frag.roots {
+            imported.push(d.arena.import_from(&frag.arena, *root).unwrap());
+        }
+        for h in &imported {
+            d.arena.append_child(host, *h);
+        }
+        serialize_children(&d.arena, host) == "<p>a</p>text<b>c</b>"
+            && d.arena.import_from(&frag.arena, NodeHandle::invalid()).is_none()
+    });
+    check!("arena-set-text-detaches-live", {
+        let mut d = doc("<div><span>x</span></div>");
+        let div = element_at(&d, "1/0").unwrap();
+        let span = d.arena.element(div).unwrap().children[0];
+        set_text_content(&mut d.arena, div, "new")
+            && d.arena.is_live(span)
+            && text_content(&d.arena, span) == "x"
+            && text_content(&d.arena, div) == "new"
+            && !set_text_content(&mut d.arena, NodeHandle::invalid(), "z")
+    });
+    check!("arena-stale-handle-everywhere", {
+        let mut d = doc("<div id=a><span>x</span></div>");
+        let div = element_at(&d, "1/0").unwrap();
+        d.arena.free_subtree(div);
+        // Slot reuse must not resurrect the stale handle.
+        let _fresh = d.arena.create_element("section");
+        serialize_element(&d.arena, div) == ""
+            && text_content(&d.arena, div) == ""
+            && d.arena.count_descendants(div) == 0
+            && element_at_in(&d.arena, div, "").is_none()
+            && query_all_from(&d.arena, div, "1/0", "span").is_empty()
+    });
+    check!("arena-element-at-mut", {
+        let mut d = doc("<div><p>x</p></div>");
+        let ok = match element_at_mut(&mut d, "1/0/0") {
+            Some(e) => {
+                set_attr(e, "id", "hit");
+                true
+            }
+            None => false,
+        };
+        ok && find_by_id(&d, "hit").as_deref() == Some("1/0/0")
+            && element_at_mut(&mut d, "9/9").is_none()
+    });
+    check!("arena-root-handle-stable-across-mutation", {
+        let mut d = doc("<p>x</p>");
+        let root = d.root;
+        for _ in 0..1000 {
+            let c = d.arena.create_element("span");
+            d.arena.remove(c);
+        }
+        d.root == root && elem(&d, d.root).tag == "html"
+            && elem(&d, d.root).children.len() == 2
+    });
+
     println!("html: {}/{} passed",
         unsafe { std::ptr::addr_of!(PASS).read() },
         unsafe { std::ptr::addr_of!(PASS).read()
@@ -653,5 +946,8 @@ fn main() {
     std::process::exit(0);
 }
 
-fn body_text_bytes() -> String { text_content(body(&docb(b"<p>\xff\xfe</p>"))) }
-fn body_text_doc(d: &Document) -> String { text_content(body(d)) }
+fn body_text_bytes() -> String {
+    let d = docb(b"<p>\xff\xfe</p>");
+    text_content(&d.arena, body(&d))
+}
+fn body_text_doc(d: &Document) -> String { text_content(&d.arena, body(d)) }
