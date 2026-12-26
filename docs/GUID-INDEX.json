@@ -1553,5 +1553,41 @@
   "rattle": null,
   "apps": "apps/apps/base.html",
   "tests": "UNTESTED"
+ },
+ {
+  "guid": "ea7def97-5b4a-5fbb-bf22-924de80ffba8",
+  "component": "dma-windows",
+  "area": "dma-windows",
+  "requirement": "dma-windows \u2014 DMA/IOMMU windows per device/domain (1.1 slice C per-mapping leaves), bounds model",
+  "design": "components/dma-windows/README.md",
+  "fs": "UNIMPLEMENTED",
+  "urs": "UNIMPLEMENTED",
+  "rust": "kernel/src/common/process/isolation.rs",
+  "rattle": "components/dma-windows/src/lib.rt",
+  "tests": "components/dma-windows/tests/differential.rs"
+ },
+ {
+  "guid": "8cbde355-d19f-52fe-8551-35f400ddaf43",
+  "component": "backup-plan",
+  "area": "backup-plan",
+  "requirement": "backup-plan \u2014 backup second-drive destination/restore planning (1.1 slice C), bounds model",
+  "design": "components/backup-plan/README.md",
+  "fs": "UNIMPLEMENTED",
+  "urs": "UNIMPLEMENTED",
+  "rust": "kernel/src/common/platform/backup_plan.rs",
+  "rattle": "components/backup-plan/src/lib.rt",
+  "tests": "components/backup-plan/tests/differential.rs"
+ },
+ {
+  "guid": "53cf3881-6a9b-50ca-9517-3ad92271d586",
+  "component": "ipp-discovery",
+  "area": "ipp-discovery",
+  "requirement": "ipp-discovery \u2014 IPP mDNS discovery/negotiation/polling caps (1.1), bounds model",
+  "design": "components/ipp-discovery/README.md",
+  "fs": "UNIMPLEMENTED",
+  "urs": "UNIMPLEMENTED",
+  "rust": "kernel/src/common/platform/ipp_discovery.rs",
+  "rattle": "components/ipp-discovery/src/lib.rt",
+  "tests": "components/ipp-discovery/tests/differential.rs"
  }
 ]

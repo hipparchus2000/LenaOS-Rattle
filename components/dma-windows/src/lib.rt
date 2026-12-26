@@ -1,0 +1,20 @@
+#![targets("x86_64-linux")]
+// LENAOS-LINK: ea7def97-5b4a-5fbb-bf22-924de80ffba8 component=dma-windows area=dma-windows
+//! dma-windows — DMA/IOMMU windows per device/domain (1.1 slice C per-mapping leaves), bounds model.
+//! Rattle 1.1 branch first slice (Jeff, 26 Dec 2026): contract-seeded
+//! bounds MODEL, honest stub — not a full translation of kernel/src/common/process/isolation.rs,
+//! not proved, mirrored=no. Full port queued in docs/RATTLE-1.1.md.
+pub const MAX_DMA_WINDOWS: usize = 16;
+#[total]
+pub fn window_count_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 16) }
+{ n <= MAX_DMA_WINDOWS }
+#[total]
+pub fn window_fits(iova: u64, len: u64, limit: u64) -> bool
+    requires { len > 0 }
+    ensures { result ≡ (iova + len <= limit) }
+{ iova.checked_add(len).map_or(false, |end| end <= limit) }
+#[total]
+pub fn generation_current(window_gen: u64, domain_gen: u64) -> bool
+    ensures { result ≡ (window_gen ≡ domain_gen) }
+{ window_gen == domain_gen }

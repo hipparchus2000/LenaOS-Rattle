@@ -1,0 +1,21 @@
+#![targets("x86_64-linux")]
+// LENAOS-LINK: 8cbde355-d19f-52fe-8551-35f400ddaf43 component=backup-plan area=backup-plan
+//! backup-plan — backup second-drive destination/restore planning (1.1 slice C), bounds model.
+//! Rattle 1.1 branch first slice (Jeff, 26 Dec 2026): contract-seeded
+//! bounds MODEL, honest stub — not a full translation of kernel/src/common/platform/backup_plan.rs,
+//! not proved, mirrored=no. Full port queued in docs/RATTLE-1.1.md.
+pub const DEST_PATH_MAX: usize = 192;
+pub const DEST_COMPONENT_MAX: usize = 128;
+pub const SECOND_DRIVE_MIN_SECTORS: u64 = 4096;
+#[total]
+pub fn dest_path_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 192) }
+{ n <= DEST_PATH_MAX }
+#[total]
+pub fn dest_component_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 128) }
+{ n <= DEST_COMPONENT_MAX }
+#[total]
+pub fn second_drive_big_enough(sectors: u64) -> bool
+    ensures { result ≡ (sectors >= 4096) }
+{ sectors >= SECOND_DRIVE_MIN_SECTORS }

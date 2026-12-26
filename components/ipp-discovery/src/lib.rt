@@ -1,0 +1,31 @@
+#![targets("x86_64-linux")]
+// LENAOS-LINK: 53cf3881-6a9b-50ca-9517-3ad92271d586 component=ipp-discovery area=ipp-discovery
+//! ipp-discovery — IPP mDNS discovery/negotiation/polling caps (1.1), bounds model.
+//! Rattle 1.1 branch first slice (Jeff, 26 Dec 2026): contract-seeded
+//! bounds MODEL, honest stub — not a full translation of kernel/src/common/platform/ipp_discovery.rs,
+//! not proved, mirrored=no. Full port queued in docs/RATTLE-1.1.md.
+pub const MAX_MDNS_PACKET: usize = 4096;
+pub const MAX_MDNS_RECORDS: usize = 128;
+pub const MAX_PRINTERS: usize = 16;
+pub const MAX_URI_LEN: usize = 1024;
+pub const POLL_MIN_INTERVAL_MS: u64 = 250;
+#[total]
+pub fn packet_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 4096) }
+{ n <= MAX_MDNS_PACKET }
+#[total]
+pub fn record_count_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 128) }
+{ n <= MAX_MDNS_RECORDS }
+#[total]
+pub fn printer_count_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 16) }
+{ n <= MAX_PRINTERS }
+#[total]
+pub fn uri_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 1024) }
+{ n <= MAX_URI_LEN }
+#[total]
+pub fn poll_interval_ok(ms: u64) -> bool
+    ensures { result ≡ (ms >= 250) }
+{ ms >= POLL_MIN_INTERVAL_MS }
