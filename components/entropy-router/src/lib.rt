@@ -1,0 +1,60 @@
+#![targets("x86_64-linux")]
+// LENAOS-LINK: 46fa99e8-5280-49ac-a39d-68a4da11224b component=entropy-router area=entropy-router
+//! entropy-router — entropy escalation caps/budget/gates (1.1), bounds model.
+//! Rattle 1.1 branch second slice (Jeff, 26 Dec 2026): contract-seeded
+//! bounds MODEL, honest stub — not a full translation of kernel/src/common/ai/entropy_router.rs,
+//! not proved, mirrored=no. Full port queued in docs/RATTLE-1.1.md.
+pub const MAX_URL_CHARS: usize = 512;
+pub const MAX_KEY_CHARS: usize = 256;
+pub const MAX_PROMPT_CHARS: usize = 4000;
+pub const MAX_CONTEXT_CHARS: usize = 1200;
+pub const MAX_DRAFT_CHARS: usize = 2000;
+pub const MAX_RESULT_CHARS: usize = 2000;
+pub const MAX_RESPONSE_SCAN_BYTES: usize = 65536;
+pub const MAX_BUDGET_MILLIPENCE: u32 = 100000;
+pub const MAX_ESCALATIONS_CAP: u32 = 1000;
+pub const SCORE_THRESHOLD_MILLI: u32 = 350;
+#[total]
+pub fn url_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 512) }
+{ n <= MAX_URL_CHARS }
+#[total]
+pub fn key_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 256) }
+{ n <= MAX_KEY_CHARS }
+#[total]
+pub fn prompt_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 4000) }
+{ n <= MAX_PROMPT_CHARS }
+#[total]
+pub fn context_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 1200) }
+{ n <= MAX_CONTEXT_CHARS }
+#[total]
+pub fn draft_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 2000) }
+{ n <= MAX_DRAFT_CHARS }
+#[total]
+pub fn result_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 2000) }
+{ n <= MAX_RESULT_CHARS }
+#[total]
+pub fn response_scan_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 65536) }
+{ n <= MAX_RESPONSE_SCAN_BYTES }
+#[total]
+pub fn budget_ok(n: u32) -> bool
+    ensures { result ≡ (n <= 100000) }
+{ n <= MAX_BUDGET_MILLIPENCE }
+#[total]
+pub fn escalations_ok(n: u32) -> bool
+    ensures { result ≡ (n <= 1000) }
+{ n <= MAX_ESCALATIONS_CAP }
+#[total]
+pub fn cost_positive(n: u32) -> bool
+    ensures { result ≡ (n > 0) }
+{ n > 0 }
+#[total]
+pub fn score_escalates(n: u32) -> bool
+    ensures { result ≡ (n >= 350) }
+{ n >= SCORE_THRESHOLD_MILLI }

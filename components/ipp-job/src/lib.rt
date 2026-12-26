@@ -1,0 +1,21 @@
+#![targets("x86_64-linux")]
+// LENAOS-LINK: 4c9ce017-6095-447b-8372-31c1960f73a5 component=ipp-job area=ipp-job
+//! ipp-job — IPP job decode attribute/value/depth caps (1.1), bounds model.
+//! Rattle 1.1 branch second slice (Jeff, 26 Dec 2026): contract-seeded
+//! bounds MODEL, honest stub — not a full translation of kernel/src/common/platform/ipp.rs,
+//! not proved, mirrored=no. Full port queued in docs/RATTLE-1.1.md.
+pub const MAX_ATTRIBUTES: usize = 512;
+pub const MAX_VALUES: usize = 4096;
+pub const MAX_COLLECTION_DEPTH: usize = 4;
+#[total]
+pub fn attribute_count_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 512) }
+{ n <= MAX_ATTRIBUTES }
+#[total]
+pub fn value_count_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 4096) }
+{ n <= MAX_VALUES }
+#[total]
+pub fn collection_depth_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 4) }
+{ n <= MAX_COLLECTION_DEPTH }

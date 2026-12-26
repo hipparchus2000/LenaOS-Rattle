@@ -1,0 +1,27 @@
+#![targets("x86_64-linux")]
+// LENAOS-LINK: 50802663-65bc-49b3-b04c-fddb8c2c1165 component=accessibility11 area=accessibility11
+//! accessibility11 — announce queue/text/kind caps + magnifier range (1.1), bounds model.
+//! Rattle 1.1 branch second slice (Jeff, 26 Dec 2026): contract-seeded
+//! bounds MODEL, honest stub — not a full translation of kernel/src/common/platform/accessibility11.rs,
+//! not proved, mirrored=no. Full port queued in docs/RATTLE-1.1.md.
+pub const QUEUE_CAP: usize = 16;
+pub const ANNOUNCE_TEXT_CAP: usize = 240;
+pub const ANNOUNCE_KIND_CAP: usize = 32;
+pub const MAG_MIN_TENTHS: u32 = 10;
+pub const MAG_MAX_TENTHS: u32 = 40;
+#[total]
+pub fn queue_len_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 16) }
+{ n <= QUEUE_CAP }
+#[total]
+pub fn announce_text_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 240) }
+{ n <= ANNOUNCE_TEXT_CAP }
+#[total]
+pub fn announce_kind_ok(n: usize) -> bool
+    ensures { result ≡ (n <= 32) }
+{ n <= ANNOUNCE_KIND_CAP }
+#[total]
+pub fn magnifier_tenths_ok(n: u32) -> bool
+    ensures { result ≡ (n >= 10 && n <= 40) }
+{ n >= MAG_MIN_TENTHS && n <= MAG_MAX_TENTHS }

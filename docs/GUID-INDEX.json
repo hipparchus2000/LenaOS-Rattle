@@ -1589,5 +1589,41 @@
   "rust": "kernel/src/common/platform/ipp_discovery.rs",
   "rattle": "components/ipp-discovery/src/lib.rt",
   "tests": "components/ipp-discovery/tests/differential.rs"
+ },
+ {
+  "guid": "46fa99e8-5280-49ac-a39d-68a4da11224b",
+  "component": "entropy-router",
+  "area": "entropy-router",
+  "requirement": "entropy-router \u2014 entropy escalation caps/budget/gates (1.1), bounds model",
+  "design": "components/entropy-router/README.md",
+  "fs": "UNIMPLEMENTED",
+  "urs": "UNIMPLEMENTED",
+  "rust": "kernel/src/common/ai/entropy_router.rs",
+  "rattle": "components/entropy-router/src/lib.rt",
+  "tests": "components/entropy-router/tests/differential.rs"
+ },
+ {
+  "guid": "50802663-65bc-49b3-b04c-fddb8c2c1165",
+  "component": "accessibility11",
+  "area": "accessibility11",
+  "requirement": "accessibility11 \u2014 announce queue/text/kind caps + magnifier range (1.1), bounds model",
+  "design": "components/accessibility11/README.md",
+  "fs": "UNIMPLEMENTED",
+  "urs": "UNIMPLEMENTED",
+  "rust": "kernel/src/common/platform/accessibility11.rs",
+  "rattle": "components/accessibility11/src/lib.rt",
+  "tests": "components/accessibility11/tests/differential.rs"
+ },
+ {
+  "guid": "4c9ce017-6095-447b-8372-31c1960f73a5",
+  "component": "ipp-job",
+  "area": "ipp-job",
+  "requirement": "ipp-job \u2014 IPP job decode attribute/value/depth caps (1.1), bounds model",
+  "design": "components/ipp-job/README.md",
+  "fs": "UNIMPLEMENTED",
+  "urs": "UNIMPLEMENTED",
+  "rust": "kernel/src/common/platform/ipp.rs",
+  "rattle": "components/ipp-job/src/lib.rt",
+  "tests": "components/ipp-job/tests/differential.rs"
  }
 ]
