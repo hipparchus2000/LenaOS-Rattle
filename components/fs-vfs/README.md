@@ -1,8 +1,9 @@
 # fs-vfs — virtual filesystem layer, mount table
 
-**UNVERIFIED — translated, not compiled or proved with Rattle.**
-Offline conversion, no server. Differential tests against
-contract-stripped Rust: **24/24 passed 20 Dec 2026**.
+**UNVERIFIED — fix of 26 Dec 2026 not compiled or proved
+with Rattle (re-proof owed); round-16 proof predates it.**
+Differential tests against contract-stripped Rust:
+**60/60 passed 26 Dec 2026** (was 24/24, 20 Dec).
 Preflight (`tools/preflight/preflight.py fs-vfs`): 1 clause,
 0 errors/warnings — contract lint only, not proof.
 
@@ -15,35 +16,40 @@ D2 crate/spin/lazy_static→host boundaries, D3 appended host block
 `Permissions::to_mode`. Sibling `boot_disk` is a placeholder
 module (converted separately as fs-boot-disk).
 
-## Findings pinned, not fixed
+## Fixed 26 Dec 2026 (mirrored in LenaOS kernel fs/mod.rs)
 
-- **`open()` is a stub**: it prefix-matches the mount table with
-  no path-boundary check (`/database` opens on the `/data`
-  mount, pinned) and no longest-prefix rule (first mount wins,
-  so `/` mounted early shadows `/data`), ignores `OpenFlags`,
-  never checks the file exists (the TODO in source), allocates
-  an fd, and there is no open-file table and no close/read/write
-  API in this file at all. Fds are monotonic, never reused.
-- Mount paths are unnormalised: `/data` and `/data/` are distinct
-  mount points (pinned), relative mount paths are accepted, and
-  duplicate detection is exact-string only.
-- `unmount` has no busy check; unmounting `/` is allowed
-  (pinned). `print_stats` holds the mount lock across
-  `fs.name()`/`fs.root()` calls.
-- `init()` is not idempotent (driver inits re-run, pinned) and
-  mounts no root filesystem.
-- `Permissions::default()` shadows the `Default` trait without
-  implementing it; `to_mode` has no setuid/sticky bits;
-  `Metadata` timestamps/uid/gid are always 0; `FsError::Success`
-  sits in the error enum; the `File`/`Directory` traits are
-  defined but unused in this file.
+- `open()` resolves for real: longest mount prefix on a
+  path boundary (`/database` no longer opens on `/data`,
+  `/` mounted early no longer shadows `/data`), component
+  walk through `FileSystem::lookup` (nonexistent =
+  NotFound, never a fake handle), `create` only for a
+  missing final component, `truncate` of an existing file
+  refused NotImplemented (trait has no truncate), flags
+  validated, directory write-open refused where driver
+  metadata is honest.
+- Fds come from a bounded open-file table
+  (MAX_OPEN_FILES 1024, fds 3..1027): lowest free slot,
+  never wrapped or reused while open, TooManyOpenFiles
+  at the cap. `close`/`read`/`write`/`seek` added.
+- Mount paths normalised (`/data/` == `/data`, relative
+  and `..` refused); unmount refused with open files.
 
-Fixes are LenaOS source changes for Jeff to commission;
-translation is verbatim.
+## Findings still pinned
+
+- `init()` is not idempotent (driver inits re-run, pinned)
+  and mounts no root filesystem.
+- `Permissions::default()` shadows the `Default` trait
+  without implementing it; `to_mode` has no setuid/sticky
+  bits; `Metadata` timestamps/uid/gid are always 0;
+  `FsError::Success` sits in the error enum; the
+  `File`/`Directory` traits are defined but unused.
+- Directory-write refusal depends on driver
+  `read_metadata`: exFAT/FAT32 report every non-root
+  inode as Regular, so VFS cannot refuse those there.
 
 ## Files
 - `src/lib.rt` — translation.
-- `tests/differential.rs` — 24 checks, strip recipe in header.
+- `tests/differential.rs` — 60 checks, strip recipe in header.
 
 ## Round 16 (21 Dec 2026, VM proved)
 

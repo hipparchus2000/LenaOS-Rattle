@@ -65,8 +65,15 @@
 //!   inputs already reduced mod p in value; round 16
 //!   states the limb-length half of that invariant in
 //!   contracts, the value half still lives in callers.
-//!   BigUint::sub likewise assumes self >= other in
-//!   value, with a limb-count requires as its contract.
+//!   The Fp requires (p limbs >= 1) likewise understates
+//!   "p is a nonzero prime": a zero-value p (limbs [0])
+//!   satisfies it. Since 26 Dec 2026 bignum fails closed
+//!   on those inputs (sub saturates, divmod/rem/modpow
+//!   return zero on a zero-value divisor/modulus) instead
+//!   of wrapping/panicking, so a degenerate p yields
+//!   garbage-but-bounded results, not a crash; params()
+//!   constants are nonzero, so no reachable path changes.
+//!   Differential 26/26 re-run against the new bignum.
 //! * sha256::hmac (source: super::sha256::hmac) --
 //!   components/sha256, proved; length-bounds requires.
 //! * rng::fill_bytes (source: super::rng) --

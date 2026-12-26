@@ -12,8 +12,20 @@ pub fn window_count_ok(n: usize) -> bool
 #[total]
 pub fn window_fits(iova: u64, len: u64, limit: u64) -> bool
     requires { len > 0 }
-    ensures { result ≡ (iova + len <= limit) }
-{ iova.checked_add(len).map_or(false, |end| end <= limit) }
+    ensures { result ≡ (iova <= limit && len <= limit - iova) }
+{
+    // Subtraction form, unambiguous under either spec
+    // arithmetic: iova + len wraps at (2^64-1, 1), so
+    // (iova + len <= limit) read wrapping is true at
+    // limit = 2^64-1 while the window does not fit.
+    // Here the first conjunct guards the subtraction
+    // (short-circuit &&: limit - iova is only evaluated
+    // when iova <= limit, so no underflow), and under
+    // truncated subtraction the second conjunct is
+    // len <= 0, false by the requires. Boundary
+    // vectors in tests/differential.rs.
+    iova <= limit && len <= limit - iova
+}
 #[total]
 pub fn generation_current(window_gen: u64, domain_gen: u64) -> bool
     ensures { result ≡ (window_gen ≡ domain_gen) }

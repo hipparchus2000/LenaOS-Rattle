@@ -28,7 +28,10 @@
 //! stream/model/tokenizer/dequant/matmul/tools/FS/timer
 //! boundaries (many source lines differ only by
 //! crate::println! -> println!);
-//! D4 ensures on parse_usize (result == result).
+//! D4 ensures on parse_usize: concrete-input clauses
+//! (empty -> None, "0" -> Some 0, "+1" -> Some 1, as
+//! Rust's usize FromStr; byte-list form, no string
+//! literal in a clause).
 //! Round 29 prove-prep (21 Dec 2026, local only):
 //! counted loops (print_logits/print_dequant/id lines/
 //! generation), saturating arithmetic, tensor-width cap
@@ -185,8 +188,11 @@ fn print_usage() {
     println!("[ai]   ai pipertest                        - Piper phoneme/spline golden legs");
 }
 
-fn parse_usize(s: &str) -> Option<usize>
-        ensures { result ≡ result }
+// pub for the differential boundary vectors (D6).
+pub fn parse_usize(s: &str) -> Option<usize>
+        ensures { length s.now ≡ 0 → result ≡ None }
+        ensures { s.now ≡ [ 48 ] → result ≡ Some 0 }
+        ensures { s.now ≡ [ 43, 49 ] → result ≡ Some 1 }
 {
     s.parse::<usize>().ok()
 }

@@ -6,18 +6,16 @@
 //   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^#!\[targets' \
 //     src/lib.rt | sed 's/, Drop)\]/)]/' > tests/lib.rs
 //   rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-bignum && /tmp/diff-bignum
-// (rustc on this machine: ~/.cargo/bin/rustc.) The -O matters
-// for two pins below: sub() precondition violations wrap
-// (the source's debug_assert was removed round 15, so
-// they now wrap in debug too); the tests accept either
-// wrap or panic and say which happened. Rattle verification
+// (rustc on this machine: ~/.cargo/bin/rustc.) Since the
+// 26 Dec 2026 fix, sub() underflow saturates and zero
+// divisor/modulus fail closed in both -O and debug (the
+// old wrap/panic pins are inverted below). Rattle verification
 // is still outstanding (next VM session) — a stripped-Rust
 // pass proves the bodies, not the contracts.
 #[path = "lib.rs"]
 mod lib;
 use lib::*;
 use std::cmp::Ordering;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
@@ -39,7 +37,10 @@ fn main() {
 
     check("zero-one-from-u32", BigUint::zero().is_zero()
         && BigUint::from_u32(0).is_zero() && !BigUint::one().is_zero()
-        && BigUint::zero().bit_len() == 0 && BigUint::one().bit_len() == 1);
+        && BigUint::zero().bit_len() == 0 && BigUint::one().bit_len() == 1
+        && !BigUint::zero().is_odd() && BigUint::one().is_odd()
+        && !BigUint::from_u32(2).is_odd() && BigUint::from_u32(3).is_odd()
+        && !a.is_odd() && b.is_odd());
     // Leading zero bytes tolerated; normalisation makes the
     // derived PartialEq value equality.
     check("from-be-leading-zeros-normalise",
@@ -74,24 +75,32 @@ fn main() {
     check("sub-borrow-chain-and-self",
         big("010000000000000000").sub(&BigUint::one()) == big("ffffffffffffffff")
         && a.sub(&a.clone()).is_zero());
-    // Precondition violation pin: debug_assert panics in
-    // debug; release wraps mod 2^32 (self has one limb).
-    let r = catch_unwind(AssertUnwindSafe(|| {
-        BigUint::from_u32(3).sub(&BigUint::from_u32(5))
-    }));
-    check("sub-underflow-wraps-or-debug-panics", match r {
-        Ok(v) => v == BigUint::from_u32(0xffff_fffe),
-        Err(_) => true,
-    });
-    // Limbs of `other` beyond self's length are ignored:
-    // 5 - (2^32 + 3) computes as 5 - 3 = 2 in release.
-    let r = catch_unwind(AssertUnwindSafe(|| {
-        BigUint::from_u32(5).sub(&big("0100000003"))
-    }));
-    check("sub-ignores-higher-limbs-of-other", match r {
-        Ok(v) => v == BigUint::from_u32(2),
-        Err(_) => true,
-    });
+    // Underflow (fixed 26 Dec 2026): the length-only
+    // contract admits sub([0],[1]) / sub(3,5), which used
+    // to wrap modulo 2^32. sub now saturates at zero and
+    // checked_sub returns None; neither panics, in -O or
+    // debug. Boundaries: equal, one less, one more.
+    check("sub-underflow-saturates",
+        BigUint::zero().sub(&BigUint::one()).is_zero()
+        && BigUint::from_u32(3).sub(&BigUint::from_u32(5)).is_zero()
+        && BigUint::from_u32(5).sub(&BigUint::from_u32(5)).is_zero()
+        && BigUint::from_u32(6).sub(&BigUint::from_u32(5)) == BigUint::one()
+        && BigUint::from_u32(4).sub(&BigUint::from_u32(5)).is_zero());
+    check("checked-sub-boundaries",
+        BigUint::zero().checked_sub(&BigUint::zero()) == Some(BigUint::zero())
+        && BigUint::one().checked_sub(&BigUint::one()) == Some(BigUint::zero())
+        && BigUint::one().checked_sub(&BigUint::zero()) == Some(BigUint::one())
+        && BigUint::zero().checked_sub(&BigUint::one()).is_none()
+        && BigUint::from_u32(3).checked_sub(&BigUint::from_u32(5)).is_none()
+        && a.checked_sub(&b) == Some(a.sub(&b))
+        && b.checked_sub(&a).is_none());
+    // Higher limbs of `other` are no longer ignored:
+    // 5 - (2^32 + 3) saturates / None, it is not 5 - 3 = 2.
+    check("sub-higher-limbs-of-other-not-ignored",
+        BigUint::from_u32(5).sub(&big("0100000003")).is_zero()
+        && BigUint::from_u32(5).checked_sub(&big("0100000003")).is_none()
+        && big("0100000003").checked_sub(&BigUint::from_u32(5))
+            == Some(big("fffffffe")));
 
     check("mul-big", a.mul(&b) == big("87c63cd49156671b488d68d17d3fcede0a0114109119dba864e22786164d4d304267f75551ba48bc914374420a2be385a78ba9fb69badf02d6c78249bf6ca3df4ea8f8efd296a7fd362a04e05099abebfde87b803038e11684d036123013e9e79c45d49645bd293f24ad1572fd8f5b4a37444c87b30dd0589695d04e75ae4c0b8dc57836828081c3db39381da6b3ba1be7cecedf3e3e0adc3fdc1d18338d396eb3bbba81e805c10526d34261e6c6ef891f71451892a5e2ab7f9c9c096c8350598dc57836828081c3db39381da6b3ba1be7cecedf3e3e0adc3fdc1d18338d396eb3bbba81e805c10526d34261e6c6ef891f71451892a5e2ab7f9c9c096c83505905ff3b61f12a1aa892abcf4c2973eb3dddcdbacead242f33daf9f5921d3fec3e7153c32c964b7848958fce1fdc9b0c0377e59b1d28eb03a8a8d519bfad16ac7a3f1c7f46afe9d9c6a50f333d561a0e2fe9e6535f0e0529c5bb0be70603794f871775e5eba24897c602262ceee937943ee82cf890df981252e906cbbaf6d5044e"));
     check("mul-zero-one-and-square-pattern",
@@ -104,9 +113,31 @@ fn main() {
         q.mul(&b).add(&r) == a && a.rem(&b) == r
         && b.divmod(&a) == (BigUint::zero(), b.clone())
         && a.divmod(&a.clone()) == (BigUint::one(), BigUint::zero()));
-    check("divmod-by-zero-panics", catch_unwind(AssertUnwindSafe(|| {
-        a.divmod(&BigUint::zero())
-    })).is_err());
+    // Zero divisor (fixed 26 Dec 2026): fail closed
+    // (0, 0) / 0, no panic. The limbs-[0] representation
+    // that the length-only requires admits cannot be
+    // constructed through the public API (limbs is
+    // private, constructors normalize), so it is covered
+    // by normalize-on-entry in the body, not directly
+    // here; from_be_bytes(&[0]) is the closest public
+    // zero. Boundaries: divisor 1, self == divisor,
+    // self one less than divisor.
+    check("divmod-by-zero-fails-closed",
+        a.divmod(&BigUint::zero()) == (BigUint::zero(), BigUint::zero())
+        && a.rem(&BigUint::zero()).is_zero()
+        && BigUint::zero().divmod(&BigUint::zero())
+            == (BigUint::zero(), BigUint::zero())
+        && a.divmod(&BigUint::from_be_bytes(&[0]))
+            == (BigUint::zero(), BigUint::zero()));
+    check("divmod-boundaries",
+        a.divmod(&BigUint::one()) == (a.clone(), BigUint::zero())
+        && a.divmod(&a.clone()) == (BigUint::one(), BigUint::zero())
+        && BigUint::from_u32(4).divmod(&BigUint::from_u32(5))
+            == (BigUint::zero(), BigUint::from_u32(4))
+        && BigUint::from_u32(5).divmod(&BigUint::from_u32(5))
+            == (BigUint::one(), BigUint::zero())
+        && BigUint::from_u32(6).divmod(&BigUint::from_u32(5))
+            == (BigUint::one(), BigUint::one()));
 
     // The source's own in-kernel vector (testing/mod.rs).
     check("modpow-source-vector-2-10-1000",
@@ -126,9 +157,15 @@ fn main() {
         && BigUint::zero().modpow(&BigUint::from_u32(5), &b).is_zero()
         && big("010000000000000000").modpow(&BigUint::one(), &b)
             == big("010000000000000000").rem(&b));
-    check("modpow-zero-modulus-panics", catch_unwind(AssertUnwindSafe(|| {
-        a.modpow(&BigUint::one(), &BigUint::zero())
-    })).is_err());
+    // Zero modulus: fail closed with zero, no panic
+    // (was an assert). Modulus 1 boundary stays zero.
+    check("modpow-zero-modulus-fails-closed",
+        a.modpow(&BigUint::one(), &BigUint::zero()).is_zero()
+        && a.modpow(&BigUint::zero(), &BigUint::zero()).is_zero()
+        && BigUint::zero().modpow(&BigUint::zero(), &BigUint::zero()).is_zero()
+        && a.modpow(&BigUint::one(), &BigUint::one()).is_zero()
+        && a.modpow(&BigUint::one(), &BigUint::from_u32(2)).is_zero()
+        && b.modpow(&BigUint::one(), &BigUint::from_u32(2)) == BigUint::one());
 
     println!("{pass} passed");
 }

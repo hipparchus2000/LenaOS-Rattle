@@ -1,0 +1,13 @@
+-- specs/Lib.antt — aes contract vocabulary.
+--
+-- nth is native.List's get_or with default 0, the same
+-- definition x25519 uses (round 16: stated via get_or so
+-- the native.List elements ruleset applies directly,
+-- instead of an opaque head symbol grind cannot unfold).
+-- Used by decrypt_in_place's zeroing-on-failure ensures.
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List
+from native.List use get_or
+
+abbrev pub nth : List ℕ → ℕ → ℕ
+nth xs i = get_or xs i 0

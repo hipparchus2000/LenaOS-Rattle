@@ -13,26 +13,27 @@
 // entry-set/checksum/upcase-table code, sharing nothing
 // with lib.rt) verifies what the write path leaves on disk,
 // plus remount round-trips through the component itself.
-// Expected values encode as-is behaviour, findings included:
-// sets the component writes have flags 0 (AllocationPossible
-// clear with an allocated cluster) and a NameHash over the
-// raw, not up-cased, units, while their SetChecksum is
-// correct. NOT run against Rattle.
+// 26 Dec 2026: spec-validity pins inverted. Sets the
+// component writes now carry AllocationPossible iff
+// FirstCluster is allocated, a NameHash over the up-cased
+// units, and directory lengths equal to the chain; mount
+// reconciles the bitmap against live chains; shared-chain
+// deletes keep the other set's data. NOT run against
+// Rattle.
 //   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|unconfined|derive\(Drop\))\]|^//!|^#!\[(targets|total)' \
-//     src/lib.rt | sed -e 's/, Drop)/)/g' -e 's/#\[derive(Drop)\]//' > tests/lib.rs
+//     src/lib.rt | sed -e 's/, Drop)/)/g' -e 's/#\[derive(Drop)\]//' -e 's/ + Drop + Unconditional//g' > tests/lib.rs
 //   ~/.cargo/bin/rustc --edition 2021 -O \
 //     -C overflow-checks=on tests/differential.rs \
 //     -o /tmp/diff-exfat-write && timeout 60 /tmp/diff-exfat-write
 // (Delete tests/lib.rs afterwards; it is generated.)
 //
-// Pinned by construction, not run: delete_file/fs_remove
-// free the chain before marking the set deleted, so a
-// device failure (or crash) between them leaves a live
-// entry pointing at free clusters -- the image model cannot
-// fail the second write while succeeding at the first.
-// Likewise rename's create-then-delete window leaving two
-// live sets on one chain, and stream write_chunk counting
-// `written` before a failing cluster write.
+// Pinned by construction, not run: stream write_chunk
+// counting `written` before a failing cluster write.
+// (Delete now marks the set deleted before freeing and
+// rename rolls back on delete failure, 26 Dec 2026; the
+// image model cannot fail the second write while
+// succeeding at the first, so those orderings are by
+// construction.)
 //
 // Round 34 (21 Dec 2026): pins for the fixed bugs inverted
 // (delete/overwrite-contig frees tail, rename-contig
@@ -43,9 +44,8 @@
 // refused), alloc-cap/offset/inode boundaries and a
 // seeded-random op sequence added (Jeff method:
 // limit-1/limit/limit+1, seeded random, type extremes).
-// Spec-validity pins (flags AllocationPossible clear,
-// raw NameHash, directory DataLength 0, boot sector
-// untouched) remain.
+// Spec-validity pins were inverted 26 Dec 2026 (see
+// above); boot sector untouched remains pinned.
 //
 // Layout: 512-byte sectors, 1 sector/cluster, FAT at sector
 // 24 (8 sectors, 2 FATs; the second is 0xFF garbage, so a
@@ -362,18 +362,18 @@ fn main() {
         && hello.hash_stored == spec_name_hash(&img, &hello.units)
         && hello.hash_stored != raw_name_hash(&hello.units));
 
-    // New file: ghost run reused, cluster 12, checksum right,
-    // NameHash raw (wrong per spec), flags 0 (wrong per spec).
+    // New file: ghost run reused, cluster 12, checksum,
+    // up-cased NameHash and AllocationPossible all spec.
     let fs = mount(base_image());
     fs.write_file("/new.txt", b"abc").unwrap();
     let img = fs.image_snapshot();
     let e = root_entry(&img, "new.txt");
-    check("write-new-file-spec-findings", e.off == 672 && e.first == 12
-        && e.data == 3 && e.valid == 3 && e.attrs == 0x20 && e.flags == 0
+    check("write-new-file-spec-valid", e.off == 672 && e.first == 12
+        && e.data == 3 && e.valid == 3 && e.attrs == 0x20 && e.flags == 1
         && e.timestamps == [FIXED_TS; 3]
         && e.csum_stored == e.csum_calc
-        && e.hash_stored == raw_name_hash(&e.units)
-        && e.hash_stored != spec_name_hash(&img, &e.units)
+        && e.hash_stored == spec_name_hash(&img, &e.units)
+        && e.hash_stored != raw_name_hash(&e.units)
         && bitmap_bit(&img, 12) && fat(&img, 12) == 0xFFFFFFFF
         && fat2(&img, 12) == 0xFFFFFFFF
         && img[24 * 512..25 * 512] == img[32 * 512..33 * 512]
@@ -386,7 +386,7 @@ fn main() {
     let img = fs.image_snapshot();
     let e = root_entry(&img, "ABC.TXT");
     check("write-uppercase-hash-correct", e.hash_stored == spec_name_hash(&img, &e.units)
-        && e.flags == 0 && e.csum_stored == e.csum_calc);
+        && e.flags == 1 && e.csum_stored == e.csum_calc);
 
     // Multi-cluster chain 12 -> 18 -> 19, zero-padded tail.
     let fs = mount(base_image());
@@ -409,6 +409,8 @@ fn main() {
     let (z, x, o) = (root_entry(&img, "zero.txt"), root_entry(&img, "exact.bin"),
                      root_entry(&img, "over.bin"));
     check("write-empty-exact-over", z.first == 0 && z.flags == 0 && z.data == 0
+        && z.hash_stored == spec_name_hash(&img, &z.units)
+        && x.flags == 1 && o.flags == 1
         && chain(&img, x.first).len() == 1 && chain(&img, o.first).len() == 2
         && remount(&fs).read_file("/zero.txt").unwrap().is_empty()
         && remount(&fs).read_file("/over.bin").unwrap().len() == 513);
@@ -489,15 +491,21 @@ fn main() {
     let img = fs.image_snapshot();
     check("overwrite-contig-frees-tail", root_entry(&img, "contig.bin").first == 12
         && !bitmap_bit(&img, 8) && !bitmap_bit(&img, 9));
-    // Shared chain: deleting one set frees the other's data.
+    // Shared chain: deleting one set must not free the
+    // other's data (26 Dec 2026); deleting the last
+    // reference frees it.
     let mut img0 = base_image();
     append_root(&mut img0, &file_set(&units("alias.txt"), 0x20, 1, 5, 17, 17));
     let fs = mount(img0);
     fs.delete_file("/hello.txt").unwrap();
     let img = fs.image_snapshot();
-    check("delete-shared-chain", find(&img, 2, "alias.txt").unwrap().first == 5
-        && !bitmap_bit(&img, 5) && fat(&img, 5) == 0
-        && fs.read_file("/alias.txt").unwrap() == b"hello exfat world");
+    let kept = find(&img, 2, "alias.txt").unwrap().first == 5
+        && bitmap_bit(&img, 5) && fat(&img, 5) == 0xFFFFFFFF
+        && fs.read_file("/alias.txt").unwrap() == b"hello exfat world";
+    fs.delete_file("/alias.txt").unwrap();
+    let img = fs.image_snapshot();
+    check("delete-shared-chain", kept
+        && !bitmap_bit(&img, 5) && fat(&img, 5) == 0);
 
     // Cyclic chain delete terminates (cycle entry freed
     // twice, bitmap clear idempotent); an entry pointing at
@@ -521,14 +529,14 @@ fn main() {
         && fs.list_dir("").unwrap().contains(&"rootptr.bin".to_string())
         && fs.read_file("/hello.txt").unwrap() == b"hello exfat world");
     // Rename basic: new set in the ghost run, old set deleted,
-    // chain/attrs/timestamps rebuilt, flags/hash findings.
+    // chain/attrs/timestamps rebuilt, flags/hash spec.
     let fs = mount(base_image());
     fs.rename_file("/hello.txt", "/greeting.txt").unwrap();
     let img = fs.image_snapshot();
     let e = root_entry(&img, "greeting.txt");
     let stream = dir_stream(&img, 2);
     check("rename-basic", e.off == 672 && e.first == 5 && e.data == 17
-        && e.flags == 0 && e.hash_stored == raw_name_hash(&e.units)
+        && e.flags == 1 && e.hash_stored == spec_name_hash(&img, &e.units)
         && e.csum_stored == e.csum_calc && e.timestamps == [FIXED_TS; 3]
         && stream[96] == 0x05
         && remount(&fs).read_file("/greeting.txt").unwrap() == b"hello exfat world"
@@ -539,13 +547,13 @@ fn main() {
     fs.rename_file("/contig.bin", "/moved.bin").unwrap();
     let img = fs.image_snapshot();
     let e = root_entry(&img, "moved.bin");
-    check("rename-contig-preserves-nofatchain", e.flags == 2 && e.first == 8 && e.data == 700
+    check("rename-contig-preserves-nofatchain", e.flags == 3 && e.first == 8 && e.data == 700
         && fs.read_file("/moved.bin").unwrap().len() == 700);
     // Rename preserves valid_len.
     let fs = mount(base_image());
     fs.rename_file("/valid.bin", "/v2.bin").unwrap();
     let e = root_entry(&fs.image_snapshot(), "v2.bin");
-    check("rename-preserves-valid-len", e.data == 10 && e.valid == 3 && e.flags == 0
+    check("rename-preserves-valid-len", e.data == 10 && e.valid == 3 && e.flags == 1
         && fs.read_file("/v2.bin").unwrap() == b"0123456789");
     // Case-only / self / existing / missing renames.
     let fs = mount(base_image());
@@ -569,22 +577,24 @@ fn main() {
     check("rename-dir-across", fs.read_file("/dest/sub/nested.txt").unwrap() == b"nest\n"
         && fs.list_dir("/dest").unwrap() == ["sub"]);
 
-    // create_dir: zeroed cluster, DataLength 0, flags 0.
+    // create_dir: zeroed cluster, DataLength = one
+    // cluster, AllocationPossible set, spec NameHash.
     let mut img0 = base_image();
     for b in &mut img0[coff(12)..coff(12) + 512] { *b = 0xFF; }
     let fs = mount(img0);
     fs.create_dir("/newdir").unwrap();
     let img = fs.image_snapshot();
     let e = root_entry(&img, "newdir");
-    check("create-dir", e.first == 12 && e.attrs == 0x10 && e.data == 0 && e.valid == 0
-        && e.flags == 0 && e.csum_stored == e.csum_calc
+    check("create-dir", e.first == 12 && e.attrs == 0x10 && e.data == 512 && e.valid == 512
+        && e.flags == 1 && e.hash_stored == spec_name_hash(&img, &e.units)
+        && e.csum_stored == e.csum_calc
         && img[coff(12)..coff(12) + 512].iter().all(|&b| b == 0)
         && fs.list_dir("/newdir").unwrap().is_empty()
         && fs.create_dir("/newdir") == Err(FsError::AlreadyExists)
         && fs.create_dir("/hello.txt") == Err(FsError::AlreadyExists)
         && fs.delete_file("/newdir") == Err(FsError::IsDirectory));
     // Directory extension: 6 files in a fresh dir; the dir
-    // entry's DataLength stays 0 however long the chain gets.
+    // entry's lengths track the chain (2 clusters).
     let fs = mount(base_image());
     fs.create_dir("/d").unwrap();
     for i in 1..=6 {
@@ -592,8 +602,9 @@ fn main() {
     }
     let img = fs.image_snapshot();
     let e = root_entry(&img, "d");
-    check("dir-extension-datalength-stale", chain(&img, e.first) == [12, 24]
-        && e.data == 0 && e.valid == 0
+    check("dir-extension-datalength-synced", chain(&img, e.first) == [12, 24]
+        && e.data == 1024 && e.valid == 1024 && e.flags == 1
+        && e.csum_stored == e.csum_calc
         && fs.list_dir("/d").unwrap().len() == 6
         && remount(&fs).read_file("/d/f6.txt").unwrap() == b"x");
     // Deleted-run reuse, exact and partial with leftover.
@@ -663,7 +674,10 @@ fn main() {
         && fs.rename_file("/a:b.txt", "/c.txt") == Err(FsError::InvalidArgument)
         && fs.write_file("/a:b.txt", b"x") == Err(FsError::InvalidArgument)
         && fs.fs_remove(INode::new(2), "a:b.txt").is_ok()
-        && !bitmap_bit(&fs.image_snapshot(), 14));
+        // Cluster 14 is shared with a-very-long-file-name.txt:
+        // removing one reference must not free it.
+        && bitmap_bit(&fs.image_snapshot(), 14)
+        && fs.read_file("/a-very-long-file-name.txt").unwrap() == b"long");
     // Unicode name: lookup follows the volume's upcase table.
     let fs = mount(base_image());
     fs.write_file("/na\u{ef}ve.txt", b"n").unwrap();
@@ -685,7 +699,7 @@ fn main() {
     fs.copy_file("/contig.bin", "/copy2.bin").unwrap();
     let img = fs.image_snapshot();
     let e = root_entry(&img, "copy2.bin");
-    check("copy-contig-source", chain(&img, e.first) == [12, 18] && e.flags == 0
+    check("copy-contig-source", chain(&img, e.first) == [12, 18] && e.flags == 1
         && fs.read_file("/copy2.bin").unwrap().len() == 700
         && bitmap_bit(&img, 8) && bitmap_bit(&img, 9));
     let fs = mount(base_image());
@@ -706,7 +720,8 @@ fn main() {
     let img = fs.image_snapshot();
     let e = root_entry(&img, "stream.bin");
     check("stream-writer-basic", chain(&img, e.first) == [12, 18, 19]
-        && e.flags == 0 && e.csum_stored == e.csum_calc
+        && e.flags == 1 && e.hash_stored == spec_name_hash(&img, &e.units)
+        && e.csum_stored == e.csum_calc
         && remount(&fs).read_file("/stream.bin").unwrap() == data);
     let fs = mount(base_image());
     let mut w = fs.create_stream_writer("/s.bin", 513).unwrap();
@@ -795,20 +810,34 @@ fn main() {
     let img = fs.image_snapshot();
     check("alloc-hint-skips-freed", root_entry(&img, "two.txt").first == 18
         && !bitmap_bit(&img, 12));
-    // Clear bitmap: alloc skips root/bitmap/upcase
-    // (round 34; was: root cluster handed out and
-    // overwritten). Ordinary live clusters are still
-    // trusted to the bitmap (cluster 5 here).
+    // Clear bitmap: mount reconciles it against every
+    // live chain (26 Dec 2026), so alloc gets a genuinely
+    // free cluster and no live file is overwritten.
     let mut img0 = base_image();
     for b in &mut img0[coff(3)..coff(3) + 16] { *b = 0; }
     let fs = mount(img0);
+    let reconciled_free = fs.free_cluster_count();
     fs.write_file("/x.txt", b"destroy").unwrap();
     let img = fs.image_snapshot();
-    check("alloc-skips-system-clusters", fs.free_cluster_count() == 127
-        && &img[coff(2)..coff(2) + 7] != b"destroy"
+    // 113, not 111: clusters 128/129 were allocated in
+    // bitmap/FAT but referenced by no entry, so they are
+    // genuinely free once the bitmap is rebuilt from the
+    // live tree.
+    check("alloc-bitmap-reconciled", reconciled_free == 113
+        && fs.free_cluster_count() == 112
         && fat(&img, 2) == 16
-        && root_entry(&img, "x.txt").first == 5
-        && fs.read_file("/x.txt").unwrap() == b"destroy");
+        && root_entry(&img, "x.txt").first == 12
+        && fs.read_file("/x.txt").unwrap() == b"destroy"
+        && fs.read_file("/hello.txt").unwrap() == b"hello exfat world"
+        && fs.read_file("/contig.bin").unwrap().len() == 700);
+    // NoFatChain tail bit clear: reconciliation marks the
+    // whole contiguous span, not just the first cluster.
+    let mut img0 = base_image();
+    img0[coff(3) + ((9 - 2) / 8)] &= !(1 << ((9 - 2) % 8));
+    let fs = mount(img0);
+    check("bitmap-reconcile-contig-tail",
+        bitmap_bit(&fs.image_snapshot(), 9)
+        && fs.free_cluster_count() == 111);
     // Short FAT: allocating past the cached FAT is
     // NoSpace, cache and disk in agreement (round 34).
     let mut img0 = base_image();
@@ -834,7 +863,7 @@ fn main() {
     let img = fs.image_snapshot();
     let e2 = root_entry(&img, "trait.txt");
     check("trait-create-write", inode.as_u64() == 12 && e.first == 12
-        && e.data == 0 && e.flags == 0
+        && e.data == 0 && e.flags == 1
         && e2.data == 12 && e2.valid == 12 && e2.csum_stored == e2.csum_calc
         && e2.hash_stored == e.hash_stored
         && fs.read_file("/trait.txt").unwrap() == b"hello\0\0\0\0\0xy"
@@ -965,7 +994,8 @@ fn main() {
 
     // Many-ops round trip: remount reads everything back;
     // every live set's SetChecksum verifies independently,
-    // while every set this component wrote has flags 0.
+    // and every set this component wrote is spec-valid
+    // (AllocationPossible set, up-cased NameHash).
     let fs = mount(base_image());
     fs.create_dir("/work").unwrap();
     fs.write_file("/work/one.txt", b"one").unwrap();
@@ -988,8 +1018,9 @@ fn main() {
         && all.iter().all(|p| p.csum_stored == p.csum_calc)
         && all.iter().filter(|p| ["work", "uno.txt", "two.bin",
             "hello-copy.txt", "stream.bin"].contains(&p.name.as_str()))
-            .all(|p| p.flags == 0
-                && p.hash_stored == raw_name_hash(&p.units)));
+            .all(|p| p.flags == 1
+                && p.hash_stored == spec_name_hash(&img, &p.units)
+                && (p.name != "work" || p.data == 512)));
 
     // Round 34: huge INode must not alias a low cluster
     // in write/create/remove (u32 limit-1/limit/limit+1,
@@ -1076,6 +1107,44 @@ fn main() {
             == Err(FsError::InvalidArgument)
         && fs.rename_file("/hello.txt", &format!("/{}", "y".repeat(5000)))
             == Err(FsError::InvalidArgument));
+
+    // Legacy directory set (DataLength 0, flags 0, as
+    // written before 26 Dec 2026): writing into it and
+    // renaming it both repair the lengths/flags.
+    let mut img0 = base_image();
+    write_root(&mut img0, 192, &file_set(&units("sub"), 0x10, 0, 6, 0, 0));
+    let fs = mount(img0);
+    fs.write_file("/sub/new.txt", b"n").unwrap();
+    let e = root_entry(&fs.image_snapshot(), "sub");
+    let legacy_repaired = e.data == 512 && e.valid == 512 && e.flags == 1
+        && e.csum_stored == e.csum_calc;
+    let mut img0 = base_image();
+    write_root(&mut img0, 192, &file_set(&units("sub"), 0x10, 0, 6, 0, 0));
+    let fs = mount(img0);
+    fs.rename_file("/sub", "/moved").unwrap();
+    let e = root_entry(&fs.image_snapshot(), "moved");
+    check("legacy-dir-length-repaired", legacy_repaired
+        && e.data == 512 && e.valid == 512 && e.flags == 1
+        && fs.read_file("/moved/nested.txt").unwrap() == b"nest\n");
+    // Legacy file set with AllocationPossible clear:
+    // trait write growth re-syncs the flag.
+    let mut img0 = base_image();
+    write_root(&mut img0, 96, &file_set(&units("hello.txt"), 0x20, 0, 5, 17, 17));
+    let fs = mount(img0);
+    fs.fs_write(INode::new(5), 17, b"!").unwrap();
+    let e = root_entry(&fs.image_snapshot(), "hello.txt");
+    check("legacy-allocationpossible-resynced",
+        e.flags == 1 && e.data == 18 && e.csum_stored == e.csum_calc);
+    // Overwrite one of two shared-chain sets: the other
+    // keeps its data and cluster.
+    let mut img0 = base_image();
+    append_root(&mut img0, &file_set(&units("alias.txt"), 0x20, 1, 5, 17, 17));
+    let fs = mount(img0);
+    fs.write_file("/hello.txt", b"hi").unwrap();
+    let img = fs.image_snapshot();
+    check("overwrite-shared-chain", bitmap_bit(&img, 5)
+        && fs.read_file("/alias.txt").unwrap() == b"hello exfat world"
+        && fs.read_file("/hello.txt").unwrap() == b"hi");
 
     // Seeded-random op sequence against a model, boundary
     // sizes mixed in (Jeff method).

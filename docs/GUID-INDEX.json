@@ -15,7 +15,7 @@
   "guid": "592705f0-dde3-557a-822e-adca05938ee3",
   "component": "aes",
   "area": "aes",
-  "requirement": "aes \u2014 a stub, not AES-GCM",
+  "requirement": "aes \u2014 AES-128/256-GCM (FIPS 197 + SP 800-38D)",
   "design": "components/aes/README.md",
   "fs": "UNIMPLEMENTED",
   "urs": "UNIMPLEMENTED",

@@ -13,6 +13,11 @@ from Rattle.exfat_write.crate.given use
   impl-ExFatFs-write_fat_sector-given,
   impl-ExFatFs-alloc_cluster-given,
   impl-ExFatFs-free_chain-given,
+  impl-ExFatFs-mark_chain-given,
+  impl-ExFatFs-walk_entries-given,
+  impl-ExFatFs-reconcile_bitmap-given,
+  impl-ExFatFs-chain_bytes-given,
+  impl-ExFatFs-sync_dir_length-given,
   impl-ExFatFs-free_contig-given,
   impl-ExFatFs-write_chain_bytes-given,
   impl-ExFatFs-extend_dir_chain-given,
@@ -362,4 +367,38 @@ impl-ExFatStreamWriter-a-write_chunk = record {
     (now.wc_step ≤ now.total)
     × (now.off ≤ now.total)
     × (now.self.old.written ≤ now.self.old.size);
+}
+
+-- 26 Dec 2026 metadata fix: new loops, counter bounds
+-- only (no clause weakened; re-proof owed).
+abbrev pub impl-ExFatFs-mark_chain {𝓁} :
+  impl-ExFatFs-mark_chain-given {𝓁, _}
+impl-ExFatFs-mark_chain = record {
+  loop-mc_i = λ now. now.mc_i ≤ now.n;
+  loop-mc_step = λ now. now.mc_step ≤ now.cc + 1;
+}
+
+abbrev pub impl-ExFatFs-walk_entries {𝓁} :
+  impl-ExFatFs-walk_entries-given {𝓁, _}
+impl-ExFatFs-walk_entries = record {
+  loop-walk_step = λ now. now.walk_step ≤ now.cc;
+  loop-walk_i = λ now. now.walk_i ≤ length now.entries;
+}
+
+abbrev pub impl-ExFatFs-reconcile_bitmap {𝓁} :
+  impl-ExFatFs-reconcile_bitmap-given {𝓁, _}
+impl-ExFatFs-reconcile_bitmap = record {
+  loop-rec_i = λ now. now.rec_i ≤ length now.live;
+}
+
+abbrev pub impl-ExFatFs-chain_bytes {𝓁} :
+  impl-ExFatFs-chain_bytes-given {𝓁, _}
+impl-ExFatFs-chain_bytes = record {
+  loop-cb_step = λ now. now.cb_step ≤ now.cc + 1;
+}
+
+abbrev pub impl-ExFatFs-sync_dir_length {𝓁} :
+  impl-ExFatFs-sync_dir_length-given {𝓁, _}
+impl-ExFatFs-sync_dir_length = record {
+  loop-sd_i = λ now. now.sd_i ≤ length now.targets;
 }

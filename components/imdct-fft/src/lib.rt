@@ -70,8 +70,12 @@
 //! tests/differential.rs, NOT fixed -- fixing is a LenaOS
 //! source change for Jeff to commission):
 //! * FftPlan::new does not enforce fft_smooth in release
-//!   (debug_assert only): new(0) builds an empty plan whose
-//!   twiddle() then panics (modulo 4*m = 0); new(7) works,
+//!   (debug_assert only), but does enforce 1 <= m <= 65536
+//!   (assert, not debug_assert): new(0)/new(65537) panic at
+//!   construction instead of twiddle() panicking later on
+//!   modulo 4*m = 0, and twiddle() itself is total (a
+//!   zero-size plan, unconstructible via new, yields
+//!   (0, 0)); new(7) works,
 //!   fft_rec falling back to the direct DFT, so a
 //!   non-smooth size silently computes correctly but
 //!   quadratically instead of being rejected.
@@ -388,11 +392,15 @@ impl FftPlan {
     /// Plan sizes in use are ≤ 8192 (Vorbis) / 1920
     /// (CELT); the 65536 bound keeps 4*m and every
     /// index product in fft_rec far from overflow.
-    /// m = 0 and non-smooth m still build (findings).
+    /// 1 <= m <= 65536 is asserted in release too:
+    /// m = 0 (twiddle modulo 4*m = 0) and m > 65536
+    /// panic here, at construction. Non-smooth m in
+    /// range still builds (finding).
     pub fn new(m: usize) -> FftPlan
-        requires { m ≤ 65536 }
+        requires { 1 ≤ m × m ≤ 65536 }
         ensures { result.m ≡ m × length result.tw ≡ 4 * m }
     {
+        assert!(m >= 1 && m <= 65536, "FftPlan size out of range");
         debug_assert!(fft_smooth(m));
         let total = 4 * m;
         let mut tw = Vec::with_capacity(total);
@@ -447,13 +455,17 @@ impl FftPlan {
     }
 
     /// exp(i pi idx / (2m)); idx wraps modulo 4m.
-    /// Requires a non-empty plan (round 17): twiddle()
-    /// on new(0) still panics on the modulo, as before;
-    /// the requires makes that a stated caller duty.
+    /// Requires a non-empty plan (round 17); the body is
+    /// total regardless: m = 0 (unconstructible via new,
+    /// which asserts 1 <= m) yields (0, 0) instead of
+    /// panicking on modulo 4*m = 0.
     #[inline]
     pub fn twiddle(&self, idx: usize) -> C32
         requires { 1 ≤ self.now.m × self.now.m ≤ 65536 × length self.now.tw ≡ 4 * self.now.m }
     {
+        if self.m == 0 {
+            return (0.0, 0.0);
+        }
         self.tw.get(idx % (4 * self.m)).copied().unwrap_or((0.0, 0.0))
     }
 }

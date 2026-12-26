@@ -278,6 +278,18 @@ fn main() {
         m.kv_bytes() == usize::MAX
     });
 
+    // parse_usize boundary vectors (the ensures clauses'
+    // concrete inputs, plus either side of the usize
+    // overflow boundary and rejected forms).
+    check!("parse_usize clause inputs", parse_usize("") == None
+        && parse_usize("0") == Some(0) && parse_usize("+1") == Some(1));
+    check!("parse_usize boundaries", parse_usize("007") == Some(7)
+        && parse_usize(&usize::MAX.to_string()) == Some(usize::MAX)
+        && parse_usize("18446744073709551616") == None
+        && parse_usize("-1") == None && parse_usize(" 1") == None
+        && parse_usize("1 ") == None && parse_usize("+") == None
+        && parse_usize("1_000") == None);
+
     println!("PASS {} FAIL {}", unsafe{PASS}, unsafe{FAIL});
     if unsafe{FAIL}>0 { std::process::exit(1); }
 }

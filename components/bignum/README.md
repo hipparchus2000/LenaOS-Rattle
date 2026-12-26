@@ -43,17 +43,15 @@ public numbers the source clones freely.
 
 ## Limits and quirks preserved (honest list)
 
-- `sub`/`sub_assign`: `self >= other` is caller-guaranteed,
-  checked only by `debug_assert`. Release builds wrap
-  modulo 2^(32·limbs(self)) on violation, and limbs of
-  `other` beyond self's length are ignored entirely
-  (`sub(5, 2^32+3) = 2`). Both pinned in tests (the tests
-  accept the debug-build panic instead of the wrap).
+- `sub`/`sub_assign` underflow: FIXED 26 Dec 2026 (see
+  end of file). Was wrap modulo 2^(32·limbs(self)) with
+  higher limbs of `other` ignored; now `checked_sub`
+  returns None, `sub`/`sub_assign` saturate at zero.
 - `to_be_bytes(len)` silently truncates if `len` is too
   small (value mod 256^len) and returns empty for `len = 0`.
-- `divmod`/`rem` panic on zero divisor, `modpow` panics on
-  zero modulus (assert, both build modes; contracts exclude
-  the domains). Modulus 1 gives 0; 0^0 mod m = 1 for m > 1.
+- Zero divisor/modulus: FIXED 26 Dec 2026, fail closed
+  with zero(s), no panic (see end of file). Modulus 1
+  gives 0; 0^0 mod m = 1 for m > 1.
 - Not constant-time (source says so): binary long division
   and square-and-multiply branch on bits. Fine for public
   RSA/ECDSA-verify inputs; must not be reused for secret
@@ -170,3 +168,43 @@ invariant field naming now actually exercised for the
 first time (file never parsed before); from_be_bytes
 returns arithmetic with the % clause. The value
 relations (result = self + other etc.) remain unclaimed.
+
+## 26 Dec 2026 — value-precondition understatement fixed
+
+The length-only requires clauses understated two value
+preconditions, and both were reachable within the stated
+contracts: `sub` required only other-limbs ≤ self-limbs,
+so `sub([0],[1])` wrapped to 2^32−1 (and higher limbs of
+`other` were ignored); `divmod`/`rem`/`modpow` required
+only divisor/modulus limbs ≥ 1, so a zero value carried
+as limbs `[0]` satisfied the contract, was not
+`is_zero()`, and produced a wrong quotient (a plain zero
+divisor panicked on assert). ECDSA's Fp requires
+(p limbs ≥ 1) understates the same way.
+
+Fix, bodies fail closed since the value relations still
+cannot be stated in clauses (no limb-value specs
+vocabulary) and no clause was weakened or changed:
+`checked_sub` added (None on underflow, mirroring LenaOS
+master), `sub` saturates at zero, `sub_assign` zeroes on
+underflow, `divmod`/`modpow` normalize divisor/modulus
+(and self) on entry and return zero(s) for a zero value.
+`is_odd` added, mirroring LenaOS. Divergence from LenaOS
+recorded: its `sub` panics on underflow; a #[total]
+Rattle body cannot panic on an input its requires
+admits, so saturation is the fail-closed form here.
+Callers guaranteeing the ordering (divmod internally,
+ECDSA Fp/params, RSA modpow) are unaffected — ECDSA
+differential re-run 26/26 with overflow checks on.
+
+Differential now 24/24 in both -O and debug: underflow
+saturation and checked_sub boundaries (equal / one less /
+one more, higher-limb other), divmod-by-zero and
+modpow-zero-modulus fail-closed pins (inverted from
+panic pins), divmod boundaries (divisor 1, equal, ±1).
+The limbs-[0] representation itself cannot be built
+through the public API (limbs private, constructors
+normalize), so that exact input is covered by
+normalize-on-entry in the body, not a direct test.
+Needs re-proof on the VM; invariants file annotated
+(normalized counts ≤ args counts, bounds unchanged).

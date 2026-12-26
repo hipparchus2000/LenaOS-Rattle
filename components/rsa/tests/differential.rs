@@ -7,7 +7,13 @@
 // decoding, NOT from this translation. The 521-bit key and
 // its PSS signature were constructed with Python (seeded
 // prime search, EMSA-PSS-ENCODE, sign with d) to pin the
-// emLen misalignment finding. The 1024-bit vectors are the
+// emLen misalignment finding; that pin is inverted since
+// the 26 Dec 2026 fix, and real-key boundary vectors at
+// modulus bit lengths 2040/2041/2048/2049 (limit-1/limit/
+// limit+1 around 2041 = 1 mod 8 and around 2048) were
+// generated the same way (seeded prime search, e = 65537,
+// EMSA-PSS-ENCODE SHA-256 salt 16, sign with d, verified
+// by Python pow() recovery of 0x00.. || EM). The 1024-bit vectors are the
 // source's own in-kernel test vectors (testing/mod.rs).
 // RSA depends on components/{bignum,sha256,sha384}, so the
 // strip recipe builds one lib.rs with each component as a
@@ -18,8 +24,10 @@
 //       grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]' \
 //         ../$m/src/lib.rt; echo '}'; done;
 //     echo 'pub mod rsa {';
-//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^//!' \
-//       src/lib.rt; echo '}'; } > tests/lib.rs
+//     grep -v -E '^\s*(ensures|requires) \{|^\s*#\[(total|derive\(Drop\))\]|^#!\[targets|^//!' \
+//       src/lib.rt | sed 's/, Drop)\]/)]/; s/^use bignum/use crate::bignum/;
+//       s/^use sha256/use crate::sha256/; s/^use sha384/use crate::sha384/';
+//     echo '}'; } > tests/lib.rs
 //   rustc --edition 2021 -O tests/differential.rs -o /tmp/diff-rsa && /tmp/diff-rsa
 // (rustc on this machine: ~/.cargo/bin/rustc.) Rattle
 // verification is still outstanding (next VM session) — a
@@ -58,6 +66,20 @@ const N1024: &str = "e81e4c6ca6b4b1b06f9f7dc83c268a4a45088a0c9eb08563ef6421b6b89
 const D1024: &str = "a3d796b1cf6ae4c6c6c53a3f0f02d06c63192fb205b36482b6f3d621567994ce";
 const PKCS1024: &str = "1a560b51d903a011b0b857f510065de5e21604fef958dabec9406640779a42c5985087e5e3d8b2ecd0bde1b73694a04ac4f01bdcbf31d9f4b39b5fb40c417cfcb1febcc57a21cdb01dcb97ae8af89864c4affd6d26cf433ccb6b88e86e303361b67ff42a8854d1464bc69d0ef7cadcc786e5d8842b846600c6065c83512b31f5";
 const PSS1024: &str = "0b3b720ebed19be1b4239c216197782a0fd10b281844a9331f30df2a4957631818153273f8474c09430337f115bd662540725b8308a88da2456fa79c21f68a574828a74ef0e8fdc71899b607d73eb1f055014bdaa8dfff1589bdd063a7065a8d0a6f39577d3179e682174aa84ac74f55082f66abc304aa325e2108e7d84e2a72";
+
+
+// Modulus bit-length boundary keys/signatures (see header).
+const NB2040: &str = "8b3d167dd9b30b345b3f346c4ce4dd778ac49f02e311e02c36d2847b150ee47d029956f10859d7ae7228dbbfe6b8df36dd923f40bd4f090215a6c70504950eb153451c3215a5d978c180bf75af8f8592a1933f8c5ae9751f13e78302af1d6e2c4ed5a48e6d22d0066e0c461f188a02bc1b5d53e0d866f5cc30556064da93a94f8b072a876825835b43478d547cb15335e3b58e67ec6ecef55dcc886257b130dde28acef90f638ddf83b5b16562a62b82c63caf313cbe991df313c7684a31f0f6c114baa073def2455a8648841e07d5f8f39dff710680b7231d75fa4c5b8061b1d5e75fdf6fde90e5897ce2c6a236b884042ab2c0fc2820f01577eb32762fff";
+const PSSB2040_SIG: &str = "285d4df725eb45d152fea43359ad8185187f5092bff9747939a72fa1cc9b5fa8a83a94526a798856167022a979ca450298c3fe41a418d765ee5bfcae8137197cb8d925883d93fec29275bf8a836204abc8f6fbaebf6f882067a826ac6947abce68afa50249def72949f7db04182e20b0c54cf0f747427260b6b9a4a17bc5b07925fdb5e03129fa6ff8729778df591616fe5b34d89cab4d8d87aec4064be9974483ea73472bb2868f4a51d245eb40ec09d4a8e03842cd52d9f314d40b720b9a4fc9b7a57c1868929643ce7cb27b829a43db62944ac74574692899511fe9c1782b6562b63405d1c1fe50872445fa2ea238cc8512765a0e542ad076d3202e29ef";
+const NB2041: &str = "01008d9ad8a857a198c8ea40bd22d04d3cbc210d223f2daaa95a163ee580d8ecded8df6d8d5c3a3e30278d03e922d39ad2500c12a53f19893b98e090679e223a135e8b8e41bec5531cb7ab855a15c1ee62826b114d003a94c08b669dd922db6d3bce453623f874c7695375f8cfd07c988c68763df4658daf405205793f54540ad4d889bbb2999ff861df4f3f017b69a47d8bbbddd890640711eed4a3eb2fcb4c877223853c0c01aabf8680b39f9c4a72282f7375dbb73cf74298860c57d9fd529621d296d0c351c85ad249b74eb0a279e7fc798929b16dd74731336f6e4bc1a899f840b70b8b931522cdf173b1b7908229d3992df5f2156f32956065575d8aed";
+const PSSB2041_SIG: &str = "008c0463e59fd7647e5db6c02215526610ff8fbafe3b952a14ed445d4a1fe85243849ac2fc67e1f40ae03128e3d2f969efcde3dbddf39dc471628d6b02edfe9f6ab3bbd50ab1872cbe4d412f9ce8e9281fb9a484b0758d05be9e49c0743970c688b6f7e02722a3cec898175c86389285fedd632c741eaa603553a1788244f0d2672665493a83911ff4d735835e555f340596041d6636530bf40d62a3d96b0369c6ee63c7a4b176a1d80cbfcaa2dc84b03613676c8a91bb671501269db8abeb68d4717ce5d8683dd7aeb3748bf32b27a286254f12d4212ff28c3f85aee6522c3dc4ad9a1ede102af4a845406d068b5c5ceaaf6bb2b4f8da883745892a59269873";
+const NB2048: &str = "8f0c423ea40b29ebcb8a59d08449764cdfc872d8041d01492322710a7db67e58ae82bd7d5efe292245be995343be206ef3ac8f9d966e22aee2f3bd127097b4ee601dea3a7bbea73209fe0dfb79f08db6b5e2642dc4dda63d33f95709e72775629c74b7503da50c2684f3b2b1ea7b1a524e2fe775d90f264a106ee5e248933e35d73e8a8805a3cf432fca00c916733d6cea4a229ceceed05ef51ebf6173f95cda0d2eec301f0fc5d138a3ceec3cf97cb81e2c55c154481e4d6437da33a59a1f962d00c0404eb59dd7173767d5f835c9a68c924e72c0b4c83d332900676328901597ddd0ca74115d7c836f87f3b41e62cc5e289d04488c0b7d51edce4cda02bea9";
+const PSSB2048_SIG: &str = "4c3d2fe9fe0a1380160b668f8f727a3f449702ae42bfb701085f5c27cf7d6228aca98a23c0ea349462848a732f4018e522d9815d9578f86bbf4094784c755de39e45ef6f5b47777fe1da644060d2e7336c679aec7bb7a26b3246d19807dca12ad993ca6be273cae76a1c93ff06bb0e7d3b670b2ccfd709f5566883a52823521b83b383770c195361809958ad1c2baac541774e82b8da3fb51b73a8d96b5706ca254a593595a35393ece92aad1dc97a83827a87154f118a074120e24fe3376e5c4b8603ef049b1f3907bebf68010f1921706940ce99b330ff870a6dcc59d60e84ad4b93a64932c5fb4a6ec6a24b72d589021dbb869a38195562517460442180e2";
+const NB2049: &str = "0145683965c8777abf92ffc6452184d73b912b2a53a97f30d920b0e11cfc032df38036bc3f60e4f095b15962b2d06101086d4e3a303169fafb2471557394cc1790f708bb9ba2450261e47640fd952a2c6bd299267993ec5e2f0d79b33ec76e32bd22fed26fcd831807f1196b100c6dc0c9fded4ccf5b3c0c0b5fad96ce3789841ec92c8b60df3062e3bec1c2c0bdeed1071870ef574c60bb6d26ad32124b2dbc094fa14bfa69f1bf175e69ea06a86f0df4e45bc51fa4c0764b74829db58cf2c7432d2abdf48c0578f24b1133788e1d7e100c808d4445e63aa043ca535487de6b3b57045323fe34190423f309c45b98730b6cec55f49d877a3669ec6a1d68fb15fb";
+const PSSB2049_SIG: &str = "0110ea07d4940c35d896b50d08f618bc0c8e49832745b326a392eb15d42882c70ebf9be43379f3b749f3a3d747e826dab6d5fab0b8aa04c02a8dc6d291c1b433eb2b8e9befe7d92e5cb658b5cf60c809f01a764c2bfa7ee796524cfa3b9a65ccd46a2aaef8899d2f0227d1a2ed71b648aa59cea26e72376622a75e780fb45384bd3f0abb28734a7a7b7ea8f5c5958dc9d0a4c974baba2a409b5ada758c1a62a2ad9d85bd250cbe12d5d2577b411092bb91e7a1313df87da86ed18a177597af9543a83c7c1b2f3a05f3c6eb082a8d729a541deea7ae262ac78447291712d77e820dae050409dc6628a7b593562d5557a728a49d58a71284bc162f4cd2c0079f3831";
+// Valid EMSA-PSS EM (SHA-256, salt 16, emLen 255) for the
+// leading-byte isolation check below.
+const EM255: &str = "47d2c7c50af5b921190b749a3e9e74774acca417ab7c51dc6cb9d2882f3d96e1b04bc6e98b50fcd647c093e6a2e119e3edcc25746ea1936e9008f8dc989d704e2335b835e92054d7eb2bee2c07411750ca4bdc2901be59d9dbf21cd359d88861615b3a29487aa8ea45490570f854a967e3688e2f4ada2644cbb2a06b01efb72a46d407d506f327c98b22bc4394eb737b06cd81165e2c6dcb389079258b0d3b68d6f47d0b192241565e9886de8f5f077b369627f57dbe393a127fa6202c4085bdf1c24020734fe0ae9d96488eab0f0e523f1f122b5f26ede19bd57fddfe84ac1f66914cd270faa324ff759c7b549e13b130c45137bf4598e7d350fa38481abc";
 
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
@@ -178,17 +200,58 @@ fn main() {
         && !pss_verify(&k_e1, RsaHash::Sha256, &d256, &pss_em_db, None)
         && !pss_verify(&k_ones, RsaHash::Sha256, &d256, &pss_em_top, None));
 
-    // FINDING pin: modulus bit_len 521 (1 mod 8). The raw
-    // operation recovers 00 || EM exactly as RFC 8017
-    // requires, yet pss_verify rejects the valid signature
-    // because it slices maskedDB/H from the start of the
-    // 66-byte buffer instead of dropping the leading zero.
+    // Modulus bit_len 521 (1 mod 8): raw operation recovers
+    // 00 || EM (k = 66, emLen = 65) and pss_verify now
+    // ACCEPTS the valid signature (finding fixed 26 Dec
+    // 2026; this pin previously asserted rejection).
     let k521 = key(N521, &[0x01, 0x00, 0x01]);
     check("pss-521-raw-em-is-correct", k521.key_len() == 66
         && k521.raw_verify(&unhex(PSS521_SIG)).unwrap()
             == [&[0u8][..], &unhex(PSS521_EM)[..]].concat());
-    check("pss-521-valid-signature-rejected-finding",
-        !pss_verify(&k521, RsaHash::Sha256, &d256, &unhex(PSS521_SIG), Some(16)));
+    check("pss-521-valid-signature-accepted",
+        pss_verify(&k521, RsaHash::Sha256, &d256, &unhex(PSS521_SIG), Some(16))
+        && !pss_verify(&k521, RsaHash::Sha256, &bad_digest, &unhex(PSS521_SIG), Some(16))
+        && !pss_verify(&k521, RsaHash::Sha256, &d256, &unhex(PSS521_SIG), Some(32)));
+
+    // Modulus bit-length boundaries with real keys
+    // (e = 65537, PSS SHA-256 salt 16): 2040 (k=emLen=255),
+    // 2041 (1 mod 8: k=256, emLen=255), 2048 (k=emLen=256),
+    // 2049 (1 mod 8: k=257, emLen=256). Each valid
+    // signature must verify; tampered digest/salt reject.
+    for (bits, n_hex, sig_hex, k_expect) in [
+        (2040, NB2040, PSSB2040_SIG, 255usize),
+        (2041, NB2041, PSSB2041_SIG, 256),
+        (2048, NB2048, PSSB2048_SIG, 256),
+        (2049, NB2049, PSSB2049_SIG, 257),
+    ] {
+        let kb = key(n_hex, &[0x01, 0x00, 0x01]);
+        check(&format!("pss-bitlen{bits}-valid-accepted"),
+            kb.key_len() == k_expect
+            && kb.n.bit_len() == bits
+            && pss_verify(&kb, RsaHash::Sha256, &d256, &unhex(sig_hex), Some(16)));
+        let mut bad_sig = unhex(sig_hex);
+        let last = bad_sig.len() - 1;
+        bad_sig[last] ^= 1;
+        check(&format!("pss-bitlen{bits}-tamper-rejects"),
+            !pss_verify(&kb, RsaHash::Sha256, &bad_digest, &unhex(sig_hex), Some(16))
+            && !pss_verify(&kb, RsaHash::Sha256, &d256, &bad_sig, Some(16))
+            && !pss_verify(&kb, RsaHash::Sha256, &d256, &unhex(sig_hex), None));
+    }
+
+    // Leading-byte isolation (e = 1, modulus 0x01ff..ff,
+    // bit_len 2041, k = 256, emLen = 255): 00 || EM255
+    // verifies, 01 || EM255 must reject even though the
+    // low emLen bytes are a valid EM -- the byte above
+    // emLen is required to be zero, not ignored.
+    let mut n2041_e1 = vec![0x01u8];
+    n2041_e1.extend_from_slice(&[0xffu8; 255]);
+    let k_e1_2041 = RsaPublicKey::from_be_bytes(&n2041_e1, &[1]);
+    let sig_zero_lead = [&[0u8][..], &unhex(EM255)[..]].concat();
+    let sig_one_lead = [&[1u8][..], &unhex(EM255)[..]].concat();
+    check("pss-2041-leading-byte-must-be-zero",
+        k_e1_2041.n.bit_len() == 2041
+        && pss_verify(&k_e1_2041, RsaHash::Sha256, &d256, &sig_zero_lead, Some(16))
+        && !pss_verify(&k_e1_2041, RsaHash::Sha256, &d256, &sig_one_lead, Some(16)));
 
     // Round 16 fix: pss_verify used to panic (not false)
     // when salt_len == masked_db_len (223 for this
@@ -198,7 +261,10 @@ fn main() {
     // parameters reach both via the x509 caller; both now
     // fail closed.
     check("pss-salt-len-eq-masked-db-false",
-        !pss_verify(&k2048, RsaHash::Sha256, &d256, &unhex(PSS256), Some(223)));
+        !pss_verify(&k2048, RsaHash::Sha256, &d256, &unhex(PSS256), Some(223))
+        && !pss_verify(&k2048, RsaHash::Sha256, &d256, &unhex(PSS256), Some(222))
+        && !pss_verify(&k2048, RsaHash::Sha256, &d256, &unhex(PSS256), Some(224))
+        && !pss_verify(&k2048, RsaHash::Sha256, &d256, &unhex(PSS256), Some(usize::MAX)));
     let mut n512 = vec![0x80u8]; n512.extend_from_slice(&[0u8; 62]); n512.push(1);
     let k512 = RsaPublicKey::from_be_bytes(&n512, &[1]);
     let mut sig512 = vec![0u8; 63]; sig512.push(0xbc);

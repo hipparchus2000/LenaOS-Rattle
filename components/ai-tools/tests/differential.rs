@@ -48,7 +48,11 @@ fn main() {
     // Registry
     check!("9 tools", TOOLS.len() == 9);
     check!("3 mutations", TOOLS.iter().filter(|t| t.mutation).count() == 3);
-    check!("is_mutation", is_mutation("write_note") && !is_mutation("get_time") && !is_mutation("nope"));
+    check!("is_mutation", is_mutation("write_note") && !is_mutation("get_time") && !is_mutation("nope") && !is_mutation(""));
+    // The explicit match in is_mutation must never drift
+    // from the TOOLS table's mutation flags.
+    check!("is_mutation matches TOOLS table",
+        TOOLS.iter().all(|t| is_mutation(t.name) == t.mutation));
     check!("tool_spec", tool_spec("read_file").map(|t| t.args) == Some("(path: string)"));
     check!("tool_spec unknown", tool_spec("nope").is_none());
     check!("terse advertises all", TOOLS.iter().all(|t| TOOLS_SYSTEM_TERSE.contains(t.name)));

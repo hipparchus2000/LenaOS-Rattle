@@ -2548,8 +2548,13 @@ fn main() {
         false);
     wclip.drain_microtasks();
     wclip.drain_microtasks();
-    check!("clipboard writeText/readText BOUNDARY round-trip",
-        ok_dom(&mut wclip, "globalThis.__c", "hello"));
+    // Default-deny boundary: clipboard.write/read are
+    // not granted standalone, so writeText drops the
+    // text and readText resolves empty. A linked build
+    // with the real permissions component grants per
+    // policy; this stub must never allow-all.
+    check!("clipboard BOUNDARY default-deny (no round-trip)",
+        ok_dom(&mut wclip, "globalThis.__c", ""));
     check!("beacon BOUNDARY false, performance/crypto shape",
         ok_dom(&mut w, "navigator.sendBeacon('https://example.test/x')",
             "false")
@@ -2589,13 +2594,29 @@ fn main() {
             "undefined")
         && ok_dom(&mut wws, "try{new WebSocket('ws://example.test/').close(42)}catch(e){e.name}",
             "InvalidAccessError"));
-    check!("LenaOS broker BOUNDARY identity/permissions/private null",
+    check!("LenaOS broker BOUNDARY identity/permissions default-deny/private null",
         ok_dom(&mut w, "LenaOS.identity().tier+','+LenaOS.hasPermission('x')+','+LenaOS.requestPermission('x')+','+LenaOS.permissions().length",
-            "other,true,true,0")
+            "other,false,false,0")
         && ok_dom(&mut w, "LenaOS.privateRead('f')+','+LenaOS.privateList().length+','+LenaOS.privateWrite('f','v')+','+LenaOS.collectionList('c')",
             "null,0,false,null")
         && ok_dom(&mut w, "LenaOS.composeEmail('a','b','c')+','+LenaOS.notify('t','b')+','+LenaOS.mailDrafts()",
-            "true,true,null"));
+            "false,true,null"));
+    // Link-time marker + direct default-deny: even a
+    // principal declaring the capability is denied by
+    // the stub (declaration is not a grant); a linked
+    // build must supply the real permissions component
+    // and assert this marker absent/false there.
+    check!("permissions BOUNDARY stub marker + default-deny direct", {
+        let mut p = principal_for_url("https://example.test/");
+        p.declared.push(String::from("print"));
+        p.declared.push(String::from("network.web"));
+        PERMISSIONS_BOUNDARY_IS_DEFAULT_DENY_STUB
+            && !p.can("print") && !p.request("print")
+            && !p.authorize("print") && !p.can("network.web")
+            && check_file_read(&p, "/etc/passwd").is_err()
+            && check_network(&p, "https://example.test/", false).is_err()
+            && check_network(&p, "https://example.test/", true).is_err()
+    });
     check!("native_ctor Response/Headers/streams/observers real, STUB tail handlers",
         ok_dom(&mut w, "new Response('hi').status+','+new Response('hi',{status:404}).ok+','+new Headers({A:'b'}).get('a')",
             "200,false,b")

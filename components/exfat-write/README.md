@@ -1,4 +1,4 @@
-# exfat-write — write path, entry sets not quite spec-valid
+# exfat-write — write path, entry sets spec-valid (26 Dec 2026)
 
 **UNVERIFIED — round 34 prove attempt 2 failed with 3
 errors (21 Dec 2026); fix iteration 2 applied locally,
@@ -38,6 +38,20 @@ tail — was fixed both sides in round 34, below; the
 AllocationPossible/NameHash/directory-DataLength/boot-
 sector findings remain Jeff's call, pinned in
 `write-new-file-spec-findings`.)
+
+**26 Dec 2026 fix (unproved, re-proof owed; mirrored in
+LenaOS kernel):** NameHash over up-cased units,
+AllocationPossible set iff FirstCluster allocated,
+directory DataLength/ValidDataLength created at one
+cluster and re-synced to the chain on extension/write
+(legacy 0 repaired), mount reconciles the bitmap
+against every live chain (clear bit for a live cluster
+never handed out; unreferenced clusters become free),
+shared-chain delete/overwrite keeps the other set's
+data, delete marks before freeing, rename rolls back
+on delete failure and repairs directory lengths.
+Differential **73/73** stripped, overflow-checks on.
+Boot sector still never written (PercentInUse stale).
 
 This component complements `components/exfat-read` (the read
 path): everything that mutates an image. The mount/read

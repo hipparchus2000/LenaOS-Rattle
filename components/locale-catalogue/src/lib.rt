@@ -49,7 +49,8 @@ impl Locale {
         ensures { result < 14 }
     {
         // Counted scan (round 25): same first-match position
-        // in ALL as iter().position(...).unwrap_or(0), without
+        // in ALL as an iter().position(pred).unwrap_or(0)
+        // scan, without
         // a closure contract; ALL lists every variant, so the
         // 0 fallback is unreachable as before.
         for i in 0..14usize {
@@ -463,11 +464,15 @@ pub mod i18n {
 //! compares `result.now` against byte lists ("zero" =
 //! [ 122, 101, 114, 111 ], etc.). UNVERIFIED until the next
 //! VM session — see docs/CONTRACT-FIXES.md. `#[total]` /
-//! `ensures { ... }` are obligations, not proved facts.
+//! the ensures clauses in this file (column result
+//! < 13; plural_category's six byte-list categories;
+//! first_weekday result 0/5/6) are obligations, not
+//! proved facts.
 //!
 //! Translation deltas from the Rust source (only these):
 //! - `String`/`Vec` ->
-//!   `std::...` (Rattle target is Linux userspace, not
+//!   `std::string::String`/`std::vec::Vec` (Rattle
+//!   target is Linux userspace, not
 //!   bare-metal kernel); `format!` -> `format!`.
 //! - `super::i18n_table::CATALOGUE` ->
 //!   `crate::catalogue_table::CATALOGUE`;

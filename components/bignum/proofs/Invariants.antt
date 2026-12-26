@@ -146,6 +146,10 @@ impl-BigUint-divmod = record {
   -- i/32 + 1 ≤ limbs(self) from i < nbits, div
   -- arithmetic for the tactic). The bounds clauses
   -- discharge set_bit's requires (i < 2^62, round 15).
+  -- 26 Dec 2026: divmod normalizes self/divisor on entry
+  -- and returns (0,0) on a zero-value divisor; normalized
+  -- limb counts are <= the args' counts (normalize
+  -- ensures), so every bound below still holds as stated.
   loop-step = λ now.
     (now.step ≤ now.nbits)
     × (now.nbits ≤ length now.args.self.now.limbs * 32)
@@ -159,6 +163,9 @@ impl-BigUint-divmod = record {
 
 abbrev pub impl-BigUint-modpow {𝓁} : impl-BigUint-modpow-given {𝓁, _}
 impl-BigUint-modpow = record {
+  -- 26 Dec 2026: modpow normalizes the modulus and
+  -- returns zero on a zero-value modulus before the loop;
+  -- normalized count <= args count, bounds unchanged.
   -- result and base are remainders mod modulus, so their
   -- limb counts stay within modulus's (< 2^56); that
   -- discharges mul's sum bound (< 2^57) and rem's input

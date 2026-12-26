@@ -6,8 +6,10 @@
 // directly in this file with std f64 sin/cos (independent of
 // the mixed-radix recursion and the Taylor sin_cos_f64), NOT
 // by echoing the implementation. Findings pinned: FftPlan::new
-// does not enforce fft_smooth in release (new(0) twiddle
-// panics, new(7) computes via the direct fallback), short
+// does not enforce fft_smooth in release (new(7) computes
+// via the direct fallback) but asserts 1 <= m <= 65536
+// (new(0)/new(65537) panic at construction; boundary
+// vectors below), short
 // buffers panic instead of erroring, odd-plan dct4 truncates
 // N. NOT run against Rattle.
 //   grep -v -E '^\s*(ensures|requires) \{|^\s*#\[total\]|^//!|^#!\[targets' \
@@ -130,8 +132,20 @@ fn main() {
         dct4_via_fft(&p, &[1.0, 2.0], &mut d, &mut s, &mut out);
         close(out[0], 2.126627, 1e-5) && close(out[1], -1.3143278, 1e-5)
     });
-    check!("FINDING plan0 twiddle panics", panics(|| { let p = FftPlan::new(0); let _ = p.twiddle(0); }));
-    check!("plan0 size is 0, no panic to build", FftPlan::new(0).size() == 0);
+    // Size boundaries: 0 and 65537 panic at construction
+    // (assert, release too); 1 and 65536 build and twiddle.
+    check!("plan size 0 panics at construction", panics(|| { let _ = FftPlan::new(0); }));
+    check!("plan size 65537 panics at construction", panics(|| { let _ = FftPlan::new(65537); }));
+    check!("plan size 1 builds, twiddle wraps", {
+        let p = FftPlan::new(1);
+        p.size() == 1 && cclose(p.twiddle(0), (1.0, 0.0), 1e-6)
+            && cclose(p.twiddle(5), (0.0, 1.0), 1e-6)
+    });
+    check!("plan size 65536 builds, twiddle wraps", {
+        let p = FftPlan::new(65536);
+        p.size() == 65536 && cclose(p.twiddle(0), (1.0, 0.0), 1e-6)
+            && cclose(p.twiddle(4 * 65536), (1.0, 0.0), 1e-6)
+    });
     check!("r22 short scratch no longer panics (get_mut drops writes)", !panics(|| {
         let mut d = vec![(1.0,0.0); 4];
         let mut s = vec![(0.0,0.0); 2];

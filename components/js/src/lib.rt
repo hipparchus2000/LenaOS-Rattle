@@ -197,7 +197,10 @@
 //!   7) JsRegex is the whole regex engine duplicated from
 //!   components/regex renamed/wrapped in a module (slice 1
 //!   had it reduced to pattern + flag bools), Principal
-//!   gains tier/request, permission checks allow, and the
+//!   gains tier/request, permission checks default-deny
+//!   (fail closed; the real permissions server must be
+//!   linked for any grant -- see
+//!   PERMISSIONS_BOUNDARY_IS_DEFAULT_DENY_STUB), and the
 //!   net/http/fs shapes http_request touches are reduced
 //!   (network never configured, DHCP never starts, no
 //!   file exists) so http_request always returns Err and
@@ -217,7 +220,8 @@
 //!   combinators/pseudo-classes; query_all widened to
 //!   the same matching, root included, element-scoped
 //!   searches exclude the scope), and
-//!   Principal::authorize allows (print proceeds); and
+//!   Principal::authorize default-denies (print does not
+//!   proceed standalone); and
 //!   (slice 10) boot-disk write accepted-and-discarded
 //!   (localStorage in-memory only here), emergency reserve
 //!   never releases, with_system_broker runs its closure,
@@ -229,7 +233,7 @@
 //!   RTC (now_ms takes its fixed-base fallback, so
 //!   performance.timeOrigin is 2026-01-01 + ticks),
 //!   Principal can/request/effective_capabilities/tier
-//!   name reduced and allowing, the perm broker surface
+//!   name reduced and default-denying, the perm broker surface
 //!   failing file/collection reads/writes (null/false to
 //!   JS; notify allowed, compose inert, mail_drafts
 //!   empty), the platform clipboard a process-global
@@ -3501,6 +3505,14 @@ impl Tier {
         }
     }
 }
+/// Link-time marker: this standalone boundary grants
+/// nothing. A linked browser build must replace this
+/// boundary with the real permissions component
+/// (components/permissions) and assert this marker is
+/// absent/false there; if the stub is linked by mistake
+/// every check below fails closed instead of allowing.
+pub const PERMISSIONS_BOUNDARY_IS_DEFAULT_DENY_STUB: bool = true;
+const _: () = assert!(PERMISSIONS_BOUNDARY_IS_DEFAULT_DENY_STUB);
 impl Principal {
     // BOUNDARY (D2, slice 5): storage partition key; the
     // permissions server owns the real derivation.
@@ -3509,38 +3521,45 @@ impl Principal {
     }
     // BOUNDARY (D2, slice 7): just-in-time permission
     // request; the permissions server owns prompting.
+    // Default-deny: standalone, nothing is granted, not
+    // even a declared capability (a declaration is not a
+    // user grant). The real permissions component, when
+    // linked, owns prompting and grants.
     pub fn request(&self, _what: &str) -> bool {
-        // BOUNDARY (D2, slice 10): request() returns whether
-        // the capability was granted (native_lenaos_broker
-        // reads it as a bool); allowing, as authorize below.
-        true
+        false
     }
     // BOUNDARY (D2, slice 10): capability checks the broker
-    // and clipboard call; allowing, and effective
-    // capabilities are just the declared list.
+    // and clipboard call; default-deny standalone, and
+    // effective capabilities are just the declared list
+    // (declarations, not grants -- can() still denies).
     pub fn can(&self, _what: &str) -> bool {
-        true
+        false
     }
     pub fn effective_capabilities(&self) -> Vec<String> {
         self.declared.clone()
     }
     // BOUNDARY (D2, slice 9): permission check
-    // native_window_method print calls; allowing, as the
-    // slice-7 checks above.
+    // native_window_method print calls; default-deny, as
+    // the slice-7 checks above.
     pub fn authorize(&self, _what: &str) -> bool {
-        true
+        false
     }
 }
 // BOUNDARY (D2, slice 7): permission checks http_request
 // calls. The permissions server owns the real policy; here
-// reads/network are allowed and the network/filesystem
-// boundaries below are what fail, so fetch/XHR still reject
-// exactly as they did at the slice-6 http_request stub.
+// reads/network default-deny (fail closed), so fetch/XHR
+// reject at the permission check standalone. A linked
+// build must supply the real permissions component (see
+// PERMISSIONS_BOUNDARY_IS_DEFAULT_DENY_STUB).
 pub fn check_file_read(_p: &Principal, _path: &str) -> Result<(), String> {
-    Ok(())
+    Err(String::from(
+        "file read denied: no permissions server linked",
+    ))
 }
 pub fn check_network(_p: &Principal, _url: &str, _top: bool) -> Result<(), String> {
-    Ok(())
+    Err(String::from(
+        "network denied: no permissions server linked",
+    ))
 }
 
 // BOUNDARY (D2): WASM instance/module handles. Field types

@@ -25,7 +25,10 @@
 //! D3 appended host block: in-memory FS, timer wall clock,
 //! scheduler fmt_time as unix-<t>, mm HeapPressure, scripted
 //! knowledge lookup/online boundaries;
-//! D4 ensures on is_mutation (result == result).
+//! D4 ensures on is_mutation: concrete-name clauses
+//! (write_note mutates; get_time and the empty name do
+//! not), body an explicit match tied to the TOOLS table
+//! by the differential tests.
 //! Findings pinned, NOT fixed: First `"name"` anywhere wins,
 //! even inside arguments placed before the outer name; `\u`
 //! JSON escapes are not decoded (`add\u005ftodo` ->
@@ -388,9 +391,15 @@ pub fn has_tool_call_marker(text: &str) -> bool {
 /// templated from the tool result, never model-paraphrased
 /// (design §7b), and ends the turn without a regeneration.
 pub fn is_mutation(name: &str) -> bool
-        ensures { result ≡ result }
+        ensures { name.now ≡ [ 119, 114, 105, 116, 101, 95, 110, 111, 116, 101 ] → result ≡ true }
+        ensures { name.now ≡ [ 103, 101, 116, 95, 116, 105, 109, 101 ] → result ≡ false }
+        ensures { length name.now ≡ 0 → result ≡ false }
 {
-    TOOLS.iter().any(|t| t.name == name && t.mutation)
+    // Explicit match (the mutation set in TOOLS below;
+    // differential tests assert the two never drift) so
+    // the concrete-name clauses above are structural,
+    // not a closure over the table.
+    matches!(name, "add_todo" | "remove_todo" | "write_note")
 }
 
 /// Sanitised, capped snapshot of the todo list for injection into
@@ -613,7 +622,10 @@ pub fn dispatch_with_consent<F: FnMut(&str, &str) -> bool + Drop + Unconditional
                 }
             }
         }
-        _ => unreachable!(),
+        // A TOOLS entry with no dispatch arm (registry/
+        // dispatch drift) errors like an unknown tool
+        // instead of panicking the dispatch path.
+        _ => std::format!("error: unknown tool \"{}\"", call.name),
     })
 }
 

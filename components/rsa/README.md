@@ -1,4 +1,4 @@
-# rsa — verification only, with a PSS finding
+# rsa — verification only (PSS emLen finding fixed 26 Dec 2026)
 
 **UNVERIFIED — translated, not compiled or proved with Rattle.**
 Compiles/proves next VM session (bootstrap machine); until then
@@ -12,8 +12,9 @@ translated bodies behave as the vectors expect — including
 the finding pins below; it proves nothing about the Rattle
 contracts.
 
-**The headline finding: RSASSA-PSS verification is broken
-when the modulus bit length is 1 mod 8** (521, 2041, 2049, …
+**The headline finding (FIXED 26 Dec 2026, see end of
+file): RSASSA-PSS verification was broken when the
+modulus bit length is 1 mod 8** (521, 2041, 2049, …
 bits). `raw_verify` always returns k = ⌈modBits/8⌉ bytes,
 but RFC 8017 emLen is ⌈(modBits−1)/8⌉ = k−1 in that case,
 and `pss_verify` slices maskedDB/H from the *start* of the
@@ -66,8 +67,8 @@ and owns all I/O. No `derive(Drop)`.
 ## Limits and bugs preserved (honest list)
 
 - **PSS emLen misalignment** (above): valid signatures
-  rejected when modBits ≡ 1 (mod 8). Pinned with a real
-  521-bit key.
+  were rejected when modBits ≡ 1 (mod 8). FIXED 26 Dec
+  2026; 521-bit pin inverted, boundary vectors added.
 - **PSS panics instead of returning false** when
   `salt_len == masked_db_len` (ps_len underflows; the check
   is `< salt_len` where RFC 8017 needs
@@ -146,3 +147,27 @@ ensures; mgf1 counted loop with invariant in
 proofs/Invariants.antt (step ≤ length out ≤ out_len);
 pss slices via get() with guards. No ensures weakened.
 Differential 24/24; panic pins inverted to false pins.
+
+## 26 Dec 2026 — PSS emLen misalignment fixed
+
+`pss_verify` now takes the low emLen bytes of the k-byte
+raw result (emLen = ⌈(modBits−1)/8⌉, k−1 when
+modBits ≡ 1 mod 8), requires leading bytes above emLen
+to be zero, and the old dead guard
+(`em.len() != em_len && em.len() != k`, never fireable)
+is a real equality check. Mirrors the LenaOS master fix,
+which already had this correct. No contract clause
+changed. Differential now 33/33: the 521-bit pin inverted
+(valid signature accepted, tamper/wrong-salt reject),
+real-key boundary vectors at modulus bit lengths
+2040/2041/2048/2049 (seeded prime search, e = 65537,
+PSS SHA-256 salt 16, Python EMSA-PSS-ENCODE + sign,
+pow()-verified recovery), an e = 1 leading-byte isolation
+check (01‖EM255 rejects, 00‖EM255 accepts), and salt_len
+neighbours 222/223/224/usize::MAX. Needs re-proof on the
+VM (round 16 proof predates the body change); the new
+offset loop is counted and slices stay get()-guarded.
+Remaining known limits unchanged: no public-key
+validation (e = 0/1 accepted — LenaOS master now rejects
+these via `is_valid`, not yet ported here), key_len from
+modulus value, MGF1-hash/salt-length profile assumptions.

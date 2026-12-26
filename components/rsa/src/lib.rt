@@ -1,8 +1,10 @@
 #![targets("x86_64-linux")]
 // LENAOS-LINK: 29348cbc-4391-57e7-a1f2-b5cb9360d56c component=rsa area=rsa
 //! Round 16 (21 Dec 2026): PROVED on VM (exit 0). PSS panic
-//! domains below are FIXED (return false); emLen 1-mod-8
-//! misalignment remains, fail-closed. See README round 16.
+//! domains below are FIXED (return false). 26 Dec 2026:
+//! emLen 1-mod-8 misalignment FIXED (see finding below);
+//! needs re-proof, differential pins inverted + boundary
+//! vectors added. See README.
 //! RSA signature verification (PKCS#1 v1.5 and RSASSA-PSS),
 //! translated Rust -> Rattle.
 //! UNVERIFIED: not compiled or proved with Rattle (compiles/
@@ -51,21 +53,19 @@
 //!
 //! Findings and quirks preserved (honest list; all pinned
 //! in tests/differential.rs):
-//! * PSS IS BROKEN when the modulus bit length is 1 mod 8
-//!   (e.g. a 521- or 2049-bit modulus, or a nominal 2048-bit
-//!   key whose modulus has bit_len 2041). raw_verify always
-//!   returns k = ceil(modBits/8) bytes, but RFC 8017 emLen
-//!   is ceil((modBits-1)/8) = k-1 in that case, and
-//!   pss_verify slices maskedDB/H from the START of the
-//!   k-byte buffer instead of dropping its leading zero
-//!   byte. The guard `em.len() != em_len && em.len() != k`
-//!   can never fire (em.len() is always k), so the
-//!   misalignment is silent: a valid PSS signature is
-//!   REJECTED. Fail-closed, not a forgery hole, but an
-//!   interoperability bug. Reproduced offline 20 Dec 2026
-//!   with a real 521-bit key (Python EMSA-PSS encode +
-//!   sign, source algorithm simulated, then the stripped
-//!   translation run — see README).
+//! * PSS emLen misalignment, FIXED 26 Dec 2026 (was: valid
+//!   signatures REJECTED when modulus bit length is 1 mod 8,
+//!   e.g. 521/2041/2049 bits, because pss_verify sliced
+//!   maskedDB/H from the start of the k-byte raw_verify
+//!   buffer instead of dropping the leading zero byte, and
+//!   the guard `em.len() != em_len && em.len() != k` could
+//!   never fire). pss_verify now takes the low emLen bytes
+//!   (emLen = ceil((modBits-1)/8), k-1 in the 1-mod-8 case),
+//!   requires any leading bytes to be zero, and the length
+//!   guard is a real equality check. Mirrors the LenaOS
+//!   master fix. Pinned by the 521-bit vector (inverted)
+//!   and real-key boundary vectors at modulus bit lengths
+//!   2040/2041/2048/2049 in tests/differential.rs.
 //! * PSS PANICS instead of returning false on some
 //!   parameter combinations: salt_len exactly equal to
 //!   masked_db_len makes ps_len underflow (the check is
@@ -298,20 +298,40 @@ pub fn pss_verify(
     if digest.len() != hash.digest_len() {
         return false;
     }
-    let Some(em) = key.raw_verify(sig) else {
+    let Some(em_full) = key.raw_verify(sig) else {
         return false;
     };
     let h_len = hash.digest_len();
-    let k = em.len();
+    let k = em_full.len();
     let salt_len = salt_len.unwrap_or(h_len);
-    // emLen = ceil((modBits - 1) / 8); the low (8*emLen - (modBits-1))
-    // bits of the first byte must be zero.
+    // emLen = ceil((modBits - 1) / 8) (RFC 8017 §9.1.2);
+    // the low (8*emLen - (modBits-1)) bits of the first
+    // byte must be zero. When modBits % 8 == 1, emLen is
+    // k-1: the encoded message is the low emLen bytes of
+    // the k-byte raw result and the leading byte must be
+    // zero. Slicing maskedDB/H from the start of the
+    // k-byte buffer (the old code) misaligned everything
+    // by one byte and rejected every valid signature
+    // under such a modulus; its length guard could never
+    // fire because em.len() was always k.
     let mod_bits = key.n.bit_len();
-    if mod_bits == 0 || em.is_empty() {
+    if mod_bits == 0 || em_full.is_empty() {
         return false;
     }
     let em_len = mod_bits.saturating_sub(1).saturating_add(7) / 8;
-    if em.len() != em_len && em.len() != k {
+    if em_len > k {
+        return false;
+    }
+    let offset = k - em_len;
+    for i in 0..offset {
+        if em_full.get(i).copied().unwrap_or(1) != 0 {
+            return false;
+        }
+    }
+    let Some(em) = em_full.get(offset..) else {
+        return false;
+    };
+    if em.len() != em_len || em.is_empty() {
         return false;
     }
     if em.get(em.len() - 1).copied().unwrap_or(0) != 0xbc {
